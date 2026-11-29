@@ -564,6 +564,14 @@ jobs:
             exit 1
           fi
 
+      # A Wazuh alert says a response started, not that it locked an account or denied
+      # the later attacker-origin SSH step. Cross-check its retained alert, action,
+      # account-state and auth evidence, and measure effects on ordinary SSH jobs.
+      - name: The SSH response and ordinary cost were observed
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_ssh_response.py \
+            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/ssh-response-cost.json"
+
       # A counted browser job may have received an HTTP refusal. Read its actual nginx
       # responses during the activity window and keep the status totals in the artifact.
       - name: Ordinary browsing responses and refusals were measured
@@ -748,6 +756,10 @@ jobs:
           if [ -f "$OUT/run/ordinary-http.json" ]; then
             jq -r '"Ordinary browse HTTP responses: \(.responses); HTTP 403: \(.http_403)."' \
               "$OUT/run/ordinary-http.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$OUT/run/ssh-response-cost.json" ]; then
+            jq -r '"SSH response actions: \(.actions); ordinary actions: \(.ordinary_actions); ordinary disruption: \(.ordinary_disrupted)."' \
+              "$OUT/run/ssh-response-cost.json" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Take down what is left
