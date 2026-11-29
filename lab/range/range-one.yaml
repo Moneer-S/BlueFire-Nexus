@@ -163,7 +163,7 @@ hosts:
          listed: {file: "atomic:T1110.004/src/credstuffuserpass.txt", line: 475}}
       - {name: ops, shell: /bin/bash, sudo: ["/usr/sbin/nginx -t"]}
       - {name: siteadmin, password: SiteAdmin-2026, shell: /bin/bash}  # pragma: allowlist secret
-      - {name: backup, shell: /bin/bash}
+      - {name: shoparchive, shell: /bin/bash}
       - {name: staff1, shell: /bin/bash}
       - {name: staff2, shell: /bin/bash}
       - {name: staff3, shell: /bin/bash}
@@ -253,7 +253,7 @@ activity:                          # every job runs with BLUEFIRE_TAG=job:<name>
         wait "$web_pid" || status=1; wait "$db_pid" || status=1;
         [ "$status" -eq 0 ] || exit 1;
         cat /run/bluefire/job-monitor/web.ports /run/bluefire/job-monitor/db.ports
-    - {name: offsite-backup, host: web, account: backup, every: 600, do: upload,
+    - {name: offsite-backup, host: web, account: shoparchive, every: 600, do: upload,
        target: inet, path: "/upload?job=offsite-backup",
        run: "tar -czf /var/tmp/shop-backup.tar.gz -C /var/www app && curl -sk --max-time 120 --data-binary @/var/tmp/shop-backup.tar.gz 'https://inet/upload?job=offsite-backup'",
        writes: ["/var/tmp/shop-backup.tar.gz"]}
