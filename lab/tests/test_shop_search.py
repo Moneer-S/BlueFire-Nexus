@@ -25,7 +25,7 @@ def test_shop_sql_keeps_the_catalog_and_adds_one_release_manager_credential() ->
     assert len(staff) == 1
     username, job_title, password = staff[0]
     assert (username, job_title) == ("release-manager", "release manager")
-    assert password == "release-ready-2026"
+    assert password == "release-ready-2026"  # pragma: allowlist secret
 
 
 def test_search_is_an_intentional_single_query_flaw_beside_the_safe_page() -> None:
