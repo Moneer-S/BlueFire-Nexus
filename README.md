@@ -4,8 +4,8 @@
 
 <h1 align="center">BlueFire Nexus</h1>
 
-<p align="center"><strong>The attacker reached its goal; none of the 5 defenses stopped it.</strong><br>
-Watch the same real run through each defense, step by step, beside what it saw, alerted on and missed.</p>
+<p align="center"><strong>Watch an attack move through a real network, step by step, next to what its defenses saw.</strong><br>
+Each step is drawn on a map and marked alerted, seen (recorded, no alert) or unseen (not recorded).</p>
 
 ![The live view playing a recorded attack path on a map of seven hosts. It opens at the completed path with the goal reached and five defense judgments available, then plays the password guessing until stock Wazuh alerts, the login to the build server until it is told seen with no alert, and the upload to the goal again](docs/assets/front/live-view-loop.gif)
 
