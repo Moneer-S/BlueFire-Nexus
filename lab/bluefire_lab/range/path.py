@@ -16,11 +16,13 @@ run before any container is created.
 
 `Executor` runs the path in a sealed range and only there: in the range's own
 containers, once the seal's phases before the path have passed. For each
-step: the published prerequisite check, the test through `docker exec` with
-exactly the argument vector of `atomic`, a grace of a few seconds, the step's
-effect check from the spec, run as root, and the published cleanup when the
-spec asks for it. A step's start and end are the Docker daemon's times of its
-exec's `exec_start` and `exec_die` events, and the engine's clock, labelled,
+step: the published prerequisite check, the test with exactly the argument
+vector of `atomic`, a grace of a few seconds, the step's effect check from the
+spec, run as root, and the published cleanup when the spec asks for it. A
+legacy step runs directly through `docker exec`; an opted-in step uses that
+one exec only on its attacker launcher and runs the published vector over its
+validated SSH transport. A step's start and end are the Docker daemon's times
+of that outer exec's `exec_start` and `exec_die` events, and the engine's clock, labelled,
 only where those were not matched or the end came before the start. What happened is one of `took effect`,
 `attempted without effect`, `not attempted` and `inconclusive`. Then the goal
 check, on files copied out of the range. An event on the range that the engine
@@ -52,6 +54,7 @@ from urllib.parse import urlsplit
 from .. import atomic
 from ..report import count
 from . import build
+from . import transport as step_transport
 from .spec import Spec, SpecError, home, read
 
 STEP_KEYS = {
@@ -69,6 +72,7 @@ STEP_KEYS = {
     "check",
     "expect",
     "plain",
+    "transport",
 }
 STEP_REQUIRED = {"id", "technique", "guid", "name", "host", "account", "workdir", "args", "cleanup", "check"}
 PATH_KEYS = {"start", "hand_off", "goal", "steps", "default_route", "routes"}
@@ -153,6 +157,8 @@ class Step:
     undo: tuple[str, ...] | None
     # What the step does, in one plain sentence, for the recording.
     plain: str = ""
+    # None keeps the legacy direct exec; otherwise every published command uses this SSH route.
+    transport: step_transport.SshTransport | None = None
 
 
 @dataclass(frozen=True)
@@ -349,7 +355,14 @@ def _reached(step_id: str, host: str, text: str, what: str, spec: Spec) -> None:
             )
 
 
-def _step(value: object, number: int, spec: Spec, atomics: Path, seen: set[str]) -> Step:
+def _step(
+    value: object,
+    number: int,
+    spec: Spec,
+    atomics: Path,
+    seen: set[str],
+    prior_steps: list[Step],
+) -> Step:
     if not isinstance(value, dict):
         raise SpecError(f"step {number} of the path must be a mapping")
     step_id = value.get("id")
@@ -469,6 +482,17 @@ def _step(value: object, number: int, spec: Spec, atomics: Path, seen: set[str])
                 "since the score ties a step's events on the hosts in to"
             )
 
+    route = step_transport.parse(
+        value.get("transport"),
+        spec=spec,
+        step_id=step_id,
+        step_host=host,
+        step_account=account,
+        prior_steps=prior_steps,
+    )
+    if route is not None and route.credential.kind not in ("password", "password-list"):
+        raise SpecError(f"{where}: transport: credential.kind must be password or password-list")
+
     return Step(
         step_id,
         technique,
@@ -487,7 +511,17 @@ def _step(value: object, number: int, spec: Spec, atomics: Path, seen: set[str])
         tuple(tuple(prereq) for prereq in vectors["prereqs"]),
         None if value["cleanup"] == "none" else tuple(vectors["cleanup"]),
         plain.strip(),
+        route,
     )
+
+
+def _steps(values: list, spec: Spec, atomics: Path, seen: set[str]) -> tuple[Step, ...]:
+    """Load one route in order, so transport provenance can cite only its own earlier steps."""
+
+    loaded: list[Step] = []
+    for number, value in enumerate(values, start=1):
+        loaded.append(_step(value, number, spec, atomics, seen, loaded))
+    return tuple(loaded)
 
 
 def _goal(value: object, spec: Spec, steps: tuple[Step, ...]) -> Goal | None:
@@ -602,9 +636,7 @@ def load(spec: Spec, path: object, atomics: Path, route: str | None = None) -> P
         if not isinstance(path.get("steps"), list) or not path["steps"]:
             raise SpecError("path must have steps, a list")
         seen: set[str] = set()
-        steps = tuple(
-            _step(value, number, spec, atomics, seen) for number, value in enumerate(path["steps"], start=1)
-        )
+        steps = _steps(path["steps"], spec, atomics, seen)
         return Plan(steps, _goal(path.get("goal"), spec, steps), upload_host(spec))
 
     entries, default = _named_entries(path)
@@ -615,9 +647,7 @@ def load(spec: Spec, path: object, atomics: Path, route: str | None = None) -> P
     seen: set[str] = set()
     plans: dict[str, Plan] = {}
     for name, entry in entries:
-        steps = tuple(
-            _step(value, number, spec, atomics, seen) for number, value in enumerate(entry["steps"], start=1)
-        )
+        steps = _steps(entry["steps"], spec, atomics, seen)
         plans[name] = Plan(
             steps,
             _goal(entry.get("goal"), spec, steps),
@@ -1029,15 +1059,53 @@ class Executor:
                 return found
             time.sleep(POLL_SECONDS)
 
+    def launch(
+        self, step: Step, tag: str, argv: tuple[str, ...]
+    ) -> tuple[
+        str,
+        str,
+        str,
+        list[str],
+        tuple[str, ...],
+        tuple[step_transport.TaggedCleanup, ...],
+    ]:
+        """Build one outer Docker exec and the tagged endpoints it can leave running."""
+
+        route = step.transport
+        if route is None:
+            host, account = step.host, step.account
+            identifier = self.container(host)
+            return (
+                host,
+                account,
+                identifier,
+                exec_argv(identifier, step, tag, argv),
+                argv,
+                (step_transport.TaggedCleanup(host, account, tag),),
+            )
+
+        identifier = self.container(route.source)
+        made = step_transport.invocation(identifier, route, tag, step.workdir, argv)
+        launcher = made.timeout_cleanup[0]
+        return (
+            launcher.host,
+            launcher.account,
+            identifier,
+            list(made.docker_argv),
+            made.exec_argv,
+            made.timeout_cleanup,
+        )
+
     def exec(
         self, step: Step, tag: str, argv: tuple[str, ...], timeout: float, folder: Path, name: str
     ) -> dict:
-        """Run one of a step's published commands as the step's account; stdout and stderr go to files."""
+        """Run one published vector directly or over its SSH transport; write stdout and stderr to files."""
 
-        identifier = self.container(step.host)
-        command = exec_argv(identifier, step, tag, argv)
+        launcher_host, _launcher_account, identifier, command, event_argv, timeout_cleanup = self.launch(
+            step, tag, argv
+        )
         out_path, err_path = folder / f"{name}.stdout", folder / f"{name}.stderr"
-        self.announce(identifier, argv)
+        self.announce(identifier, event_argv)
         engine_start = time.time_ns()
         timed_out = stopped = False
         with out_path.open("wb") as out, err_path.open("wb") as err:
@@ -1053,10 +1121,10 @@ class Executor:
                         break
                     time.sleep(POLL_SECONDS)
             except BaseException:
-                self.kill(identifier, step.account, tag, process)
+                self.kill(timeout_cleanup, process)
                 raise
             if timed_out or stopped:
-                self.kill(identifier, step.account, tag, process)
+                self.kill(timeout_cleanup, process)
         engine_end = time.time_ns()
         stderr = err_path.read_text(encoding="utf-8", errors="replace")
         found = {
@@ -1070,12 +1138,12 @@ class Executor:
             "engine_started_ns": engine_start,
             "engine_ended_ns": engine_end,
         }
-        events = self.events_of(identifier, argv)
+        events = self.events_of(identifier, event_argv)
         # The watch must report the command's own start and end: that shows it still reads Docker's events.
         if (events is None or events.get("die") is None) and self.blind is None:
             self.blind = (
                 f"the event watch did not report the {'end' if events else 'start'} of the exec of {name} on "
-                f"{step.host} within {EVENT_SECONDS + WATCH_SECONDS} s, so nothing watched the seal during "
+                f"{launcher_host} within {EVENT_SECONDS + WATCH_SECONDS} s, so nothing watched the seal during "
                 "that step"
             )
         found["stopped"] = stopped or self.stopped()
@@ -1096,26 +1164,38 @@ class Executor:
             )
         return found
 
-    def kill(self, identifier: str, account: str, tag: str, process: subprocess.Popen) -> None:
-        """Kill every process of the step in its container (tag engine:kill), then the docker client if need be.
+    def kill(
+        self,
+        cleanups: tuple[step_transport.TaggedCleanup, ...],
+        process: subprocess.Popen,
+    ) -> None:
+        """Kill the tag on every declared endpoint, then the outer Docker client if need be.
 
-        The kill runs as the step's own account: a container's root has no
-        CAP_SYS_PTRACE, so it cannot read the environment of another account's
-        processes, and a kill as root finds none of them.
+        Each kill uses the tagged process's account: container root cannot read
+        another account's environment without CAP_SYS_PTRACE.
         """
 
-        entry: dict = {"tag": tag, "account": account}
-        self.record.setdefault("kills", []).append(entry)
-        try:
-            done = self.run.execute(identifier, kill_script(tag), KILL_SECONDS, "engine:kill", account)
-            entry["output"] = done.stdout.strip()[-200:]
-        except RuntimeError as error:
-            entry["error"] = str(error)[:300]
+        entries = []
+        for cleanup in cleanups:
+            entry: dict = {"tag": cleanup.tag, "account": cleanup.account}
+            # Keep legacy direct-exec kill records unchanged; transported kills need their two hosts.
+            if len(cleanups) > 1:
+                entry["host"] = cleanup.host
+            entries.append(entry)
+            self.record.setdefault("kills", []).append(entry)
+            try:
+                identifier = self.container(cleanup.host)
+                done = self.run.execute(
+                    identifier, kill_script(cleanup.tag), KILL_SECONDS, "engine:kill", cleanup.account
+                )
+                entry["output"] = done.stdout.strip()[-200:]
+            except RuntimeError as error:
+                entry["error"] = str(error)[:300]
         try:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            # The exec did not end: what the step started may still run in the container.
-            entry["docker client killed"] = True
+            if entries:
+                entries[0]["docker client killed"] = True
             process.kill()
             process.wait()
 
@@ -1270,7 +1350,9 @@ class Executor:
     def step(self, step: Step) -> dict:
         folder = self.folder / step.id
         folder.mkdir(parents=True, exist_ok=True)
-        identifier = self.container(step.host)
+        launcher_host, launcher_account, _identifier, attack_command, _event_argv, _cleanup = self.launch(
+            step, f"step:{step.id}", step.attack
+        )
         record: dict = {
             "id": step.id,
             "host": step.host,
@@ -1290,10 +1372,20 @@ class Executor:
             "happened": INCONCLUSIVE,
             "why": "the step had not ended",
         }
+        if step.transport is not None:
+            route = step.transport
+            record["launcher"] = {"host": launcher_host, "account": launcher_account}
+            record["transport"] = {
+                "kind": "ssh",
+                "hops": [{"source": route.source, "target": route.target, "account": route.account}],
+                "credential": {
+                    "kind": route.credential.kind,
+                    "path": route.credential.path,
+                    "from_step": route.credential.from_step,
+                },
+            }
         self.record["steps"].append(record)
-        (folder / "command").write_text(
-            shlex.join(exec_argv(identifier, step, f"step:{step.id}", step.attack)) + "\n"
-        )
+        (folder / "command").write_text(shlex.join(attack_command) + "\n")
         stopped = False
         try:
             prereq_passed, notes = True, []
@@ -1462,8 +1554,9 @@ class Executor:
 
 
 NOTES = [
-    "Each test runs through docker exec as the step's account: its parent is the container runtime, not a login "
-    "shell, and no step runs inside the session of an earlier one.",
+    "Each test has one docker exec launcher. A legacy step launches directly as the step's account; an "
+    "opted-in step launches on its attacker source and runs the published command over its recorded SSH hop "
+    "as the semantic step account.",
     "A step's start and end are the Docker daemon's times of its exec_start and exec_die events, when they are "
     "in order; otherwise the engine's, and the step's time_source says so.",
     "blocked cannot occur: the range configures no active response.",

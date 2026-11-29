@@ -493,6 +493,58 @@ def test_the_recording_holds_the_network_the_steps_their_events_and_the_race(tmp
     assert made["score"]["false_alerts"] == 0
 
 
+def test_named_recording_uses_only_the_selected_routes_ordered_step_ids() -> None:
+    spec = {
+        "path": {
+            "routes": [
+                {"name": "password-door", "steps": [{"id": "s01"}, {"id": "s02"}]},
+                {"name": "shop-door", "steps": [{"id": "t01"}, {"id": "t02"}]},
+            ]
+        }
+    }
+    path = {
+        "route": "shop-door",
+        "planned": ["t01", "t02"],
+        "steps": [{"id": "t01"}],
+    }
+
+    assert recording.selected_path_steps(spec, path) == spec["path"]["routes"][1]["steps"]
+
+    path["steps"] = [{"id": "s01", "plain": "from the other route"}]
+    with pytest.raises(ValueError, match="executed prefix"):
+        recording.selected_path_steps(spec, path)
+
+    duplicate = {
+        "path": {
+            "routes": [
+                {"name": "shop-door", "steps": [{"id": "t01"}]},
+                {"name": "shop-door", "steps": [{"id": "t02"}]},
+            ]
+        }
+    }
+    with pytest.raises(ValueError, match="not exactly one route"):
+        recording.selected_path_steps(
+            duplicate,
+            {"route": "shop-door", "planned": ["t01"], "steps": [{"id": "t01"}]},
+        )
+
+
+def test_named_recording_refuses_planned_ids_from_another_route() -> None:
+    spec = {
+        "path": {
+            "routes": [
+                {"name": "password-door", "steps": [{"id": "s01"}]},
+                {"name": "shop-door", "steps": [{"id": "t01"}]},
+            ]
+        }
+    }
+    with pytest.raises(ValueError, match="path.planned"):
+        recording.selected_path_steps(
+            spec,
+            {"route": "shop-door", "planned": ["s01"], "steps": []},
+        )
+
+
 def rewrite(folder: Path, change) -> None:
     manifest = json.loads((folder / "manifest.json").read_text())
     change(manifest)
@@ -749,6 +801,48 @@ def test_the_recordings_title_says_what_it_is_and_its_description_counts_the_pub
     made = json.loads((folder / recording.FILE).read_text())
     assert made["title"] == f"An attack path of 2 steps through a network of {hosts} hosts"
     assert made["attacker"]["description"].endswith("The steps ran 1 published test.")
+
+
+def test_a_transported_recording_keeps_semantic_and_launcher_provenance_separate(
+    tmp_path: Path,
+) -> None:
+    folder = small_run(tmp_path)
+
+    def transported(manifest: dict) -> None:
+        manifest["path"]["steps"][1].update(
+            launcher={"host": "attacker", "account": "root"},
+            transport={
+                "kind": "ssh",
+                "hops": [{"source": "attacker", "target": "web", "account": "webadmin"}],
+                "credential": {
+                    "kind": "password-list",
+                    "path": "/tmp/credstuffuserpass.txt",
+                    "from_step": "s01",
+                },
+            },
+        )
+
+    rewrite(folder, transported)
+    scored(folder)
+    made = json.loads((folder / recording.FILE).read_text())
+    step = made["steps"][1]
+
+    assert step["host"] == "web" and "from" not in step
+    assert step["launcher"] == {"host": "attacker", "account": "root"}
+    assert step["transport"] == {
+        "kind": "ssh",
+        "hops": [{"source": "attacker", "target": "web", "account": "webadmin"}],
+        "credential": {
+            "kind": "password-list",
+            "path": "/tmp/credstuffuserpass.txt",
+            "from_step": "s01",
+        },
+    }
+    assert "1 step directly through docker exec as the step's account" in made["attacker"]["description"]
+    assert (
+        "1 step launched through docker exec only on the recorded attacker launcher as root, then over "
+        "the recorded SSH hop as the step's account"
+    ) in made["attacker"]["description"]
 
 
 def test_the_recording_of_an_invalid_run_does_not_say_the_tests_ran_inside_the_sealed_range(
