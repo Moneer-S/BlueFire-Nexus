@@ -3,11 +3,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-from bluefire_lab.range import atomics
+from bluefire_lab.range import atomics, sqlmap_step
 from bluefire_lab.range import spec as range_spec
 
 SEAL_CHECK = Path(__file__).parents[1] / "range" / "seal-check.yaml"
 IMAGE = "nginx:1.28.0-bookworm@sha256:" + "5" * 64
+BASE_IMAGE = "ubuntu:noble@sha256:" + "6" * 64
+TOOL_SNAPSHOT = "20261120T000000Z"
 
 
 def a_spec(**changes) -> dict:
@@ -108,6 +110,58 @@ def route_step(identifier: str, technique: str, host: str) -> dict:
     return {"id": identifier, "technique": technique, "host": host}
 
 
+def tool_document(**changes) -> dict:
+    document = a_spec()
+    document["base"] = {"image": BASE_IMAGE, "apt_snapshot": TOOL_SNAPSHOT}
+    document["hosts"].update(
+        {
+            "attacker": {
+                "kind": "attacker",
+                "role": "runs published tools",
+                "networks": ["west"],
+                "packages": ["sqlmap"],
+            },
+            "web": {
+                "kind": "host",
+                "role": "the planted shop",
+                "networks": ["west"],
+                "listens": [80],
+                "image": IMAGE,
+            },
+        }
+    )
+    document["tools"] = [
+        {
+            "package": "sqlmap",
+            "host": "attacker",
+            "version": "1.8.4-1",
+            "snapshot": TOOL_SNAPSHOT,
+        }
+    ]
+    document.update(changes)
+    return document
+
+
+def sqlmap_route_step(identifier: str = "t01", **changes) -> dict:
+    step = {
+        "id": identifier,
+        "tool": "sqlmap",
+        "name": "Shop search with sqlmap",
+        "host": "attacker",
+        "to": "web",
+        "account": "root",
+        "workdir": "/tmp",
+        "args": {"url": sqlmap_step.TARGET_URL, "table": sqlmap_step.TABLE},
+        "timeout": 1200,
+        "cleanup": "none",
+        "plain": "The published sqlmap tool reads the planted staff table.",
+        "check": {"host": "attacker", "run": "test -s /run/bluefire/release-manager.password"},
+        "expect": [],
+    }
+    step.update(changes)
+    return step
+
+
 def named_routes(*routes: tuple[str, list[dict]], default: str = "password-door") -> dict:
     return {
         "default_route": default,
@@ -138,6 +192,94 @@ def test_named_routes_are_typed_and_all_their_atomic_steps_are_collected_for_fet
     ]
 
 
+def test_named_routes_keep_exact_sqlmap_and_atomic_steps_in_one_typed_order() -> None:
+    sqlmap = sqlmap_route_step()
+    document = tool_document(
+        path=named_routes(
+            ("password-door", [route_step("s01", "T1000", "left")]),
+            (
+                "shop",
+                [
+                    sqlmap,
+                    route_step("t02", "T2000.001", "web"),
+                ],
+            ),
+            default="shop",
+        )
+    )
+
+    spec = range_spec.parse(document)
+
+    password, shop = spec.routes
+    assert password.steps == (range_spec.AtomicRouteStep("s01", "T1000", "left"),)
+    assert shop.step_ids == ("t01", "t02")
+    assert shop.atomics == (("T2000.001", "web"),)
+    assert spec.steps == (("T1000", "left"), ("T2000.001", "web"))
+    assert spec.path_hosts == {"left", "web", "attacker"}
+    tool = shop.steps[0]
+    assert isinstance(tool, range_spec.ToolRouteStep)
+    assert tool.id == "t01"
+    assert tool.tool == "sqlmap"
+    assert tool.host == "attacker"
+    assert tool.to == ("web",)
+    assert tool.args == sqlmap["args"]
+    assert tool.check == sqlmap["check"]
+    assert tool.invocation == sqlmap_step.parse("sqlmap", sqlmap["args"])
+    assert shop.steps[1] == range_spec.AtomicRouteStep("t02", "T2000.001", "web")
+
+
+def test_a_tool_only_named_route_needs_no_atomic_fetch_entry() -> None:
+    document = tool_document(
+        path=named_routes(
+            ("shop", [sqlmap_route_step()]),
+            default="shop",
+        )
+    )
+
+    spec = range_spec.parse(document)
+
+    assert spec.steps == ()
+    assert spec.routes[0].step_ids == ("t01",)
+    assert spec.routes[0].atomics == ()
+    assert isinstance(spec.routes[0].steps[0], range_spec.ToolRouteStep)
+    assert spec.path_hosts == {"attacker"}
+
+
+def test_a_named_tool_step_requires_one_matching_pin_and_its_host_package() -> None:
+    def one() -> dict:
+        return tool_document(
+            path=named_routes(
+                ("shop", [sqlmap_route_step()]),
+                default="shop",
+            )
+        )
+
+    missing = one()
+    del missing["tools"]
+    with pytest.raises(range_spec.SpecError, match="exactly one top-level tools declaration"):
+        range_spec.parse(missing)
+
+    wrong_host = one()
+    wrong_host["tools"][0]["host"] = "web"
+    with pytest.raises(range_spec.SpecError, match="exactly one top-level tools declaration"):
+        range_spec.parse(wrong_host)
+
+    repeated = one()
+    repeated["tools"].append(dict(repeated["tools"][0]))
+    with pytest.raises(range_spec.SpecError, match="exactly one top-level tools declaration"):
+        range_spec.parse(repeated)
+
+    missing_package = one()
+    missing_package["hosts"]["attacker"]["packages"] = []
+    with pytest.raises(range_spec.SpecError, match="package sqlmap in hosts.attacker.packages"):
+        range_spec.parse(missing_package)
+
+    wrong_kind = one()
+    wrong_kind["hosts"]["attacker"]["kind"] = "host"
+    with pytest.raises(range_spec.SpecError, match="must run on an attacker host"):
+        range_spec.parse(wrong_kind)
+
+
 def test_named_routes_refuse_duplicate_names_and_step_ids_across_routes() -> None:
     duplicate_names = a_spec(
         path=named_routes(
@@ -157,6 +299,18 @@ def test_named_routes_refuse_duplicate_names_and_step_ids_across_routes() -> Non
     with pytest.raises(range_spec.SpecError, match="another route has the same id"):
         range_spec.parse(duplicate_steps)
 
+    duplicate_kinds = tool_document(
+        path=named_routes(
+            ("password-door", [route_step("same", "T1000", "left")]),
+            ("shop", [sqlmap_route_step("same")]),
+        )
+    )
+    with pytest.raises(
+        range_spec.SpecError,
+        match="another route has the same id",
+    ):
+        range_spec.parse(duplicate_kinds)
+
 
 def test_named_routes_require_a_declared_default_that_exists() -> None:
     missing = named_routes(("password-door", [route_step("s01", "T1000", "left")]))
@@ -167,6 +321,94 @@ def test_named_routes_require_a_declared_default_that_exists() -> None:
     unknown = named_routes(("password-door", [route_step("s01", "T1000", "left")]), default="missing")
     with pytest.raises(range_spec.SpecError, match="default_route must name one of the routes"):
         range_spec.parse(a_spec(path=unknown))
+
+
+@pytest.mark.parametrize(
+    ("changes", "match"),
+    [
+        ({"tool": "curl"}, "supports only sqlmap"),
+        (
+            {
+                "args": {
+                    "url": sqlmap_step.TARGET_URL,
+                    "table": sqlmap_step.TABLE,
+                    "command": "id",
+                }
+            },
+            "args must map exactly url and table",
+        ),
+        ({"args": {"url": sqlmap_step.TARGET_URL, "table": "users"}}, "sealed shop search"),
+        ({"host": "missing"}, "hosts does not declare"),
+        ({"to": "missing"}, "hosts does not declare"),
+        ({"to": "right"}, "shares no network"),
+        ({"to": "left"}, "host in sqlmap's sealed target"),
+        ({"to": ["web", "left"]}, "host in sqlmap's sealed target"),
+        ({"check": {}}, "check must be a non-empty mapping"),
+        ({"check_of": "t00"}, "unknown keys: check_of"),
+    ],
+)
+def test_named_route_tool_steps_fail_closed(changes: dict, match: str) -> None:
+    step = sqlmap_route_step(**changes)
+    document = tool_document(
+        path=named_routes(
+            ("shop", [step]),
+            default="shop",
+        )
+    )
+
+    with pytest.raises(range_spec.SpecError, match=match):
+        range_spec.parse(document)
+
+
+@pytest.mark.parametrize("technique", [None, "T1000"])
+def test_a_step_with_tool_and_technique_keys_is_refused_by_key_presence(
+    technique: object,
+) -> None:
+    step = sqlmap_route_step(technique=technique)
+    document = tool_document(
+        path=named_routes(
+            ("shop", [step]),
+            default="shop",
+        )
+    )
+
+    with pytest.raises(range_spec.SpecError, match="exactly one of technique or tool"):
+        range_spec.parse(document)
+
+
+def test_a_named_tool_step_without_args_uses_the_adapters_closed_refusal() -> None:
+    step = sqlmap_route_step()
+    del step["args"]
+    document = tool_document(
+        path=named_routes(
+            ("shop", [step]),
+            default="shop",
+        )
+    )
+
+    with pytest.raises(range_spec.SpecError, match="args must map exactly url and table"):
+        range_spec.parse(document)
+
+
+def test_a_named_step_without_tool_or_technique_is_refused() -> None:
+    step = sqlmap_route_step()
+    del step["tool"]
+    document = tool_document(
+        path=named_routes(
+            ("shop", [step]),
+            default="shop",
+        )
+    )
+
+    with pytest.raises(range_spec.SpecError, match="has no technique"):
+        range_spec.parse(document)
+
+
+def test_the_legacy_path_still_refuses_published_tool_steps() -> None:
+    document = tool_document(path={"steps": [sqlmap_route_step()]})
+
+    with pytest.raises(range_spec.SpecError, match="no narrow tool-step adapter is installed"):
+        range_spec.parse(document)
 
 
 def test_tools_accept_only_a_bounded_list_of_exact_string_mappings() -> None:
