@@ -205,7 +205,56 @@ def agent(stock: str, settings: dict) -> tuple[str, list[dict]]:
     return text, changes
 
 
-def manager(stock: str) -> tuple[str, list[dict]]:
+def _add_ssh_response(text: str, settings: dict) -> tuple[str, list[dict]]:
+    """Add the bounded stock-account/session response beside its stock command."""
+
+    expected = {"id": "ssh-account", "rule_id": 40112, "account": settings.get("account")}
+    if settings != expected or not isinstance(settings.get("account"), str):
+        raise ConfError("ssh_response must be the validated ssh-account response on stock rule 40112")
+    commands = [
+        block
+        for block in _blocks(text, "<command>")
+        if "    <name>disable-account</name>\n" in block.group(0)
+        and "    <executable>disable-account</executable>\n" in block.group(0)
+    ]
+    if len(commands) != 1:
+        raise ConfError(
+            "the stock ossec.conf must have exactly one disable-account command with its stock executable"
+        )
+    addition = (
+        "\n  <command>\n"
+        "    <name>end-account-sessions</name>\n"
+        "    <executable>end-account-sessions</executable>\n"
+        "  </command>\n"
+        "\n  <active-response>\n"
+        "    <disabled>no</disabled>\n"
+        "    <command>disable-account</command>\n"
+        "    <location>local</location>\n"
+        "    <rules_id>40112</rules_id>\n"
+        "  </active-response>\n"
+        "\n  <active-response>\n"
+        "    <disabled>no</disabled>\n"
+        "    <command>end-account-sessions</command>\n"
+        "    <location>local</location>\n"
+        "    <rules_id>40112</rules_id>\n"
+        "  </active-response>\n"
+    )
+    command = commands[0]
+    text = text[: command.end()] + addition + text[command.end() :]
+    changes = [
+        {
+            "label": LAB,
+            "change": "stock disable-account runs locally on stock rule 40112, with no timeout",
+        },
+        {
+            "label": LAB,
+            "change": "end-account-sessions runs locally on stock rule 40112, paired with the account lock",
+        },
+    ]
+    return text, changes
+
+
+def manager(stock: str, ssh_response: dict | None = None) -> tuple[str, list[dict]]:
     """The manager's ossec.conf, and its labelled changes."""
 
     text, changes = stock, []
@@ -235,6 +284,9 @@ def manager(stock: str) -> tuple[str, list[dict]]:
     changes += removed
     text = _set(text, "<syscheck>", "disabled", "no", "yes")
     changes.append({"label": REMOVED, "change": f"file integrity monitoring {reason}"})
+    if ssh_response is not None:
+        text, response_changes = _add_ssh_response(text, ssh_response)
+        changes += response_changes
     return text, changes
 
 
@@ -253,7 +305,11 @@ def main(arguments: list[str]) -> int:
     settings_path, manager_stock, agent_stock, out = arguments
     settings = json.loads(Path(settings_path).read_text(encoding="utf-8"))
     try:
-        rendered = {settings["manager"]: manager(Path(manager_stock).read_text(encoding="utf-8"))[0]}
+        rendered = {
+            settings["manager"]: manager(
+                Path(manager_stock).read_text(encoding="utf-8"), settings.get("ssh_response")
+            )[0]
+        }
         stock = Path(agent_stock).read_text(encoding="utf-8")
         for name, agent_settings in settings["agents"].items():
             rendered[name] = agent(stock, agent_settings)[0]

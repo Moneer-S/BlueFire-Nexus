@@ -64,6 +64,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from . import (
+    active_response,
     activity,
     atomics,
     build,
@@ -469,8 +470,11 @@ class Run:
         *,
         route: str | None = None,
         suricata_image: str | None = None,
+        ssh_response_mode: str = active_response.OFF,
     ):
         self.spec = spec
+        response = spec.wazuh.ssh_response if spec.wazuh else None
+        active_response.settings(response, ssh_response_mode)
         self.published_tools = tool_pins.from_text(spec.text)
         self.out = out
         self.plant = plant
@@ -479,6 +483,9 @@ class Run:
         self.rule_engine = rule_engine
         # The requested named route, or None for a named path's declared default and for legacy paths.
         self.route = route
+        # Whether this run builds and enables the declared Wazuh account response.
+        self.ssh_response_mode = ssh_response_mode
+        self.block_proofs = active_response.BlockProofProvider(self)
         # The already-present immutable image that evaluates retained PCAPs after teardown. The engine
         # never pulls it; the offline adapter uses Docker's --pull never.
         self.suricata_image = suricata_image
@@ -526,6 +533,7 @@ class Run:
             "containers": {},
             "ready": {},
             "defense": None,
+            "response": {"ssh": active_response.initial(response, spec.ssh_response_host, ssh_response_mode)},
             "atomic_red_team": None,
             # The public rule sets of the spec's defenses, as fetched into rules/ of the run's folder.
             "rule_sets": {},
@@ -747,7 +755,11 @@ class Run:
             image = inspect("image", "inspect", reference)[0]
             self.images[host.name] = {"reference": reference, "id": image["Id"], "digest": host.digest}
         if any(host.built for host in self.spec.hosts.values()):
-            rendered = build.render(self.spec, self.out / "build")
+            rendered = build.render(
+                self.spec,
+                self.out / "build",
+                ssh_response_mode=self.ssh_response_mode,
+            )
             self.plan = range_path.plan(self.spec, rendered.folder, self.route)
             if self.spec.atomics and self.spec.atomics.lock:
                 locked = atomics.read_lock(
@@ -1370,6 +1382,287 @@ class Run:
                 continue
         return found
 
+    def grep_alerts(self, text: str) -> list[dict]:
+        """The manager's alert events that hold literal text."""
+
+        done = self.execute(
+            self.containers[self.spec.manager],
+            f"grep -h -F -- '{text}' {wazuh.ALERTS}",
+            30,
+            "engine:response",
+        )
+        found = []
+        for line in done.stdout.splitlines():
+            try:
+                found.append(json.loads(line))
+            except ValueError:
+                continue
+        return found
+
+    def wait_ssh_account_response(self, source: str, target: str, source_ip: str) -> dict:
+        """Wait for and retain the real rule, two actions and account lock before a guarded SSH attempt."""
+
+        response = self.spec.wazuh.ssh_response if self.spec.wazuh else None
+        record = (self.manifest.get("response") or {}).get("ssh")
+        if (
+            self.ssh_response_mode != active_response.ACCOUNT
+            or response is None
+            or not isinstance(record, dict)
+        ):
+            raise EngineError("the SSH account response is not enabled for this run")
+        host = self.spec.ssh_response_host
+        if target != host:
+            raise EngineError(f"the guarded SSH target is {host}, not {target}")
+        deadline = time.monotonic() + active_response.WAIT_SECONDS
+        trigger = None
+        while trigger is None and time.monotonic() < deadline:
+            trigger = active_response.trigger(
+                self.grep_alerts(str(response.rule_id)), response, host, source_ip
+            )
+            if trigger is None:
+                time.sleep(POLL_SECONDS)
+        if trigger is None:
+            raise EngineError(
+                f"stock Wazuh rule {response.rule_id} did not alert for {response.account} from {source_ip}"
+            )
+
+        account = shlex.quote(response.account)
+        response_log = shlex.quote(active_response.ACTIVE_RESPONSE_LOG)
+        auth_log = shlex.quote("/var/log/auth.log")
+        alert_id = shlex.quote(trigger["alert_id"])
+        wait = int(active_response.WAIT_SECONDS)
+        script = (
+            f"end=$((SECONDS + {wait})); status=; "
+            'while [ "$SECONDS" -lt "$end" ]; do '
+            f"set -- $(passwd -S {account} 2>/dev/null || :); status=${{2:-}}; "
+            f'if [ "$status" = L ] '
+            f"&& grep -F 'active-response/bin/disable-account:' {response_log} | grep -Fq -- {alert_id} "
+            f"&& grep -F 'active-response/bin/end-account-sessions:' {response_log} | grep -Fq -- {alert_id} "
+            f'&& grep -F \'"command":"result"\' {response_log} | grep -Fq -- {alert_id}; '
+            "then break; fi; "
+            "sleep 0.2; done; "
+            '[ "$status" = L ] || exit 1; '
+            f'bytes=$(wc -c < {response_log}); [ "$bytes" -le 1048576 ] || exit 70; '
+            'printf "lock\\t%s\\n" "$status"; '
+            f"printf 'auth_line\\t%s\\n' \"$(wc -l < {auth_log})\"; "
+            "printf 'observed\\t%s\\n' \"$EPOCHREALTIME\"; "
+            "printf 'log\\n'; "
+            f"cat {response_log}"
+        )
+        done = self.execute(
+            self.containers[host],
+            script,
+            active_response.WAIT_SECONDS + 10,
+            "engine:response",
+        )
+        if done.returncode != 0:
+            raise EngineError(
+                f"the SSH account response did not lock {response.account} and finish both actions: "
+                f"{done.stderr.strip()[:300] or f'exit {done.returncode}'}"
+            )
+        headers, marker, log_text = done.stdout.partition("log\n")
+        values = dict(line.split("\t", 1) for line in headers.splitlines() if "\t" in line)
+        try:
+            auth_line = int(values["auth_line"])
+            observed_at = (
+                datetime.fromtimestamp(float(values["observed"]), timezone.utc)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+        except (KeyError, ValueError) as error:
+            raise EngineError("the SSH response readiness probe returned malformed evidence") from error
+        if marker != "log\n":
+            raise EngineError("the SSH response readiness probe omitted its raw active-response log")
+        actions = active_response.actions(log_text, response, host, trigger["alert_id"])
+        if not active_response.applied(actions, values.get("lock", "")):
+            raise EngineError("the SSH response log, session action and real account lock do not agree")
+        record.update(
+            {
+                "trigger": trigger,
+                "actions": actions,
+                "lock": {
+                    "status": values["lock"],
+                    "observed_at": observed_at,
+                    "command": f"passwd -S {response.account}",
+                },
+                "applied_at": observed_at,
+            }
+        )
+        self.write()
+        return {
+            "response_id": response.id,
+            "trigger_alert_id": trigger["alert_id"],
+            "source": source,
+            "source_ip": source_ip,
+            "target": target,
+            "account": response.account,
+            "auth_line": auth_line,
+            "applied_at": observed_at,
+        }
+
+    def auth_after_response(self, cursor: dict) -> str:
+        """Read only auth lines written after the pre-attempt response cursor."""
+
+        target, line = cursor.get("target"), cursor.get("auth_line")
+        if target not in self.containers or not isinstance(line, int) or line < 0:
+            raise EngineError("the SSH response cursor does not identify a target auth-log line")
+        start = line + 1
+        script = (
+            'bytes=$(wc -c < /var/log/auth.log); [ "$bytes" -le 8388608 ] || exit 70; '
+            f"tail -n +{start} /var/log/auth.log"
+        )
+        done = self.execute(self.containers[target], script, 30, "engine:response")
+        if done.returncode != 0:
+            raise EngineError(
+                f"reading fresh SSH response evidence on {target} failed: "
+                f"{done.stderr.strip()[:300] or f'exit {done.returncode}'}"
+            )
+        return done.stdout
+
+    def _record_ssh_response_observations(
+        self,
+        records: list[dict],
+        account_status: list[dict],
+        auth_text: str,
+    ) -> None:
+        """Record rule-global actions and measured ordinary-job disruption."""
+
+        response = (self.manifest.get("response") or {}).get("ssh")
+        if not isinstance(response, dict):
+            return
+        address_hosts = {
+            address: host
+            for host, container in self.manifest.get("containers", {}).items()
+            for address in (container.get("addresses") or {}).values()
+        }
+        jobs = self.spec.activity.jobs if self.spec.activity else ()
+        enriched = []
+        for record in records:
+            item = dict(record)
+            source_host = address_hosts.get(item.get("source_ip"))
+            if source_host:
+                item["source_host"] = source_host
+            ordinary = next(
+                (
+                    job
+                    for job in jobs
+                    if job.do == "ssh"
+                    and job.host == source_host
+                    and job.target == item.get("host")
+                    and job.target_account == item.get("account")
+                ),
+                None,
+            )
+            if ordinary:
+                item["ordinary_job"] = ordinary.name
+            enriched.append(item)
+
+        denied = active_response.auth_denials(auth_text, response["host"], enriched)
+        job_for = {
+            (item.get("account"), item.get("source_ip")): item["ordinary_job"]
+            for item in enriched
+            if "ordinary_job" in item
+        }
+        for item in denied:
+            source_host = address_hosts.get(item.get("source_ip"))
+            if source_host:
+                item["source_host"] = source_host
+            ordinary_job = job_for.get((item.get("account"), item.get("source_ip")))
+            if ordinary_job:
+                item["ordinary_job"] = ordinary_job
+
+        ordinary_actions = [item for item in enriched if "ordinary_job" in item]
+        ordinary_accounts = {item["account"] for item in ordinary_actions}
+        locked = [
+            status
+            for status in account_status
+            if status.get("account") in ordinary_accounts and status.get("status") == "L"
+        ]
+        ordinary_denied = [item for item in denied if "ordinary_job" in item]
+        observed = response["observed"]
+        observed.update(
+            {
+                "actions": enriched,
+                "action_count": len(enriched),
+                "by_account": active_response.action_counts(enriched, "account"),
+                "by_source": active_response.action_counts(enriched, "source_ip"),
+                "account_status": account_status,
+                "failed_ssh_after_action": denied,
+                "ordinary": {
+                    "jobs": sorted({item["ordinary_job"] for item in ordinary_actions}),
+                    "action_count": len(ordinary_actions),
+                    "locked_accounts": locked,
+                    "failed_ssh_after_action": ordinary_denied,
+                    "disrupted": bool(locked or ordinary_denied),
+                },
+            }
+        )
+
+    def snapshot_ssh_response(self) -> None:
+        """Observe all response actions and current affected-account states before the end nonce."""
+
+        if self.ssh_response_mode != active_response.ACCOUNT:
+            return
+        response = self.spec.wazuh.ssh_response if self.spec.wazuh else None
+        record = (self.manifest.get("response") or {}).get("ssh")
+        host = self.spec.ssh_response_host
+        if response is None or not isinstance(record, dict) or host is None:
+            raise EngineError("the enabled SSH response has no validated response host")
+        path = shlex.quote(active_response.ACTIVE_RESPONSE_LOG)
+        script = (
+            f"if [ -e {path} ]; then bytes=$(wc -c < {path}); "
+            f'[ "$bytes" -le 1048576 ] || exit 70; cat {path}; fi'
+        )
+        done = self.execute(self.containers[host], script, 30, "engine:response")
+        if done.returncode != 0:
+            raise EngineError(
+                f"reading bounded response actions on {host} failed: "
+                f"{done.stderr.strip()[:300] or f'exit {done.returncode}'}"
+            )
+        actions = active_response.inventory(done.stdout, host, response.rule_id)
+        accounts = sorted(
+            {
+                action["account"]
+                for action in actions
+                if action.get("account") in self.spec.hosts[host].account_names
+            }
+        )
+        statuses = []
+        if accounts:
+            listed = " ".join(shlex.quote(account) for account in accounts)
+            status_script = (
+                'printf "observed\\t%s\\n" "$EPOCHREALTIME"; '
+                f"for account in {listed}; do "
+                'set -- $(passwd -S "$account" 2>/dev/null || :); '
+                'printf "status\\t%s\\t%s\\n" "$account" "${2:-}"; done'
+            )
+            state = self.execute(self.containers[host], status_script, 30, "engine:response")
+            if state.returncode != 0:
+                raise EngineError(
+                    f"reading response account states on {host} failed: "
+                    f"{state.stderr.strip()[:300] or f'exit {state.returncode}'}"
+                )
+            lines = [line.split("\t") for line in state.stdout.splitlines()]
+            observed = next((parts[1] for parts in lines if parts[:1] == ["observed"]), None)
+            try:
+                observed_at = (
+                    datetime.fromtimestamp(float(observed), timezone.utc).isoformat().replace("+00:00", "Z")
+                )
+            except (TypeError, ValueError) as error:
+                raise EngineError("the response account-state probe returned malformed time") from error
+            statuses = [
+                {
+                    "account": parts[1],
+                    "status": parts[2],
+                    "observed_at": observed_at,
+                    "command": f"passwd -S {parts[1]}",
+                }
+                for parts in lines
+                if len(parts) == 3 and parts[0] == "status" and parts[2]
+            ]
+        self._record_ssh_response_observations(actions, statuses, "")
+        self.write()
+
     def wait_archived(self, text: str, host: str, location: str, deadline: float) -> dict | None:
         while True:
             found = wazuh.find(self.archived(text), text, host, location)
@@ -1667,7 +1960,7 @@ class Run:
 
         defense = self.manifest["defense"]
         raw = self.out / "raw" / "hosts"
-        settings = build.conf_settings(self.spec)
+        settings = build.conf_settings(self.spec, self.ssh_response_mode)
 
         def text(host: str, path: str) -> str | None:
             file = raw / host / path.lstrip("/")
@@ -1682,7 +1975,7 @@ class Run:
                 continue
             try:
                 if host == self.spec.manager:
-                    expected, changes = ossec.manager(stock)
+                    expected, changes = ossec.manager(stock, settings.get("ssh_response"))
                 else:
                     expected, changes = ossec.agent(stock, settings["agents"][host])
             except ossec.ConfError as error:
@@ -1694,6 +1987,23 @@ class Run:
                 "changes": changes,
                 "diff": ossec.diff(stock, running),
             }
+
+        response = (self.manifest.get("response") or {}).get("ssh")
+        if self.ssh_response_mode == active_response.ACCOUNT and isinstance(response, dict):
+            host = self.spec.ssh_response_host
+            declared = self.spec.wazuh.ssh_response if self.spec.wazuh else None
+            if host is not None and declared is not None:
+                actions = active_response.inventory(
+                    text(host, active_response.ACTIVE_RESPONSE_LOG) or "",
+                    host,
+                    declared.rule_id,
+                )
+                statuses = list((response.get("observed") or {}).get("account_status") or [])
+                self._record_ssh_response_observations(
+                    actions,
+                    statuses,
+                    text(host, "/var/log/auth.log") or "",
+                )
 
         archive = raw / self.spec.manager / "var" / "ossec" / "logs" / "archives"
         found = wazuh.events(wazuh.daily_files(archive)) if archive.exists() else []
@@ -2202,6 +2512,7 @@ class Run:
                 reason = last_seal_reason(self.manifest.get("path"), failing(after))
                 return code
             if self.spec.wazuh:
+                self.snapshot_ssh_response()
                 self.end()
             code, result = EXIT_OK, "sealed"
             return code
@@ -2614,6 +2925,7 @@ def run(
     *,
     route: str | None = None,
     suricata_image: str | None = None,
+    ssh_response_mode: str = active_response.OFF,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
         print("bluefire-lab range: the Suricata image must have a tag and immutable sha256 digest")
@@ -2622,7 +2934,8 @@ def run(
         spec = load(spec_path)
         # Validate selection before creating an output folder or looking at Docker.
         range_path.section(spec, route)
-    except (OSError, SpecError) as error:
+        active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
+    except (OSError, SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
     if rule_engine is not None and not Path(rule_engine).is_file():
@@ -2650,6 +2963,8 @@ def run(
             run_options = {"suricata_image": suricata_image}
             if route is not None:
                 run_options["route"] = route
+            if ssh_response_mode != active_response.OFF:
+                run_options["ssh_response_mode"] = ssh_response_mode
             engine = Run(
                 spec,
                 Path(spec_path).name,

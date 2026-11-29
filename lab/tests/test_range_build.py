@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from bluefire_lab.range import atomics, build
+from bluefire_lab.range import active_response, atomics, build
 from bluefire_lab.range import spec as range_spec
 
 SMALL = Path(__file__).parent / "fixtures" / "range" / "small" / "small.yaml"
@@ -31,6 +31,17 @@ def document() -> dict:
 
 def loaded(changed: dict | None = None) -> range_spec.Spec:
     return range_spec.parse(changed or document(), folder=SMALL.parent)
+
+
+def response_loaded() -> range_spec.Spec:
+    changed = document()
+    changed["defense"]["wazuh"]["ssh_response"] = {
+        "id": "ssh-account",
+        "rule_id": 40112,
+        "account": "admin",
+    }
+    changed["defense"]["watch"]["logs"].append({"path": range_spec.ACTIVE_RESPONSE_LOG, "format": "syslog"})
+    return loaded(changed)
 
 
 def rendered_files(spec: range_spec.Spec) -> dict[str, bytes]:
@@ -63,6 +74,33 @@ def test_the_same_spec_renders_the_same_files_and_tags(tmp_path: Path) -> None:
         host: f"bluefire-lab-sm-{host}:{first.digest}" for host in ("manager", "web", "db", "inet")
     }
     assert len(first.digest) == 16
+
+
+def test_the_account_response_changes_the_build_and_ships_only_inside_agent_hosts() -> None:
+    spec = response_loaded()
+    fetched = atomics.fetch(spec, fake_get)
+    off = build.files(spec, fetched)
+    guarded = build.files(spec, fetched, ssh_response_mode=active_response.ACCOUNT)
+    dockerfile = guarded[build.DOCKERFILE].decode()
+
+    assert "files/end-account-sessions.py" not in off
+    assert guarded["files/end-account-sessions.py"].startswith(b"#!/usr/bin/python3\n")
+    settings = json.loads(guarded["files/ossec-settings.json"])
+    assert settings["ssh_response"] == {"id": "ssh-account", "rule_id": 40112, "account": "admin"}
+    web = stage(dockerfile, "host-web")
+    assert "python3-minimal" in web
+    assert (
+        "COPY --chown=root:wazuh --chmod=0750 files/end-account-sessions.py "
+        "/var/ossec/active-response/bin/end-account-sessions"
+    ) in web
+    assert "end-account-sessions" not in stage(dockerfile, "host-db")
+    assert "end-account-sessions" not in stage(dockerfile, "host-inet")
+    assert build.context_hash(off) != build.context_hash(guarded)
+
+
+def test_account_response_mode_needs_a_declared_response() -> None:
+    with pytest.raises(ValueError, match="needs defense.wazuh.ssh_response"):
+        build.dockerfile(loaded(), active_response.ACCOUNT)
 
 
 def a_copy(tmp_path: Path) -> Path:

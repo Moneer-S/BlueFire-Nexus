@@ -45,7 +45,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import activity, atomics, inet_server, ossec
+from . import active_response, activity, atomics, end_account_sessions, inet_server, ossec
 from .spec import REPOS, Host, Spec, SpecError, home
 
 DOCKERFILE = "Dockerfile"
@@ -659,7 +659,7 @@ def host_files(spec: Spec, host: Host) -> dict[str, bytes]:
     return found
 
 
-def conf_settings(spec: Spec) -> dict:
+def conf_settings(spec: Spec, ssh_response_mode: str = active_response.OFF) -> dict:
     """What `ossec.py` needs to edit the stock files: the manager's host and each agent's settings."""
 
     agents = {}
@@ -672,7 +672,11 @@ def conf_settings(spec: Spec) -> dict:
             "fim_realtime": list(watch.fim_realtime),
             "off": list(spec.wazuh.off),
         }
-    return {"manager": spec.manager, "agents": agents}
+    settings = {"manager": spec.manager, "agents": agents}
+    response = active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
+    if response is not None:
+        settings["ssh_response"] = response
+    return settings
 
 
 def _run(*commands: str) -> str:
@@ -686,9 +690,10 @@ APT_CLEAN = "rm -rf /var/lib/apt/lists/*"
 APT_RETRIES = 'Acquire::Retries "8";'
 
 
-def dockerfile(spec: Spec) -> str:
+def dockerfile(spec: Spec, ssh_response_mode: str = active_response.OFF) -> str:
     built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
     wazuh = spec.wazuh
+    response = active_response.settings(wazuh.ssh_response if wazuh else None, ssh_response_mode)
     parts = [
         f"# Images of the range {spec.range}, rendered by bluefire-lab from its spec. Do not edit:",
         "# render again from the spec.",
@@ -769,8 +774,11 @@ def dockerfile(spec: Spec) -> str:
         ]
     for host in built:
         parts += ["", f"FROM base AS host-{host.name}", "ARG DEBIAN_FRONTEND=noninteractive"]
-        if host.packages:
-            parts.append(_run(APT_INSTALL + " ".join(host.packages), APT_CLEAN))
+        packages = list(host.packages)
+        if response is not None and host.name == spec.ssh_response_host and "python3-minimal" not in packages:
+            packages.append("python3-minimal")
+        if packages:
+            parts.append(_run(APT_INSTALL + " ".join(packages), APT_CLEAN))
             parts += [
                 "# A login must not fail because a container may not set the audit login id.",
                 "RUN sed -i -E 's/^(session[[:space:]]+)required([[:space:]]+pam_loginuid[.]so)/\\1optional\\2/' "
@@ -778,6 +786,11 @@ def dockerfile(spec: Spec) -> str:
             ]
         parts += plant_lines(spec, host)
         parts += activity.dockerfile_lines(spec.activity, host.name)
+        if response is not None and host.name == spec.ssh_response_host:
+            parts.append(
+                "COPY --chown=root:wazuh --chmod=0750 files/end-account-sessions.py "
+                "/var/ossec/active-response/bin/end-account-sessions"
+            )
         if host.agent:
             parts.append(
                 f"COPY --from=conf --chown=root:wazuh --chmod=0660 /out/{host.name}/ossec.conf {OSSEC_CONF}"
@@ -807,7 +820,12 @@ def dockerfile(spec: Spec) -> str:
     return "\n".join(parts) + "\n"
 
 
-def files(spec: Spec, fetched: dict[str, bytes] | None = None) -> dict[str, bytes]:
+def files(
+    spec: Spec,
+    fetched: dict[str, bytes] | None = None,
+    *,
+    ssh_response_mode: str = active_response.OFF,
+) -> dict[str, bytes]:
     """The build context, without bake.json: relative path to content.
 
     `fetched` holds the published files the spec needs, by their path in the
@@ -815,7 +833,7 @@ def files(spec: Spec, fetched: dict[str, bytes] | None = None) -> dict[str, byte
     context at that path.
     """
 
-    found = {DOCKERFILE: dockerfile(spec).encode()}
+    found = {DOCKERFILE: dockerfile(spec, ssh_response_mode).encode()}
     built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
     if built:
         found["files/rsyslog.conf"] = RSYSLOG_CONF.encode()
@@ -831,11 +849,15 @@ def files(spec: Spec, fetched: dict[str, bytes] | None = None) -> dict[str, byte
         found[LICENSE_IN_CONTEXT if relative == atomics.LICENSE else relative] = content
     if spec.wazuh:
         found["files/ossec.py"] = Path(ossec.__file__).read_bytes()
-        found["files/ossec-settings.json"] = (json.dumps(conf_settings(spec), indent=2) + "\n").encode()
+        found["files/ossec-settings.json"] = (
+            json.dumps(conf_settings(spec, ssh_response_mode), indent=2) + "\n"
+        ).encode()
         found["files/local_internal_options.conf"] = LOCAL_INTERNAL_OPTIONS.encode()
         found["files/bluefire_snoopy.xml"] = SNOOPY_DECODER.encode()
         found["files/filebeat-down"] = FILEBEAT_DOWN.encode()
         found["files/wazuh-api.yaml"] = WAZUH_API.encode()
+        if ssh_response_mode == active_response.ACCOUNT:
+            found["files/end-account-sessions.py"] = Path(end_account_sessions.__file__).read_bytes()
     return found
 
 
@@ -860,7 +882,13 @@ def bake(spec: Spec, tagged: dict[str, str]) -> dict:
     return {"group": {"default": {"targets": list(targets)}}, "target": targets}
 
 
-def render(spec: Spec, out: Path, get: atomics.Fetch = atomics.http_get) -> Rendered:
+def render(
+    spec: Spec,
+    out: Path,
+    get: atomics.Fetch = atomics.http_get,
+    *,
+    ssh_response_mode: str = active_response.OFF,
+) -> Rendered:
     """Fetch and check the published files, and write the build context and the bake file into `out`.
 
     Every file and folder is written with a fixed mode (0644, 0755), since a
@@ -873,7 +901,7 @@ def render(spec: Spec, out: Path, get: atomics.Fetch = atomics.http_get) -> Rend
         if spec.atomics and (atomics.single_files(spec) or atomics.src_folders(spec))
         else {}
     )
-    context = files(spec, fetched)
+    context = files(spec, fetched, ssh_response_mode=ssh_response_mode)
     digest = context_hash(context)
     tagged = tags(spec, digest)
     out.mkdir(parents=True, exist_ok=True)
