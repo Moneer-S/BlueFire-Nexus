@@ -2073,3 +2073,63 @@ def test_a_step_with_more_events_than_the_recording_keeps_keeps_the_first_of_eac
     assert (steps["s03"]["events"], steps["s03"]["kept"]) == (320, 300)
     assert kept("s03", "build") == times("s03", "build")
     assert kept("s03", "web") == times("s03", "web")[:260]
+
+
+def test_a_stopped_ssh_step_uses_its_exact_retained_denial_as_a_clock_anchor(tmp_path: Path) -> None:
+    moment = T0 + 0.2
+    denial = line(
+        "web",
+        moment,
+        "/var/log/auth.log",
+        "sshd[77]: Failed password for webadmin from 10.9.0.2 port 4002 ssh2",
+    )
+    raw = tmp_path / "raw" / "hosts" / "web" / "var" / "log" / "auth.log"
+    raw.parent.mkdir(parents=True)
+    raw.write_text(denial["full_log"] + "\n", encoding="utf-8")
+    stopped = {
+        "id": "s02",
+        "started": iso(T0),
+        "time_source": "daemon",
+        "happened": "blocked",
+        "block": {
+            "response": range_spec.SSH_ACCOUNT_RESPONSE,
+            "result": "pass",
+            "evidence": [
+                {
+                    "kind": "ssh-password-denied",
+                    "step": "s02",
+                    "source": "attacker",
+                    "target": "web",
+                    "account": "webadmin",
+                    "source_ip": "10.9.0.2",
+                    "exit_code": 5,
+                    "auth": {
+                        "time": iso(moment),
+                        "raw": {"host": "web", "path": "/var/log/auth.log", "line": 1},
+                    },
+                }
+            ],
+        },
+    }
+    window = score.Stretch("s02", "attacker", ("web",), T0, T0 + 0.5)
+    found = [(None, None, None, None)]
+
+    checked = score.clock([window], [denial], found, [stopped], tmp_path)
+    assert checked["agree"] is True
+    assert checked["program starts checked"] == 0
+    assert checked["response auth lines checked"] == 1
+    assert checked["response auth lines outside their step"] == 0
+
+    denial["predecoder"]["timestamp"] = iso(T0 + 2)
+    late = score.clock([window], [denial], found, [stopped], tmp_path)
+    assert late["agree"] is False
+    assert late["response auth lines without exact raw and archive match"] == 1
+    denial["predecoder"]["timestamp"] = iso(moment)
+
+    raw.write_text(denial["full_log"].replace("webadmin", "somebody") + "\n", encoding="utf-8")
+    changed = score.clock([window], [denial], found, [stopped], tmp_path)
+    assert changed["agree"] is False
+    assert changed["response auth lines without exact raw and archive match"] == 1
+
+    no_proof = score.clock([window], [denial], found, [{**stopped, "block": {}}], tmp_path)
+    assert no_proof["agree"] is False

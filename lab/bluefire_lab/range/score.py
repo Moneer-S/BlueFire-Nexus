@@ -98,7 +98,15 @@ from urllib.parse import urlsplit
 from ..recording import outcome as score_word
 from ..report import count
 from . import activity, ecs, packets, rulesets, sigma, suricata, wazuh
-from .spec import PACKET_CAPTURE, WAZUH_AGENT, WAZUH_RULES, Defense, RuleSet, SpecError
+from .spec import (
+    PACKET_CAPTURE,
+    SSH_ACCOUNT_RESPONSE,
+    WAZUH_AGENT,
+    WAZUH_RULES,
+    Defense,
+    RuleSet,
+    SpecError,
+)
 
 ENGINE = "engine"
 CLEANUP = "cleanup"
@@ -1199,7 +1207,115 @@ def path_outcome(race_: dict, stopped: list[str] | None = None) -> str:
     return said if race_.get("result") else f"not a result, the clocks are not shown to agree: {said}"
 
 
-def clock(steps: list[Stretch], events: list[dict], found: list[tuple], records: list[dict]) -> dict:
+def response_clock_lines(
+    steps: list[Stretch], events: list[dict], records: list[dict], out: Path
+) -> tuple[int, int, int]:
+    """Check a stopped SSH step's exact retained denial against its daemon window.
+
+    The path proof names one raw auth.log line. The same full line must have
+    reached Wazuh's archive with an rsyslog timestamp. An address/window tie
+    alone is never a clock anchor.
+    """
+
+    windows = {stretch.step: stretch for stretch in steps}
+    checked, outside, missing = 0, 0, 0
+    for record in records:
+        block = record.get("block")
+        if (
+            record.get("happened") != "blocked"
+            or not isinstance(block, dict)
+            or block.get("response") != SSH_ACCOUNT_RESPONSE
+        ):
+            continue
+        evidence = block.get("evidence")
+        effects = (
+            [
+                item
+                for item in evidence
+                if isinstance(item, dict)
+                and item.get("kind") == "ssh-password-denied"
+                and item.get("step") == record.get("id")
+            ]
+            if isinstance(evidence, list)
+            else []
+        )
+        if block.get("result") != "pass" or len(effects) != 1:
+            missing += 1
+            continue
+        effect = effects[0]
+        auth = effect.get("auth")
+        ref = auth.get("raw") if isinstance(auth, dict) else None
+        target, account, source_ip = (
+            effect.get("target"),
+            effect.get("account"),
+            effect.get("source_ip"),
+        )
+        stamp = auth.get("time") if isinstance(auth, dict) else None
+        number = ref.get("line") if isinstance(ref, dict) else None
+        if (
+            effect.get("source") != "attacker"
+            or effect.get("exit_code") != 5
+            or not isinstance(target, str)
+            or HOST_TOKEN.fullmatch(target) is None
+            or not isinstance(account, str)
+            or not account
+            or not isinstance(source_ip, str)
+            or not source_ip
+            or not isinstance(stamp, str)
+            or not stamp
+            or not isinstance(ref, dict)
+            or ref.get("host") != target
+            or ref.get("path") != "/var/log/auth.log"
+            or not isinstance(number, int)
+            or isinstance(number, bool)
+            or number < 1
+        ):
+            missing += 1
+            continue
+        raw = out / "raw" / "hosts" / target / "var" / "log" / "auth.log"
+        try:
+            if raw.stat().st_size > 8 * 1024 * 1024:
+                raise ValueError("the response auth log exceeds its bound")
+            lines = raw.read_text(encoding="utf-8").splitlines()
+            line = lines[number - 1]
+        except (OSError, UnicodeDecodeError, IndexError, ValueError):
+            missing += 1
+            continue
+        wanted = (
+            rf"^{re.escape(stamp)} {re.escape(target)} sshd\[\d+\]: "
+            rf"Failed password for {re.escape(account)} from {re.escape(source_ip)} port \d+ ssh2$"
+        )
+        if re.fullmatch(wanted, line) is None:
+            missing += 1
+            continue
+        archived = [
+            event
+            for event in events
+            if event.get("full_log") == line
+            and (event.get("agent") or {}).get("name") == target
+            and event.get("location") == "/var/log/auth.log"
+        ]
+        if len(archived) != 1 or record.get("id") not in windows:
+            missing += 1
+            continue
+        moment, source = ecs.chosen_time(archived[0])
+        try:
+            raw_moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            missing += 1
+            continue
+        if source != "rsyslog" or raw_moment != moment:
+            missing += 1
+            continue
+        checked += 1
+        window = windows[record["id"]]
+        outside += not (window.started <= moment.timestamp() <= window.ended)
+    return checked, outside, missing
+
+
+def clock(
+    steps: list[Stretch], events: list[dict], found: list[tuple], records: list[dict], out: Path
+) -> dict:
     """Whether the steps' clock and the containers' agree: each program start snoopy logged in a step's session,
     at rsyslog's time in its container, against the Docker daemon's start and end of the step's test.
 
@@ -1228,6 +1344,7 @@ def clock(steps: list[Stretch], events: list[dict], found: list[tuple], records:
         early, late = stretch.started - when, when - stretch.ended
         before, after = max(before, early), max(after, late)
         outside += early > 0 or late > 0
+    response_checked, response_outside, response_missing = response_clock_lines(steps, events, records, out)
     return {
         "steps": "the Docker daemon's times of each test's exec_start and exec_die",
         "alerts": "the manager's time of each alert, or the time on the line it was raised on when that is "
@@ -1237,10 +1354,17 @@ def clock(steps: list[Stretch], events: list[dict], found: list[tuple], records:
         "engine": "the engine's own clock is not used for any of these",
         "program starts checked": counted,
         "outside their step": outside,
+        "response auth lines checked": response_checked,
+        "response auth lines outside their step": response_outside,
+        "response auth lines without exact raw and archive match": response_missing,
         "most seconds before a step's start": round(before, 6),
         "most seconds after a step's end": round(after, 6),
         "steps on the engine's clock": engine_timed,
-        "agree": counted > 0 and outside == 0 and not engine_timed,
+        "agree": (counted + response_checked) > 0
+        and outside == 0
+        and response_outside == 0
+        and response_missing == 0
+        and not engine_timed,
         "manager's time against the line's": {
             "lines": len(lags),
             "earlier than the line": sum(1 for lag in lags if lag < 0),
@@ -1261,6 +1385,7 @@ def path_score(
     alerts: list[dict],
     picked: list[tuple],
     alert_level: int,
+    out: Path,
 ) -> dict:
     """What the defense made of each step of the path, the race, and how the run's clocks agree."""
 
@@ -1338,7 +1463,7 @@ def path_score(
         }
         scored.append(entry)
     words = Counter(step["outcome"] for step in scored)
-    checked = clock(steps, events, found, path["steps"])
+    checked = clock(steps, events, found, path["steps"], out)
     return {
         "alert_level": alert_level,
         "steps": scored,
@@ -2114,7 +2239,7 @@ def record(
         result = ordinary_day(alerts, [p[:2] for p in picked], counts, alert_level, jobs, activity_record)
         result["unattributed events by host and source"] = dict(sorted(unattributed.items()))
         if path and path.get("steps"):
-            result["path"] = path_score(path, steps, events, found, alerts, picked, alert_level)
+            result["path"] = path_score(path, steps, events, found, alerts, picked, alert_level, out)
             written = []
             for step_record in path["steps"]:
                 scored = next(s for s in result["path"]["steps"] if s["id"] == step_record["id"])
@@ -2761,6 +2886,14 @@ def path_summary(manifest: dict) -> str:
         f"One clock. Steps: {check['steps']}. Alerts: {check['alerts']}. Checked: "
         f"{check['program starts checked']} program starts in the steps' sessions, at their containers' time, "
         f"{check['outside their step']} outside their step's daemon times"
+        + (
+            f"; {check['response auth lines checked']} response auth lines matched exact raw and "
+            f"archived lines, {check['response auth lines outside their step']} outside their "
+            "step's daemon times"
+            if check["response auth lines checked"]
+            or check["response auth lines without exact raw and archive match"]
+            else ""
+        )
         + (
             "; the daemon's times of "
             + ", ".join(check["steps on the engine's clock"])
