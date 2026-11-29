@@ -265,14 +265,56 @@ def check_step(step: dict, document: dict, test: dict) -> None:
         raise ValueError(f"{label}: {test.get('name')!r} has no published cleanup, so cleanup must be none")
 
 
+def _path_steps(spec: dict) -> list[tuple[str, object]]:
+    """Every raw step of one legacy path or all named routes, in declaration order."""
+
+    path = spec.get("path") or {}
+    if not isinstance(path, dict):
+        raise ValueError("path must be a mapping")
+    named = "routes" in path or "default_route" in path
+    if not named:
+        return [
+            (f"step {number} of the path", step) for number, step in enumerate(path.get("steps") or [], 1)
+        ]
+    if "steps" in path:
+        raise ValueError("a path cannot mix named routes with legacy steps")
+
+    routes = path.get("routes")
+    if not isinstance(routes, list) or not routes:
+        raise ValueError("path.routes must be a non-empty list")
+    found: list[tuple[str, object]] = []
+    for route_number, route in enumerate(routes, start=1):
+        if not isinstance(route, dict):
+            raise ValueError(f"route {route_number} of path.routes must be a mapping")
+        route_name = route.get("name")
+        if not isinstance(route_name, str) or not route_name:
+            raise ValueError(f"route {route_number} of path.routes has no name")
+        route_steps = route.get("steps")
+        if not isinstance(route_steps, list) or not route_steps:
+            raise ValueError(f"route {route_name} must have steps, a non-empty list")
+        found.extend(
+            (f"step {number} of route {route_name}", step) for number, step in enumerate(route_steps, start=1)
+        )
+    return found
+
+
 def path_argvs(spec: dict, atomics: Path, atomics_path: str = ATOMICS_PATH) -> list[dict]:
-    """For every step of the spec's path, its test checked against the pinned YAML in the
-    atomics folder and the argument vectors upstream would start for it."""
+    """For every Atomic step of one legacy path or all named routes, check its pinned YAML
+    and return the argument vectors upstream would start. The one published sqlmap tool step
+    is validated by its own adapter and is deliberately outside Invoke-AtomicRedTeam parity."""
 
     steps = []
-    for number, step in enumerate((spec.get("path") or {}).get("steps") or [], start=1):
+    for where, step in _path_steps(spec):
         if not isinstance(step, dict) or not step.get("id"):
-            raise ValueError(f"step {number} of the path has no id")
+            raise ValueError(f"{where} has no id")
+        has_technique = "technique" in step
+        has_tool = "tool" in step
+        if has_technique == has_tool:
+            raise ValueError(f"step {step['id']} must declare exactly one of technique or tool")
+        if has_tool:
+            if step["tool"] != "sqlmap":
+                raise ValueError(f"step {step['id']}: tool must be sqlmap")
+            continue
         technique, guid = str(step.get("technique")), str(step.get("guid"))
         if not re.fullmatch(r"T\d{4}(\.\d{3})?", technique):
             raise ValueError(f"step {step.get('id')}: {technique!r} is not a technique id")
