@@ -434,6 +434,33 @@ jobs:
             exit 1
           fi
 
+      # Every later published test must actually cross the SSH door opened by the first step.
+      # The manifest names the Docker launcher and the validated transport hop separately
+      # from the host where the test's effect occurs.
+      - name: Later tests reached web through the opened SSH door
+        run: |
+          if ! jq -e --arg route "$ROUTE" '
+            .path.route == $route
+            and (.path.steps | length > 1)
+            and .path.steps[0].id == (if $route == "ssh" then "s01" else "t01" end)
+            and (.path.steps[1:] | all(
+              .host == "web"
+              and .launcher == {"host": "attacker", "account": "root"}
+              and .transport.kind == "ssh"
+              and .transport.hops == [{
+                "source": "attacker",
+                "target": "web",
+                "account": (if $route == "ssh" then "webadmin" else "release-manager" end)
+              }]
+              and .transport.credential.from_step ==
+                (if $route == "ssh" then "s01" else "t01" end)
+            ))
+          ' "$OUT/run/manifest.json" > /dev/null; then
+            jq '{route: .path.route, steps: [.path.steps[] |
+              {id, host, launcher, hops: .transport.hops}]}' "$OUT/run/manifest.json"
+            exit 1
+          fi
+
       # The range probes every declared published tool inside its named host before plants,
       # ordinary activity or either path starts. A declared version is not observed proof.
       - name: The published tool version is declared and observed

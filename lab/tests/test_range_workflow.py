@@ -75,6 +75,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert {
         "A packet burst and final packet survive capture",
         "The path ran through the range and reached its goal",
+        "Later tests reached web through the opened SSH door",
         "The published tool version is declared and observed",
         "The defense saw every mark and every line, and every plant is in place",
         "Every packet reached a bounded capture artifact",
