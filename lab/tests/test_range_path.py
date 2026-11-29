@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from bluefire_lab.range import build, engine
 from bluefire_lab.range import path as range_path
@@ -208,6 +209,116 @@ def test_a_test_without_a_published_cleanup_runs_none_although_upstream_gives_an
 def test_two_steps_with_the_same_id_are_refused(tmp_path: Path) -> None:
     with pytest.raises(range_spec.SpecError, match="another step has the same id"):
         load(tmp_path, DOWNLOAD, a_step(), a_step())
+
+
+def named_path(*routes: tuple[str, list[dict]], default: str = "password-door") -> dict:
+    return {
+        "default_route": default,
+        "routes": [{"name": name, "steps": steps} for name, steps in routes],
+    }
+
+
+def test_named_path_uses_its_default_or_an_explicit_route(tmp_path: Path) -> None:
+    spec = range_spec.load(RANGE_ONE)
+    document = named_path(
+        ("password-door", [a_step(id="s01")]),
+        ("web-door", [a_step(id="s02", args={"remote_url": "http://inet/b.sh"})]),
+    )
+    atomics = technique(tmp_path, DOWNLOAD)
+
+    default = range_path.load(spec, document, atomics)
+    selected = range_path.load(spec, document, atomics, "web-door")
+
+    assert (default.route, [step.id for step in default.steps]) == ("password-door", ["s01"])
+    assert (selected.route, [step.id for step in selected.steps]) == ("web-door", ["s02"])
+
+
+def test_section_returns_only_the_default_or_selected_named_route() -> None:
+    document = range_spec.read(RANGE_ONE.read_text(encoding="utf-8"))
+    document["path"] = named_path(
+        ("password-door", [a_step(id="s01")]),
+        ("web-door", [a_step(id="s02")]),
+    )
+    spec = range_spec.parse(document, yaml.safe_dump(document), RANGE_ONE.parent)
+
+    assert [step["id"] for step in range_path.section(spec)["steps"]] == ["s01"]
+    assert [step["id"] for step in range_path.section(spec, "web-door")["steps"]] == ["s02"]
+    with pytest.raises(range_spec.SpecError, match="unknown route 'missing'"):
+        range_path.section(spec, "missing")
+
+
+def test_named_path_refuses_an_unknown_route_and_a_route_on_a_legacy_path(tmp_path: Path) -> None:
+    spec = range_spec.load(RANGE_ONE)
+    atomics = technique(tmp_path, DOWNLOAD)
+    document = named_path(("password-door", [a_step()]))
+
+    with pytest.raises(range_spec.SpecError, match="unknown route 'missing'"):
+        range_path.load(spec, document, atomics, "missing")
+    with pytest.raises(range_spec.SpecError, match="one unnamed path"):
+        range_path.load(spec, {"steps": [a_step()]}, atomics, "password-door")
+
+
+def test_named_path_validates_an_unselected_route_before_returning_the_selected_one(
+    tmp_path: Path,
+) -> None:
+    spec = range_spec.load(RANGE_ONE)
+    document = named_path(
+        ("password-door", [a_step(id="s01")]),
+        ("web-door", [a_step(id="s02", account="not-an-account")]),
+    )
+
+    with pytest.raises(range_spec.SpecError, match="step s02 runs as 'not-an-account'"):
+        range_path.load(spec, document, technique(tmp_path, DOWNLOAD), "password-door")
+
+    invalid_goal = named_path(
+        ("password-door", [a_step(id="s01")]),
+        ("web-door", [a_step(id="s02")]),
+    )
+    invalid_goal["routes"][1]["goal"] = {"plain": "not reached", "after": "missing", "check": {}}
+    with pytest.raises(range_spec.SpecError, match="after names 'missing'"):
+        range_path.load(spec, invalid_goal, technique(tmp_path, DOWNLOAD), "password-door")
+
+
+def test_engine_records_and_executes_only_the_selected_named_route(monkeypatch, tmp_path: Path) -> None:
+    plan = load(tmp_path, DOWNLOAD, a_step(id="web01"))
+    selected = dataclasses.replace(plan, route="web-door")
+    run = engine.Run(range_spec.load(RANGE_ONE), RANGE_ONE.name, tmp_path / "run", None, 0)
+    run.plan = selected
+    run.manifest["plants"] = {"passed": True}
+    executed = {}
+
+    class Executor:
+        blind = None
+
+        def __init__(self, actual_run, actual_plan, addresses):
+            executed.update(run=actual_run, plan=actual_plan, addresses=addresses)
+
+        def run_path(self) -> None:
+            return None
+
+    monkeypatch.setattr(range_path, "Executor", Executor)
+
+    run.run_path()
+
+    assert executed == {"run": run, "plan": selected, "addresses": {}}
+    assert run.manifest["path"]["route"] == "web-door"
+    assert run.manifest["path"]["planned"] == ["web01"]
+    assert run.manifest["path"]["steps"] == []
+
+
+def test_engine_refuses_a_route_on_a_legacy_spec_before_output_or_docker(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    out = tmp_path / "run"
+
+    def no_docker(*arguments, **options):
+        raise AssertionError("route selection must be refused before Docker")
+
+    monkeypatch.setattr(engine, "docker", no_docker)
+
+    assert engine.run(RANGE_ONE, out, route="web-door") == engine.EXIT_REFUSED
+    assert not out.exists()
+    assert "the spec has one unnamed path" in capsys.readouterr().out
 
 
 def test_the_goal_must_come_after_a_step_of_the_path(tmp_path: Path) -> None:

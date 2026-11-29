@@ -129,6 +129,11 @@ def main(arguments: list[str] | None = None) -> int:
         help="seconds to keep the sealed range up after the path, before the seal is checked again",
     )
     bringing.add_argument(
+        "--route",
+        metavar="NAME",
+        help="named route to run; without it a named path uses its declared default",
+    )
+    bringing.add_argument(
         "--plant",
         choices=range_engine.PLANTS,
         help="plant one break, to show that the seal catches it; the run then fails",
@@ -268,6 +273,7 @@ def main(arguments: list[str] | None = None) -> int:
             options.plant,
             options.hold,
             rule_engine=options.engine,
+            route=options.route,
             suricata_image=options.suricata_image,
         )
     if options.command == "atomic":

@@ -453,6 +453,7 @@ class Run:
         hold: float,
         rule_engine: Path | None = None,
         *,
+        route: str | None = None,
         suricata_image: str | None = None,
     ):
         self.spec = spec
@@ -461,6 +462,8 @@ class Run:
         self.hold = hold
         # The program that evaluates the rule sets of the spec's defenses after the run, when one was given.
         self.rule_engine = rule_engine
+        # The requested named route, or None for a named path's declared default and for legacy paths.
+        self.route = route
         # The already-present immutable image that evaluates retained PCAPs after teardown. The engine
         # never pulls it; the offline adapter uses Docker's --pull never.
         self.suricata_image = suricata_image
@@ -717,7 +720,7 @@ class Run:
         """
 
         if not any(host.built for host in self.spec.hosts.values()):
-            self.plan = range_path.plan(self.spec, None)
+            self.plan = range_path.plan(self.spec, None, self.route)
         for host in self.spec.hosts.values():
             if host.built:
                 continue
@@ -728,7 +731,7 @@ class Run:
             self.images[host.name] = {"reference": reference, "id": image["Id"], "digest": host.digest}
         if any(host.built for host in self.spec.hosts.values()):
             rendered = build.render(self.spec, self.out / "build")
-            self.plan = range_path.plan(self.spec, rendered.folder)
+            self.plan = range_path.plan(self.spec, rendered.folder, self.route)
             if self.spec.atomics and self.spec.atomics.lock:
                 locked = atomics.read_lock(
                     atomics.lock_path(self.spec).read_text(encoding="utf-8"), self.spec
@@ -1912,6 +1915,8 @@ class Run:
             "stopped": None,
             "notes": list(range_path.NOTES),
         }
+        if self.plan.route is not None:
+            record["route"] = self.plan.route
         self.manifest["path"] = record
         if not (self.manifest.get("plants") or {}).get("passed"):
             record["skipped"] = "a plant check failed, so the range is not the one its spec describes"
@@ -2317,7 +2322,9 @@ def scored(
         host: list((entry.get("addresses") or {}).values())
         for host, entry in (manifest.get("containers") or {}).items()
     }
-    uses, _ = activity.path_uses(range_path.section(spec), spec.hosts)
+    uses, _ = activity.path_uses(
+        range_path.section(spec, (manifest.get("path") or {}).get("route")), spec.hosts
+    )
     named = judged_by or spec
     # The hashes each rule set's files had when they were fetched into the run's folder, by the run
     # itself, or, for the rule sets of another spec, by the lock beside that spec.
@@ -2567,6 +2574,7 @@ def run(
     hold: float = 0,
     rule_engine: Path | None = None,
     *,
+    route: str | None = None,
     suricata_image: str | None = None,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
@@ -2574,6 +2582,8 @@ def run(
         return EXIT_REFUSED
     try:
         spec = load(spec_path)
+        # Validate selection before creating an output folder or looking at Docker.
+        range_path.section(spec, route)
     except (OSError, SpecError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
@@ -2598,6 +2608,9 @@ def run(
 
     previous = signal.signal(signal.SIGTERM, stop)
     try:
+        run_options = {"suricata_image": suricata_image}
+        if route is not None:
+            run_options["route"] = route
         engine = Run(
             spec,
             Path(spec_path).name,
@@ -2605,7 +2618,7 @@ def run(
             plant,
             hold,
             rule_engine,
-            suricata_image=suricata_image,
+            **run_options,
         )
         engine.run()
         # The teardown can still change the outcome after the sequence returned.

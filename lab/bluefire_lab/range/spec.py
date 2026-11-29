@@ -32,7 +32,16 @@ from pathlib import Path, PurePosixPath
 import yaml
 
 KEYS = {"range", "version", "prefix", "docker", "networks", "hosts"}
-READ_KEYS = {"base", "defense", "atomic_red_team", "path", "activity", "rule_sets", "defenses"}
+READ_KEYS = {
+    "base",
+    "defense",
+    "atomic_red_team",
+    "path",
+    "activity",
+    "rule_sets",
+    "defenses",
+    "tools",
+}
 LATER_KEYS = {"sentence", "executor"}
 HOST_KEYS = {
     "kind",
@@ -100,6 +109,7 @@ DB_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 MODE = re.compile(r"0?[0-7]{3}\Z")
 SUDO_COMMAND = re.compile(r"/[A-Za-z0-9._/-]+( [A-Za-z0-9._/=-]+)*\Z")
 TECHNIQUE = re.compile(r"T[0-9]{4}(\.[0-9]{3})?\Z")
+PATH_STEP_ID = re.compile(r"[a-z][a-z0-9]{0,15}\Z")
 ATOMIC_FILE = re.compile(r"atomic:(T[0-9]{4}(?:\.[0-9]{3})?/src/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)\Z")
 REPO = re.compile(r"repo:([a-z][a-z0-9-]*)\Z")
 RELATIVE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z")
@@ -132,6 +142,7 @@ FORBIDDEN_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e
 MAX_DEFENSES = 8
 MAX_RULES = 4
 MAX_NAME = 200
+MAX_TOOLS = 16
 
 
 class SpecError(ValueError):
@@ -371,6 +382,15 @@ def home(account: str) -> str:
 
 
 @dataclass(frozen=True)
+class NamedRoute:
+    """One named path through the range, before its published tests are loaded."""
+
+    name: str
+    step_ids: tuple[str, ...]
+    atomics: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
 class Spec:
     range: str
     version: int
@@ -392,6 +412,9 @@ class Spec:
     # The pinned rule sets the spec names, and the defenses that judge a run, in the spec's order.
     rule_sets: tuple[RuleSet, ...] = ()
     defenses: tuple[Defense, ...] = ()
+    # Named alternatives through the same range. `steps` above is their Atomic-test union.
+    routes: tuple[NamedRoute, ...] = ()
+    default_route: str | None = None
 
     @property
     def path_hosts(self) -> set[str]:
@@ -538,6 +561,8 @@ def parse(data: object, text: str = "", folder: Path | None = None) -> Spec:
     wazuh, watch = _defense(data["defense"]) if "defense" in data else (None, Watch())
     atomics = _atomics(data["atomic_red_team"]) if "atomic_red_team" in data else None
     executor_commit(data.get("executor"))
+    if "tools" in data:
+        _tools(data["tools"])
 
     hosts_data = data["hosts"]
     if not isinstance(hosts_data, dict) or not hosts_data:
@@ -552,15 +577,19 @@ def parse(data: object, text: str = "", folder: Path | None = None) -> Spec:
         if not any(network in host.networks for host in hosts.values()):
             raise SpecError(f"network {network} has no host")
     _defense_hosts(hosts, wazuh, watch)
-    steps = _steps(data.get("path"), hosts)
+    steps, routes, default_route = _steps(data.get("path"), hosts)
     spec = Spec(
         name, 1, prefix, min_engine, tuple(networks), hosts, text, base, wazuh, watch, atomics, steps, folder
     )
+    spec = replace(spec, routes=routes, default_route=default_route)
     if "activity" in data:
         # Imported here, since that module reads this one's types.
         from .activity import parse as parse_activity
 
-        spec = replace(spec, activity=parse_activity(data["activity"], hosts, data.get("path"), watch))
+        spec = replace(
+            spec,
+            activity=parse_activity(data["activity"], hosts, _activity_path(data.get("path")), watch),
+        )
     rule_sets = _rule_sets(data["rule_sets"], atomics) if "rule_sets" in data else ()
     defenses = _defenses(data["defenses"], rule_sets, wazuh) if "defenses" in data else ()
     capture_hosts = [host for host in hosts.values() if host.capture == "packets"]
@@ -606,6 +635,18 @@ def _mapping(value: object, where: str, allowed: set[str], required: set[str]) -
     if missing:
         raise SpecError(f"{where} lacks: {', '.join(missing)}")
     return value
+
+
+def _tools(value: object) -> None:
+    """Validate only the closed shape of published-tool pins; their semantics live in tool_pins."""
+
+    keys = {"package", "host", "version", "snapshot"}
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_TOOLS:
+        raise SpecError(f"tools must be a non-empty list of at most {MAX_TOOLS} tool pins")
+    for number, item in enumerate(value, start=1):
+        entry = _mapping(item, f"tools item {number}", keys, keys)
+        if not all(isinstance(entry[key], str) for key in keys):
+            raise SpecError(f"tools item {number} must map package, host, version and snapshot to strings")
 
 
 def _hex_pin(value: object, pattern: re.Pattern[str], chunks: int, message: str) -> str:
@@ -1509,26 +1550,124 @@ def _defenses(value: object, rule_sets: tuple[RuleSet, ...], wazuh: Wazuh | None
     return tuple(found)
 
 
-def _steps(path: object, hosts: dict[str, Host]) -> tuple[tuple[str, str], ...]:
-    """The technique and host of each step of the path. The path's own rules are read elsewhere."""
+def _atomic_steps(
+    steps: object,
+    hosts: dict[str, Host],
+    where: str,
+    seen_ids: set[str] | None = None,
+) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
+    """The Atomic techniques in one route, plus its step ids when named routes require them."""
 
-    if path is None:
-        return ()
-    steps = path.get("steps") if isinstance(path, dict) else None
     if not isinstance(steps, list):
-        raise SpecError("path must have steps, a list")
-    found = []
+        raise SpecError(f"{where} must have steps, a list")
+    found: list[tuple[str, str]] = []
+    step_ids: list[str] = []
     for number, step in enumerate(steps, start=1):
-        if not isinstance(step, dict) or not isinstance(step.get("technique"), str):
-            raise SpecError(f"step {number} of the path has no technique")
-        if not TECHNIQUE.match(step["technique"]):
-            raise SpecError(f"step {number} of the path: {step['technique']!r} is not a technique id")
+        if not isinstance(step, dict):
+            raise SpecError(f"step {number} of {where} must be a mapping")
+        if seen_ids is not None:
+            step_id = step.get("id")
+            if not isinstance(step_id, str) or not PATH_STEP_ID.match(step_id):
+                raise SpecError(
+                    f"step {number} of {where}: id must be short, lower-case letters and digits, as in s01"
+                )
+            if step_id in seen_ids:
+                raise SpecError(f"step {step_id}: another route has the same id; give each step its own")
+            seen_ids.add(step_id)
+            step_ids.append(step_id)
+
+        technique = step.get("technique")
+        if technique is None and "tool" in step:
+            raise SpecError(
+                f"step {step.get('id', number)} of {where} names a published tool, "
+                "but no narrow tool-step adapter is installed"
+            )
+        if not isinstance(technique, str):
+            raise SpecError(f"step {number} of {where} has no technique")
+        if not TECHNIQUE.match(technique):
+            raise SpecError(f"step {number} of {where}: {technique!r} is not a technique id")
         if step.get("host") is not None and step.get("host") not in hosts:
             raise SpecError(
-                f"step {step.get('id', number)} of the path runs on {step.get('host')}, which hosts does not declare"
+                f"step {step.get('id', number)} of {where} runs on {step.get('host')}, "
+                "which hosts does not declare"
             )
-        found.append((step["technique"], step.get("host")))
-    return tuple(found)
+        found.append((technique, step.get("host")))
+    return tuple(found), tuple(step_ids)
+
+
+def _steps(
+    path: object, hosts: dict[str, Host]
+) -> tuple[tuple[tuple[str, str], ...], tuple[NamedRoute, ...], str | None]:
+    """Atomic steps from one legacy path or every named route, for fetching before selection."""
+
+    if path is None:
+        return (), (), None
+    if not isinstance(path, dict):
+        raise SpecError("path must be a mapping with steps or named routes")
+    named = "routes" in path or "default_route" in path
+    if not named:
+        atomics, _ = _atomic_steps(path.get("steps"), hosts, "the path")
+        return atomics, (), None
+
+    allowed = {"start", "hand_off", "default_route", "routes"}
+    unknown = sorted(str(key) for key in path if key not in allowed)
+    if unknown:
+        raise SpecError(
+            "a path with named routes has unknown keys: "
+            + ", ".join(unknown)
+            + "; put steps and goal inside each route"
+        )
+    if "default_route" not in path or "routes" not in path:
+        raise SpecError("a path with named routes must have default_route and routes")
+    listed = path["routes"]
+    if not isinstance(listed, list) or not listed:
+        raise SpecError("path.routes must be a non-empty list of named routes")
+
+    routes: list[NamedRoute] = []
+    seen_names: set[str] = set()
+    seen_ids: set[str] = set()
+    all_atomics: list[tuple[str, str]] = []
+    for number, item in enumerate(listed, start=1):
+        entry = _mapping(
+            item,
+            f"path.routes item {number}",
+            {"name", "steps", "goal"},
+            {"name", "steps"},
+        )
+        name = entry["name"]
+        if not isinstance(name, str) or not NAME.match(name):
+            raise SpecError(
+                f"path.routes item {number}: name must be lower-case letters, digits and single hyphens"
+            )
+        if name in seen_names:
+            raise SpecError(f"path.routes lists route {name!r} twice")
+        seen_names.add(name)
+        if not isinstance(entry["steps"], list) or not entry["steps"]:
+            raise SpecError(f"route {name} must have steps, a non-empty list")
+        atomics, step_ids = _atomic_steps(entry["steps"], hosts, f"route {name}", seen_ids)
+        routes.append(NamedRoute(name, step_ids, atomics))
+        all_atomics.extend(atomics)
+
+    default = path["default_route"]
+    if not isinstance(default, str) or default not in seen_names:
+        raise SpecError(
+            f"path.default_route must name one of the routes: {', '.join(route.name for route in routes)}"
+        )
+    return tuple(all_atomics), tuple(routes), default
+
+
+def _activity_path(path: object) -> object:
+    """Present every named route's accounts to ordinary-activity validation without changing that module."""
+
+    if not isinstance(path, dict) or not isinstance(path.get("routes"), list):
+        return path
+    steps = [
+        step
+        for route in path["routes"]
+        if isinstance(route, dict) and isinstance(route.get("steps"), list)
+        for step in route["steps"]
+    ]
+    return {"start": path.get("start"), "steps": steps}
 
 
 def matrix(spec: Spec) -> list[Probe]:

@@ -86,6 +86,7 @@ def test_range_run_forwards_both_post_run_engines(monkeypatch, tmp_path: Path) -
         hold: float = 0,
         rule_engine: Path | None = None,
         *,
+        route: str | None = None,
         suricata_image: str | None = None,
     ) -> int:
         called.update(
@@ -94,6 +95,7 @@ def test_range_run_forwards_both_post_run_engines(monkeypatch, tmp_path: Path) -
             plant=plant,
             hold=hold,
             rule_engine=rule_engine,
+            route=route,
             suricata_image=suricata_image,
         )
         return 4
@@ -113,6 +115,8 @@ def test_range_run_forwards_both_post_run_engines(monkeypatch, tmp_path: Path) -
                 str(out),
                 "--hold",
                 "2.5",
+                "--route",
+                "web-door",
                 "--engine",
                 str(engine),
                 "--suricata-image",
@@ -127,6 +131,7 @@ def test_range_run_forwards_both_post_run_engines(monkeypatch, tmp_path: Path) -
         "plant": None,
         "hold": 2.5,
         "rule_engine": engine,
+        "route": "web-door",
         "suricata_image": IMAGE,
     }
 
@@ -134,13 +139,23 @@ def test_range_run_forwards_both_post_run_engines(monkeypatch, tmp_path: Path) -
 def test_range_run_does_not_invent_a_suricata_image(monkeypatch, tmp_path: Path) -> None:
     called = {}
 
-    def run(spec: Path, out: Path, plant=None, hold=0, rule_engine=None, *, suricata_image=None) -> int:
+    def run(
+        spec: Path,
+        out: Path,
+        plant=None,
+        hold=0,
+        rule_engine=None,
+        *,
+        route=None,
+        suricata_image=None,
+    ) -> int:
         called.update(
             spec=spec,
             out=out,
             plant=plant,
             hold=hold,
             rule_engine=rule_engine,
+            route=route,
             suricata_image=suricata_image,
         )
         return 0
@@ -156,5 +171,6 @@ def test_range_run_does_not_invent_a_suricata_image(monkeypatch, tmp_path: Path)
         "plant": None,
         "hold": 0,
         "rule_engine": None,
+        "route": None,
         "suricata_image": None,
     }

@@ -71,7 +71,9 @@ STEP_KEYS = {
     "plain",
 }
 STEP_REQUIRED = {"id", "technique", "guid", "name", "host", "account", "workdir", "args", "cleanup", "check"}
-PATH_KEYS = {"start", "hand_off", "goal", "steps"}
+PATH_KEYS = {"start", "hand_off", "goal", "steps", "default_route", "routes"}
+NAMED_PATH_KEYS = {"start", "hand_off", "default_route", "routes"}
+ROUTE_KEYS = {"name", "steps", "goal"}
 DEFAULT_TIMEOUT = 120
 LONGEST_TIMEOUT = 3600
 GRACE_SECONDS = 5
@@ -95,6 +97,7 @@ INCONCLUSIVE = "inconclusive"
 HAPPENED = (TOOK_EFFECT, NO_EFFECT, NOT_ATTEMPTED, INCONCLUSIVE)
 
 STEP_ID = re.compile(r"[a-z][a-z0-9]{0,15}\Z")
+ROUTE_NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
 WORKDIR = re.compile(r"/[A-Za-z0-9._/-]*\Z")
 IP_FILL = re.compile(r"\{ip:([^@}]*)@([^}]*)\}")
 HOST_PATH = re.compile(r"([a-z][a-z0-9-]*):(/[A-Za-z0-9._/-]+)\Z")
@@ -169,12 +172,48 @@ class Plan:
     steps: tuple[Step, ...]
     goal: Goal | None
     upload_host: str | None
+    # None for the legacy single unnamed path.
+    route: str | None = None
 
 
-def section(spec: Spec) -> dict | None:
-    """The `path` section of the spec as written, or None."""
+def _raw_section(spec: Spec) -> dict | None:
+    """The `path` section exactly as written, or None."""
 
-    return read(spec.text).get("path") if spec.text else None
+    found = read(spec.text).get("path") if spec.text else None
+    return found if isinstance(found, dict) else found
+
+
+def section(spec: Spec, route: str | None = None) -> dict | None:
+    """The legacy path, or one selected named route in the same legacy-shaped mapping."""
+
+    found = _raw_section(spec)
+    if found is None:
+        if route is not None:
+            raise SpecError(f"route {route!r} was selected, but the spec has no path")
+        return None
+    if not spec.routes:
+        if route is not None:
+            raise SpecError(
+                f"route {route!r} was selected, but the spec has one unnamed path; leave --route out"
+            )
+        return found
+
+    selected = route or spec.default_route
+    names = [item.name for item in spec.routes]
+    if selected not in names:
+        raise SpecError(f"unknown route {selected!r}; choose one of: {', '.join(names)}")
+    entries = found.get("routes") if isinstance(found, dict) else None
+    entry = next(
+        (item for item in entries or [] if isinstance(item, dict) and item.get("name") == selected),
+        None,
+    )
+    if entry is None:
+        raise SpecError(f"route {selected!r} is not present in the spec text")
+    selected_path = {key: found[key] for key in ("start", "hand_off") if key in found}
+    selected_path["steps"] = entry["steps"]
+    if "goal" in entry:
+        selected_path["goal"] = entry["goal"]
+    return selected_path
 
 
 def upload_host(spec: Spec) -> str | None:
@@ -497,34 +536,108 @@ def _goal(value: object, spec: Spec, steps: tuple[Step, ...]) -> Goal | None:
     )
 
 
-def load(spec: Spec, path: object, atomics: Path) -> Plan:
-    """The path of a spec, checked against the technique YAMLs in `atomics` (folders <T>/<T>.yaml)."""
+def _named_entries(path: dict) -> tuple[list[tuple[str, dict]], str]:
+    """Validate the closed named-route wrapper before any route's steps are loaded."""
+
+    unknown = sorted(str(key) for key in path if key not in NAMED_PATH_KEYS)
+    if unknown:
+        raise SpecError(
+            "a path with named routes has unknown keys: "
+            + ", ".join(unknown)
+            + "; put steps and goal inside each route"
+        )
+    if "default_route" not in path or "routes" not in path:
+        raise SpecError("a path with named routes must have default_route and routes")
+    listed = path["routes"]
+    if not isinstance(listed, list) or not listed:
+        raise SpecError("path.routes must be a non-empty list of named routes")
+    found: list[tuple[str, dict]] = []
+    names: set[str] = set()
+    for number, value in enumerate(listed, start=1):
+        if not isinstance(value, dict):
+            raise SpecError(f"path.routes item {number} must be a mapping")
+        unknown = sorted(str(key) for key in value if key not in ROUTE_KEYS)
+        if unknown:
+            raise SpecError(f"path.routes item {number} has unknown keys: {', '.join(unknown)}")
+        missing = sorted({"name", "steps"} - set(value))
+        if missing:
+            raise SpecError(f"path.routes item {number} lacks: {', '.join(missing)}")
+        name = value["name"]
+        if not isinstance(name, str) or not ROUTE_NAME.match(name):
+            raise SpecError(
+                f"path.routes item {number}: name must be lower-case letters, digits and single hyphens"
+            )
+        if name in names:
+            raise SpecError(f"path.routes lists route {name!r} twice")
+        names.add(name)
+        if not isinstance(value["steps"], list) or not value["steps"]:
+            raise SpecError(f"route {name} must have steps, a non-empty list")
+        found.append((name, value))
+    default = path["default_route"]
+    if not isinstance(default, str) or default not in names:
+        raise SpecError(
+            f"path.default_route must name one of the routes: {', '.join(name for name, _ in found)}"
+        )
+    return found, default
+
+
+def load(spec: Spec, path: object, atomics: Path, route: str | None = None) -> Plan:
+    """Every route checked against `atomics`, then the requested route selected for execution."""
 
     if path is None:
+        if route is not None:
+            raise SpecError(f"route {route!r} was selected, but the spec has no path")
         return Plan((), None, upload_host(spec))
     if not isinstance(path, dict):
-        raise SpecError("path must be a mapping with steps")
-    unknown = sorted(str(key) for key in path if key not in PATH_KEYS)
-    if unknown:
-        raise SpecError(f"path has unknown keys: {', '.join(unknown)}")
-    if not isinstance(path.get("steps"), list) or not path["steps"]:
-        raise SpecError("path must have steps, a list")
+        raise SpecError("path must be a mapping with steps or named routes")
+    named = "routes" in path or "default_route" in path
+    if not named:
+        if route is not None:
+            raise SpecError(
+                f"route {route!r} was selected, but the spec has one unnamed path; leave --route out"
+            )
+        unknown = sorted(str(key) for key in path if key not in PATH_KEYS)
+        if unknown:
+            raise SpecError(f"path has unknown keys: {', '.join(unknown)}")
+        if not isinstance(path.get("steps"), list) or not path["steps"]:
+            raise SpecError("path must have steps, a list")
+        seen: set[str] = set()
+        steps = tuple(
+            _step(value, number, spec, atomics, seen) for number, value in enumerate(path["steps"], start=1)
+        )
+        return Plan(steps, _goal(path.get("goal"), spec, steps), upload_host(spec))
+
+    entries, default = _named_entries(path)
+    selected = route or default
+    names = [name for name, _ in entries]
+    if selected not in names:
+        raise SpecError(f"unknown route {selected!r}; choose one of: {', '.join(names)}")
     seen: set[str] = set()
-    steps = tuple(
-        _step(value, number, spec, atomics, seen) for number, value in enumerate(path["steps"], start=1)
-    )
-    return Plan(steps, _goal(path.get("goal"), spec, steps), upload_host(spec))
+    plans: dict[str, Plan] = {}
+    for name, entry in entries:
+        steps = tuple(
+            _step(value, number, spec, atomics, seen) for number, value in enumerate(entry["steps"], start=1)
+        )
+        plans[name] = Plan(
+            steps,
+            _goal(entry.get("goal"), spec, steps),
+            upload_host(spec),
+            name,
+        )
+    return plans[selected]
 
 
-def plan(spec: Spec, rendered: Path | None) -> Plan:
+def plan(spec: Spec, rendered: Path | None, route: str | None = None) -> Plan:
     """The spec's path, read against the technique YAMLs of the rendered build folder.
 
     `rendered` is None when no host is built from the spec. A spec with a path
     is refused then, since the technique YAMLs are fetched for the build.
     """
 
-    found = section(spec)
+    found = _raw_section(spec)
     if found is None:
+        if route is not None:
+            raise SpecError(f"route {route!r} was selected, but the spec has no path")
         return Plan((), None, upload_host(spec))
     if rendered is None:
         raise SpecError(
@@ -532,7 +645,7 @@ def plan(spec: Spec, rendered: Path | None) -> Plan:
             "fetched and carried only by hosts built from base, so build the path's hosts from base "
             "or leave the path out"
         )
-    return load(spec, found, rendered / "atomics")
+    return load(spec, found, rendered / "atomics", route)
 
 
 # The executor

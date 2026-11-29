@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from bluefire_lab.range import atomics
 from bluefire_lab.range import spec as range_spec
 
 SEAL_CHECK = Path(__file__).parents[1] / "range" / "seal-check.yaml"
@@ -101,6 +102,90 @@ def test_a_spec_with_the_sections_that_later_parts_read_is_not_refused() -> None
 
     assert sorted(spec.hosts) == ["left", "middle", "right"]
     assert spec.steps == ()
+
+
+def route_step(identifier: str, technique: str, host: str) -> dict:
+    return {"id": identifier, "technique": technique, "host": host}
+
+
+def named_routes(*routes: tuple[str, list[dict]], default: str = "password-door") -> dict:
+    return {
+        "default_route": default,
+        "routes": [{"name": name, "steps": steps} for name, steps in routes],
+    }
+
+
+def test_named_routes_are_typed_and_all_their_atomic_steps_are_collected_for_fetching() -> None:
+    document = a_spec(
+        path=named_routes(
+            ("password-door", [route_step("s01", "T1000", "left")]),
+            ("web-door", [route_step("s02", "T2000.001", "middle")]),
+        )
+    )
+
+    spec = range_spec.parse(document)
+
+    assert spec.default_route == "password-door"
+    assert [(route.name, route.step_ids, route.atomics) for route in spec.routes] == [
+        ("password-door", ("s01",), (("T1000", "left"),)),
+        ("web-door", ("s02",), (("T2000.001", "middle"),)),
+    ]
+    assert spec.steps == (("T1000", "left"), ("T2000.001", "middle"))
+    assert atomics.single_files(spec) == [
+        "LICENSE.txt",
+        "atomics/T1000/T1000.yaml",
+        "atomics/T2000.001/T2000.001.yaml",
+    ]
+
+
+def test_named_routes_refuse_duplicate_names_and_step_ids_across_routes() -> None:
+    duplicate_names = a_spec(
+        path=named_routes(
+            ("password-door", [route_step("s01", "T1000", "left")]),
+            ("password-door", [route_step("s02", "T2000", "middle")]),
+        )
+    )
+    with pytest.raises(range_spec.SpecError, match="lists route 'password-door' twice"):
+        range_spec.parse(duplicate_names)
+
+    duplicate_steps = a_spec(
+        path=named_routes(
+            ("password-door", [route_step("same", "T1000", "left")]),
+            ("web-door", [route_step("same", "T2000", "middle")]),
+        )
+    )
+    with pytest.raises(range_spec.SpecError, match="another route has the same id"):
+        range_spec.parse(duplicate_steps)
+
+
+def test_named_routes_require_a_declared_default_that_exists() -> None:
+    missing = named_routes(("password-door", [route_step("s01", "T1000", "left")]))
+    del missing["default_route"]
+    with pytest.raises(range_spec.SpecError, match="must have default_route and routes"):
+        range_spec.parse(a_spec(path=missing))
+
+    unknown = named_routes(("password-door", [route_step("s01", "T1000", "left")]), default="missing")
+    with pytest.raises(range_spec.SpecError, match="default_route must name one of the routes"):
+        range_spec.parse(a_spec(path=unknown))
+
+
+def test_tools_accept_only_a_bounded_list_of_exact_string_mappings() -> None:
+    pin = {
+        "package": "sqlmap",
+        "host": "left",
+        "version": "1.8.4-1",
+        "snapshot": "20261120T000000Z",
+    }
+    range_spec.parse(a_spec(tools=[pin]))
+
+    with pytest.raises(range_spec.SpecError, match="non-empty list of at most 16"):
+        range_spec.parse(a_spec(tools=[]))
+    with pytest.raises(range_spec.SpecError, match="non-empty list of at most 16"):
+        range_spec.parse(a_spec(tools=[pin] * 17))
+    with pytest.raises(range_spec.SpecError, match="unknown keys: extra"):
+        range_spec.parse(a_spec(tools=[{**pin, "extra": "no"}]))
+    with pytest.raises(range_spec.SpecError, match="map package, host, version and snapshot to strings"):
+        range_spec.parse(a_spec(tools=[{**pin, "version": 184}]))
 
 
 def test_executor_commit_chunks_reassemble_to_the_exact_scalar() -> None:
