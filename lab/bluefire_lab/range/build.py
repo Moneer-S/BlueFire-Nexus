@@ -17,13 +17,14 @@ Stages:
   Nothing of this stage but the package reaches another one.
 - `base`: rsyslog, procps, iproute2, snoopy and the Wazuh agent. The agent's
   stock ossec.conf is kept beside the one the range runs, as ossec.conf.stock.
+- `key-tools`: installs the pinned SSH client used to make the range's keys.
 - `keys`: makes every SSH key the spec plants: an ed25519 host key for each
   host that runs sshd, and each named key pair. They are lab keys with no
   value outside the range. It also writes each account's authorized_keys and
-  known_hosts, which the hosts copy. The keys are made when the stage is
-  first built and then kept by the build cache, the GitHub Actions cache of
-  CI included: ranges built from the same keys stage share them. inet's
-  certificate is kept the same way.
+  known_hosts, which the hosts copy. Every Bake target bypasses this stage's
+  cache, so one multi-target bake shares one fresh bundle instead of restoring
+  different random bundles from target-scoped caches. The tool stage remains
+  cached, so refreshing the keys does not repeat the package downloads.
 - `conf`: runs `ossec.py` (the lab's edits of the stock ossec.conf) with the
   Python inside the pinned manager image, for the manager and every agent.
 - `host-<name>`: one per host built from base, with its packages, then what
@@ -358,6 +359,12 @@ def sshd_hosts(spec: Spec) -> list[str]:
     return [host.name for host in spec.hosts.values() if "sshd" in host.services]
 
 
+def needs_keys(hosts: list[Host]) -> bool:
+    """Whether these built hosts need the shared ephemeral key bundle."""
+
+    return any(host.keys or host.known_hosts or "sshd" in host.services for host in hosts)
+
+
 def authorized(spec: Spec) -> dict[tuple[str, str], list[str]]:
     """The keys each account accepts, by (host, account), in the order the spec names them."""
 
@@ -376,7 +383,7 @@ def keys_script(spec: Spec) -> str:
     lines = [
         "#!/bin/sh",
         "# Makes the range's SSH keys. They are lab keys with no value outside the range,",
-        "# made when this stage is first built and then kept by the build cache.",
+        "# made together for one image bake and never restored from an older keys-stage cache.",
         "set -eu",
         "umask 077",
         "mkdir -p /keys/host /keys/key /keys/authorized /keys/known_hosts",
@@ -809,14 +816,16 @@ def dockerfile(spec: Spec, ssh_response_mode: str = active_response.OFF) -> str:
             "COPY files/rsyslog.conf /etc/rsyslog.conf",
             "COPY files/snoopy.ini /etc/snoopy.ini",
         ]
-    if any(host.keys or host.known_hosts or "sshd" in host.services for host in built):
+    if needs_keys(built):
         parts += [
             "",
-            "# The range's SSH keys: lab keys with no value outside the range, made when this stage",
-            "# is first built and then kept by the build cache.",
-            "FROM ubuntu AS keys",
+            "# The key generator's package layer remains cacheable when the random key output is not.",
+            "FROM ubuntu AS key-tools",
             "ARG DEBIAN_FRONTEND=noninteractive",
             _run(APT_INSTALL + "openssh-client", APT_CLEAN),
+            "",
+            "# Bake bypasses this stage's cache so every target copies one fresh, coherent key bundle.",
+            "FROM key-tools AS keys",
             "COPY files/keys.sh /keys.sh",
             "RUN sh /keys.sh",
         ]
@@ -932,10 +941,14 @@ def tags(spec: Spec, digest: str) -> dict[str, str]:
 def bake(spec: Spec, tagged: dict[str, str]) -> dict:
     """The bake file: one target per built host. Paths are relative to the build folder."""
 
-    targets = {
-        host: {"context": ".", "dockerfile": DOCKERFILE, "target": f"host-{host}", "tags": [tag]}
-        for host, tag in tagged.items()
-    }
+    built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
+    refresh_keys = needs_keys(built)
+    targets = {}
+    for host, tag in tagged.items():
+        target = {"context": ".", "dockerfile": DOCKERFILE, "target": f"host-{host}", "tags": [tag]}
+        if refresh_keys:
+            target["no-cache-filter"] = ["keys"]
+        targets[host] = target
     return {"group": {"default": {"targets": list(targets)}}, "target": targets}
 
 

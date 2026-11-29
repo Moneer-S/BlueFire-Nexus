@@ -170,6 +170,7 @@ def test_the_bake_file_has_one_target_per_built_host_with_its_tag(tmp_path: Path
         "dockerfile": "Dockerfile",
         "target": "host-web",
         "tags": [rendered.tags["web"]],
+        "no-cache-filter": ["keys"],
     }
 
 
@@ -179,7 +180,7 @@ def test_every_base_image_is_pinned_and_the_agent_package_is_checked() -> None:
 
     froms = [line.split()[1] for line in dockerfile.splitlines() if line.startswith("FROM ")]
     assert {f for f in froms if "@" in f} == {spec.base.image, spec.wazuh.manager_image}
-    assert set(froms) - {spec.base.image, spec.wazuh.manager_image} == {"ubuntu", "base"}
+    assert set(froms) - {spec.base.image, spec.wazuh.manager_image} == {"ubuntu", "base", "key-tools"}
     assert f'echo "{spec.wazuh.agent_sha512}  /wazuh-agent.deb" | sha512sum -c -' in stage(
         dockerfile, "fetch"
     )
@@ -339,6 +340,8 @@ def test_the_sudo_rule_names_only_the_commands_the_spec_gives() -> None:
 def test_keys_are_made_in_the_keys_stage_and_copied_with_their_owner_and_mode() -> None:
     spec = loaded()
     web = stage(build.dockerfile(spec), "host-web")
+    key_tools = stage(build.dockerfile(spec), "key-tools")
+    keys = stage(build.dockerfile(spec), "keys")
     script = build.keys_script(spec)
     admin_ssh = build.home("admin") + "/.ssh"
     app_ssh = build.home("app") + "/.ssh"
@@ -351,6 +354,10 @@ def test_keys_are_made_in_the_keys_stage_and_copied_with_their_owner_and_mode() 
         "printf '%s %s\\n' web \"$(cut -d' ' -f1,2 /keys/host/web.pub)\" >> /keys/known_hosts/web/admin"
         in script
     )
+    assert "openssh-client" in key_tools
+    assert "COPY files/keys.sh /keys.sh" in keys
+    assert "RUN sh /keys.sh" in keys
+    assert "openssh-client" not in keys
     assert f"COPY --from=keys --chown=admin:admin --chmod=0600 /keys/key/deploy {admin_ssh}/id_rsa" in web
     assert (
         f"COPY --from=keys --chown=app:app --chmod=0600 /keys/authorized/web/app {app_ssh}/authorized_keys"
@@ -359,6 +366,14 @@ def test_keys_are_made_in_the_keys_stage_and_copied_with_their_owner_and_mode() 
     assert f"install -d -m 0700 -o admin -g admin {admin_ssh}" in web
     # The host keys the package made are replaced by the one made in the keys stage.
     assert web.index("RUN rm -f /etc/ssh/ssh_host_*") < web.index(f"/keys/host/web {build.HOST_KEY}")
+
+
+def test_every_bake_target_refreshes_the_shared_random_keys_stage(tmp_path: Path) -> None:
+    rendered = build.render(loaded(), tmp_path / "range", fake_get)
+    plan = json.loads((rendered.folder / build.BAKE).read_text())
+
+    assert set(plan["target"]) == {"manager", "web", "db", "inet"}
+    assert all(target["no-cache-filter"] == ["keys"] for target in plan["target"].values())
 
 
 def test_the_ssh_server_takes_the_spec_settings_and_pam_unix_loses_its_delay() -> None:
