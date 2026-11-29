@@ -110,7 +110,12 @@ SecAuditLogParts ABFHZ
 SecAuditLogType Serial
 SecAuditLogFormat JSON
 SecAuditLog {audit_log}
-Include /usr/share/modsecurity-crs/owasp-crs.load
+# Ubuntu's Apache loader uses IncludeOptional, which this nginx module rejects.
+# These four package files are the same ordered loader entries, all present in the pinned package.
+Include /etc/modsecurity/crs/crs-setup.conf
+Include /etc/modsecurity/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf
+Include /usr/share/modsecurity-crs/rules/*.conf
+Include /etc/modsecurity/crs/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf
 """
 
 

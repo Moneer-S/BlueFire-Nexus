@@ -103,7 +103,15 @@ def test_configs_keep_bodies_out_of_the_serial_json_audit_and_load_packaged_crs(
         assert "SecAuditLogType Serial" in text
         assert "SecAuditLogParts ABFHZ" in text
         assert "SecAuditLogParts ABCE" not in text
-        assert "Include /usr/share/modsecurity-crs/owasp-crs.load" in text
+        includes = [line for line in text.splitlines() if line.startswith("Include ")]
+        assert includes == [
+            "Include /etc/nginx/modsecurity.conf",
+            "Include /etc/modsecurity/crs/crs-setup.conf",
+            "Include /etc/modsecurity/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf",
+            "Include /usr/share/modsecurity-crs/rules/*.conf",
+            "Include /etc/modsecurity/crs/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf",
+        ]
+        assert not any(line.startswith("IncludeOptional ") for line in text.splitlines())
         assert (
             modsecurity.expected_config_sha256(mode)
             == __import__("hashlib").sha256(text.encode()).hexdigest()
