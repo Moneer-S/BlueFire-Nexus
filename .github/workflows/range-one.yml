@@ -304,18 +304,23 @@ jobs:
   # the events the agents recorded. The path alone can take about 25 minutes: s01 has a timeout
   # of 600 s, and the two port scans, which try every port, run to their timeout of 300 s each.
   range-one:
-    name: range one's ${{ matrix.route }} route, sealed and watched
+    name: range one's ${{ matrix.case }} path, sealed and watched
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        route:
-          - ssh
-          - shop
+        include:
+          - {case: ssh-open, route: ssh, ssh_response: off, web_firewall: detection}
+          - {case: shop-open, route: shop, ssh_response: off, web_firewall: detection}
+          - {case: ssh-account, route: ssh, ssh_response: account, web_firewall: detection}
+          - {case: both-guards, route: ssh, ssh_response: account, web_firewall: blocking}
     env:
       SPEC: lab/range/range-one.yaml
+      CASE: ${{ matrix.case }}
       ROUTE: ${{ matrix.route }}
+      SSH_RESPONSE: ${{ matrix.ssh_response }}
+      WEB_FIREWALL: ${{ matrix.web_firewall }}
       # The rule engine, the same program at the same address and digest as in lab.yml.
       ZIRCOLITE_URL: https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip
       ZIRCOLITE_DIGEST: sha256:f09d3ba377ef0bf4899bba71b63ffca38d714f71765a716e46ad3549da5e316a
@@ -331,7 +336,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
           echo "LAB=$RUNNER_TEMP/venv/bin/bluefire-lab" >> "$GITHUB_ENV"
-          echo "OUT=$RUNNER_TEMP/range-one-$ROUTE" >> "$GITHUB_ENV"
+          echo "OUT=$RUNNER_TEMP/range-one-$CASE" >> "$GITHUB_ENV"
           docker version
 
       # Keep the range program's dependencies separate from the app contract it must satisfy.
@@ -412,7 +417,8 @@ jobs:
       - name: Run the range
         run: |
           "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
-            --suricata-image "$SURICATA_IMAGE"
+            --suricata-image "$SURICATA_IMAGE" --ssh-response-mode "$SSH_RESPONSE" \
+            --web-firewall-mode "$WEB_FIREWALL"
 
       # Every planned step ran and was attempted, nothing stopped the path, the last step took
       # effect and the goal check passed.
@@ -748,7 +754,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "Route: $ROUTE."
+            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL."
             echo "Image build, from the end of the builder's set-up: ${BUILD_SECONDS:-?} s."
             echo
           } >> "$GITHUB_STEP_SUMMARY"
@@ -767,7 +773,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: range-one-${{ matrix.route }}-run
-          path: ${{ runner.temp }}/range-one-${{ matrix.route }}
+          name: range-one-${{ matrix.case }}-run
+          path: ${{ runner.temp }}/range-one-${{ matrix.case }}
           retention-days: 30
           if-no-files-found: error

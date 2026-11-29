@@ -47,9 +47,19 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert job["timeout-minutes"] == "60"
     assert job["strategy"] == {
         "fail-fast": "false",
-        "matrix": {"route": ["ssh", "shop"]},
+        "matrix": {
+            "include": [
+                {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection"},
+                {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection"},
+                {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection"},
+                {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking"},
+            ]
+        },
     }
+    assert job["env"]["CASE"] == "${{ matrix.case }}"
     assert job["env"]["ROUTE"] == "${{ matrix.route }}"
+    assert job["env"]["SSH_RESPONSE"] == "${{ matrix.ssh_response }}"
+    assert job["env"]["WEB_FIREWALL"] == "${{ matrix.web_firewall }}"
 
     install = named_step(job, "Install the lab")["run"]
     run = named_step(job, "Run the range")["run"]
@@ -60,16 +70,18 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     recording_gate = named_step(job, "Every step is scored, and the recording plays")["run"]
     upload = named_step(job, "Upload the run")["with"]
 
-    assert 'echo "OUT=$RUNNER_TEMP/range-one-$ROUTE"' in install
+    assert 'echo "OUT=$RUNNER_TEMP/range-one-$CASE"' in install
     assert 'range run "$SPEC" --route "$ROUTE" --out "$OUT/run"' in run
+    assert '--ssh-response-mode "$SSH_RESPONSE"' in run
+    assert '--web-firewall-mode "$WEB_FIREWALL"' in run
     assert 'jq -e --arg route "$ROUTE"' in path_gate
     assert ".path.route == $route" in path_gate
     assert ".path.planned == [.path.steps[].id]" in path_gate
     assert '.result == "sealed"' in delivery_gate
     assert ".plants.passed == true" in delivery_gate
     assert '{name: "sqlmap", version: "1.8.4-1", role: "executor"}' in recording_gate
-    assert upload["name"] == "range-one-${{ matrix.route }}-run"
-    assert upload["path"] == "${{ runner.temp }}/range-one-${{ matrix.route }}"
+    assert upload["name"] == "range-one-${{ matrix.case }}-run"
+    assert upload["path"] == "${{ runner.temp }}/range-one-${{ matrix.case }}"
 
     gate_names = {step.get("name") for step in job["steps"]}
     assert {
