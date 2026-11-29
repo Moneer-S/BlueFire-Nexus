@@ -68,7 +68,6 @@ def view(tx: dict) -> dict:
         "uri": request.get("uri"),
         "user_agent": user_agents[0] if user_agents else None,
         "status": int(status),
-        "interrupted": tx.get("is_interrupted"),
         "engine": producer.get("secrules_engine"),
         "rule_ids": rules,
     }
@@ -183,7 +182,10 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
             "probe_statuses": statuses,
             "shop_request": None,
         }
-    need(isinstance(window, dict) and window.get("step") == "t01", "the sqlmap audit window is absent")
+    need(
+        isinstance(window, dict) and window.get("step") == "t01" and window.get("error") is None,
+        "the sqlmap audit window is absent or errored",
+    )
     start, end = window.get("start"), window.get("end")
     need(
         isinstance(start, int) and isinstance(end, int) and 0 <= start <= end <= len(data),
@@ -199,7 +201,8 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
     )
     request = window.get("request")
     need(
-        request == {
+        request
+        == {
             "source_host": "attacker",
             "source_ip": attacker_ip,
             "method": "GET",
@@ -222,8 +225,8 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
     expected_engine = "Enabled" if mode == "blocking" else "DetectionOnly"
     for item in candidates:
         need(
-            item["status"] == expected_status and item["interrupted"] is (mode == "blocking"),
-            "sqlmap request was not treated by the selected mode",
+            item["status"] == expected_status,
+            "stock sqlmap request did not receive the selected mode's HTTP status",
         )
         need(
             item["engine"] == expected_engine and RULES <= item["rule_ids"],
@@ -236,6 +239,17 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
         "retained sqlmap transaction differs",
     )
     need(evidence.get("matching_transactions") == len(candidates), "sqlmap transaction count differs")
+    need(
+        evidence.get("source_ip") == attacker_ip
+        and evidence.get("method") == "GET"
+        and evidence.get("uri") == URI
+        and evidence.get("user_agent") == USER_AGENT
+        and evidence.get("status") == expected_status
+        and evidence.get("engine") == expected_engine
+        and evidence.get("interrupted") is (mode == "blocking")
+        and set(evidence.get("rule_ids") or []) == candidates[0]["rule_ids"],
+        "manifest sqlmap evidence differs from its retained raw transaction",
+    )
     if mode == "blocking":
         block = tool.get("block") or {}
         proof = block.get("evidence") or []

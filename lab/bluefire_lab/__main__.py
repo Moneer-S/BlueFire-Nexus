@@ -10,6 +10,7 @@ from pathlib import Path
 from . import atomic, compare, evaluate, pair, recording, replay, report, run
 from .range import active_response
 from .range import engine as range_engine
+from .range import modsecurity as range_modsecurity
 from .range import retain as range_retain
 from .range import retained as range_retained
 
@@ -139,6 +140,12 @@ def main(arguments: list[str] | None = None) -> int:
         choices=active_response.MODES,
         default=active_response.OFF,
         help="enable the declared Wazuh account response; default: off",
+    )
+    bringing.add_argument(
+        "--web-firewall-mode",
+        choices=range_modsecurity.MODES,
+        default=range_modsecurity.DETECTION,
+        help="run a configured ModSecurity/OWASP CRS host in detection or blocking mode (default: detection)",
     )
     bringing.add_argument(
         "--plant",
@@ -285,6 +292,7 @@ def main(arguments: list[str] | None = None) -> int:
             rule_engine=options.engine,
             route=options.route,
             suricata_image=options.suricata_image,
+            web_firewall_mode=options.web_firewall_mode,
             **response_options,
         )
     if options.command == "atomic":

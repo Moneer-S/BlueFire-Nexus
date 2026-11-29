@@ -68,6 +68,7 @@ from . import (
     activity,
     atomics,
     build,
+    modsecurity,
     ossec,
     packets,
     plants,
@@ -471,6 +472,7 @@ class Run:
         route: str | None = None,
         suricata_image: str | None = None,
         ssh_response_mode: str = active_response.OFF,
+        web_firewall_mode: str = modsecurity.DETECTION,
     ):
         self.spec = spec
         response = spec.wazuh.ssh_response if spec.wazuh else None
@@ -489,6 +491,9 @@ class Run:
         # The already-present immutable image that evaluates retained PCAPs after teardown. The engine
         # never pulls it; the offline adapter uses Docker's --pull never.
         self.suricata_image = suricata_image
+        self.web_firewall_mode = web_firewall_mode
+        self.web_firewall_host = modsecurity.host_for(spec, web_firewall_mode)
+        self._web_firewall_token: object | None = None
         self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
         self.networks: dict[str, str] = {}
         self.containers: dict[str, str] = {}
@@ -534,6 +539,7 @@ class Run:
             "ready": {},
             "defense": None,
             "response": {"ssh": active_response.initial(response, spec.ssh_response_host, ssh_response_mode)},
+            "web_firewall": None,
             "atomic_red_team": None,
             # The public rule sets of the spec's defenses, as fetched into rules/ of the run's folder.
             "rule_sets": {},
@@ -552,6 +558,10 @@ class Run:
         }
         if self.published_tools:
             self.manifest["tools"] = tool_pins.declared_records(self.published_tools)
+        if self.web_firewall_host is not None:
+            self.manifest["web_firewall"] = modsecurity.manifest(
+                self.web_firewall_host, self.web_firewall_mode
+            )
         if spec.wazuh:
             self.manifest["defense"] = {
                 # The pinned version; the seal checks the version the manager and each agent report.
@@ -650,6 +660,10 @@ class Run:
             )
         if self.manifest["packet_capture"] is not None:
             (self.out / "packets.md").write_text(packets.markdown(self.manifest), encoding="utf-8")
+        if self.manifest["web_firewall"] is not None:
+            (self.out / "web-firewall.md").write_text(
+                modsecurity.markdown(self.manifest["web_firewall"]), encoding="utf-8"
+            )
         if self.manifest["weaknesses"] or self.manifest["plants"] or self.manifest["ready"].get("plants"):
             (self.out / "plants.md").write_text(plants.summary(self.manifest), encoding="utf-8")
         if self.manifest["activity"] is not None:
@@ -892,6 +906,11 @@ class Run:
                 source = (self.out / "plant-mount").resolve()
                 source.mkdir(exist_ok=True)
                 planted = ["--mount", f"type=bind,source={source},target=/plant,readonly"]
+            environment = (
+                ["--env", f"{modsecurity.MODE_ENV}={self.web_firewall_mode}"]
+                if host.name == self.web_firewall_host
+                else []
+            )
             self.watch.expect("container", "create", required=True, name=name)
             self.created = True
             identifier = docker(
@@ -915,6 +934,7 @@ class Run:
                 PIDS_LIMIT,
                 "--memory",
                 MEMORY_DEFENSE if host.kind == "defense" else MEMORY,
+                *environment,
                 *init,
                 *planted,
                 image_id,
@@ -988,6 +1008,246 @@ class Run:
             self.write()
             raise EngineError(str(error)) from error
         self.manifest["tools"] = observed
+        self.write()
+
+    def verify_web_firewall(self) -> None:
+        """Prove the selected runtime, exact packages/config, and time ordinary requests."""
+
+        record = self.manifest["web_firewall"]
+        if record is None:
+            return
+        host = self.web_firewall_host
+        assert host is not None
+        done = self.execute(self.containers[host], modsecurity.runtime_probe(), 30, "engine:web-firewall")
+        if done.returncode != 0:
+            raise EngineError("the web firewall runtime probe failed")
+        try:
+            observed = modsecurity.parse_runtime(done.stdout, self.web_firewall_mode)
+        except modsecurity.EvidenceError as error:
+            raise EngineError(str(error)) from error
+        record["packages"] = observed["packages"]
+        record["configuration"].update(observed["configuration"])
+
+        target = self.spec.hosts[host]
+        sources = [
+            candidate
+            for candidate in self.spec.hosts.values()
+            if candidate.name != host
+            and "curl" in candidate.packages
+            and set(candidate.networks).intersection(target.networks)
+        ]
+        source = next((candidate for candidate in sources if candidate.name == "client"), None)
+        if source is None and len(sources) == 1:
+            source = sources[0]
+        if source is None:
+            raise EngineError("the web firewall has no single ordinary curl source on its range network")
+        common = [network for network in source.networks if network in target.networks]
+        if len(common) != 1:
+            raise EngineError("the ordinary web firewall source does not have one route to the web host")
+        source_ip = (self.manifest["containers"].get(source.name, {}).get("addresses") or {}).get(common[0])
+        if source_ip is None:
+            raise EngineError("the ordinary web firewall source address was not recorded by the seal")
+        done = self.execute(
+            self.containers[source.name],
+            modsecurity.ordinary_probe(),
+            modsecurity.ORDINARY_REQUESTS * 15 + 30,
+            "engine:web-firewall-cost",
+        )
+        if done.returncode != 0:
+            raise EngineError("the ordinary web firewall request probe failed")
+        try:
+            probe = modsecurity.parse_ordinary(done.stdout)
+        except modsecurity.EvidenceError as error:
+            raise EngineError(str(error)) from error
+        if probe["statuses"] != {"200": modsecurity.ORDINARY_REQUESTS}:
+            raise EngineError("the web firewall changed an ordinary shop request's HTTP status")
+        record["ordinary_request_probe"] = {
+            "host": source.name,
+            "source_ip": source_ip,
+            **probe,
+        }
+        self.write()
+
+    def _web_firewall_cursor(self) -> int:
+        host = self.web_firewall_host
+        if host is None:
+            raise EngineError("the range configures no web firewall")
+        done = self.execute(
+            self.containers[host], modsecurity.cursor_probe(), 30, "engine:web-firewall-cursor"
+        )
+        if done.returncode != 0:
+            raise EngineError("the web firewall audit cursor could not be read")
+        try:
+            return modsecurity.parse_cursor(done.stdout)
+        except modsecurity.EvidenceError as error:
+            raise EngineError(str(error)) from error
+
+    def _web_firewall_request(self) -> dict:
+        """The exact pinned sqlmap request identity, independent of selected path order."""
+
+        pins = [pin for pin in self.published_tools if pin.package == "sqlmap"]
+        if len(pins) != 1:
+            raise EngineError("the web firewall proof requires one pinned sqlmap package")
+        source = pins[0].host
+        target = self.web_firewall_host
+        assert target is not None
+        common = [
+            network
+            for network in self.spec.hosts[source].networks
+            if network in self.spec.hosts[target].networks
+        ]
+        if len(common) != 1:
+            raise EngineError("the stock sqlmap source does not have one route to the web firewall")
+        source_ip = (self.manifest["containers"].get(source, {}).get("addresses") or {}).get(common[0])
+        if source_ip is None:
+            raise EngineError("the stock sqlmap source address was not recorded by the seal")
+        return {
+            "source_host": source,
+            "source_ip": source_ip,
+            "method": modsecurity.PROBE_METHOD,
+            "uri": modsecurity.PROBE_URI,
+            "user_agent": modsecurity.PROBE_USER_AGENT,
+        }
+
+    def web_firewall_cursor(self) -> object | None:
+        """Open the one audit window immediately before the actual t01 launch."""
+
+        record = self.manifest["web_firewall"]
+        if record is None:
+            return None
+        if self._web_firewall_token is not None or record.get("path_window") is not None:
+            raise EngineError("the web firewall audit window was already opened")
+        start = self._web_firewall_cursor()
+        request = self._web_firewall_request()
+        token = object()
+        self._web_firewall_token = token
+        record["path_window"] = {
+            "step": "t01",
+            "start": start,
+            "end": None,
+            "bytes": None,
+            "request": request,
+            "evidence": None,
+            "error": None,
+        }
+        self.write()
+        return token
+
+    def _web_firewall_window(self, cursor: object) -> dict:
+        record = self.manifest["web_firewall"]
+        window = (record or {}).get("path_window")
+        if cursor is not self._web_firewall_token or not isinstance(window, dict):
+            raise EngineError("the web firewall cursor is not the open t01 audit window")
+        return window
+
+    def web_firewall_finish(self, cursor: object) -> None:
+        """Close t01's audit window immediately after its tool process returns or raises."""
+
+        window = self._web_firewall_window(cursor)
+        if window.get("end") is not None:
+            return
+        try:
+            end = self._web_firewall_cursor()
+            start = window.get("start")
+            window["end"] = end
+            window["bytes"] = end - start if isinstance(start, int) and end >= start else None
+            if not isinstance(start, int) or end < start or end - start > modsecurity.MAX_AUDIT_WINDOW:
+                raise EngineError("the t01 web firewall audit window is outside its byte bound")
+        except Exception as error:
+            window["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.write()
+            raise
+        self.write()
+
+    def web_firewall_proof(
+        self,
+        cursor: object,
+        *,
+        source_ip: str,
+        uri_path: str,
+        request_method: str,
+        user_agent_prefix: str,
+    ) -> dict | None:
+        """Correlate a failed t01 effect with its closed real ModSecurity transaction."""
+
+        window = self._web_firewall_window(cursor)
+        request = window.get("request")
+        if (
+            not isinstance(request, dict)
+            or source_ip != request.get("source_ip")
+            or uri_path != modsecurity.PROBE_PATH
+            or request_method != request.get("method")
+            or user_agent_prefix != modsecurity.PROBE_USER_AGENT_PREFIX
+            or not str(request.get("user_agent", "")).startswith(user_agent_prefix)
+        ):
+            raise EngineError("the web firewall proof request differs from the published t01 request")
+        start, end = window.get("start"), window.get("end")
+        if not isinstance(start, int) or not isinstance(end, int):
+            raise EngineError("the t01 web firewall audit window was not closed at the tool boundary")
+        try:
+            host = self.web_firewall_host
+            assert host is not None
+            done = self.execute(
+                self.containers[host],
+                modsecurity.live_window_probe(start, end),
+                30,
+                "engine:web-firewall-proof",
+            )
+            if done.returncode != 0:
+                raise EngineError("the t01 web firewall audit window could not be read")
+            text = modsecurity.parse_live_window(done.stdout, start, end)
+            proof = modsecurity.evidence(
+                text,
+                start=start,
+                end=end,
+                mode=self.web_firewall_mode,
+                source_ip=source_ip,
+                uri=request["uri"],
+                method=request_method,
+                user_agent=request["user_agent"],
+            )
+            window["evidence"] = proof
+            window["error"] = None
+            self.write()
+        except Exception as error:
+            window["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.write()
+            raise
+        # DetectionOnly evidence remains useful in the run manifest, but can
+        # never prove that an absent credential effect was firewall-blocked.
+        return proof if self.web_firewall_mode == modsecurity.BLOCKING else None
+
+    def collect_web_firewall(self) -> None:
+        """Copy the serial audit log and selected project config before teardown."""
+
+        record = self.manifest["web_firewall"]
+        if record is None:
+            return
+        host = self.web_firewall_host
+        assert host is not None
+        record["audit"]["copy"] = self.copy_out(host, modsecurity.AUDIT_LOG)
+        selected = record["configuration"]["selected_file"]
+        record["configuration"]["copy"] = self.copy_out(host, selected)
+        self.write()
+
+    def analyse_web_firewall(self) -> None:
+        """Verify the copied config and correlate the fresh raw audit window."""
+
+        record = self.manifest["web_firewall"]
+        if record is None:
+            return
+        for label, copied in (
+            ("audit log", record["audit"].get("copy")),
+            ("configuration", record["configuration"].get("copy")),
+        ):
+            if not copied or not copied.get("copied") or copied.get("refused"):
+                raise modsecurity.EvidenceError(f"the web firewall {label} was not copied as a regular file")
+        audit = self.out / record["audit"]["raw_file"]
+        configuration = self.out / record["configuration"]["raw_file"]
+        modsecurity.analyse_config(configuration, record)
+        modsecurity.analyse_raw(audit, record)
+        record["verified"] = True
+        record["error"] = None
         self.write()
 
     def poll(self, host: str, script: str, deadline: float, tag: str = "engine:ready"):
@@ -2492,6 +2752,7 @@ class Run:
                 reason = "seal failed after the ready gate: " + failing(segmentation)
                 return code
             self.verify_published_tools()
+            self.verify_web_firewall()
             sealed = True
             code, result = EXIT_INVALID, "invalid"
             self.plant_checks()
@@ -2594,6 +2855,20 @@ class Run:
                         ]
                         capture["delivery_findings"].append(finding)
                         capture["delivery_gap"] = True
+                firewall = self.manifest["web_firewall"]
+                if self.started and firewall is not None:
+                    firewall_errors = []
+                    for stage, action in (
+                        ("collecting", self.collect_web_firewall),
+                        ("analysing", self.analyse_web_firewall),
+                    ):
+                        try:
+                            action()
+                        except Exception as error:  # noqa: BLE001 - teardown and other sensors still run
+                            firewall_errors.append(f"{stage}: {type(error).__name__}: {error}")
+                    if firewall_errors:
+                        firewall["verified"] = False
+                        firewall["error"] = "; ".join(firewall_errors)[:500]
                 if self.started and self.spec.wazuh:
                     try:
                         self.collect()
@@ -2637,6 +2912,15 @@ class Run:
                     watched,
                     self.manifest.get("plants"),
                     (self.manifest.get("ecs") or {}).get("error"),
+                    (
+                        (self.manifest.get("web_firewall") or {}).get("error")
+                        or (
+                            "the web firewall evidence did not verify"
+                            if self.manifest.get("web_firewall")
+                            and not self.manifest["web_firewall"].get("verified")
+                            else None
+                        )
+                    ),
                 )
                 self.manifest.update({"result": result, "reason": reason, "exit_code": code})
                 self.manifest["engine_clock"]["ended"] = now()
@@ -2826,6 +3110,7 @@ def outcome(
     watch_passed: bool | None,
     planted: dict | None,
     conversion_error: str | None = None,
+    evidence_error: str | None = None,
 ) -> tuple[int, str, str | None]:
     """A run's exit code, result and reason once its teardown is over.
 
@@ -2834,7 +3119,8 @@ def outcome(
     failed seal, so that "not ready" never hides one. Otherwise only a run that
     ended sealed changes here: a teardown that left objects behind makes it an
     engine error, a failed event watch during the teardown or a failed
-    conversion of the archive and alerts to ECS makes it invalid, and only then
+    conversion of the archive and alerts to ECS or incomplete firewall evidence
+    makes it invalid, and only then
     failed plant checks make it "plants not in place", so that this softer
     result never hides one of the others.
     """
@@ -2851,6 +3137,8 @@ def outcome(
         return EXIT_INVALID, "invalid", "the event watch failed during the teardown: see seal.json"
     if conversion_error:
         return EXIT_INVALID, "invalid", f"the conversion to ECS failed: {conversion_error}"
+    if evidence_error:
+        return EXIT_INVALID, "invalid", f"the web firewall evidence failed: {evidence_error}"
     if planted and not planted.get("passed"):
         # The range was sealed, and not the range its spec describes: the path could not run in it.
         failed = [
@@ -2926,15 +3214,18 @@ def run(
     route: str | None = None,
     suricata_image: str | None = None,
     ssh_response_mode: str = active_response.OFF,
+    web_firewall_mode: str = modsecurity.DETECTION,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
         print("bluefire-lab range: the Suricata image must have a tag and immutable sha256 digest")
         return EXIT_REFUSED
+    firewall_host = None
     try:
         spec = load(spec_path)
         # Validate selection before creating an output folder or looking at Docker.
         range_path.section(spec, route)
         active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
+        firewall_host = modsecurity.host_for(spec, web_firewall_mode)
     except (OSError, SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
@@ -2961,6 +3252,8 @@ def run(
     try:
         try:
             run_options = {"suricata_image": suricata_image}
+            if firewall_host is not None:
+                run_options["web_firewall_mode"] = web_firewall_mode
             if route is not None:
                 run_options["route"] = route
             if ssh_response_mode != active_response.OFF:

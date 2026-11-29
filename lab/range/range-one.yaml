@@ -158,7 +158,8 @@ hosts:
     kind: host
     role: web application
     networks: [edge, inside, mgmt]
-    packages: [nginx, php-fpm, php-mysql, curl, wget, procps, openssh-client, openssh-server, sudo, cron, tcpdump]
+    packages: [nginx, libnginx-mod-http-modsecurity, modsecurity-crs, php-fpm, php-mysql, curl, wget,
+               procps, openssh-client, openssh-server, sudo, cron, tcpdump]
     capture: packets
     services: [sshd, nginx, php-fpm, cron]
     listens: [22, 80]
