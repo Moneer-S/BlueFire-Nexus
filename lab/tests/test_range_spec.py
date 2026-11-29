@@ -155,7 +155,7 @@ def sqlmap_route_step(identifier: str = "t01", **changes) -> dict:
         "timeout": 1200,
         "cleanup": "none",
         "plain": "The published sqlmap tool reads the planted staff table.",
-        "check": {"host": "attacker", "run": "test -s /run/bluefire/release-manager.password"},
+        "check": {"host": "attacker", "run": sqlmap_step.EFFECT_CHECK_RUN},
         "expect": [],
     }
     step.update(changes)
@@ -220,10 +220,14 @@ def test_named_routes_keep_exact_sqlmap_and_atomic_steps_in_one_typed_order() ->
     assert isinstance(tool, range_spec.ToolRouteStep)
     assert tool.id == "t01"
     assert tool.tool == "sqlmap"
+    assert tool.name == "Shop search with sqlmap"
     assert tool.host == "attacker"
     assert tool.to == ("web",)
+    assert (tool.account, tool.workdir, tool.timeout, tool.cleanup) == ("root", "/tmp", 1200, "none")
     assert tool.args == sqlmap["args"]
     assert tool.check == sqlmap["check"]
+    assert tool.expect == ()
+    assert tool.plain == "The published sqlmap tool reads the planted staff table."
     assert tool.invocation == sqlmap_step.parse("sqlmap", sqlmap["args"])
     assert shop.steps[1] == range_spec.AtomicRouteStep("t02", "T2000.001", "web")
 
@@ -344,6 +348,17 @@ def test_named_routes_require_a_declared_default_that_exists() -> None:
         ({"to": "left"}, "host in sqlmap's sealed target"),
         ({"to": ["web", "left"]}, "host in sqlmap's sealed target"),
         ({"check": {}}, "check must be a non-empty mapping"),
+        (
+            {"check": {"host": "attacker", "run": f"test -s {sqlmap_step.PASSWORD_FILE}"}},
+            "regular, non-empty mode-0600 credential file",
+        ),
+        ({"account": "www-data"}, "must run as root"),
+        ({"workdir": "/root"}, "workdir must be /tmp"),
+        ({"cleanup": "after_check"}, "cleanup must be none"),
+        ({"name": " SQLMap "}, "name must be canonical"),
+        ({"name": "SQLMap\u202e"}, "name must be canonical"),
+        ({"plain": " padded "}, "plain must be canonical"),
+        ({"plain": "tool\x00step"}, "plain must be canonical"),
         ({"check_of": "t00"}, "unknown keys: check_of"),
     ],
 )

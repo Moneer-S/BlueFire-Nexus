@@ -47,11 +47,11 @@ def test_exact_contract_builds_only_the_stock_unattended_command() -> None:
     found = invocation()
 
     assert found.setup_argv == (
-        "install",
-        "-d",
-        "-m",
-        "0700",
-        "--",
+        "sh",
+        "-c",
+        'set -eu; rm -f -- "$1"; rm -rf -- "$2"; install -d -m 0700 -- "$2"',
+        "bluefire-sqlmap-setup",
+        "/run/bluefire/release-manager.password",
         "/run/bluefire/sqlmap",
     )
     assert found.published_argv == (
@@ -85,16 +85,24 @@ def test_exact_contract_builds_only_the_stock_unattended_command() -> None:
     assert forbidden.isdisjoint(found.published_argv)
 
 
-def test_fixed_setup_makes_a_private_output_directory(tmp_path: Path) -> None:
+def test_fixed_setup_clears_stale_credential_and_dump_then_makes_a_private_directory(
+    tmp_path: Path,
+) -> None:
     output = tmp_path / "sqlmap"
+    output.mkdir()
+    (output / "stale.csv").write_text(VALUE, encoding="utf-8")
+    password = tmp_path / "selected-password"
+    password.write_text(VALUE, encoding="utf-8")
     command = list(invocation().setup_argv)
-    command[-1] = str(output)
+    command[-2:] = [str(password), str(output)]
 
     done = subprocess.run(command, capture_output=True, check=False)
 
     assert done.returncode == 0
     assert done.stdout == b"" and done.stderr == b""
+    assert not password.exists()
     assert output.is_dir()
+    assert list(output.iterdir()) == []
     assert stat.S_IMODE(output.stat().st_mode) == 0o700
 
 
@@ -205,9 +213,7 @@ def test_real_csv_quoting_and_header_order_write_one_raw_mode_0600_password(tmp_
         b"username,job_title,password\nrelease-manager,release manager,\xff\n",
     ],
 )
-def test_missing_ambiguous_or_invalid_csv_fails_without_a_credential(
-    tmp_path: Path, content: bytes
-) -> None:
+def test_missing_ambiguous_or_invalid_csv_fails_without_a_credential(tmp_path: Path, content: bytes) -> None:
     source = tmp_path / "staff.csv"
     destination = tmp_path / "selected-password"
     source.write_bytes(content)

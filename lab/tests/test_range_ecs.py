@@ -3,6 +3,7 @@
 import copy
 import gzip
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -558,3 +559,32 @@ def test_a_run_that_did_not_end_sealed_is_headed_not_a_result_also_when_nothing_
     ]
     assert lines[4].startswith(said)
     assert not any(line.startswith("### ") for line in lines[1:])
+
+
+def test_a_published_tool_step_has_its_real_action_and_full_semantic_command() -> None:
+    argv = ["sqlmap", "-u", "http://web/search.php?q=Blue%20mug", "--batch", "-T", "staff"]
+    record = {
+        "id": "t01",
+        "tool": "sqlmap",
+        "host": "attacker",
+        "to": ["web"],
+        "account": "root",
+        "workdir": "/tmp",
+        "argv": argv,
+        "handled": "2026-11-29T12:00:00.000000Z",
+        "started_ns": 1_795_972_000_000_000_000,
+        "ended_ns": 1_795_972_001_000_000_000,
+        "time_source": "daemon",
+        "exit_code": 0,
+        "happened": "took effect",
+        "why": "the effect check passed",
+        "check": {"result": "pass"},
+    }
+
+    made = ecs.step(record)
+
+    assert made["event"]["action"] == "published tool"
+    assert made["process"]["args"] == argv
+    assert made["process"]["command_line"] == shlex.join(argv)
+    assert "threat" not in made
+    assert "test_guid" not in made["labels"]

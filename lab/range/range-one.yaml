@@ -364,7 +364,7 @@ path:
            account: root, workdir: /tmp, args: {url: "http://web/search.php?q=Blue%20mug", table: staff},
            timeout: 1200, cleanup: none,
            plain: "The published sqlmap tool tests the shop search and reads the planted staff table.",
-           check: {host: attacker, run: "test -s /run/bluefire/release-manager.password"}, expect: []}
+           check: {host: attacker, run: "test -f /run/bluefire/release-manager.password && test -s /run/bluefire/release-manager.password && test \"$(stat -c %a -- /run/bluefire/release-manager.password)\" = 600"}, expect: []}
         - {id: t02, technique: T1105, guid: bdc373c5-e9cf-4563-8a7b-a9ba720a90f3,
            name: Linux Download File and Run, host: web, account: release-manager, workdir: /tmp, transport: {kind: ssh, source: attacker, target: web, account: release-manager, credential: {kind: password, path: /run/bluefire/release-manager.password, from_step: t01}},
            plain: "As release-manager on web, downloads a script from the stand-in internet and runs it.",
