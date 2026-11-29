@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "range-one.yml"
+
+
+def workflow() -> dict:
+    return yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+def named_step(job: dict, name: str) -> dict:
+    return next(step for step in job["steps"] if step.get("name") == name)
+
+
+def atomic_selector_source() -> str:
+    job = workflow()["jobs"]["atomic-parity"]
+    script = named_step(job, "Fetch the tests and the executor at the spec's pins")["run"]
+    _, after_marker = script.split("<<'PY' |\n", 1)
+    source, _ = after_marker.split("\nPY\n", 1)
+    return source
+
+
+def run_atomic_selector(tmp_path: Path, routes: list[dict]) -> subprocess.CompletedProcess[str]:
+    spec = tmp_path / "range.yaml"
+    spec.write_text(yaml.safe_dump({"path": {"routes": routes}}), encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-", str(spec)],
+        input=atomic_selector_source(),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_each_named_route_runs_every_hosted_range_gate() -> None:
+    document = workflow()
+    job = document["jobs"]["range-one"]
+
+    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["timeout-minutes"] == "60"
+    assert job["strategy"] == {
+        "fail-fast": "false",
+        "matrix": {"route": ["ssh", "shop"]},
+    }
+    assert job["env"]["ROUTE"] == "${{ matrix.route }}"
+
+    install = named_step(job, "Install the lab")["run"]
+    run = named_step(job, "Run the range")["run"]
+    path_gate = named_step(job, "The path ran through the range and reached its goal")["run"]
+    delivery_gate = named_step(job, "The defense saw every mark and every line, and every plant is in place")[
+        "run"
+    ]
+    recording_gate = named_step(job, "Every step is scored, and the recording plays")["run"]
+    upload = named_step(job, "Upload the run")["with"]
+
+    assert 'echo "OUT=$RUNNER_TEMP/range-one-$ROUTE"' in install
+    assert 'range run "$SPEC" --route "$ROUTE" --out "$OUT/run"' in run
+    assert 'jq -e --arg route "$ROUTE"' in path_gate
+    assert ".path.route == $route" in path_gate
+    assert ".path.planned == [.path.steps[].id]" in path_gate
+    assert '.result == "sealed"' in delivery_gate
+    assert ".plants.passed == true" in delivery_gate
+    assert '{name: "sqlmap", version: "1.8.4-1", role: "executor"}' in recording_gate
+    assert upload["name"] == "range-one-${{ matrix.route }}-run"
+    assert upload["path"] == "${{ runner.temp }}/range-one-${{ matrix.route }}"
+
+    gate_names = {step.get("name") for step in job["steps"]}
+    assert {
+        "A packet burst and final packet survive capture",
+        "The path ran through the range and reached its goal",
+        "The published tool version is declared and observed",
+        "The defense saw every mark and every line, and every plant is in place",
+        "Every packet reached a bounded capture artifact",
+        "Every job of the ordinary activity ran and reached the archive",
+        "Every archived event and alert is an ECS line, and the ordinary day is scored",
+        "Every step is scored, and the recording plays",
+        "Every defense of the spec judged the run",
+        "The complete run artifact stays bounded",
+    } <= gate_names
+
+    seal_names = {step.get("name") for step in document["jobs"]["seal"]["steps"]}
+    assert {
+        "The seal holds",
+        "Planted breaks fail the seal",
+        "A network connect after the seal makes the run invalid",
+    } <= seal_names
+
+
+def test_the_published_tool_probe_is_exact_and_observed() -> None:
+    job = workflow()["jobs"]["range-one"]
+    gate = named_step(job, "The published tool version is declared and observed")["run"]
+
+    for field, value in {
+        "package": "sqlmap",
+        "host": "attacker",
+        "declared_version": "1.8.4-1",
+        "observed_version": "1.8.4-1",
+        "snapshot": "20261120T000000Z",
+    }.items():
+        assert f'"{field}": "{value}"' in gate
+    assert ".tools == [{" in gate
+
+
+def test_atomic_sparse_checkout_unions_routes_without_passing_tools_to_the_executor(tmp_path: Path) -> None:
+    result = run_atomic_selector(
+        tmp_path,
+        [
+            {"name": "ssh", "steps": [{"technique": "T1110.004"}, {"technique": "T1059.004"}]},
+            {
+                "name": "shop",
+                "steps": [
+                    {"tool": "sqlmap"},
+                    {"technique": "T1059.004"},
+                    {"technique": "T1105"},
+                ],
+            },
+        ],
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "atomics/T1059.004",
+        "atomics/T1105",
+        "atomics/T1110.004",
+    ]
+    assert "sqlmap" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [{}],
+        [{"technique": "T1110.004", "tool": "sqlmap"}],
+        [{"technique": ""}],
+        [{"technique": "../T1110.004"}],
+        [{"tool": ""}],
+        [{"tool": "another"}],
+        [{"tool": "sqlmap"}],
+    ],
+)
+def test_atomic_sparse_checkout_fails_closed_on_malformed_or_tool_only_paths(
+    tmp_path: Path, steps: list[dict]
+) -> None:
+    result = run_atomic_selector(tmp_path, [{"name": "route", "steps": steps}])
+
+    assert result.returncode != 0

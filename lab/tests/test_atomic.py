@@ -181,6 +181,15 @@ def a_spec(**step) -> dict:
     }
 
 
+def named_spec(*routes: tuple[str, list[dict]]) -> dict:
+    spec = a_spec()
+    spec["path"] = {
+        "default_route": routes[0][0],
+        "routes": [{"name": name, "steps": steps} for name, steps in routes],
+    }
+    return spec
+
+
 @pytest.fixture
 def atomics(tmp_path: Path) -> Path:
     folder = tmp_path / "atomics"
@@ -212,6 +221,68 @@ def test_the_command_writes_every_steps_vectors(tmp_path: Path, atomics: Path) -
         [],
         ["sh", "-c", "rm -f /tmp/out.txt"],
     )
+
+
+def test_named_routes_export_every_atomic_step_and_omit_the_sqlmap_tool(atomics: Path) -> None:
+    first = a_spec()["path"]["steps"][0]
+    spec = named_spec(
+        ("ssh", [{**first, "id": "s01"}]),
+        ("shop", [{"id": "w01", "tool": "sqlmap"}, {**first, "id": "w02"}]),
+    )
+
+    steps = atomic.path_argvs(spec, atomics)
+
+    assert [step["id"] for step in steps] == ["s01", "w02"]
+    assert [step["technique"] for step in steps] == ["T1000", "T1000"]
+
+
+def test_a_legacy_path_can_omit_its_explicit_sqlmap_step_from_atomic_parity(atomics: Path) -> None:
+    spec = a_spec()
+    spec["path"]["steps"].insert(0, {"id": "tool", "tool": "sqlmap"})
+
+    steps = atomic.path_argvs(spec, atomics)
+
+    assert [step["id"] for step in steps] == ["s01"]
+
+
+@pytest.mark.parametrize(
+    ("step", "refusal"),
+    [
+        (
+            {"id": "mixed", "technique": "T1000", "tool": "sqlmap"},
+            "exactly one of technique or tool",
+        ),
+        ({"id": "unknown", "command": "true"}, "exactly one of technique or tool"),
+        ({"id": "other", "tool": "another"}, "tool must be sqlmap"),
+        ({"id": "empty", "tool": ""}, "tool must be sqlmap"),
+    ],
+)
+def test_mixed_unknown_and_unrecognised_path_step_types_are_refused(
+    atomics: Path, step: dict, refusal: str
+) -> None:
+    spec = a_spec()
+    spec["path"]["steps"].insert(0, step)
+
+    with pytest.raises(ValueError, match=refusal):
+        atomic.path_argvs(spec, atomics)
+
+
+@pytest.mark.parametrize(
+    ("path", "refusal"),
+    [
+        ({"steps": [], "routes": []}, "cannot mix named routes with legacy steps"),
+        ({"default_route": "ssh"}, "path.routes must be a non-empty list"),
+        ({"routes": ["ssh"]}, "route 1 of path.routes must be a mapping"),
+        ({"routes": [{"name": "", "steps": []}]}, "route 1 of path.routes has no name"),
+        ({"routes": [{"name": "ssh", "steps": []}]}, "route ssh must have steps"),
+    ],
+)
+def test_malformed_named_route_containers_are_refused(atomics: Path, path: dict, refusal: str) -> None:
+    spec = a_spec()
+    spec["path"] = path
+
+    with pytest.raises(ValueError, match=refusal):
+        atomic.path_argvs(spec, atomics)
 
 
 def test_a_step_whose_name_is_not_the_published_one_is_refused(atomics: Path) -> None:
