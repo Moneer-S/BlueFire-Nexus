@@ -142,13 +142,20 @@ async function still(page: Page): Promise<void> {
     .toBe(0);
 }
 
-/** One picture of the view paused at each frame's place, as PNG. */
-export async function takeFrames(page: Page, open: (query: string) => Promise<void>, frames: readonly Frame[]): Promise<Buffer[]> {
+/** One picture of the view paused at each frame's place, as PNG. `prepare` runs after it is still and before its screenshot. */
+export async function takeFrames(
+  page: Page,
+  open: (query: string) => Promise<void>,
+  frames: readonly Frame[],
+  prepare?: (frame: Frame) => Promise<void>,
+): Promise<Buffer[]> {
   const pictures: Buffer[] = [];
-  for (const { place } of frames) {
+  for (const frame of frames) {
+    const { place } = frame;
     await open(`step=${encodeURIComponent(place.step)}&at=${place.at}&paused=1`);
     await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
     await still(page);
+    if (prepare) await prepare(frame);
     pictures.push(await page.screenshot());
   }
   return pictures;
