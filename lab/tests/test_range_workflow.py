@@ -51,8 +51,18 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
             "include": [
                 {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection"},
                 {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection"},
-                {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection"},
-                {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking"},
+                {
+                    "case": "ssh-account",
+                    "route": "ssh",
+                    "ssh_response": "account",
+                    "web_firewall": "detection",
+                },
+                {
+                    "case": "both-guards",
+                    "route": "ssh",
+                    "ssh_response": "account",
+                    "web_firewall": "blocking",
+                },
             ]
         },
     }
@@ -63,7 +73,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
 
     install = named_step(job, "Install the lab")["run"]
     run = named_step(job, "Run the range")["run"]
-    path_gate = named_step(job, "The path ran through the range and reached its goal")["run"]
+    path_gate = named_step(job, "The path followed its declared route and recorded each stop")["run"]
     delivery_gate = named_step(job, "The defense saw every mark and every line, and every plant is in place")[
         "run"
     ]
@@ -74,9 +84,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert 'range run "$SPEC" --route "$ROUTE" --out "$OUT/run"' in run
     assert '--ssh-response-mode "$SSH_RESPONSE"' in run
     assert '--web-firewall-mode "$WEB_FIREWALL"' in run
-    assert 'jq -e --arg route "$ROUTE"' in path_gate
-    assert ".path.route == $route" in path_gate
-    assert ".path.planned == [.path.steps[].id]" in path_gate
+    assert 'range_path_case.py "$CASE" "$OUT/run/manifest.json"' in path_gate
     assert '.result == "sealed"' in delivery_gate
     assert ".plants.passed == true" in delivery_gate
     assert '{name: "sqlmap", version: "1.8.4-1", role: "executor"}' in recording_gate
@@ -86,8 +94,8 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     gate_names = {step.get("name") for step in job["steps"]}
     assert {
         "A packet burst and final packet survive capture",
-        "The path ran through the range and reached its goal",
-        "Later tests reached web through the opened SSH door",
+        "The path followed its declared route and recorded each stop",
+        "Later tests reached web through their opened SSH door",
         "The published tool version is declared and observed",
         "The defense saw every mark and every line, and every plant is in place",
         "Every packet reached a bounded capture artifact",
