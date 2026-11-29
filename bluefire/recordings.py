@@ -630,6 +630,22 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
             for key in ("project", "guid", "executor"):
                 check.text(test, key, f"{where}.test")
             check.flag(test, "elevated", f"{where}.test", required=True)
+        tool = check.part(step, "tool", where)
+        if tool is not None:
+            for key in ("name", "version"):
+                raw = tool.get(key)
+                # JavaScript trims U+FEFF as whitespace. Treat it the same here so a
+                # zero-width label cannot pass import and then fail in the replay page.
+                if isinstance(raw, str) and not raw.replace("\ufeff", "").strip():
+                    check.fail(f"{where}.tool.{key}", "must be non-empty text.")
+                else:
+                    check.text(tool, key, f"{where}.tool")
+        if test is not None and tool is not None:
+            check.fail(
+                where,
+                "has both test and tool provenance; a step names either a published test "
+                "or a published tool.",
+            )
         defense = check.part(step, "defense", where)
         if defense is not None:
             check.text(defense, "title", f"{where}.defense", limit=500)

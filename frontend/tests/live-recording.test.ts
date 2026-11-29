@@ -186,6 +186,41 @@ function refusal(value: unknown): string {
   throw new Error("the recording was accepted");
 }
 
+describe("step provenance", () => {
+  it("keeps a published tool's bounded name and version", () => {
+    const value = valid();
+    const first = value.steps[0];
+    if (!first) throw new Error("fixture has no first step");
+    first.tool = { name: "sqlmap", version: "🧭".repeat(200) };
+
+    const read = readRecording(value);
+
+    expect(read.steps[0]?.tool).toEqual(first.tool);
+  });
+
+  it("refuses a step that claims both Atomic-test and tool provenance", () => {
+    const value = valid();
+    const first = value.steps[0];
+    if (!first) throw new Error("fixture has no first step");
+    first.test = { project: "Atomic Red Team", guid: "test-guid", executor: "sh", elevated: false };
+    first.tool = { name: "sqlmap", version: "1.8.4-1" };
+
+    expect(() => readRecording(value)).toThrow('Step "1" has both test and tool provenance; a step names either a published test or a published tool.');
+  });
+
+  it.each([
+    [null, 'The published tool of Step "1" is not an object.'],
+    ["sqlmap", 'The published tool of Step "1" is not an object.'],
+    [{ version: "1.8.4-1" }, 'The name of the tool of Step "1" is not text.'],
+    [{ name: "sqlmap" }, 'The version of the tool of Step "1" is not text.'],
+    [{ name: "   ", version: "1.8.4-1" }, 'The name of the tool of Step "1" must be non-empty text.'],
+    [{ name: "\uFEFF", version: "1.8.4-1" }, 'The name of the tool of Step "1" must be non-empty text.'],
+    [{ name: "sqlmap", version: "🧭".repeat(201) }, 'The version of the tool of Step "1" is longer than 200 characters.'],
+  ])("refuses malformed published tool provenance %#", (tool, message) => {
+    expect(refusal(changed(["steps", 0, "tool"], tool))).toBe(message);
+  });
+});
+
 describe("refusing a wrong value in a field the view shows", () => {
   it("refuses an object where the basis of what happened should be text, with a plain message", () => {
     expect(refusal(changed(["steps", 0, "happened", "basis"], { text: "x" }))).toBe('The basis of what happened in Step "1" is not text.');

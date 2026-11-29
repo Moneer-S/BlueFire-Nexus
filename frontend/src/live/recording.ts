@@ -132,6 +132,11 @@ export interface PublishedTest {
   elevated: boolean;
 }
 
+export interface PublishedTool {
+  name: string;
+  version: string;
+}
+
 export interface Happened {
   answer: HappenedAnswer;
   basis: string;
@@ -172,6 +177,7 @@ export interface Step extends StepVerdict {
   plain?: string;
   technique: Technique;
   test?: PublishedTest;
+  tool?: PublishedTool;
   host: string;
   from?: string;
   started?: Time;
@@ -325,6 +331,14 @@ function array(value: unknown, where: string): unknown[] {
 function text(value: unknown, where: string): string {
   if (typeof value !== "string") fail(`${where} is not text.`);
   return value;
+}
+
+/** Provenance labels share the service's 200-character, non-empty text bound. */
+function provenanceText(value: unknown, where: string): string {
+  const raw = text(value, where);
+  if (raw.trim() === "") fail(`${where} must be non-empty text.`);
+  if ([...raw].length > 200) fail(`${where} is longer than 200 characters.`);
+  return raw;
 }
 
 function optionalText(value: unknown, where: string): void {
@@ -529,6 +543,12 @@ export function readRecording(value: unknown, options: { running?: boolean } = {
       text(test.executor, `The executor of the test of ${name}`);
       bool(test.elevated, `Whether the test of ${name} ran as root`);
     }
+    if (step.tool !== undefined) {
+      const tool = object(step.tool, `The published tool of ${name}`);
+      provenanceText(tool.name, `The name of the tool of ${name}`);
+      provenanceText(tool.version, `The version of the tool of ${name}`);
+    }
+    if (step.test !== undefined && step.tool !== undefined) fail(`${name} has both test and tool provenance; a step names either a published test or a published tool.`);
     known(hostIds, step.host, name, "host");
     if (step.from !== undefined) known(hostIds, step.from, `Where ${name} came from`, "host");
     optionalTime(step.started, `The start of ${name}`);
