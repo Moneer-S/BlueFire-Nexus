@@ -99,11 +99,15 @@ def test_webadmins_password_logs_in_over_ssh_once_from_client_not_from_the_attac
     assert [c.subject for c in all_checks() if c.name == "plant: password login"] == [
         login.subject,
         "ops@client to siteadmin@web",
+        "ops@client to release-manager@web",
     ]
 
     siteadmin = named("plant: password login", "ops@client to siteadmin@web")
     assert (siteadmin.commands[0].host, siteadmin.commands[0].user) == ("client", "ops")
     assert siteadmin.expected == ["siteadmin"]
+    release_manager = named("plant: password login", "ops@client to release-manager@web")
+    assert (release_manager.commands[0].host, release_manager.commands[0].user) == ("client", "ops")
+    assert release_manager.expected == ["release-manager"]
 
 
 def test_the_shop_page_passes_only_with_status_200_no_database_error_and_an_item() -> None:
@@ -230,11 +234,13 @@ def test_the_ready_gate_compares_each_known_hosts_entry_with_its_hosts_key() -> 
     known = checks[-1]
 
     assert [c.subject for c in checks] == [
+        "host attacker: root knows web",
         "host client: ops knows web",
         "host client: staff1 knows web",
         "host client: staff2 knows web",
         "host client: staff3 knows web",
         "host web: webadmin knows build",
+        "host web: release-manager knows build",
     ]
     assert [c.host for c in known.commands] == ["build", "web"]
     key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStandIn"
@@ -262,11 +268,14 @@ def test_the_weaknesses_range_one_plants_are_listed_for_the_manifest() -> None:
         "web: the account webadmin has the password that line 475 of the published list "
         "atomics/T1110.004/src/credstuffuserpass.txt gives it",
         "web: the account siteadmin has a planted password",
+        "web: the account release-manager has a planted password",
         "web: the SSH server accepts passwords",
         "web: pam_unix has nodelay, so a failed password is answered without a pause",
         "web: webadmin holds the rsa key deploy without a passphrase, and deploy@build accepts it",
+        "web: release-manager holds the rsa key release-deploy without a passphrase, and deploy@build accepts it",
         "web: /var/www/app/config.php holds the password of db's database user shop, mode 0644",
         "web: /tmp/stage is a folder owned by webadmin, mode 0700",
+        "web: /tmp/release-stage is a folder owned by release-manager, mode 0700",
         "build: /etc/buildbot/signing.env is readable by the group deploy",
     ]
 
