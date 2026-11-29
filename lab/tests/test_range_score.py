@@ -5,6 +5,7 @@ two steps, a few archive lines and alerts in the shape Wazuh writes them, at
 made-up times and addresses. Nothing in it was recorded on a machine.
 """
 
+import copy
 import gzip
 import hashlib
 import importlib
@@ -564,6 +565,103 @@ def test_named_recording_refuses_planned_ids_from_another_route() -> None:
             spec,
             {"route": "shop-door", "planned": ["s01"], "steps": []},
         )
+
+
+def test_named_recording_closes_a_proved_turn_and_its_resolved_executed_prefix() -> None:
+    spec = {
+        "path": {
+            "edges": [{"from_step": "s02", "outcome": "blocked", "to_step": "t01"}],
+            "routes": [
+                {
+                    "name": "ssh",
+                    "steps": [
+                        {"id": "s01"},
+                        {"id": "s02", "blocked_by": "ssh-account"},
+                        {"id": "s03"},
+                    ],
+                },
+                {
+                    "name": "shop",
+                    "steps": [{"id": "t01", "blocked_by": "web-firewall"}, {"id": "t02"}],
+                },
+            ],
+        }
+    }
+    path = {
+        "route": "ssh",
+        "planned": ["s01", "s02", "t01", "t02"],
+        "steps": [
+            {"id": "s01", "happened": "took effect"},
+            {
+                "id": "s02",
+                "happened": "blocked",
+                "why": "the account response denied this SSH attempt",
+                "block": {
+                    "response": "ssh-account",
+                    "result": "pass",
+                    "basis": "the account response denied this SSH attempt",
+                    "evidence": [{"raw_ref": "auth.log:41"}],
+                },
+                "turn": {"outcome": "blocked", "to_step": "t01"},
+            },
+            {
+                "id": "t01",
+                "happened": "blocked",
+                "why": "the firewall interrupted this request",
+                "block": {
+                    "response": "web-firewall",
+                    "result": "pass",
+                    "basis": "the firewall interrupted this request",
+                    "evidence": [{"transaction_id": "tx-7"}],
+                },
+            },
+        ],
+        "turns": [
+            {
+                "from_step": "s02",
+                "outcome": "blocked",
+                "to_step": "t01",
+                "from_route": "ssh",
+                "to_route": "shop",
+            }
+        ],
+    }
+
+    selected = recording.selected_path_steps(spec, path)
+
+    assert [step["id"] for step in selected] == ["s01", "s02", "t01", "t02"]
+
+    no_proof = copy.deepcopy(path)
+    no_proof["steps"][1]["happened"] = "attempted without effect"
+    with pytest.raises(ValueError, match="no executed blocked source step"):
+        recording.selected_path_steps(spec, no_proof)
+
+    invented = copy.deepcopy(path)
+    invented["turns"][0]["to_step"] = "t02"
+    with pytest.raises(ValueError, match="not a declared path edge"):
+        recording.selected_path_steps(spec, invented)
+
+    unproved = copy.deepcopy(path)
+    unproved["steps"][2]["block"]["result"] = "fail"
+    with pytest.raises(ValueError, match="blocked step 't01' has no closed positive proof"):
+        recording.selected_path_steps(spec, unproved)
+
+    unaccounted = copy.deepcopy(path)
+    unaccounted["turns"] = []
+    with pytest.raises(ValueError, match="does not account for every step turn"):
+        recording.selected_path_steps(spec, unaccounted)
+
+
+def test_path_outcome_names_the_terminal_proved_stop_without_claiming_a_goal_check() -> None:
+    race = {
+        "start": "2026-11-23T22:15:22.151157Z",
+        "result": True,
+        "not reached": "the goal was not reached",
+    }
+
+    assert score.path_outcome(race, ["t01"]) == (
+        "the path did not reach its goal (the goal was not reached); it was stopped at t01"
+    )
 
 
 def rewrite(folder: Path, change) -> None:

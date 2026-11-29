@@ -1,0 +1,138 @@
+import pytest
+
+from bluefire_lab.range import block_proof
+
+REQUEST = {
+    "_source_ip": "10.0.0.2",
+    "_request": {
+        "uri_path": "/search.php",
+        "request_method": "GET",
+        "user_agent_prefix": "sqlmap/",
+    },
+}
+
+
+def test_web_firewall_proof_binds_the_fresh_cursor_and_closed_sqlmap_request() -> None:
+    calls = []
+
+    class Run:
+        def web_firewall_cursor(self):
+            return {"offset": 41}
+
+        def web_firewall_finish(self, cursor):
+            calls.append(("finish", cursor))
+
+        def web_firewall_proof(self, cursor, **request):
+            calls.append((cursor, request))
+            return {
+                "transaction_id": "tx-7",
+                "source_ip": request["source_ip"],
+                "uri": request["uri_path"],
+                "method": request["request_method"],
+                "user_agent": "sqlmap/1.8.4#stable (https://sqlmap.org)",
+                "status": 403,
+                "interrupted": True,
+                "rules": [913100, 949110],
+            }
+
+    provider = block_proof.for_run(Run())
+    assert provider is not None
+    cursor = provider.before("web-firewall", REQUEST)
+    cursor = provider.finish("web-firewall", REQUEST, cursor)
+    proof = provider.after("web-firewall", REQUEST, cursor)
+
+    assert calls == [
+        ("finish", {"offset": 41}),
+        (
+            {"offset": 41},
+            {
+                "source_ip": "10.0.0.2",
+                "uri_path": "/search.php",
+                "request_method": "GET",
+                "user_agent_prefix": "sqlmap/",
+            },
+        ),
+    ]
+    assert proof is not None and proof.result == "pass"
+    assert proof.evidence[0]["transaction_id"] == "tx-7"
+
+
+def test_web_firewall_proof_fails_closed_for_no_match_or_changed_request_identity() -> None:
+    class Run:
+        def web_firewall_cursor(self):
+            return {"offset": 41}
+
+        def web_firewall_finish(self, _cursor):
+            return None
+
+        def web_firewall_proof(self, _cursor, **_request):
+            return None
+
+    provider = block_proof.for_run(Run())
+    assert provider is not None
+    cursor = provider.before("web-firewall", REQUEST)
+    cursor = provider.finish("web-firewall", REQUEST, cursor)
+
+    no_match = provider.after("web-firewall", REQUEST, cursor)
+    changed = {
+        **REQUEST,
+        "_request": {**REQUEST["_request"], "user_agent_prefix": "browser/"},
+    }
+    wrong_request = provider.after("web-firewall", changed, cursor)
+
+    assert no_match is not None and no_match.result == "fail"
+    assert wrong_request is not None and wrong_request.result == "error"
+
+
+def test_web_firewall_proof_requires_its_step_window_to_finish() -> None:
+    class MissingFinish:
+        def web_firewall_cursor(self):
+            return {"offset": 41}
+
+        def web_firewall_proof(self, _cursor, **_request):
+            raise AssertionError("proof must not run for an open window")
+
+    provider = block_proof.for_run(MissingFinish())
+    assert provider is not None
+    opened = provider.before("web-firewall", REQUEST)
+
+    still_open = provider.after("web-firewall", REQUEST, opened)
+    close_failed = provider.finish("web-firewall", REQUEST, opened)
+    after_failed_close = provider.after("web-firewall", REQUEST, close_failed)
+
+    assert still_open is not None and still_open.result == "error"
+    assert "not closed" in still_open.basis
+    assert after_failed_close is not None and after_failed_close.result == "error"
+    assert "could not be closed" in after_failed_close.basis
+
+
+def test_a_mode_or_an_unprepared_cursor_cannot_become_block_proof() -> None:
+    class Run:
+        web_firewall_mode = "blocking"
+
+    assert block_proof.for_run(Run()) is None
+
+    class WithMethods:
+        def web_firewall_cursor(self):
+            return None
+
+        def web_firewall_proof(self, _cursor, **_request):
+            raise AssertionError("an unprepared proof must not run")
+
+    provider = block_proof.for_run(WithMethods())
+    assert provider is not None
+    assert provider.before("ssh-account", REQUEST) is None
+    assert provider.before("web-firewall", REQUEST) is None
+    malformed = provider.after("web-firewall", REQUEST, {"offset": 1})
+    assert malformed is not None and malformed.result == "error"
+
+
+def test_manifest_block_evidence_is_bounded_and_json_serializable() -> None:
+    with pytest.raises(ValueError, match="retain positive evidence"):
+        block_proof.BlockProof("pass", "matched")
+    with pytest.raises(ValueError, match="at most 16 items"):
+        block_proof.BlockProof("pass", "matched", tuple({"id": number} for number in range(17)))
+    with pytest.raises(ValueError, match="JSON data"):
+        block_proof.BlockProof("pass", "matched", ({"raw": object()},))
+    with pytest.raises(ValueError, match="UTF-8 bytes"):
+        block_proof.BlockProof("pass", "matched", ({"raw": "x" * (32 * 1024)},))

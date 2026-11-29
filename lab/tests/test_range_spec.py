@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ SEAL_CHECK = Path(__file__).parents[1] / "range" / "seal-check.yaml"
 IMAGE = "nginx:1.28.0-bookworm@sha256:" + "5" * 64
 BASE_IMAGE = "ubuntu:noble@sha256:" + "6" * 64
 TOOL_SNAPSHOT = "20261120T000000Z"
+RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
 
 
 def a_spec(**changes) -> dict:
@@ -167,6 +169,90 @@ def named_routes(*routes: tuple[str, list[dict]], default: str = "password-door"
         "default_route": default,
         "routes": [{"name": name, "steps": steps} for name, steps in routes],
     }
+
+
+def range_one_document() -> dict:
+    return range_spec.read(RANGE_ONE.read_text(encoding="utf-8"))
+
+
+def range_one_step(document: dict, step_id: str) -> dict:
+    return next(
+        step for route in document["path"]["routes"] for step in route["steps"] if step["id"] == step_id
+    )
+
+
+def test_range_one_declares_only_the_two_closed_response_doors_and_one_blocked_turn() -> None:
+    spec = range_spec.load(RANGE_ONE)
+
+    assert spec.path_edges == (range_spec.PathEdge("s02", "blocked", "t01", "ssh", "shop"),)
+    by_id = {step.id: step for route in spec.routes for step in route.steps}
+    assert by_id["s02"].blocked_by == "ssh-account"
+    assert by_id["t01"].blocked_by == "web-firewall"
+    assert all(step.blocked_by is None for step_id, step in by_id.items() if step_id not in ("s02", "t01"))
+
+
+def test_blocked_by_rejects_an_unknown_response_and_the_wrong_door() -> None:
+    unknown = range_one_document()
+    range_one_step(unknown, "s02")["blocked_by"] = "some-mode-flag"
+    with pytest.raises(range_spec.SpecError, match="must be ssh-account or web-firewall"):
+        range_spec.parse(unknown)
+
+    wrong_ssh_step = range_one_document()
+    range_one_step(wrong_ssh_step, "s03")["blocked_by"] = "ssh-account"
+    with pytest.raises(range_spec.SpecError, match="only the s02 attacker-to-web SSH step"):
+        range_spec.parse(wrong_ssh_step)
+
+    wrong_web_response = range_one_document()
+    range_one_step(wrong_web_response, "t01")["blocked_by"] = "ssh-account"
+    with pytest.raises(range_spec.SpecError, match="only the closed t01 sqlmap request"):
+        range_spec.parse(wrong_web_response)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda document: document["path"]["edges"][0].update(outcome="failed"), "outcome must be blocked"),
+        (lambda document: document["path"]["edges"][0].update(to_step="missing"), "unknown step"),
+        (lambda document: document["path"]["edges"][0].update(to_step="t02"), "first step"),
+        (lambda document: document["path"]["edges"][0].update(to_step="s01"), "another route"),
+        (
+            lambda document: document["path"]["edges"].append(copy.deepcopy(document["path"]["edges"][0])),
+            "duplicate outcome route",
+        ),
+        (
+            lambda document: document["path"]["edges"].append(
+                {"from_step": "t01", "outcome": "blocked", "to_step": "s01"}
+            ),
+            "must not form a cycle",
+        ),
+    ],
+)
+def test_blocked_edges_fail_closed(change, message: str) -> None:
+    document = range_one_document()
+    change(document)
+
+    with pytest.raises(range_spec.SpecError, match=message):
+        range_spec.parse(document)
+
+
+def test_a_blocked_edge_requires_a_response_bound_source_step() -> None:
+    document = range_one_document()
+    del range_one_step(document, "s02")["blocked_by"]
+
+    with pytest.raises(range_spec.SpecError, match="source step s02 has no blocked_by"):
+        range_spec.parse(document)
+
+
+def test_edges_are_not_available_on_a_legacy_unnamed_path() -> None:
+    document = a_spec(
+        path={
+            "steps": [route_step("s01", "T1000", "left")],
+            "edges": [{"from_step": "s01", "outcome": "blocked", "to_step": "s01"}],
+        }
+    )
+
+    with pytest.raises(range_spec.SpecError, match="available only on a path with named routes"):
+        range_spec.parse(document)
 
 
 def test_named_routes_are_typed_and_all_their_atomic_steps_are_collected_for_fetching() -> None:

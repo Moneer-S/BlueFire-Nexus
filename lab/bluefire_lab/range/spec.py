@@ -129,6 +129,7 @@ TOOL_STEP_KEYS = {
     "check",
     "expect",
     "plain",
+    "blocked_by",
 }
 TOOL_STEP_REQUIRED = {"name", "host", "to", "account", "workdir", "cleanup", "check"}
 ATOMIC_FILE = re.compile(r"atomic:(T[0-9]{4}(?:\.[0-9]{3})?/src/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)\Z")
@@ -425,6 +426,7 @@ class AtomicRouteStep:
     id: str
     technique: str
     host: str | None
+    blocked_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -445,6 +447,7 @@ class ToolRouteStep:
     expect: tuple[int, ...]
     plain: str
     invocation: SqlmapInvocation
+    blocked_by: str | None = None
 
 
 RouteStep = AtomicRouteStep | ToolRouteStep
@@ -460,6 +463,17 @@ class NamedRoute:
     # Every declared step in order. Tool steps already hold their closed adapter result; Atomic
     # steps remain intentionally light until path.plan reads their pinned upstream test.
     steps: tuple[RouteStep, ...] = ()
+
+
+@dataclass(frozen=True)
+class PathEdge:
+    """One declared cross-route turn after a proved step outcome."""
+
+    from_step: str
+    outcome: str
+    to_step: str
+    from_route: str
+    to_route: str
 
 
 @dataclass(frozen=True)
@@ -487,6 +501,9 @@ class Spec:
     # Named alternatives through the same range. `steps` above is their Atomic-test union.
     routes: tuple[NamedRoute, ...] = ()
     default_route: str | None = None
+    # Routing is not evidence. The executor follows one of these only after a positive
+    # response proof establishes the declared outcome of its source step.
+    path_edges: tuple[PathEdge, ...] = ()
 
     @property
     def path_hosts(self) -> set[str]:
@@ -660,10 +677,11 @@ def parse(data: object, text: str = "", folder: Path | None = None) -> Spec:
             raise SpecError(f"network {network} has no host")
     _defense_hosts(hosts, wazuh, watch)
     steps, routes, default_route = _steps(data.get("path"), hosts, declared_tools)
+    path_edges = _path_edges(data.get("path"), routes)
     spec = Spec(
         name, 1, prefix, min_engine, tuple(networks), hosts, text, base, wazuh, watch, atomics, steps, folder
     )
-    spec = replace(spec, routes=routes, default_route=default_route)
+    spec = replace(spec, routes=routes, default_route=default_route, path_edges=path_edges)
     if "activity" in data:
         # Imported here, since that module reads this one's types.
         from .activity import parse as parse_activity
@@ -1683,6 +1701,17 @@ def _defenses(value: object, rule_sets: tuple[RuleSet, ...], wazuh: Wazuh | None
     return tuple(found)
 
 
+def _blocked_by(step: dict, where: str) -> str | None:
+    """The closed response id that may prove this step blocked, never the proof itself."""
+
+    value = step.get("blocked_by")
+    if value is None:
+        return None
+    if value not in ("ssh-account", "web-firewall"):
+        raise SpecError(f"{where}: blocked_by must be ssh-account or web-firewall")
+    return value
+
+
 def _tool_route_step(
     step: dict,
     hosts: dict[str, Host],
@@ -1778,6 +1807,10 @@ def _tool_route_step(
             f"{label}: check must verify the adapter's regular, non-empty mode-0600 credential file"
         )
 
+    blocked_by = _blocked_by(step, label)
+    if blocked_by is not None and (blocked_by != "web-firewall" or step_id != "t01"):
+        raise SpecError(f"{label}: only the closed t01 sqlmap request can be blocked_by web-firewall")
+
     return ToolRouteStep(
         id=step_id,
         tool=sqlmap_step.TOOL,
@@ -1793,6 +1826,7 @@ def _tool_route_step(
         expect=tuple(expect),
         plain=plain.strip(),
         invocation=invocation,
+        blocked_by=blocked_by,
     )
 
 
@@ -1850,7 +1884,34 @@ def _atomic_steps(
             )
         found.append((technique, step.get("host")))
         if seen_ids is not None:
-            route_steps.append(AtomicRouteStep(step_id, technique, step.get("host")))
+            label = f"step {step_id} of {where}"
+            blocked_by = _blocked_by(step, label)
+            if blocked_by is not None:
+                transport = step.get("transport")
+                compatible = (
+                    blocked_by == "ssh-account"
+                    and step_id == "s02"
+                    and step.get("host") == "web"
+                    and step.get("account") == "webadmin"
+                    and isinstance(transport, dict)
+                    and transport.get("kind") == "ssh"
+                    and transport.get("source") == "attacker"
+                    and transport.get("target") == "web"
+                    and transport.get("account") == "webadmin"
+                )
+                if not compatible:
+                    raise SpecError(
+                        f"{label}: only the s02 attacker-to-web SSH step as webadmin can be "
+                        "blocked_by ssh-account"
+                    )
+            route_steps.append(
+                AtomicRouteStep(
+                    step_id,
+                    technique,
+                    step.get("host"),
+                    blocked_by,
+                )
+            )
     return tuple(found), tuple(step_ids), tuple(route_steps)
 
 
@@ -1867,10 +1928,12 @@ def _steps(
         raise SpecError("path must be a mapping with steps or named routes")
     named = "routes" in path or "default_route" in path
     if not named:
+        if "edges" in path:
+            raise SpecError("path.edges is available only on a path with named routes")
         atomics, _, _ = _atomic_steps(path.get("steps"), hosts, "the path")
         return atomics, (), None
 
-    allowed = {"start", "hand_off", "default_route", "routes"}
+    allowed = {"start", "hand_off", "default_route", "routes", "edges"}
     unknown = sorted(str(key) for key in path if key not in allowed)
     if unknown:
         raise SpecError(
@@ -1917,6 +1980,66 @@ def _steps(
             f"path.default_route must name one of the routes: {', '.join(route.name for route in routes)}"
         )
     return tuple(all_atomics), tuple(routes), default
+
+
+def _path_edges(path: object, routes: tuple[NamedRoute, ...]) -> tuple[PathEdge, ...]:
+    """Validate the narrow, deterministic cross-route blocked-edge contract."""
+
+    if not isinstance(path, dict) or not routes:
+        return ()
+    raw = path.get("edges", [])
+    if not isinstance(raw, list):
+        raise SpecError("path.edges must be a list")
+
+    by_step = {
+        step.id: (route, position, step) for route in routes for position, step in enumerate(route.steps)
+    }
+    found: list[PathEdge] = []
+    keys: set[tuple[str, str]] = set()
+    for number, item in enumerate(raw, start=1):
+        where = f"path.edges item {number}"
+        edge = _mapping(item, where, {"from_step", "outcome", "to_step"}, {"from_step", "outcome", "to_step"})
+        source_id, outcome, target_id = edge["from_step"], edge["outcome"], edge["to_step"]
+        if outcome != "blocked":
+            raise SpecError(f"{where}: outcome must be blocked")
+        if source_id not in by_step:
+            raise SpecError(f"{where}: from_step names unknown step {source_id!r}")
+        if target_id not in by_step:
+            raise SpecError(f"{where}: to_step names unknown step {target_id!r}")
+        source_route, _source_position, source = by_step[source_id]
+        target_route, target_position, _target = by_step[target_id]
+        if source.blocked_by is None:
+            raise SpecError(f"{where}: source step {source_id} has no blocked_by response id")
+        if source_route.name == target_route.name:
+            raise SpecError(f"{where}: a route turn must go to another route")
+        if target_position != 0:
+            raise SpecError(f"{where}: to_step must be the first step of its route")
+        key = (source_id, outcome)
+        if key in keys:
+            raise SpecError(f"path.edges contains duplicate outcome route for {source_id} {outcome}")
+        keys.add(key)
+        found.append(PathEdge(source_id, outcome, target_id, source_route.name, target_route.name))
+
+    graph: dict[str, set[str]] = {route.name: set() for route in routes}
+    for edge in found:
+        graph[edge.from_route].add(edge.to_route)
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(route: str) -> None:
+        if route in visiting:
+            raise SpecError("path.edges must not form a cycle between routes")
+        if route in visited:
+            return
+        visiting.add(route)
+        for target in graph[route]:
+            visit(target)
+        visiting.remove(route)
+        visited.add(route)
+
+    for route in graph:
+        visit(route)
+    return tuple(found)
 
 
 def _activity_path(path: object) -> object:

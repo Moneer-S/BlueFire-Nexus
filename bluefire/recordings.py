@@ -676,6 +676,22 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
         happened = check.obj(step.get("happened"), f"{where}.happened")
         check.text(happened, "answer", f"{where}.happened", choices=_HAPPENED)
         check.text(happened, "basis", f"{where}.happened", limit=_MAX_LINE)
+        turn = check.part(step, "turn", where)
+        if turn is not None:
+            if set(turn) != {"outcome", "to_step"}:
+                check.fail(f"{where}.turn", "must contain exactly outcome and to_step.")
+            check.text(turn, "outcome", f"{where}.turn", choices=("blocked",))
+            check.ref(turn.get("to_step"), step_ids, f"{where}.turn.to_step", "step")
+            if happened.get("answer") != "blocked":
+                check.fail(f"{where}.turn", "is set, but the source step did not happen blocked.")
+            if step.get("outcome") != "stopped":
+                check.fail(f"{where}.turn", "is set, but the source step's outcome is not stopped.")
+            next_id = steps[index + 1].get("id") if index + 1 < len(steps) else None
+            if turn.get("to_step") != next_id:
+                check.fail(
+                    f"{where}.turn.to_step",
+                    "must name the next executed step after the blocked route turn.",
+                )
         _verdict_words(check, step, where)
         if "compared_with" in step:
             check.ref(step.get("compared_with"), step_ids, f"{where}.compared_with", "step")
