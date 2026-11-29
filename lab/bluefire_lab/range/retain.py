@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import build, retained, wazuh
+from . import build, retained, tool_pins, wazuh
 from . import path as range_path
 from .path import iso
 from .spec import Spec, SpecError, load
@@ -1259,6 +1259,15 @@ def _step_files(
     return planned
 
 
+def _published_tools(spec_text: str, manifest: dict) -> list[dict[str, str | None]]:
+    """Verified tool provenance selected for a retained manifest."""
+
+    try:
+        return tool_pins.verified_from_text(spec_text, manifest.get("tools"))
+    except tool_pins.ToolPinError as error:
+        raise RetainError(f"the source published-tool provenance is not exact: {error}") from error
+
+
 def _project(
     context: HostedContext,
     run: SourceRoot,
@@ -1269,6 +1278,9 @@ def _project(
     source, projected, _ = _manifest(context, run, spec, spec_snapshot, snapshots)
     containers = _containers(source, spec)
     projected["containers"] = containers
+    published_tools = _published_tools(spec.text, source)
+    if published_tools:
+        projected["tools"] = published_tools
     projected["defense"] = _defense(source, spec)
     if spec.atomics is not None:
         atomic = source.get("atomic_red_team")

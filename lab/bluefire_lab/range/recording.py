@@ -40,7 +40,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import recording as lab
-from . import ecs, score, sigma
+from . import ecs, score, sigma, tool_pins
 from . import path as range_path
 from .spec import PACKET_CAPTURE, WAZUH_AGENT, executor_commit, read
 
@@ -129,6 +129,26 @@ def installed(folder: Path, hosts: list[str], package: str) -> str | None:
         if versions:
             return versions[-1]
     return None
+
+
+def published_tool_sources(spec: dict, manifest: dict, names: set[str]) -> list[dict]:
+    """Verified published path tools in the recording's source.tools form."""
+
+    made = []
+    for entry in tool_pins.verified_records(spec, manifest.get("tools")):
+        package = str(entry["package"])
+        if package in names:
+            raise ValueError(f"published tool package {package} collides with another source tool name")
+        names.add(package)
+        made.append(
+            {
+                "name": package,
+                "version": entry["observed_version"],
+                "role": "executor",
+                **entry,
+            }
+        )
+    return made
 
 
 def records(spec: dict, host: str) -> str:
@@ -854,6 +874,13 @@ def build(folder: Path) -> dict:
         source = str(entry.get("source") or "")
         _, mark, version = source.rpartition("@")
         tools.append((name, version if mark else source, "rules"))
+    source_tools = [
+        {"name": name, "version": version, "role": role}
+        for name, version, role in dict.fromkeys(tools)
+        if version
+    ]
+    names = {entry["name"] for entry in source_tools}
+    source_tools += published_tool_sources(spec, manifest, names)
     made = lab.known(
         schema="bluefire.recording/1",
         id=manifest["run_id"],
@@ -869,11 +896,7 @@ def build(folder: Path) -> dict:
             finished=finished,
             run_url=manifest.get("run_url"),
             # A tool whose version the run does not hold is left out, and one is named once.
-            tools=[
-                {"name": name, "version": version, "role": role}
-                for name, version, role in dict.fromkeys(tools)
-                if version
-            ],
+            tools=source_tools,
             setup=lab.known(
                 atomic_commit=atomic.get("commit"),
                 images={host: str(image.get("id")) for host, image in (manifest.get("images") or {}).items()}

@@ -63,7 +63,21 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from . import activity, atomics, build, ossec, packets, plants, rulesets, score, seal, sigma, suricata, wazuh
+from . import (
+    activity,
+    atomics,
+    build,
+    ossec,
+    packets,
+    plants,
+    rulesets,
+    score,
+    seal,
+    sigma,
+    suricata,
+    tool_pins,
+    wazuh,
+)
 from . import path as range_path
 from . import recording as range_recording
 from .spec import Spec, SpecError, load, parse, read
@@ -457,6 +471,7 @@ class Run:
         suricata_image: str | None = None,
     ):
         self.spec = spec
+        self.published_tools = tool_pins.from_text(spec.text)
         self.out = out
         self.plant = plant
         self.hold = hold
@@ -527,6 +542,8 @@ class Run:
                 "note": "the engine's own clock; no result uses it",
             },
         }
+        if self.published_tools:
+            self.manifest["tools"] = tool_pins.declared_records(self.published_tools)
         if spec.wazuh:
             self.manifest["defense"] = {
                 # The pinned version; the seal checks the version the manager and each agent report.
@@ -940,6 +957,26 @@ class Run:
             timeout=timeout,
             check=False,
         )
+
+    def verify_published_tools(self) -> None:
+        """Prove declared package versions inside their running attacker hosts."""
+
+        if not self.published_tools:
+            return
+
+        def probe(host: str, command: str) -> subprocess.CompletedProcess:
+            return self.execute(self.containers[host], command, 30, "engine:tool-pin")
+
+        try:
+            observed = tool_pins.verify(self.published_tools, probe)
+        except tool_pins.VerificationError as error:
+            # Keep only the canonical partial observations, then fail before
+            # ordinary activity or any path step can start.
+            self.manifest["tools"] = error.records
+            self.write()
+            raise EngineError(str(error)) from error
+        self.manifest["tools"] = observed
+        self.write()
 
     def poll(self, host: str, script: str, deadline: float, tag: str = "engine:ready"):
         """Run a check of bash builtins in a host once a second until it exits 0; None when time ran out.
@@ -2144,6 +2181,7 @@ class Run:
                 code, result = EXIT_SEAL, "seal failed"
                 reason = "seal failed after the ready gate: " + failing(segmentation)
                 return code
+            self.verify_published_tools()
             sealed = True
             code, result = EXIT_INVALID, "invalid"
             self.plant_checks()
@@ -2608,18 +2646,22 @@ def run(
 
     previous = signal.signal(signal.SIGTERM, stop)
     try:
-        run_options = {"suricata_image": suricata_image}
-        if route is not None:
-            run_options["route"] = route
-        engine = Run(
-            spec,
-            Path(spec_path).name,
-            out,
-            plant,
-            hold,
-            rule_engine,
-            **run_options,
-        )
+        try:
+            run_options = {"suricata_image": suricata_image}
+            if route is not None:
+                run_options["route"] = route
+            engine = Run(
+                spec,
+                Path(spec_path).name,
+                out,
+                plant,
+                hold,
+                rule_engine,
+                **run_options,
+            )
+        except tool_pins.ToolPinError as error:
+            print(f"bluefire-lab range: {error}")
+            return EXIT_REFUSED
         engine.run()
         # The teardown can still change the outcome after the sequence returned.
         code = engine.manifest["exit_code"]

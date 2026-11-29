@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 import pytest
+import yaml
 
 from bluefire_lab.__main__ import main
 from bluefire_lab.range import build, retain, retained
@@ -323,6 +324,53 @@ def source_hashes(run: Path) -> dict[str, str]:
         for path in run.rglob("*")
         if path.is_file()
     }
+
+
+def test_retained_manifest_carries_only_verified_published_tool_provenance():
+    snapshot = "20261120T000000Z"
+    version = "1.8.4-1"
+    spec_text = yaml.safe_dump(
+        {
+            "base": {"apt_snapshot": snapshot},
+            "hosts": {"attacker": {"kind": "attacker", "packages": ["sqlmap"]}},
+            "tools": [
+                {
+                    "package": "sqlmap",
+                    "host": "attacker",
+                    "version": version,
+                    "snapshot": snapshot,
+                }
+            ],
+        },
+        sort_keys=False,
+    )
+    canonical = {
+        "package": "sqlmap",
+        "host": "attacker",
+        "declared_version": version,
+        "observed_version": version,
+        "snapshot": snapshot,
+    }
+
+    carried = retain._published_tools(spec_text, {"tools": [canonical]})
+
+    assert carried == [canonical]
+    assert set(carried[0]) == {
+        "package",
+        "host",
+        "declared_version",
+        "observed_version",
+        "snapshot",
+    }
+    private = ["staff-" + "password", "dump-" + "contents", "/" + "home" + "/attacker"]
+    assert all(value not in json.dumps(carried) for value in private)
+    for tools in (
+        [],
+        [{**canonical, "observed_version": "1.8.5-1"}],
+        [{**canonical, "dump": private[1]}],
+    ):
+        with pytest.raises(retain.RetainError, match="published-tool provenance"):
+            retain._published_tools(spec_text, {"tools": tools})
 
 
 def test_exports_identity_bytes_with_derived_hosted_provenance_and_actual_verification(tmp_path):
