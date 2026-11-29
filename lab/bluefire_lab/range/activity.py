@@ -161,14 +161,32 @@ def path_uses(path: object, hosts: dict[str, Host]) -> tuple[set[tuple[str, str]
     start = path.get("start")
     if isinstance(start, dict) and isinstance(start.get("host"), str):
         sources.add(start["host"])
-    for step in path.get("steps") or []:
-        if not isinstance(step, dict):
-            continue
-        if isinstance(step.get("host"), str) and isinstance(step.get("account"), str):
-            accounts.add((step["host"], step["account"]))
-        args = step.get("args")
-        for value in args.values() if isinstance(args, dict) else []:
-            accounts |= {(host, account) for account, host in AT_HOST.findall(str(value)) if host in hosts}
+
+    sections = [path]
+    if "routes" in path or "default_route" in path:
+        routes = path.get("routes")
+        if not isinstance(routes, list) or not routes:
+            raise SpecError("path.routes must be a non-empty list of named routes")
+        sections = []
+        for number, route in enumerate(routes, start=1):
+            if not isinstance(route, dict):
+                raise SpecError(f"path.routes item {number} must be a mapping")
+            steps = route.get("steps")
+            if not isinstance(steps, list) or not steps:
+                raise SpecError(f"path.routes item {number} must have a non-empty steps list")
+            sections.append(route)
+
+    for section in sections:
+        for step in section.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            if isinstance(step.get("host"), str) and isinstance(step.get("account"), str):
+                accounts.add((step["host"], step["account"]))
+            args = step.get("args")
+            for value in args.values() if isinstance(args, dict) else []:
+                accounts |= {
+                    (host, account) for account, host in AT_HOST.findall(str(value)) if host in hosts
+                }
     return accounts, sources
 
 

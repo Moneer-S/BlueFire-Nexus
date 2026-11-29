@@ -6,6 +6,7 @@ import math
 import shutil
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,83 @@ def refused(data: dict) -> str:
 
 
 CRON = {"name": "tidy", "host": "web", "account": "www-data", "every": 60, "do": "cron", "run": "true"}
+
+
+def named_path() -> dict:
+    return {
+        "start": {"host": "attacker"},
+        "default_route": "ssh",
+        "routes": [
+            {
+                "name": "ssh",
+                "steps": [{"host": "web", "account": "webadmin"}],
+            },
+            {
+                "name": "shop",
+                "steps": [
+                    {
+                        "host": "web",
+                        "account": "release-manager",
+                        "args": {"domain": "deploy@build"},
+                    }
+                ],
+            },
+        ],
+    }
+
+
+def test_path_uses_collects_step_and_argument_accounts_from_every_named_route() -> None:
+    spec = loaded()
+
+    accounts, sources = activity.path_uses(named_path(), spec.hosts)
+
+    assert accounts == {
+        ("web", "webadmin"),
+        ("web", "release-manager"),
+        ("build", "deploy"),
+    }
+    assert "attacker" in sources
+
+
+@pytest.mark.parametrize(
+    ("host", "account"),
+    [
+        ("web", "webadmin"),
+        ("web", "release-manager"),
+        ("build", "deploy"),
+    ],
+)
+def test_an_account_from_either_named_route_is_refused_for_ordinary_activity(
+    host: str, account: str
+) -> None:
+    spec = loaded()
+    hosts = spec.hosts.copy()
+    hosts["web"] = replace(
+        hosts["web"],
+        accounts=hosts["web"].accounts + (range_spec.Account("release-manager", "/bin/bash"),),
+    )
+    ordinary = {
+        "seed": 1,
+        "warmup_seconds": 0,
+        "tail_seconds": 0,
+        "jobs": [{**CRON, "host": host, "account": account}],
+    }
+
+    with pytest.raises(range_spec.SpecError) as error:
+        activity.parse(ordinary, hosts, named_path(), spec.watch)
+
+    assert f"uses the account {account} on {host}, which the path uses" in str(error.value)
+
+
+def test_path_uses_refuses_a_malformed_named_route_wrapper() -> None:
+    with pytest.raises(
+        range_spec.SpecError,
+        match="path.routes must be a non-empty list of named routes",
+    ):
+        activity.path_uses(
+            {"default_route": "ssh", "routes": {}},
+            loaded().hosts,
+        )
 
 
 def test_range_one_has_the_busier_jobs_on_accounts_the_path_does_not_use() -> None:
