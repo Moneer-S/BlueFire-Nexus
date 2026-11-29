@@ -551,11 +551,36 @@ def test_range_one_loads_with_seven_hosts_on_three_networks() -> None:
     assert spec.hosts["web"].account("shoparchive") is not None
     assert spec.hosts["build"].account("monitor") is not None
     assert "netcat-openbsd" in spec.hosts["build"].packages
+    assert spec.wazuh.ssh_response == range_spec.SshResponse("ssh-account", 40112, "webadmin")
+    assert spec.ssh_response_host == "web"
+    assert range_spec.ACTIVE_RESPONSE_LOG in {log.path for log in spec.watch_for("web").logs}
     for account in ("staff1", "staff2", "staff3"):
         holder, key = spec.key(f"{account}-login")
         assert holder == "client"
         assert key.private == account
         assert key.authorized == (account, "web")
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda response, document: response.update(id="source-block"), "id must be ssh-account"),
+        (lambda response, document: response.update(rule_id=5763), "rule_id must be the stock"),
+        (lambda response, document: response.update(account="root"), "must be a non-root Unix account"),
+        (lambda response, document: response.update(account="missing"), "must belong to exactly one host"),
+        (
+            lambda response, document: document["defense"]["watch"]["logs"].pop(),
+            "active-responses.log in the guarded host's watched logs",
+        ),
+    ],
+)
+def test_the_ssh_response_declaration_is_bounded_and_retains_its_raw_log(change, message: str) -> None:
+    document = range_spec.read(RANGE_ONE.read_text(encoding="utf-8"))
+    response = document["defense"]["wazuh"]["ssh_response"]
+    change(response, document)
+
+    with pytest.raises(range_spec.SpecError, match=message):
+        range_spec.parse(document, folder=RANGE_ONE.parent)
 
 
 def test_range_one_monitor_proves_every_port_was_attempted_before_completion() -> None:

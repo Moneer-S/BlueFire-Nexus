@@ -32,11 +32,13 @@ defense:
       sha512: 5ee41846e81b2f5f5017bb0f968ac039443f09a400e5feb8121a4e52db6bb8d1c91683667b03a657a0236c858bd1f159026b493ace504ec8f92e491e6c8ae04d  # pragma: allowlist secret
     alert_level: 12
     off: [command_monitoring, sca, rootcheck, syscollector]
+    ssh_response: {id: ssh-account, rule_id: 40112, account: webadmin}
   watch:                           # every host with an agent
     logs:
       - {path: /var/log/auth.log, format: syslog}
       - {path: /var/log/snoopy.log, format: syslog}
       - {path: /var/log/dpkg.log, format: syslog}
+      - {path: /var/ossec/logs/active-responses.log, format: syslog}
     fim_realtime: [/etc, /home, /root, /tmp, /var/tmp]
 rule_sets:                         # rule sets, each file pinned before use
   sigma:

@@ -149,6 +149,11 @@ PACKET_CAPTURE = "packet-capture"
 SENSORS = {WAZUH_AGENT: "defense.wazuh", PACKET_CAPTURE: "a host with capture: packets"}
 # The rules the Wazuh manager of defense.wazuh runs live, as a defense names them.
 WAZUH_RULES = "wazuh"
+# The one Wazuh response this range can declare. Runtime selection is separate: a
+# declared response is available to a run, not necessarily enabled for it.
+SSH_ACCOUNT_RESPONSE = "ssh-account"
+SSH_ACCOUNT_RULE = 40112
+ACTIVE_RESPONSE_LOG = "/var/ossec/logs/active-responses.log"
 # The kinds of rule set the lab can give a recorded run to, and the kinds of sensor whose records
 # each kind reads. The live rules read what the agents send.
 RULE_KINDS = {"sigma": (WAZUH_AGENT,), "suricata": (PACKET_CAPTURE,)}
@@ -197,6 +202,15 @@ class Base:
 
 
 @dataclass(frozen=True)
+class SshResponse:
+    """The bounded account response used to guard the password-list SSH route."""
+
+    id: str
+    rule_id: int
+    account: str
+
+
+@dataclass(frozen=True)
 class Wazuh:
     manager_image: str
     agent_version: str
@@ -206,6 +220,7 @@ class Wazuh:
     # are still written to alerts.json and can be shown for review. It changes no image.
     alert_level: int
     off: tuple[str, ...]
+    ssh_response: SshResponse | None = None
 
     @property
     def version(self) -> str:
@@ -521,6 +536,15 @@ class Spec:
 
         return self.watch.merged(self.hosts[host].watch)
 
+    @property
+    def ssh_response_host(self) -> str | None:
+        """The one SSH/agent host that owns the declared guarded account."""
+
+        if self.wazuh is None or self.wazuh.ssh_response is None:
+            return None
+        account = self.wazuh.ssh_response.account
+        return next((host.name for host in self.hosts.values() if host.account(account) is not None), None)
+
 
 @dataclass(frozen=True)
 class Probe:
@@ -648,6 +672,7 @@ def parse(data: object, text: str = "", folder: Path | None = None) -> Spec:
             spec,
             activity=parse_activity(data["activity"], hosts, _activity_path(data.get("path")), watch),
         )
+    _ssh_response_host(hosts, wazuh, watch)
     rule_sets = _rule_sets(data["rule_sets"], atomics) if "rule_sets" in data else ()
     defenses = _defenses(data["defenses"], rule_sets, wazuh) if "defenses" in data else ()
     capture_hosts = [host for host in hosts.values() if host.capture == "packets"]
@@ -790,7 +815,7 @@ def _defense(value: object) -> tuple[Wazuh, Watch]:
     wazuh = _mapping(
         defense["wazuh"],
         "defense.wazuh",
-        {"manager_image", "agent_deb", "alert_level", "off"},
+        {"manager_image", "agent_deb", "alert_level", "off", "ssh_response"},
         {"manager_image", "agent_deb", "alert_level"},
     )
     manager_image = wazuh["manager_image"]
@@ -827,8 +852,30 @@ def _defense(value: object) -> tuple[Wazuh, Watch]:
     off = wazuh.get("off", [])
     if not isinstance(off, list) or any(item not in OFF for item in off) or len(set(off)) != len(off):
         raise SpecError(f"defense.wazuh.off may list only these agent features, once each: {', '.join(OFF)}")
+    ssh_response = None
+    if "ssh_response" in wazuh:
+        entry = _mapping(
+            wazuh["ssh_response"],
+            "defense.wazuh.ssh_response",
+            {"id", "rule_id", "account"},
+            {"id", "rule_id", "account"},
+        )
+        if entry["id"] != SSH_ACCOUNT_RESPONSE:
+            raise SpecError(
+                f"defense.wazuh.ssh_response.id must be {SSH_ACCOUNT_RESPONSE}: no other Wazuh response "
+                "is implemented"
+            )
+        if entry["rule_id"] != SSH_ACCOUNT_RULE or isinstance(entry["rule_id"], bool):
+            raise SpecError(
+                f"defense.wazuh.ssh_response.rule_id must be the stock success-after-failures rule "
+                f"{SSH_ACCOUNT_RULE}"
+            )
+        account = entry["account"]
+        if not isinstance(account, str) or not ACCOUNT.match(account) or account == "root":
+            raise SpecError("defense.wazuh.ssh_response.account must be a non-root Unix account name")
+        ssh_response = SshResponse(entry["id"], entry["rule_id"], account)
     watch = _watch(defense.get("watch", {}), "defense.watch")
-    return Wazuh(manager_image, version, sha512, level, tuple(off)), watch
+    return Wazuh(manager_image, version, sha512, level, tuple(off), ssh_response), watch
 
 
 def _defense_hosts(hosts: dict[str, Host], wazuh: Wazuh | None, watch: Watch) -> None:
@@ -862,6 +909,31 @@ def _defense_hosts(hosts: dict[str, Host], wazuh: Wazuh | None, watch: Watch) ->
                 "defense.watch.logs (format syslog), since the engine's ready and end nonces and its "
                 "marks are lines in auth.log and snoopy.log, and without them the range is never ready"
             )
+
+
+def _ssh_response_host(hosts: dict[str, Host], wazuh: Wazuh | None, watch: Watch) -> None:
+    """Validate the one host that can apply and retain the declared SSH response."""
+
+    if wazuh is None or wazuh.ssh_response is None:
+        return
+    account = wazuh.ssh_response.account
+    owners = [host for host in hosts.values() if host.account(account) is not None]
+    if len(owners) != 1:
+        raise SpecError(f"defense.wazuh.ssh_response.account {account} must belong to exactly one host")
+    owner = owners[0]
+    if not owner.agent or "sshd" not in owner.services:
+        raise SpecError(
+            f"defense.wazuh.ssh_response.account {account} belongs to host {owner.name}, which must "
+            "run sshd with a Wazuh agent"
+        )
+    response_log = next(
+        (log for log in watch.merged(owner.watch).logs if log.path == ACTIVE_RESPONSE_LOG), None
+    )
+    if response_log is None or response_log.format != "syslog":
+        raise SpecError(
+            f"the SSH response needs {ACTIVE_RESPONSE_LOG} in the guarded host's watched logs "
+            "with format syslog, so its raw actions and delivery are retained"
+        )
 
 
 def _host(name: str, settings: object, networks: dict, base: Base | None, wazuh: Wazuh | None) -> Host:

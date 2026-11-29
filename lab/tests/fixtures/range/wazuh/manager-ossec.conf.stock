@@ -56,6 +56,12 @@
   </syscheck>
 
   <!-- Active response -->
+  <command>
+    <name>disable-account</name>
+    <executable>disable-account</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>
+
   <global>
     <white_list>127.0.0.1</white_list>
   </global>
