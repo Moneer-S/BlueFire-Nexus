@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bluefire_lab.range import engine
+from bluefire_lab.range import build, engine
 from bluefire_lab.range import path as range_path
 from bluefire_lab.range import spec as range_spec
 
@@ -226,6 +226,77 @@ def test_the_goal_must_come_after_a_step_of_the_path(tmp_path: Path) -> None:
         load(tmp_path, DOWNLOAD, a_step(), goal=goal)
     goal["after"] = "s01"
     assert load(tmp_path, DOWNLOAD, a_step(), goal=goal).goal.equals == ("build", "/etc/b.txt")
+
+
+def test_a_matching_upload_goal_names_the_file_whose_digest_selects_the_upload(tmp_path: Path) -> None:
+    goal = {
+        "plain": "a file reaches inet",
+        "after": "s01",
+        "check": {
+            "upload": "matching",
+            "from": "{ip:web@edge}",
+            "sha256_equals": "web:/tmp/loot.tar.gz",
+            "contains": "a.tar.gz",
+            "inner": "b.txt",
+            "equals": "build:/etc/b.txt",
+        },
+    }
+
+    parsed = load(tmp_path, DOWNLOAD, a_step(), goal=goal).goal
+
+    assert parsed.selection == "matching"
+    assert parsed.of == ("web", "/tmp/loot.tar.gz")
+    assert parsed.equals == ("build", "/etc/b.txt")
+
+
+def test_the_legacy_goal_constructor_still_defaults_to_the_first_upload() -> None:
+    goal = range_path.Goal(
+        "a file reaches inet",
+        "s01",
+        "{ip:web@edge}",
+        "a.tar.gz",
+        "b.txt",
+        ("build", "/etc/b.txt"),
+    )
+
+    assert goal.selection == "first"
+    assert goal.of is None
+
+
+def test_a_step_upload_check_can_select_a_matching_upload_without_removing_first(tmp_path: Path) -> None:
+    matching = (
+        load(
+            tmp_path / "matching",
+            DOWNLOAD,
+            a_step(
+                check={
+                    "upload": "matching",
+                    "from": "{ip:web@edge}",
+                    "sha256_equals": "web:/tmp/loot.tar.gz",
+                }
+            ),
+        )
+        .steps[0]
+        .check
+    )
+    first = (
+        load(
+            tmp_path / "first",
+            DOWNLOAD,
+            a_step(
+                check={
+                    "upload": "first",
+                    "from": "{ip:web@edge}",
+                    "sha256_equals": "web:/tmp/loot.tar.gz",
+                }
+            ),
+        )
+        .steps[0]
+        .check
+    )
+
+    assert matching.selection == "matching"
+    assert first.selection == "first"
 
 
 def test_the_step_runs_through_docker_exec_as_its_account_with_the_published_vector_untouched(
@@ -587,6 +658,111 @@ def test_the_goal_fails_without_an_upload_or_with_a_stored_file_that_does_not_ma
     folder = uploads(tmp_path, loot())
     (folder / "1.bin").write_bytes(b"changed")
     assert "does not have the SHA-256 in index.tsv" in goal(folder)["why"]
+
+
+def indexed_uploads(folder: Path, entries: list[tuple[str, bytes]]) -> Path:
+    folder.mkdir(parents=True)
+    rows = []
+    for number, (peer, body) in enumerate(entries, start=1):
+        (folder / f"{number}.bin").write_bytes(body)
+        rows.append(f"{number} {peer} {hashlib.sha256(body).hexdigest()} {len(body)}\n")
+    (folder / "index.tsv").write_text("".join(rows))
+    return folder
+
+
+def matching_goal(folder: Path, body: bytes, peer: str = "10.1.0.4") -> dict:
+    return range_path.matching_goal_check(
+        folder,
+        peer,
+        hashlib.sha256(body).hexdigest(),
+        "tmp/stage/etc.tar.gz",
+        "buildbot/signing.env",
+        SECRET,
+    )
+
+
+def test_the_matching_goal_ignores_an_earlier_legitimate_backup(tmp_path: Path) -> None:
+    backup = tar_gz({"var/www/app/index.php": b"ordinary backup\n"})
+    body = loot()
+    folder = indexed_uploads(
+        tmp_path / "matching-uploads",
+        [("10.1.0.4", backup), ("10.1.0.4", body)],
+    )
+
+    found = matching_goal(folder, body)
+
+    assert found["passed"], found
+    assert found["observed"]["upload"] == "2"
+    assert found["observed"]["inner_sha256"] == hashlib.sha256(SECRET).hexdigest()
+
+
+def test_the_matching_goal_fails_when_no_row_matches_or_the_stored_file_disagrees(
+    tmp_path: Path,
+) -> None:
+    body = loot()
+    folder = indexed_uploads(tmp_path / "no-match", [("10.1.0.4", body)])
+    missing = range_path.matching_goal_check(
+        folder,
+        "10.1.0.4",
+        hashlib.sha256(b"another archive").hexdigest(),
+        "tmp/stage/etc.tar.gz",
+        "buildbot/signing.env",
+        SECRET,
+    )
+    assert not missing["passed"]
+    assert "no upload from 10.1.0.4 has SHA-256" in missing["why"]
+
+    (folder / "1.bin").write_bytes(b"changed")
+    changed = matching_goal(folder, body)
+    assert not changed["passed"]
+    assert "does not have the SHA-256 recorded in index.tsv" in changed["why"]
+
+
+def test_the_matching_goal_verifies_the_indexed_size(tmp_path: Path) -> None:
+    body = loot()
+    folder = indexed_uploads(tmp_path / "wrong-size", [("10.1.0.4", body)])
+    (folder / "index.tsv").write_text(f"1 10.1.0.4 {hashlib.sha256(body).hexdigest()} {len(body) + 1}\n")
+
+    found = matching_goal(folder, body)
+
+    assert not found["passed"]
+    assert "bytes, not" in found["why"] and "recorded in index.tsv" in found["why"]
+
+
+def test_the_matching_step_check_uses_the_same_verified_upload(tmp_path: Path) -> None:
+    backup = tar_gz({"var/www/app/index.php": b"ordinary backup\n"})
+    body = loot()
+    folder = indexed_uploads(
+        tmp_path / "raw" / "hosts" / "inet" / build.INET_UPLOADS.lstrip("/"),
+        [("10.1.0.4", backup), ("10.1.0.4", body)],
+    )
+    assert folder.is_dir()
+    run = SimpleNamespace(
+        manifest={"path": {}},
+        out=tmp_path,
+        copy_out=lambda host, path: {"copied": host == "inet" and path == build.INET_UPLOADS},
+    )
+    executor = range_path.Executor(
+        run,
+        range_path.Plan((), None, "inet"),
+        {"web": {"edge": "10.1.0.4"}},
+    )
+    digest = hashlib.sha256(body).hexdigest()
+    executor.root = lambda host, script, tag, raw=False: (
+        "pass",
+        [{"kind": "run", "host": host, "stdout": f"{digest}  /tmp/loot.tar.gz\n"}],
+    )
+    check = range_path.Check(
+        "upload",
+        source="{ip:web@edge}",
+        of=("web", "/tmp/loot.tar.gz"),
+        selection="matching",
+    )
+
+    result, seen = executor.evaluate(check, SimpleNamespace(id="s10"), "")
+
+    assert result == "pass"
+    assert seen[-1]["matching upload"]["upload"] == "2"
 
 
 def a_record(**changes) -> dict:
