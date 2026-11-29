@@ -2,8 +2,9 @@
 
 A spec's `activity` lists jobs. Each runs on a host of the range as one of its
 accounts, every so many seconds: `http` fetches pages from a web server, `ssh`
-logs in to another host with a planted key and runs a command there, and
-`cron` runs a command on its own host. They are the other half of the measure:
+logs in to another host with a planted key or password, `cron` runs a command,
+`monitor` checks declared hosts' ports, and `upload` sends ordinary backup data.
+They are the other half of the measure:
 an alert on them is a false alert, and they write to the same logs and folders
 as the path's steps.
 
@@ -40,7 +41,9 @@ from functools import cache
 from . import ecs
 from .spec import ACCOUNT, NAME, Host, SpecError, Watch, home
 
-KINDS = ("http", "ssh", "cron")
+KINDS = ("http", "ssh", "cron", "monitor", "upload")
+CRON_KINDS = ("cron", "monitor", "upload")
+AUTHENTICATIONS = ("key", "password")
 GO = "/run/bluefire/go"
 STATE = "/run/bluefire"
 LIB = "/usr/local/lib/bluefire"
@@ -48,6 +51,7 @@ LOOP = f"{LIB}/activity"
 AUTH_LOG = "/var/log/auth.log"
 SNOOPY_LOG = "/var/log/snoopy.log"
 NGINX_ACCESS = "/var/log/nginx/access.log"
+INET_ACCESS = "/var/log/inet/access.log"
 # How far ahead the schedule is drawn, in seconds; a job that runs longer starts its waits again.
 HORIZON = 3600
 # The longest wait, warm-up or tail a spec may ask for.
@@ -61,6 +65,8 @@ WRITES = re.compile(r"/[A-Za-z0-9._*/-]*\Z")
 AT_HOST = re.compile(r"\b([a-z_][a-z0-9_-]*)@([a-z][a-z0-9-]*)\b")
 SNOOPY = re.compile(r"(\S+) \S+ snoopy\[[0-9]+\]: \[.* tag:(\S*)\]: (.*)\Z")
 NGINX = re.compile(r"(\S+) \S+ \S+ \[([^\]]+)\] ")
+INET = re.compile(r"(\S+) (GET|POST) (\S+) ([0-9]{3}) ([0-9]+(?:\.[0-9]+)?)\Z")
+SSH_FROM = re.compile(r"\bfrom (\S+) port [0-9]+\b")
 # The request of an nginx line, in the access log and in the error log alike: its path is group 1.
 REQUEST = re.compile(r'"[A-Z]+ (\S+) HTTP/[0-9.]+"')
 
@@ -78,6 +84,11 @@ class Job:
     run: str | None = None
     writes: tuple[str, ...] = ()  # the files it writes on the host it acts on, as patterns
     identity: str | None = None  # the private key file an ssh job logs in with, one its target accepts
+    targets: tuple[str, ...] = ()  # the hosts a monitor reaches
+    path: str | None = None  # the request path an upload job uses on its target
+    authentication: str | None = None  # key or password for an ssh job
+    password: str | None = None  # the planted password of a password-authenticated ssh target
+    mistypes: tuple[int, int] | None = None  # wrong passwords before success, on about half the runs
 
     @property
     def tag(self) -> str:
@@ -87,7 +98,21 @@ class Job:
     def acts_on(self) -> str:
         """The host whose logs show the job: the one it reaches, or its own."""
 
-        return self.target or self.host
+        return self.target if self.do in ("http", "ssh") else self.host
+
+    @property
+    def network_targets(self) -> tuple[str, ...]:
+        """The hosts this job reaches over the network."""
+
+        if self.do == "monitor":
+            return self.targets
+        return (self.target,) if self.target else ()
+
+    @property
+    def cron(self) -> bool:
+        """Whether cron starts this job."""
+
+        return self.do in CRON_KINDS
 
     @property
     def command(self) -> str:
@@ -214,11 +239,23 @@ def _apart(jobs: list[Job]) -> None:
                             "is counted for a job by the host it comes from and its path, so two such jobs "
                             "may not share a path"
                         )
-                elif first.do == "ssh":
+                elif first.do == "ssh" and first.target_account == second.target_account:
                     raise SpecError(
-                        f"{both} both log in to {first.target} from {first.host}: sshd's lines name the "
-                        "host a login comes from, not the job, so only one ssh job may go from one host to "
-                        "another"
+                        f"{both} both log in as {first.target_account} on {first.target} from "
+                        f"{first.host}: sshd's lines name the account and source, so that combination "
+                        "may belong to only one job"
+                    )
+                elif first.do == "upload" and first.path == second.path:
+                    raise SpecError(
+                        f"{both} both upload to {first.path} on {first.target} from {first.host}: the "
+                        "access line names the source and path, so that combination may belong to only one job"
+                    )
+            if first.do == second.do == "monitor" and first.host == second.host:
+                shared = [target for target in first.targets if target in second.targets]
+                if shared:
+                    raise SpecError(
+                        f"{both} both monitor {shared[0]} from {first.host}: a connection names its source "
+                        "and target, so that combination may belong to only one job"
                     )
             account = _acts_as(first)
             if (
@@ -243,7 +280,7 @@ def _acts_as(job: Job) -> str | None:
 
     if job.do == "ssh":
         return job.target_account
-    return job.account if job.do == "cron" else None
+    return job.account if job.cron else None
 
 
 def _job(entry: object, hosts: dict[str, Host], accounts: set, sources: set[str], watch: Watch) -> Job:
@@ -253,7 +290,8 @@ def _job(entry: object, hosts: dict[str, Host], accounts: set, sources: set[str]
     if not isinstance(name, str) or not NAME.match(name):
         raise SpecError("a job's name must be lower-case letters, digits and single hyphens")
     where = f"activity: job {name}"
-    allowed = {"name", "host", "account", "every", "do", "target", "paths", "run", "writes"}
+    shape_keys = {"target", "targets", "paths", "path", "run", "authentication", "mistypes"}
+    allowed = {"name", "host", "account", "every", "do", "writes"} | shape_keys
     unknown = sorted(str(key) for key in entry if key not in allowed)
     if unknown:
         raise SpecError(f"{where} has unknown keys: {', '.join(unknown)}")
@@ -263,8 +301,15 @@ def _job(entry: object, hosts: dict[str, Host], accounts: set, sources: set[str]
     do = entry["do"]
     if do not in KINDS:
         raise SpecError(f"{where}: do must be one of {', '.join(KINDS)}")
-    wanted = {"http": {"target", "paths"}, "ssh": {"target", "run"}, "cron": {"run"}}[do]
-    for key in sorted({"target", "paths", "run"} - wanted):
+    wanted = {
+        "http": {"target", "paths"},
+        "ssh": {"target", "run"},
+        "cron": {"run"},
+        "monitor": {"targets", "run"},
+        "upload": {"target", "path", "run"},
+    }[do]
+    optional = {"authentication", "mistypes"} if do == "ssh" else set()
+    for key in sorted(shape_keys - wanted - optional):
         if key in entry:
             raise SpecError(f"{where}: a job that does {do} takes no {key}")
     for key in sorted(wanted - set(entry)):
@@ -294,10 +339,45 @@ def _job(entry: object, hosts: dict[str, Host], accounts: set, sources: set[str]
     run = entry.get("run")
     if run is not None and (not isinstance(run, str) or not run.strip() or "\n" in run):
         raise SpecError(f"{where}: run must be a command on one line")
-    if do == "cron":
+    targets: tuple[str, ...] = ()
+    path = None
+    authentication = None
+    password = None
+    mistypes = None
+    if do in CRON_KINDS:
         if "cron" not in settings.services:
-            raise SpecError(f"{where} is a cron job, and host {host} does not run cron")
+            raise SpecError(f"{where} is a {do} job started by cron, and host {host} does not run cron")
         acts_on = settings
+        if do == "monitor":
+            listed = entry["targets"]
+            if (
+                not isinstance(listed, list)
+                or not listed
+                or not all(isinstance(target, str) and target in hosts for target in listed)
+                or len(set(listed)) != len(listed)
+            ):
+                raise SpecError(f"{where}: targets must list hosts of the spec once each")
+            if "netcat-openbsd" not in settings.packages:
+                raise SpecError(f"{where} touches TCP ports with nc, so host {host} needs netcat-openbsd")
+            for target in listed:
+                _not_a_source(where, target, sources)
+                if target == host or not set(settings.networks) & set(hosts[target].networks):
+                    raise SpecError(f"{where}: {host} shares no network with {target}")
+            targets = tuple(listed)
+        elif do == "upload":
+            target = entry["target"]
+            if not isinstance(target, str) or target not in hosts:
+                raise SpecError(f"{where}: target must be a host of the spec")
+            _not_a_source(where, target, sources)
+            if "curl" not in settings.packages:
+                raise SpecError(f"{where} uploads with curl, so host {host} needs the package curl")
+            if "inet-server" not in hosts[target].services:
+                raise SpecError(f"{where}: target {target} does not run inet-server")
+            path = entry["path"]
+            if not isinstance(path, str) or not URL_PATH.match(path):
+                raise SpecError(f"{where}: path must be a path of the server, as in /upload?job=backup")
+            if not set(settings.networks) & set(hosts[target].networks):
+                raise SpecError(f"{where}: {host} shares no network with {target}")
     else:
         if do == "http":
             target = entry["target"]
@@ -319,6 +399,21 @@ def _job(entry: object, hosts: dict[str, Host], accounts: set, sources: set[str]
             if not isinstance(entry["target"], str) or entry["target"].count("@") != 1:
                 raise SpecError(f"{where}: target must be <account>@<host>, as in ops@web")
             target_account, _, target = entry["target"].partition("@")
+            authentication = entry.get("authentication", "key")
+            if authentication not in AUTHENTICATIONS:
+                raise SpecError(f"{where}: authentication must be one of {', '.join(AUTHENTICATIONS)}")
+            if authentication == "password":
+                value = entry.get("mistypes")
+                if (
+                    not isinstance(value, list)
+                    or len(value) != 2
+                    or not all(isinstance(item, int) and not isinstance(item, bool) for item in value)
+                    or not 1 <= value[0] <= value[1] <= 3
+                ):
+                    raise SpecError(f"{where}: a password login needs mistypes: [least, most], from 1 to 3")
+                mistypes = value[0], value[1]
+            elif "mistypes" in entry:
+                raise SpecError(f"{where}: mistypes belongs to authentication: password")
             if not ACCOUNT.match(target_account) or target not in hosts:
                 raise SpecError(f"{where}: target must be <account>@<host> of a host of the spec")
             _not_a_source(where, target, sources)
@@ -332,20 +427,29 @@ def _job(entry: object, hosts: dict[str, Host], accounts: set, sources: set[str]
                 raise SpecError(f"{where} logs in with ssh, so host {host} needs the package openssh-client")
             if not any(account == known.account and target in known.hosts for known in settings.known_hosts):
                 raise SpecError(f"{where}: {account} on {host} has no known_hosts entry for {target}")
-            accepted = {
-                key.name
-                for other_host in hosts.values()
-                for key in other_host.keys
-                if key.authorized == (target_account, target)
-            }
-            files = [
-                key.file_name for key in settings.keys if key.private == account and key.name in accepted
-            ]
-            if not files:
-                raise SpecError(
-                    f"{where}: {account} on {host} holds no key that {target_account}@{target} accepts"
-                )
-            identity = f"{home(account)}/.ssh/{files[0]}"
+            if authentication == "password":
+                target_settings = hosts[target]
+                planted = target_settings.account(target_account)
+                if target_settings.sshd is None or not target_settings.sshd.password_auth:
+                    raise SpecError(f"{where}: {target} does not accept SSH passwords")
+                if planted is None or planted.password is None:
+                    raise SpecError(f"{where}: {target_account}@{target} has no planted password")
+                password = planted.password
+            else:
+                accepted = {
+                    key.name
+                    for other_host in hosts.values()
+                    for key in other_host.keys
+                    if key.authorized == (target_account, target)
+                }
+                files = [
+                    key.file_name for key in settings.keys if key.private == account and key.name in accepted
+                ]
+                if not files:
+                    raise SpecError(
+                        f"{where}: {account} on {host} holds no key that {target_account}@{target} accepts"
+                    )
+                identity = f"{home(account)}/.ssh/{files[0]}"
         if not set(settings.networks) & set(hosts[target].networks):
             raise SpecError(f"{where}: {host} shares no network with {target}")
         acts_on = hosts[target]
@@ -359,7 +463,24 @@ def _job(entry: object, hosts: dict[str, Host], accounts: set, sources: set[str]
         raise SpecError(
             f"{where}: writes must list absolute paths, with * for any part, as in /tmp/cache-*.json"
         )
-    return Job(name, host, account, every, do, target, target_account, paths, run, tuple(writes), identity)
+    return Job(
+        name=name,
+        host=host,
+        account=account,
+        every=every,
+        do=do,
+        target=target,
+        target_account=target_account,
+        paths=paths,
+        run=run,
+        writes=tuple(writes),
+        identity=identity,
+        targets=targets,
+        path=path,
+        authentication=authentication,
+        password=password,
+        mistypes=mistypes,
+    )
 
 
 @cache
@@ -403,8 +524,10 @@ def _every(value: object, where: str, do: str) -> tuple[int, int]:
             )
     if low > high:
         raise SpecError(f"{where}: every is [shortest, longest], and {low} is more than {high}")
-    if do == "cron" and (low % 60 or high % 60):
+    if do in CRON_KINDS and (low % 60 or high % 60):
         raise SpecError(f"{where}: cron starts a job at most once a minute, so every must be whole minutes")
+    if do == "monitor" and (low, high) != (HORIZON, HORIZON):
+        raise SpecError(f"{where}: a monitor runs once in the activity hour, so every must be {HORIZON}")
     return low, high
 
 
@@ -417,7 +540,7 @@ def draw(seed: int, job: Job, number: int) -> int:
     A cron job waits whole minutes, since cron starts it once a minute.
     """
 
-    unit = 60 if job.do == "cron" else 1
+    unit = 60 if job.cron else 1
     low, high = job.every[0] // unit, job.every[1] // unit
     digest = hashlib.sha256(f"{seed}:{job.name}:{number}".encode()).digest()
     return (low + int.from_bytes(digest[:8], "big") % (high - low + 1)) * unit
@@ -432,24 +555,47 @@ def waits(activity: Activity, job: Job) -> list[int]:
     return found
 
 
+def mistyped_passwords(activity: Activity, job: Job) -> list[int]:
+    """Wrong password attempts before each run; about half have none, the rest use the configured range."""
+
+    if job.mistypes is None:
+        return []
+    low, high = job.mistypes
+    found = []
+    for number in range(len(waits(activity, job))):
+        pair = number // 2
+        digest = hashlib.sha256(f"{activity.seed}:{job.name}:mistypes:{pair}".encode()).digest()
+        mistakes = low + int.from_bytes(digest[1:9], "big") % (high - low + 1)
+        # One run of every pair has mistakes; the seed chooses which one and how many.
+        found.append(mistakes if number % 2 == digest[0] % 2 else 0)
+    return found
+
+
 def schedule(activity: Activity) -> dict:
     """The schedule, for the manifest."""
 
-    return {
-        job.name: {
+    found = {}
+    for job in activity.jobs:
+        entry = {
             "host": job.host,
             "account": job.account,
             "do": job.do,
             "target": f"{job.target_account}@{job.target}" if job.target_account else job.target,
             "every": list(job.every),
             "tag": job.tag,
-            "first run": "when cron next starts it after the go"
-            if job.do == "cron"
-            else "within a second of the go",
+            "first run": "when cron next starts it after the go" if job.cron else "within a second of the go",
             "waits": waits(activity, job),
         }
-        for job in activity.jobs
-    }
+        if job.targets:
+            entry["targets"] = list(job.targets)
+        if job.path:
+            entry["path"] = job.path
+        if job.authentication:
+            entry["authentication"] = job.authentication
+        if job.mistypes:
+            entry["mistyped passwords"] = mistyped_passwords(activity, job)
+        found[job.name] = entry
+    return found
 
 
 # The files in the images
@@ -494,10 +640,41 @@ def _every_words(job: Job) -> str:
     return f"{low} s" if low == high else f"{low} to {high} s"
 
 
+def _password_ssh(job: Job, remote: str) -> str:
+    """One password SSH run, with deterministic wrong attempts before the successful login."""
+
+    wrong = (
+        "bluefire-wrong-password"
+        if job.password != "bluefire-wrong-password"  # pragma: allowlist secret
+        else "bluefire-not-right"
+    )
+    options = (
+        "ssh -o BatchMode=no -o PubkeyAuthentication=no -o KbdInteractiveAuthentication=no "
+        "-o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 "
+        "-o StrictHostKeyChecking=yes -o ConnectTimeout=10"
+    )
+    environment = 'DISPLAY=bluefire SSH_ASKPASS_REQUIRE=force SSH_ASKPASS="$state/askpass"'
+    target = f"{job.target_account}@{job.target}"
+    make_askpass = (
+        'printf \'#!/bin/sh\\nprintf "%%s\\\\n" "$BLUEFIRE_PASSWORD"\\n\' '
+        '> "$state/askpass"; chmod 0700 "$state/askpass"'
+    )
+    return (
+        f'{make_askpass}; attempts="${{mistakes[$1 % ${{#mistakes[@]}}]}}"; '
+        "for ((attempt=0; attempt<attempts; attempt++)); do "
+        f"BLUEFIRE_PASSWORD={shlex.quote(wrong)} {environment} {options} {target} true < /dev/null || :; "
+        "done; "
+        f"BLUEFIRE_PASSWORD={shlex.quote(job.password or '')} {environment} {options} {target} "
+        f"{remote} < /dev/null"
+    )
+
+
 def _once(job: Job) -> str:
     if job.do == "http":
         return f'curl -s -o /dev/null --max-time 20 "http://{job.target}${{paths[$1 % ${{#paths[@]}}]}}"'
     remote = shlex.quote(f"export BLUEFIRE_TAG={job.tag}; {job.run}")
+    if job.authentication == "password":
+        return _password_ssh(job, remote)
     # The key the loader found that the target accepts, and no other identity, whatever its file is called.
     return (
         "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes "
@@ -508,7 +685,7 @@ def _once(job: Job) -> str:
 def loop_script(activity: Activity, host: str) -> str | None:
     """The loop script of a host's http and ssh jobs, or None when it has none."""
 
-    jobs = [job for job in activity.on(host) if job.do != "cron"]
+    jobs = [job for job in activity.on(host) if not job.cron]
     if not jobs:
         return None
     lines = [
@@ -532,6 +709,10 @@ def loop_script(activity: Activity, host: str) -> str | None:
         ]
         if job.paths:
             lines.append(f"  paths=({' '.join(shlex.quote(path) for path in job.paths)})")
+        if job.mistypes:
+            lines.append(
+                f"  mistakes=({' '.join(str(value) for value in mistyped_passwords(activity, job))})"
+            )
         lines += [f"  once() {{ {_once(job)}; }}", "  ;;"]
     lines += [
         "*)",
@@ -571,7 +752,7 @@ def start_lines(activity: Activity | None, host: str) -> list[str]:
     lines += [
         f"su -s /bin/bash -c {shlex.quote(f'{LOOP} {job.name}')} {job.account} > /dev/null 2>&1 &"
         for job in jobs
-        if job.do != "cron"
+        if not job.cron
     ]
     return lines
 
@@ -583,7 +764,7 @@ def files(activity: Activity | None, host: str) -> dict[str, bytes]:
         return {}
     found = {}
     for job in activity.on(host):
-        if job.do == "cron":
+        if job.cron:
             found[f"files/{host}/cron-{job.name}"] = cron_entry(job).encode()
             found[f"files/{host}/job-{job.name}"] = cron_script(activity, job).encode()
     loop = loop_script(activity, host)
@@ -599,7 +780,7 @@ def dockerfile_lines(activity: Activity | None, host: str) -> list[str]:
         return []
     lines = [f"# The ordinary activity's jobs on this host: {', '.join(j.name for j in activity.on(host))}."]
     for job in activity.on(host):
-        if job.do == "cron":
+        if job.cron:
             lines += [
                 f"COPY --chmod=0755 files/{host}/job-{job.name} {LIB}/job-{job.name}",
                 f"COPY --chmod=0644 files/{host}/cron-{job.name} /etc/cron.d/bluefire-{job.name}",
@@ -629,32 +810,114 @@ def _nginx_time(text: str) -> float | None:
 def counted_from(job: Job) -> tuple[str, str]:
     """The host and log whose lines show each run of a job."""
 
-    if job.do == "cron":
+    if job.do == "upload":
+        return job.target, INET_ACCESS
+    if job.do == "monitor":
+        return job.host, f"{STATE}/job-{job.name}/output"
+    if job.cron:
         return job.host, SNOOPY_LOG
     if job.do == "http":
         return job.target, NGINX_ACCESS
     return job.target, AUTH_LOG
 
 
-def runs(job: Job, lines: list[str], addresses: list[str], start: float, end: float) -> int:
+def archived_from(job: Job) -> tuple[str, str]:
+    """The host and log whose archived lines prove a run reached the defense."""
+
+    if job.cron:
+        return job.host, SNOOPY_LOG
+    return counted_from(job)
+
+
+def runs(
+    job: Job,
+    lines: list[str],
+    addresses: list[str],
+    start: float,
+    end: float,
+    *,
+    archived: bool = False,
+) -> int:
     """How many times a job ran between the go and the stop, by the lines of the log it is counted from.
 
-    A cron job: snoopy's line of the run's own program start, with the job's tag.
+    A monitor's raw output proves every declared target reached port 65535; its archived
+    run, and every other cron-started job's run, uses snoopy's exact tagged program start.
     An http job: an access log line from the job's host for one of the job's
     paths (nginx logs whole seconds, so the go is taken down to its second). An ssh job: sshd's
     accepted key login of the target account from the job's host.
     """
 
+    method = "password" if job.authentication == "password" else "publickey"
     accepted = re.compile(
-        rf"(\S+) \S+ sshd\[[0-9]+\]: Accepted publickey for {re.escape(job.target_account or '')} "
+        rf"(\S+) \S+ sshd\[[0-9]+\]: Accepted {method} for {re.escape(job.target_account or '')} "
         rf"from (\S+) port "
     )
+    if job.do == "monitor" and not archived:
+        expected = set(job.targets)
+        completed: set[str] = set()
+        attempted: dict[str, list[tuple[int, int]]] = {target: [] for target in job.targets}
+        for line in lines:
+            if line.startswith("attempted "):
+                parts = line.split()
+                if len(parts) != 4 or parts[0] != "attempted":
+                    return 0
+                target = parts[1]
+                try:
+                    first, last = int(parts[2]), int(parts[3])
+                except ValueError:
+                    return 0
+                if (
+                    target not in expected
+                    or not 1 <= first <= last <= 65535
+                    or last != min(first + 31, 65535)
+                ):
+                    return 0
+                attempted[target].append((first, last))
+                continue
+            if not line.startswith("complete "):
+                continue
+            parts = line.split()
+            if len(parts) != 4 or parts[0] != "complete" or parts[2] != "65535":
+                return 0
+            target = parts[1]
+            try:
+                when = float(parts[3])
+            except ValueError:
+                return 0
+            if target not in expected or target in completed or not start <= when <= end:
+                return 0
+            completed.add(target)
+        if completed != expected:
+            return 0
+        for target in expected:
+            next_port = 1
+            for first, last in attempted[target]:
+                if first != next_port:
+                    return 0
+                next_port = last + 1
+            if next_port != 65536:
+                return 0
+        return 1
+    if job.do == "upload" and not archived:
+        count = 0
+        for line in lines:
+            found = INET.fullmatch(line)
+            if (
+                found
+                and found.group(1) in addresses
+                and found.group(2) == "POST"
+                and found.group(3) == job.path
+                and found.group(4) == "200"
+                and start <= float(found.group(5)) <= end
+            ):
+                count += 1
+        return count
     if job.do == "http":
         start = math.floor(start)
     count = 0
     for line in lines:
         when = None
-        if job.do == "cron":
+        if job.cron:
             found = SNOOPY.match(line)
             if found and found.group(2) == job.tag and found.group(3) == job.command:
                 when = _iso(found.group(1))
@@ -721,7 +984,7 @@ def cron_session(job: Job, event: dict) -> bool:
 
     session = CRON_SESSION.search(event.get("full_log") or "")
     return (
-        job.do == "cron"
+        job.cron
         and session is not None
         and session.group(1) == job.account
         and event.get("location") == AUTH_LOG
@@ -752,8 +1015,9 @@ def source(job: Job, event: dict, addresses: list[str]) -> str | None:
         return None
     if job.do == "ssh" and location == SNOOPY_LOG:
         # The remote shell itself, started before the command sets the tag: by the SSH connection it runs in.
-        if (data.get("ssh") or "").split(" ")[0] in addresses:
-            return "snoopy, by address"
+        source_address = (data.get("ssh") or "").split(" ")[0]
+        if data.get("login") == job.target_account and source_address:
+            return "snoopy, by address and account" if source_address in addresses else None
         # sshd's own programs of the login (the motd scripts), and those that sudo starts without the
         # tag, run in a session of the target account, which the path never uses.
         if data.get("login") == job.target_account:
@@ -767,9 +1031,11 @@ def source(job: Job, event: dict, addresses: list[str]) -> str | None:
         if data.get("srcip") in addresses or any(f"client: {a}," in log for a in addresses):
             return f"{location}, by address"
     if job.do == "ssh" and location == AUTH_LOG:
-        if data.get("srcip") in addresses or any(f" {a} port " in log for a in addresses):
-            return f"{location}, by address"
-        if names(job.target_account).search(log):
+        named = names(job.target_account).search(log)
+        explicit = {str(data.get("srcip") or ""), *SSH_FROM.findall(log)} - {""}
+        if named and explicit:
+            return f"{location}, by address and account" if explicit & set(addresses) else None
+        if named and not explicit:
             return f"{location}, by account"
     return None
 
@@ -886,7 +1152,7 @@ def count(
             "archive events": 0,
             "archive events by source": {},
         }
-        if job.do == "cron":
+        if job.cron:
             entry["cron sessions of the account"] = 0
         if start is None:
             entry["not counted"] = "the engine did not write the go on its host"
@@ -895,12 +1161,14 @@ def count(
         else:
             own = addresses.get(job.host, [])
             entry["runs"] = runs(job, lines, own, start, end)
+            archive_host, archive_log = archived_from(job)
             archived = [
                 event.get("full_log") or ""
                 for _, event in timed
-                if (event.get("agent") or {}).get("name") == host and event.get("location") == log
+                if (event.get("agent") or {}).get("name") == archive_host
+                and event.get("location") == archive_log
             ]
-            entry["archived runs"] = runs(job, archived, own, start, end)
+            entry["archived runs"] = runs(job, archived, own, start, end, archived=True)
         found[job.name] = entry
     for name, how in attribute(activity, events, addresses, go, stop).values():
         entry = found[name]

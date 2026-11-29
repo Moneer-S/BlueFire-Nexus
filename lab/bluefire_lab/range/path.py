@@ -115,8 +115,8 @@ class Check:
 
     `run`: a command run as root on `host`, which shows the effect when it exits
     0. `output`: the attack's standard output holds `text`. `all`: every part
-    shows the effect. `upload`: the first upload the stand-in internet stored
-    came from `source` and has the SHA-256 of the file `of` (host, path).
+    shows the effect. `upload`: one upload the stand-in internet stored came
+    from `source` and has the SHA-256 of the file `of` (host, path).
     """
 
     kind: str
@@ -126,6 +126,7 @@ class Check:
     parts: tuple[Check, ...] = ()
     source: str | None = None
     of: tuple[str, str] | None = None
+    selection: str | None = None
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,8 @@ class Goal:
     contains: str
     inner: str
     equals: tuple[str, str]
+    selection: str = "first"
+    of: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -249,9 +252,13 @@ def _check(value: object, where: str, spec: Spec) -> Check:
             raise SpecError(f"{where}: output_contains is compared as written, without addresses filled in")
         return Check("output", text=value["output_contains"])
     if "upload" in keys:
-        if keys != {"upload", "from", "sha256_equals"} or value["upload"] != "first":
+        if keys != {"upload", "from", "sha256_equals"} or value["upload"] not in (
+            "first",
+            "matching",
+        ):
             raise SpecError(
-                f"{where}: an upload check is {{upload: first, from: <address>, sha256_equals: <host:path>}}"
+                f"{where}: an upload check is "
+                "{upload: first|matching, from: <address>, sha256_equals: <host:path>}"
             )
         if upload_host(spec) is None:
             raise SpecError(f"{where}: an upload check needs exactly one host that runs inet-server")
@@ -260,7 +267,10 @@ def _check(value: object, where: str, spec: Spec) -> Check:
             raise SpecError(f"{where}: from must be one address to fill in, as in {{ip:web@edge}}")
         _fills(source, where, spec)
         return Check(
-            "upload", source=source, of=_host_path(value["sha256_equals"], f"{where}: sha256_equals", spec)
+            "upload",
+            source=source,
+            of=_host_path(value["sha256_equals"], f"{where}: sha256_equals", spec),
+            selection=value["upload"],
         )
     if keys == {"host", "run"}:
         if value["host"] not in spec.hosts or spec.hosts[value["host"]].kind == "defense":
@@ -449,11 +459,17 @@ def _goal(value: object, spec: Spec, steps: tuple[Step, ...]) -> Goal | None:
     if value["after"] not in {step.id for step in steps}:
         raise SpecError(f"path.goal: after names {value['after']!r}, which is not a step of the path")
     check = value["check"]
+    if not isinstance(check, dict):
+        raise SpecError("path.goal.check must describe an upload")
+    selection = check.get("upload")
     keys = {"upload", "from", "contains", "inner", "equals"}
-    if not isinstance(check, dict) or set(check) != keys or check["upload"] != "first":
+    if selection == "matching":
+        keys.add("sha256_equals")
+    if set(check) != keys or selection not in ("first", "matching"):
         raise SpecError(
-            "path.goal.check must be {upload: first, from: <address>, contains: <member>, inner: <member>, "
-            "equals: <host:path>}"
+            "path.goal.check must be {upload: first, from: <address>, contains: <member>, "
+            "inner: <member>, equals: <host:path>} or {upload: matching, from: <address>, "
+            "sha256_equals: <host:path>, contains: <member>, inner: <member>, equals: <host:path>}"
         )
     if upload_host(spec) is None:
         raise SpecError("path.goal.check reads an upload, and needs exactly one host that runs inet-server")
@@ -466,12 +482,18 @@ def _goal(value: object, spec: Spec, steps: tuple[Step, ...]) -> Goal | None:
                 f"path.goal.check: {key} must be the name of a member of an archive, as tar lists it"
             )
     return Goal(
-        str(value["plain"]),
-        value["after"],
-        check["from"],
-        check["contains"],
-        check["inner"],
-        _host_path(check["equals"], "path.goal.check: equals", spec),
+        plain=str(value["plain"]),
+        after=value["after"],
+        source=check["from"],
+        contains=check["contains"],
+        inner=check["inner"],
+        equals=_host_path(check["equals"], "path.goal.check: equals", spec),
+        selection=selection,
+        of=(
+            _host_path(check["sha256_equals"], "path.goal.check: sha256_equals", spec)
+            if selection == "matching"
+            else None
+        ),
     )
 
 
@@ -647,9 +669,104 @@ def _member(archive: bytes, name: str) -> bytes | None:
     return None
 
 
+def matching_upload(uploads: Path, source: str, digest: str) -> tuple[bytes | None, dict, str]:
+    """Return the stored upload whose index row has exactly `source` and `digest`.
+
+    The index is evidence, not authority: the numbered file must also have the
+    row's SHA-256 and size. An earlier unrelated upload is ignored.
+    """
+
+    observed: dict = {"from": source, "sha256": digest}
+    index = uploads / "index.tsv"
+    if not index.is_file():
+        return None, observed, "the stand-in internet stored no upload"
+    matched = []
+    for line_number, line in enumerate(
+        index.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
+    ):
+        fields = line.split()
+        if len(fields) != 4:
+            return (
+                None,
+                observed,
+                f"line {line_number} of index.tsv is not '<n> <peer> <sha256> <size>'",
+            )
+        number, peer, indexed_digest, size = fields
+        if (
+            not number.isdecimal()
+            or re.fullmatch(r"[0-9a-f]{64}", indexed_digest) is None
+            or not size.isdecimal()
+        ):
+            return (
+                None,
+                observed,
+                f"line {line_number} of index.tsv has an invalid number, SHA-256 or size",
+            )
+        if peer == source and indexed_digest == digest:
+            matched.append((number, indexed_digest, size))
+    if not matched:
+        return None, observed, f"no upload from {source} has SHA-256 {digest}"
+    failures = []
+    for number, indexed_digest, size in matched:
+        candidate = uploads / f"{number}.bin"
+        if not candidate.is_file():
+            failures.append(f"{number}.bin is missing")
+            continue
+        body = candidate.read_bytes()
+        actual_digest = hashlib.sha256(body).hexdigest()
+        if actual_digest != indexed_digest:
+            failures.append(f"{number}.bin does not have the SHA-256 recorded in index.tsv")
+            continue
+        if len(body) != int(size):
+            failures.append(f"{number}.bin has {len(body)} bytes, not {size} recorded in index.tsv")
+            continue
+        observed.update({"upload": number, "stored_sha256": actual_digest, "size": size})
+        return body, observed, "the matching upload agrees with its index row"
+    return None, observed, f"the matching upload is invalid: {'; '.join(failures)}"
+
+
+def matching_goal_check(
+    uploads: Path,
+    source: str,
+    digest: str | None,
+    contains: str,
+    inner: str,
+    expected: bytes | None,
+) -> dict:
+    """The matching upload holds `contains`, whose `inner` is byte for byte `expected`."""
+
+    observed: dict = {}
+
+    def result(passed: bool, why: str) -> dict:
+        return {"passed": passed, "why": why, "observed": observed}
+
+    if digest is None:
+        return result(False, "the file whose upload should match was not copied out")
+    stored, matched, why = matching_upload(uploads, source, digest)
+    observed.update(matched)
+    if stored is None:
+        return result(False, why)
+    if expected is None:
+        return result(False, "the file to compare with was not copied out")
+    try:
+        outer = _member(stored, contains)
+        observed["contains"] = outer is not None
+        if outer is None:
+            return result(False, f"the upload holds no {contains}")
+        found = _member(outer, inner)
+    except (tarfile.TarError, OSError, EOFError) as error:
+        return result(False, f"an archive could not be read: {error}"[:300])
+    observed["inner"] = found is not None
+    if found is None:
+        return result(False, f"{contains} holds no {inner}")
+    observed["inner_sha256"] = hashlib.sha256(found).hexdigest()
+    if found != expected:
+        return result(False, f"{inner} in the upload differs from the file on the host")
+    return result(True, f"{inner} in the matching upload is byte for byte the file on the host")
+
+
 def goal_check(uploads: Path, source: str, contains: str, inner: str, expected: bytes | None) -> dict:
-    """The goal, on copied files: the first upload came from `source`, is a gzip tar archive that holds the member
-    `contains`, itself a gzip tar archive whose member `inner` is byte for byte `expected`."""
+    """The first upload holds `contains`, whose `inner` is byte for byte `expected`."""
 
     observed: dict = {}
 
@@ -913,28 +1030,68 @@ class Executor:
             return self.root(check.host, check.run, tag)
         # upload
         assert check.of is not None
-        first, seen = self.root(
-            self.plan.upload_host, f"head -n 1 {build.INET_UPLOADS}/index.tsv", tag, raw=True
-        )
+        if check.selection != "matching":
+            first, seen = self.root(
+                self.plan.upload_host, f"head -n 1 {build.INET_UPLOADS}/index.tsv", tag, raw=True
+            )
+            host, path = check.of
+            digest, more = self.root(host, f"sha256sum {shlex.quote(path)}", tag, raw=True)
+            seen += more
+            if "error" in (first, digest):
+                return "error", seen
+            try:
+                source = fill(check.source, self.addresses)
+            except KeyError as error:
+                seen.append({"kind": "upload", "error": str(error)})
+                return "error", seen
+            fields = seen[0]["stdout"].split()
+            wanted = seen[1]["stdout"].split()[:1]
+            good = len(fields) == 4 and fields[1] == source and wanted == [fields[2]]
+            seen.append(
+                {
+                    "kind": "upload",
+                    "first upload": fields,
+                    "from": source,
+                    "sha256 on the host": wanted,
+                    "result": "pass" if good else "fail",
+                }
+            )
+            return ("pass" if good else "fail"), seen
+
         host, path = check.of
-        digest, more = self.root(host, f"sha256sum {shlex.quote(path)}", tag, raw=True)
-        seen += more
-        if "error" in (first, digest):
+        digest_result, seen = self.root(host, f"sha256sum {shlex.quote(path)}", tag, raw=True)
+        if digest_result == "error":
+            return "error", seen
+        wanted = seen[0]["stdout"].split()[:1]
+        if len(wanted) != 1 or re.fullmatch(r"[0-9a-f]{64}", wanted[0]) is None:
+            seen.append({"kind": "upload", "error": "sha256sum returned no SHA-256"})
             return "error", seen
         try:
             source = fill(check.source, self.addresses)
         except KeyError as error:
             seen.append({"kind": "upload", "error": str(error)})
             return "error", seen
-        fields = seen[0]["stdout"].split()
-        wanted = seen[1]["stdout"].split()[:1]
-        good = len(fields) == 4 and fields[1] == source and wanted == [fields[2]]
+        copied = self.run.copy_out(self.plan.upload_host, build.INET_UPLOADS)
+        copied_entry = {
+            "kind": "copy",
+            "host": self.plan.upload_host,
+            "path": build.INET_UPLOADS,
+            **copied,
+        }
+        seen.append(copied_entry)
+        if not copied.get("copied") or copied.get("refused"):
+            copied_entry["result"] = "error"
+            return "error", seen
+        folder = self.run.out / "raw" / "hosts" / self.plan.upload_host / build.INET_UPLOADS.lstrip("/")
+        _, observed, why = matching_upload(folder, source, wanted[0])
+        good = "upload" in observed
         seen.append(
             {
                 "kind": "upload",
-                "first upload": fields,
                 "from": source,
-                "sha256 on the host": wanted,
+                "sha256 on the host": wanted[0],
+                "matching upload": observed,
+                "why": why,
                 "result": "pass" if good else "fail",
             }
         )
@@ -1127,13 +1284,34 @@ class Executor:
         raw = self.run.out / "raw" / "hosts"
         expected_file = raw / host / path.lstrip("/")
         expected = expected_file.read_bytes() if copied.get("copied") and expected_file.is_file() else None
-        found = goal_check(
-            raw / self.plan.upload_host / build.INET_UPLOADS.lstrip("/"),
-            source,
-            goal.contains,
-            goal.inner,
-            expected,
-        )
+        uploads_folder = raw / self.plan.upload_host / build.INET_UPLOADS.lstrip("/")
+        if goal.selection == "matching":
+            assert goal.of is not None
+            match_host, match_path = goal.of
+            match_copied = self.run.copy_out(match_host, match_path)
+            result["copied"][f"{match_host}:{match_path}"] = match_copied
+            match_file = raw / match_host / match_path.lstrip("/")
+            digest = (
+                hashlib.sha256(match_file.read_bytes()).hexdigest()
+                if match_copied.get("copied") and match_file.is_file()
+                else None
+            )
+            found = matching_goal_check(
+                uploads_folder,
+                source,
+                digest,
+                goal.contains,
+                goal.inner,
+                expected,
+            )
+        else:
+            found = goal_check(
+                uploads_folder,
+                source,
+                goal.contains,
+                goal.inner,
+                expected,
+            )
         result.update(found)
         result["check"] = {
             "from": source,
@@ -1141,6 +1319,9 @@ class Executor:
             "inner": goal.inner,
             "equals": f"{host}:{path}",
         }
+        if goal.of is not None:
+            result["check"]["upload"] = "matching"
+            result["check"]["sha256_equals"] = f"{goal.of[0]}:{goal.of[1]}"
         self.run.write()
         return result
 

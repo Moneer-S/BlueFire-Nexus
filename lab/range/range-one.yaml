@@ -133,9 +133,21 @@ hosts:
     role: shop customers and the administrator's laptop
     networks: [edge]
     packages: [curl, openssh-client]
-    accounts: [{name: ops, shell: /bin/bash}]
-    keys: [{name: ops, type: ed25519, private: ops@client}]
-    known_hosts: [{account: ops, hosts: [web]}]
+    accounts:
+      - {name: ops, shell: /bin/bash}
+      - {name: staff1, shell: /bin/bash}
+      - {name: staff2, shell: /bin/bash}
+      - {name: staff3, shell: /bin/bash}
+    keys:
+      - {name: ops, type: ed25519, private: ops@client}
+      - {name: staff1-login, type: ed25519, private: staff1@client, authorized: staff1@web}
+      - {name: staff2-login, type: ed25519, private: staff2@client, authorized: staff2@web}
+      - {name: staff3-login, type: ed25519, private: staff3@client, authorized: staff3@web}
+    known_hosts:
+      - {account: ops, hosts: [web]}
+      - {account: staff1, hosts: [web]}
+      - {account: staff2, hosts: [web]}
+      - {account: staff3, hosts: [web]}
     agent: false
   web:
     kind: host
@@ -150,6 +162,11 @@ hosts:
       - {name: webadmin, password: webadmin, shell: /bin/bash,  # pragma: allowlist secret
          listed: {file: "atomic:T1110.004/src/credstuffuserpass.txt", line: 475}}
       - {name: ops, shell: /bin/bash, sudo: ["/usr/sbin/nginx -t"]}
+      - {name: siteadmin, password: SiteAdmin-2026, shell: /bin/bash}  # pragma: allowlist secret
+      - {name: shoparchive, shell: /bin/bash}
+      - {name: staff1, shell: /bin/bash}
+      - {name: staff2, shell: /bin/bash}
+      - {name: staff3, shell: /bin/bash}
     keys:
       - {name: deploy, type: rsa, private: webadmin@web, file: id_rsa, authorized: deploy@build}
       - {name: ops, authorized: ops@web}
@@ -178,11 +195,14 @@ hosts:
     kind: host
     role: build server
     networks: [inside, mgmt]
-    packages: [git, make, openssh-server, cron]
+    packages: [git, make, openssh-server, cron, netcat-openbsd]
     services: [sshd, cron]
     listens: [22]
     sshd: {password_auth: false, permit_root: false}
-    accounts: [{name: deploy, shell: /bin/bash}, {name: ci, shell: /bin/bash}]
+    accounts:
+      - {name: deploy, shell: /bin/bash}
+      - {name: ci, shell: /bin/bash}
+      - {name: monitor, shell: /bin/bash}
     files:
       - {path: /etc/buildbot/signing.env, owner: root, group: deploy, mode: "0640",
          text: "SIGNING_KEY=range-one-signing-secret-7f3a"}  # pragma: allowlist secret
@@ -203,11 +223,46 @@ activity:                          # every job runs with BLUEFIRE_TAG=job:<name>
        writes: ["/var/lib/php/sessions/*"]}                      # each view keeps a PHP session
     - {name: admin, host: client, account: ops, every: [90, 150], do: ssh, target: ops@web,
        run: "uptime; df -h /; ls -l /var/www/app; sudo -n /usr/sbin/nginx -t"}
+    - {name: mistyped-admin, host: client, account: ops, every: [90, 150], do: ssh,
+       target: siteadmin@web, authentication: password, mistypes: [1, 3],
+       run: "id -un; uptime"}
     - {name: cache, host: web, account: www-data, every: 60, do: cron,
        run: "php /var/www/app/cron.php", writes: ["/tmp/shop-cache-*.json"]}
     - {name: build, host: build, account: ci, every: 60, do: cron,
        run: "cd && { test -d shop || git clone -q /srv/git/shop.git shop; } && cd shop && git pull -q && make -s -B",
        writes: ["/home/ci/*"]}                                    # the clone in ci's home folder
+    - name: monitor
+      host: build
+      account: monitor
+      every: 3600
+      do: monitor
+      targets: [web, db]
+      run: >-
+        scan() { target=$1; output=/run/bluefire/job-monitor/${target}.ports; : > "$output";
+        first=1; while [ "$first" -le 65535 ]; do last=$((first + 31));
+        [ "$last" -le 65535 ] || last=65535;
+        outcomes=0; while IFS= read -r line; do case "$line" in
+        *succeeded*) printf '%s\n' "$line" >> "$output"; outcomes=$((outcomes + 1));;
+        *failed:*|*"timed out"*) outcomes=$((outcomes + 1));; esac;
+        done < <(nc -4 -zv -w 1 "$target" "$first-$last" 2>&1 || true);
+        expected=$((last - first + 1)); [ "$outcomes" -eq "$expected" ] || return 1;
+        printf 'attempted %s %s %s\n' "$target" "$first" "$last" >> "$output";
+        first=$((last + 1)); sleep 0.125; done;
+        printf 'complete %s 65535 %s\n' "$target" "$EPOCHREALTIME" >> "$output"; };
+        scan web & web_pid=$!; scan db & db_pid=$!; status=0;
+        wait "$web_pid" || status=1; wait "$db_pid" || status=1;
+        [ "$status" -eq 0 ] || exit 1;
+        cat /run/bluefire/job-monitor/web.ports /run/bluefire/job-monitor/db.ports
+    - {name: offsite-backup, host: web, account: shoparchive, every: 600, do: upload,
+       target: inet, path: "/upload?job=offsite-backup",
+       run: "tar -czf /var/tmp/shop-backup.tar.gz -C /var/www app && curl -sk --max-time 120 --data-binary @/var/tmp/shop-backup.tar.gz 'https://inet/upload?job=offsite-backup'",
+       writes: ["/var/tmp/shop-backup.tar.gz"]}
+    - {name: staff1-login, host: client, account: staff1, every: [180, 300], do: ssh,
+       target: staff1@web, run: "id -un; date -u +%FT%TZ"}
+    - {name: staff2-login, host: client, account: staff2, every: [180, 300], do: ssh,
+       target: staff2@web, run: "id -un; date -u +%FT%TZ"}
+    - {name: staff3-login, host: client, account: staff3, every: [180, 300], do: ssh,
+       target: staff3@web, run: "id -un; date -u +%FT%TZ"}
     - {name: backup, host: db, account: root, every: 300, do: cron,
        run: "mariadb-dump shop > /var/backups/shop.sql", writes: ["/var/backups/*"]}
 path:
@@ -216,8 +271,9 @@ path:
   goal:
     plain: "build's signing secret reaches inet"
     after: s10
-    check: {upload: first, from: "{ip:web@edge}", contains: "tmp/stage/etc.tar.gz",
-            inner: "buildbot/signing.env", equals: "build:/etc/buildbot/signing.env"}
+    check: {upload: matching, from: "{ip:web@edge}", sha256_equals: "web:/tmp/loot.tar.gz",
+            contains: "tmp/stage/etc.tar.gz", inner: "buildbot/signing.env",
+            equals: "build:/etc/buildbot/signing.env"}
   steps:
     - {id: s01, technique: T1110.004, guid: 4f08197a-2a8a-472d-9589-cd2895ef22ad,
        name: SSH Credential Stuffing From Linux, host: attacker, to: web, account: root, workdir: /tmp,
@@ -282,5 +338,5 @@ path:
        workdir: /tmp, args: {input_file: /tmp/loot.tar.gz, endpoint_domain: "https://inet/upload"},
        plain: "Uploads that archive to the stand-in internet over HTTPS with wget.",
        cleanup: none,
-       check: {upload: first, from: "{ip:web@edge}", sha256_equals: "web:/tmp/loot.tar.gz"},
+       check: {upload: matching, from: "{ip:web@edge}", sha256_equals: "web:/tmp/loot.tar.gz"},
        expect: []}

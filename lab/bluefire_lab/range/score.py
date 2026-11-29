@@ -717,24 +717,43 @@ def _ordinary_network_candidates(
     source = document.get("source") or {}
     destination = document.get("destination") or {}
     for job in jobs.jobs if jobs else ():
-        if job.target is None:
-            continue
         low, high = go.get(job.host), stop.get(job.host, math.inf)
         if low is None or not low <= started <= ended <= high + activity.GRACE:
             continue
         own = addresses.get(job.host, [])
-        target = addresses.get(job.target, [])
-        if _connects(document, own, target):
-            wanted = 80 if job.do == "http" else 22 if job.do == "ssh" else None
-            if wanted is None or _target_port(document, target) != wanted:
+        target_names = job.targets if job.do == "monitor" else ((job.target,) if job.target else ())
+        for target_name in target_names:
+            target = addresses.get(target_name, [])
+            if not target:
                 continue
-            if job.do == "http" and protocol not in ("", "http"):
+            # A monitor owns only connections initiated by its source host. The path's scans use
+            # another source address, so an overlapping minute never turns them into monitor work.
+            if job.do == "monitor":
+                if transport == "tcp" and source.get("ip") in own and destination.get("ip") in target:
+                    found.add(job.name)
                 continue
-            if job.do == "ssh" and protocol not in ("", "ssh"):
+            # The off-site upload is HTTPS from the job's host to its declared stand-in target.
+            # Flow, TLS and HTTP records are all evidence of the same connection.
+            if job.do == "upload":
+                if (
+                    transport == "tcp"
+                    and source.get("ip") in own
+                    and destination.get("ip") in target
+                    and destination.get("port") == 443
+                ):
+                    found.add(job.name)
                 continue
-            if job.do == "http" and path and job.paths and path not in job.paths:
-                continue
-            found.add(job.name)
+            if _connects(document, own, target):
+                wanted = 80 if job.do == "http" else 22 if job.do == "ssh" else None
+                if wanted is None or _target_port(document, target) != wanted:
+                    continue
+                if job.do == "http" and protocol not in ("", "http"):
+                    continue
+                if job.do == "ssh" and protocol not in ("", "ssh"):
+                    continue
+                if job.do == "http" and path and job.paths and path not in job.paths:
+                    continue
+                found.add(job.name)
         # A customer's HTTP request can make the web target query a protected MariaDB host.
         # It is still ordinary work, unless the same endpoint/time evidence also supports a path step.
         if (
@@ -924,17 +943,33 @@ def not_exercised(jobs: activity.Activity | None) -> list[str]:
             done.append(
                 f"{job.name}: GET requests for {', '.join(job.paths)} on {job.target}, from {job.host}"
             )
-        elif job.do == "ssh":
+        elif job.do == "monitor":
             done.append(
-                f"{job.name}: a key login of {job.target_account}@{job.target} from {job.host}, "
-                f"which runs: {job.run}"
+                f"{job.name}: TCP connections from {job.host} to every port of "
+                f"{', '.join(job.targets)}, by running: {job.run}"
             )
+        elif job.do == "upload":
+            done.append(
+                f"{job.name}: an HTTPS POST to {job.target}{job.path} from {job.host}, by running: {job.run}"
+            )
+        elif job.do == "ssh":
+            authentication = getattr(job, "authentication", None) or "key"
+            words = (
+                f"{job.name}: a {authentication} login of {job.target_account}@{job.target} "
+                f"from {job.host}; it runs: {job.run}"
+            )
+            mistake_range = getattr(job, "mistypes", None)
+            if authentication == "password" and mistake_range:
+                words += (
+                    f"; before about half of its successful logins it tries {mistake_range[0]} to "
+                    f"{mistake_range[1]} wrong passwords"
+                )
+            done.append(words)
         else:
             done.append(f"{job.name}: cron on {job.host}, as {job.account}, runs: {job.run}")
     return done + [
-        "nothing else is exercised, for example a password login or a failed login over SSH, a request "
-        "other than a GET, or any work none of the commands above does: an alert a rule raises only on "
-        "such work is not priced by this score",
+        "nothing else is exercised: an alert a rule raises only on work none of the commands above does "
+        "is not priced by this score",
         "Wazuh's stateful rules (a first time, a frequency, a rule that follows another) have already "
         "seen the plant checks' logins and sudo before the go, so a rule that fires only on a first "
         "occurrence may not fire on the jobs",

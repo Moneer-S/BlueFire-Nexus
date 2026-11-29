@@ -153,6 +153,195 @@ def test_ordinary_and_step_candidates_are_ambiguous_not_precedence_choices():
     assert partial == [(score.UNATTRIBUTED, None, "scan-db", "window")]
 
 
+def test_monitor_connections_are_ordinary_while_the_paths_scan_stays_a_step():
+    addresses = {
+        "build": ["10.0.0.2"],
+        "web": ["10.0.0.3"],
+        "db": ["10.0.0.4"],
+    }
+    jobs = activity.Activity(
+        1,
+        0,
+        0,
+        (
+            activity.Job(
+                name="monitor",
+                host="build",
+                account="monitor",
+                every=(3600, 3600),
+                do="monitor",
+                targets=("web", "db"),
+                run="nc -z web 1-65535; nc -z db 1-65535",
+            ),
+        ),
+    )
+    step = score.Stretch("scan-db", "web", ("db",), 100.0, 110.0, peers=("db",))
+    events = [
+        network_event(
+            "10.0.0.2",
+            "10.0.0.3",
+            102.0,
+            103.0,
+            destination_port=80,
+            protocol="http",
+        ),
+        network_event(
+            "10.0.0.2",
+            "10.0.0.4",
+            104.0,
+            105.0,
+            destination_port=3306,
+            protocol="mysql",
+        ),
+        network_event(
+            "10.0.0.3",
+            "10.0.0.4",
+            106.0,
+            107.0,
+            destination_port=3306,
+            protocol="mysql",
+        ),
+    ]
+
+    attributed = score.network_attributed(
+        events,
+        jobs,
+        addresses,
+        {"build": 90.0},
+        {"build": 120.0},
+        [step],
+        home_net=["10.0.0.3", "10.0.0.4"],
+    )
+
+    assert attributed == [
+        (score.ORDINARY, "monitor", None, None),
+        (score.ORDINARY, "monitor", None, None),
+        (score.STEP, None, "scan-db", "address"),
+    ]
+
+
+def test_off_site_upload_is_ordinary_only_on_its_declared_https_connection():
+    addresses = {"web": ["10.0.0.3"], "inet": ["10.0.0.5"]}
+    jobs = activity.Activity(
+        1,
+        0,
+        0,
+        (
+            activity.Job(
+                name="offsite-backup",
+                host="web",
+                account="backup",
+                every=(600, 600),
+                do="upload",
+                target="inet",
+                path="/upload",
+                run="tar -czf /var/backups/shop.tar.gz /var/www/app",
+            ),
+        ),
+    )
+    events = [
+        network_event("10.0.0.3", "10.0.0.5", 102.0, 103.0, destination_port=443, protocol="unknown"),
+        network_event("10.0.0.3", "10.0.0.5", 104.0, 105.0, destination_port=80, protocol="http"),
+    ]
+
+    attributed = score.network_attributed(events, jobs, addresses, {"web": 90.0}, {"web": 120.0}, [])
+
+    assert attributed == [
+        (score.ORDINARY, "offsite-backup", None, None),
+        (score.UNATTRIBUTED, None, None, None),
+    ]
+
+
+def test_off_site_upload_overlapping_the_path_is_a_window_not_a_precedence_choice():
+    addresses = {"web": ["10.0.0.3"], "inet": ["10.0.0.5"]}
+    jobs = activity.Activity(
+        1,
+        0,
+        0,
+        (
+            activity.Job(
+                name="offsite-backup",
+                host="web",
+                account="backup",
+                every=(600, 600),
+                do="upload",
+                target="inet",
+                path="/upload?job=offsite-backup",
+                run="tar -czf /var/backups/shop.tar.gz /var/www/app",
+            ),
+        ),
+    )
+    step = score.Stretch("s10", "web", ("inet",), 100.0, 110.0, peers=("inet",))
+    event = network_event(
+        "10.0.0.3",
+        "10.0.0.5",
+        102.0,
+        103.0,
+        destination_port=443,
+        protocol="tls",
+    )
+
+    attributed = score.network_attributed([event], jobs, addresses, {"web": 90.0}, {"web": 120.0}, [step])
+
+    assert attributed == [(score.UNATTRIBUTED, None, "s10", "window")]
+
+
+def test_the_score_describes_the_new_ordinary_work_it_prices():
+    jobs = activity.Activity(
+        1,
+        0,
+        0,
+        (
+            activity.Job(
+                name="monitor",
+                host="build",
+                account="monitor",
+                every=(3600, 3600),
+                do="monitor",
+                targets=("web", "db"),
+                run="nc -z web 1-65535; nc -z db 1-65535",
+            ),
+            activity.Job(
+                name="offsite-backup",
+                host="web",
+                account="backup",
+                every=(600, 600),
+                do="upload",
+                target="inet",
+                path="/upload",
+                run="tar -czf /var/backups/shop.tar.gz /var/www/app",
+            ),
+            activity.Job(
+                name="site-admin",
+                host="client",
+                account="ops",
+                every=(90, 150),
+                do="ssh",
+                target="web",
+                target_account="siteadmin",
+                run="uptime",
+                authentication="password",
+                mistypes=(1, 3),
+            ),
+        ),
+    )
+
+    described = score.not_exercised(jobs)
+
+    assert described[:3] == [
+        "monitor: TCP connections from build to every port of web, db, by running: "
+        "nc -z web 1-65535; nc -z db 1-65535",
+        "offsite-backup: an HTTPS POST to inet/upload from web, by running: "
+        "tar -czf /var/backups/shop.tar.gz /var/www/app",
+        "site-admin: a password login of siteadmin@web from client; it runs: uptime; before about half "
+        "of its successful logins it tries 1 to 3 wrong passwords",
+    ]
+    assert described[3] == (
+        "nothing else is exercised: an alert a rule raises only on work none of the commands above does "
+        "is not priced by this score"
+    )
+
+
 def test_no_declared_peer_and_overlapping_steps_do_not_claim_a_network_event():
     addresses = {"web": ["10.0.0.3"], "db": ["10.0.0.4"]}
     event = network_event("10.0.0.3", "10.0.0.4", 102.0, 103.0, destination_port=3306, protocol="mysql")
