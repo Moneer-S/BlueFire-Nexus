@@ -118,6 +118,21 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
     need(
         configuration.get("audit_log") == "/var/log/modsecurity/audit.json", "firewall audit location differs"
     )
+    config_raw = Path("raw/hosts/web/etc/nginx/bluefire-modsecurity-" + mode + ".conf")
+    need(configuration.get("raw_file") == str(config_raw), "firewall config raw path differs")
+    config_copy = configuration.get("copy")
+    need(
+        isinstance(config_copy, dict)
+        and config_copy.get("copied") is True
+        and not config_copy.get("refused")
+        and not config_copy.get("error"),
+        "running firewall config was not copied as a regular file",
+    )
+    config_digest = hashlib.sha256((run / config_raw).read_bytes()).hexdigest()
+    need(
+        configuration.get("raw_sha256") == config_digest == configuration.get("expected_sha256"),
+        "retained running firewall config digest differs",
+    )
 
     audit = record.get("audit")
     need(isinstance(audit, dict), "firewall audit inventory is absent")
@@ -125,7 +140,14 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
         audit.get("raw_file") == str(RAW) and audit.get("file") == "/var/log/modsecurity/audit.json",
         "firewall raw audit path differs",
     )
-    need(audit.get("copy") is True, "firewall audit file was not copied")
+    audit_copy = audit.get("copy")
+    need(
+        isinstance(audit_copy, dict)
+        and audit_copy.get("copied") is True
+        and not audit_copy.get("refused")
+        and not audit_copy.get("error"),
+        "firewall audit file was not copied as a regular file",
+    )
     data = (run / RAW).read_bytes()
     need(
         audit.get("bytes") == len(data) and audit.get("sha256") == hashlib.sha256(data).hexdigest(),
