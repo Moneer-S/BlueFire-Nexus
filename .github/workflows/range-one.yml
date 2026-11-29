@@ -443,6 +443,7 @@ jobs:
             .path.route == $route
             and (.path.steps | length > 1)
             and .path.steps[0].id == (if $route == "ssh" then "s01" else "t01" end)
+            and .path.steps[0].happened == "took effect"
             and (.path.steps[1:] | all(
               .host == "web"
               and .launcher == {"host": "attacker", "account": "root"}
@@ -662,6 +663,19 @@ jobs:
             and $recording[0].score.false_alerts == .score.defenses[0].ordinary."false alerts"
             and ([$recording[0].source.tools[] | {name, version, role}]
               | any(. == {name: "sqlmap", version: "1.8.4-1", role: "executor"}))
+            and (if .path.route == "shop" then
+              ($recording[0].steps[0] |
+                .id == "t01"
+                and .role == "test"
+                and .tool == {name: "sqlmap", version: "1.8.4-1"}
+                and (has("test") | not))
+              else
+              ($recording[0].steps[0] |
+                .id == "s01"
+                and .role == "test"
+                and .test.project == "Atomic Red Team"
+                and (has("tool") | not))
+              end)
           ' "$OUT/run/manifest.json" > /dev/null; then
             jq '{recording, race: .score.path.race, clock: .score.path.clock}' "$OUT/run/manifest.json"
             exit 1
