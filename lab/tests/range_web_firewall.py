@@ -199,7 +199,13 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
     )
     request = window.get("request")
     need(
-        request == {"source_ip": attacker_ip, "method": "GET", "uri": URI, "user_agent": USER_AGENT},
+        request == {
+            "source_host": "attacker",
+            "source_ip": attacker_ip,
+            "method": "GET",
+            "uri": URI,
+            "user_agent": USER_AGENT,
+        },
         "sqlmap audit request identity differs",
     )
     candidates = [view(tx) for tx in transactions(data[start:end]) if isinstance(tx, dict)]
