@@ -572,6 +572,14 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" lab/tests/range_ssh_response.py \
             "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/ssh-response-cost.json"
 
+      # The firewall uses the pinned Ubuntu module and OWASP CRS inside web. Its
+      # declared mode is checked against the running config and the retained
+      # transaction that actually handled stock sqlmap's request.
+      - name: The web firewall and its audit evidence were observed
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_web_firewall.py \
+            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/web-firewall-cost.json"
+
       # A counted browser job may have received an HTTP refusal. Read its actual nginx
       # responses during the activity window and keep the status totals in the artifact.
       - name: Ordinary browsing responses and refusals were measured
@@ -760,6 +768,10 @@ jobs:
           if [ -f "$OUT/run/ssh-response-cost.json" ]; then
             jq -r '"SSH response actions: \(.actions); ordinary actions: \(.ordinary_actions); ordinary disruption: \(.ordinary_disrupted)."' \
               "$OUT/run/ssh-response-cost.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$OUT/run/web-firewall-cost.json" ]; then
+            jq -r '"Web firewall: \(.mode); ordinary probe statuses: \(.probe_statuses); stock sqlmap request: \(.shop_request)."' \
+              "$OUT/run/web-firewall-cost.json" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Take down what is left
