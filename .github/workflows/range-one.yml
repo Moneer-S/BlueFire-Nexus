@@ -654,7 +654,12 @@ jobs:
       - name: Every step is scored, and the recording plays
         run: |
           if ! jq -e --slurpfile recording "$OUT/run/recording.json" '
-            (.score.path.steps | length) == (.path.planned | length)
+            ([.score.path.steps[].id] == [.path.steps[].id])
+            and ([$recording[0].steps[].id] == [.path.steps[].id])
+            and ([.score.path.steps[] | select(.happened == "blocked" and .outcome == "stopped") | .id]
+              == [.path.steps[] | select(.happened == "blocked") | .id])
+            and ([$recording[0].steps[] | select(.happened.answer == "blocked" and .outcome == "stopped") | .id]
+              == [.path.steps[] | select(.happened == "blocked") | .id])
             and (.score.path.race | has("says"))
             and .score.path.clock.agree == true
             and .recording.error == null
