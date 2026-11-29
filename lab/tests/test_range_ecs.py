@@ -491,7 +491,9 @@ def test_the_summary_gives_the_score_with_its_denominators_and_what_the_jobs_lea
     )
     assert "cache 4 runs (4 in the archive)" in text
     assert "For review (levels 7 to 11, ordinary): 1 rules." in text
-    assert "a password login or a failed login over SSH" in text
+    assert "mistyped-admin: a password login" in text
+    assert "it tries 1 to 3 wrong passwords" in text
+    assert "nothing else is exercised" in text
 
 
 def test_a_run_that_did_not_end_sealed_headlines_no_score() -> None:

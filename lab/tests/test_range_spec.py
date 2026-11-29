@@ -205,6 +205,33 @@ def test_range_one_loads_with_seven_hosts_on_three_networks() -> None:
     assert spec.atomics.commit == "a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6"  # pragma: allowlist secret
     assert spec.hosts["web"].capture == "packets"
     assert "tcpdump" in spec.hosts["web"].packages
+    assert spec.hosts["web"].account("siteadmin").password == "SiteAdmin-2026"  # pragma: allowlist secret
+    assert spec.hosts["web"].account("backup") is not None
+    assert spec.hosts["build"].account("monitor") is not None
+    assert "netcat-openbsd" in spec.hosts["build"].packages
+    for account in ("staff1", "staff2", "staff3"):
+        holder, key = spec.key(f"{account}-login")
+        assert holder == "client"
+        assert key.private == account
+        assert key.authorized == (account, "web")
+
+
+def test_range_one_monitor_proves_every_port_was_attempted_before_completion() -> None:
+    spec = range_spec.load(RANGE_ONE)
+    monitor = next(job for job in spec.activity.jobs if job.name == "monitor")
+    run = monitor.run
+
+    assert monitor.targets == ("web", "db")
+    assert 'nc -4 -zv -w 1 "$target" "$first-$last"' in run
+    assert "*succeeded*)" in run
+    assert '*failed:*|*"timed out"*)' in run
+    verified = '[ "$outcomes" -eq "$expected" ] || return 1;'
+    attempted = "printf 'attempted %s %s %s\\n'"
+    completed = "printf 'complete %s 65535 %s\\n'"
+    assert run.index(verified) < run.index(attempted) < run.index("first=$((last + 1))")
+    assert run.index("first=$((last + 1)); sleep 0.125; done;") < run.index(completed)
+    assert 'wait "$web_pid" || status=1; wait "$db_pid" || status=1;' in run
+    assert run.index('[ "$status" -eq 0 ] || exit 1;') < run.index("cat /run/bluefire/job-monitor/web.ports")
 
 
 def test_the_matrix_of_range_one_connects_every_pair_that_shares_a_network_and_fails_every_other() -> None:

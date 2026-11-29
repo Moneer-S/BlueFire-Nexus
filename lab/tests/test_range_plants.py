@@ -50,6 +50,16 @@ def test_a_key_held_on_one_host_and_accepted_on_another_is_tried_from_its_holder
     assert "readable /etc/shadow" not in login.expected
 
 
+@pytest.mark.parametrize("account", ["staff1", "staff2", "staff3"])
+def test_each_jump_host_account_uses_its_own_key_to_log_in_to_web(account: str) -> None:
+    login = named("plant: key login", f"key {account}-login: {account}@client to {account}@web")
+
+    (command,) = login.commands
+    assert (command.host, command.user) == ("client", account)
+    assert login.expected[:2] == [f"key {account} 600", account]
+    assert f"ssh -o BatchMode=yes -o ConnectTimeout=10 {account}@web " in command.script
+
+
 @pytest.mark.skipif(not (shutil.which("perl") and shutil.which("openssl")), reason="needs perl and openssl")
 def test_webadmins_password_check_tells_its_own_hash_from_another_passwords() -> None:
     account = named("plant: account", "host web: webadmin")
@@ -86,7 +96,14 @@ def test_webadmins_password_logs_in_over_ssh_once_from_client_not_from_the_attac
     assert "-o PubkeyAuthentication=no" in command.script
     assert "-o StrictHostKeyChecking=yes" in command.script
     assert login.expected == ["webadmin"]
-    assert [c.subject for c in all_checks() if c.name == "plant: password login"] == [login.subject]
+    assert [c.subject for c in all_checks() if c.name == "plant: password login"] == [
+        login.subject,
+        "ops@client to siteadmin@web",
+    ]
+
+    siteadmin = named("plant: password login", "ops@client to siteadmin@web")
+    assert (siteadmin.commands[0].host, siteadmin.commands[0].user) == ("client", "ops")
+    assert siteadmin.expected == ["siteadmin"]
 
 
 def test_the_shop_page_passes_only_with_status_200_no_database_error_and_an_item() -> None:
@@ -210,9 +227,15 @@ def test_a_check_fails_when_a_command_fails_even_with_the_expected_output() -> N
 
 def test_the_ready_gate_compares_each_known_hosts_entry_with_its_hosts_key() -> None:
     checks = [c for c in plants.ready_checks(range_one()) if c.name == "ready: known host key"]
-    known = checks[1]
+    known = checks[-1]
 
-    assert [c.subject for c in checks] == ["host client: ops knows web", "host web: webadmin knows build"]
+    assert [c.subject for c in checks] == [
+        "host client: ops knows web",
+        "host client: staff1 knows web",
+        "host client: staff2 knows web",
+        "host client: staff3 knows web",
+        "host web: webadmin knows build",
+    ]
     assert [c.host for c in known.commands] == ["build", "web"]
     key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStandIn"
     assert known.judge([(0, key + "\n"), (0, key + "\n")])[1] is True
@@ -233,8 +256,12 @@ def test_the_weaknesses_range_one_plants_are_listed_for_the_manifest() -> None:
     found = plants.weaknesses(range_one())
 
     assert found == [
+        "client: staff1 holds the ed25519 key staff1-login without a passphrase, and staff1@web accepts it",
+        "client: staff2 holds the ed25519 key staff2-login without a passphrase, and staff2@web accepts it",
+        "client: staff3 holds the ed25519 key staff3-login without a passphrase, and staff3@web accepts it",
         "web: the account webadmin has the password that line 475 of the published list "
         "atomics/T1110.004/src/credstuffuserpass.txt gives it",
+        "web: the account siteadmin has a planted password",
         "web: the SSH server accepts passwords",
         "web: pam_unix has nodelay, so a failed password is answered without a pause",
         "web: webadmin holds the rsa key deploy without a passphrase, and deploy@build accepts it",

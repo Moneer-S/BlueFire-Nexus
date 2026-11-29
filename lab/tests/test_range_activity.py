@@ -41,17 +41,37 @@ def refused(data: dict) -> str:
 CRON = {"name": "tidy", "host": "web", "account": "www-data", "every": 60, "do": "cron", "run": "true"}
 
 
-def test_range_one_has_five_jobs_on_the_hosts_and_accounts_the_path_does_not_use() -> None:
+def test_range_one_has_the_busier_jobs_on_accounts_the_path_does_not_use() -> None:
     jobs = loaded().activity.jobs
 
     assert [(j.name, j.host, j.account, j.do) for j in jobs] == [
         ("browse", "client", "ops", "http"),
         ("admin", "client", "ops", "ssh"),
+        ("mistyped-admin", "client", "ops", "ssh"),
         ("cache", "web", "www-data", "cron"),
         ("build", "build", "ci", "cron"),
+        ("monitor", "build", "monitor", "monitor"),
+        ("offsite-backup", "web", "backup", "upload"),
+        ("staff1-login", "client", "staff1", "ssh"),
+        ("staff2-login", "client", "staff2", "ssh"),
+        ("staff3-login", "client", "staff3", "ssh"),
         ("backup", "db", "root", "cron"),
     ]
-    assert [j.acts_on for j in jobs] == ["web", "web", "web", "build", "db"]
+    assert [j.acts_on for j in jobs] == [
+        "web",
+        "web",
+        "web",
+        "web",
+        "build",
+        "build",
+        "web",
+        "web",
+        "web",
+        "web",
+        "db",
+    ]
+    assert next(job for job in jobs if job.name == "monitor").network_targets == ("web", "db")
+    assert next(job for job in jobs if job.name == "offsite-backup").network_targets == ("inet",)
 
 
 @pytest.mark.parametrize(
@@ -189,7 +209,7 @@ def test_an_ssh_job_logs_in_with_the_accepted_key_only_whatever_its_file_is_call
     data = with_job(
         name="peek", host="client", account="ops", every=60, do="ssh", target="ops@web", run="true"
     )
-    (key,) = data["hosts"]["client"]["keys"]
+    key = next(entry for entry in data["hosts"]["client"]["keys"] if entry["name"] == "ops")
     key["file"] = "ops-key"
     loop = activity.loop_script(loaded(data).activity, "client")
 
@@ -218,7 +238,7 @@ PEEK = {"name": "peek", "host": "client", "account": "ops", "every": 60, "do": "
         ),
         (
             [{**PEEK, "target": "ops@web"}, {**PEEK, "name": "check", "target": "ops@web"}],
-            "jobs peek and check both log in to web from client",
+            "jobs peek and check both log in as ops on web from client",
         ),
         (
             [{**CRON, "writes": ["/tmp/shop-*"]}, {**CRON, "name": "sweep", "writes": ["/tmp/*.json"]}],
@@ -436,7 +456,7 @@ def test_runs_and_archive_events_are_counted_per_job_from_a_runs_trimmed_logs() 
     # browse's first seven pages, admin's first login, and the first runs of cache and backup. The
     # expected counts were made by plain filters apart from the lab's code. build is left out.
     record = json.loads((FIXTURES / "window.json").read_text())
-    spec = loaded().activity
+    spec = loaded(selected_jobs("browse", "admin", "cache", "build", "backup")).activity
     logs = {
         ("web", "/var/log/nginx/access.log"): excerpt("web-nginx-access.txt"),
         ("web", "/var/log/auth.log"): excerpt("web-auth.txt"),
@@ -447,9 +467,17 @@ def test_runs_and_archive_events_are_counted_per_job_from_a_runs_trimmed_logs() 
 
     counted = activity.count(spec, logs, events, record["addresses"], record["go"], record["stop"])
 
+    expected_sources = copy.deepcopy(record["sources"])
+    expected_sources["admin"] = {
+        "/var/log/auth.log, by address and account": 1,
+        "/var/log/auth.log, by account": 4,
+        "snoopy, by address and account": 1,
+        "snoopy, by tag": 4,
+        "/var/log/auth.log, by the sudo session it closes": 1,
+    }
     assert {name: entry["runs"] for name, entry in counted.items()} == record["runs"]
     assert {name: entry["archived runs"] for name, entry in counted.items()} == record["archived runs"]
-    assert {name: entry["archive events by source"] for name, entry in counted.items()} == record["sources"]
+    assert {name: entry["archive events by source"] for name, entry in counted.items()} == expected_sources
     sessions = {
         name: entry["cron sessions of the account"]
         for name, entry in counted.items()
@@ -573,3 +601,342 @@ def test_the_summary_says_when_a_job_did_not_run() -> None:
         "| backup | db | root | cron | 300 | 0 | db: /var/log/snoopy.log | 0 | 4 | snoopy, by tag 4 | 8 |"
         in text
     )
+
+
+def selected_jobs(*names: str) -> dict:
+    data = document()
+    wanted = set(names)
+    data["activity"]["jobs"] = [job for job in data["activity"]["jobs"] if job["name"] in wanted]
+    return data
+
+
+def test_three_ssh_jobs_from_one_jump_host_load_when_the_target_accounts_differ() -> None:
+    spec = loaded(selected_jobs("staff1-login", "staff2-login", "staff3-login"))
+
+    assert [(job.host, job.target, job.target_account) for job in spec.activity.jobs] == [
+        ("client", "web", "staff1"),
+        ("client", "web", "staff2"),
+        ("client", "web", "staff3"),
+    ]
+
+
+def test_key_and_password_ssh_jobs_to_the_same_account_are_refused() -> None:
+    data = selected_jobs("mistyped-admin")
+    data["hosts"]["client"]["keys"].append(
+        {
+            "name": "siteadmin-login",
+            "type": "ed25519",
+            "private": "ops@client",
+            "authorized": "siteadmin@web",
+        }
+    )
+    key_job = {
+        "name": "siteadmin-key",
+        "host": "client",
+        "account": "ops",
+        "every": 60,
+        "do": "ssh",
+        "target": "siteadmin@web",
+        "run": "id -un",
+    }
+    data["activity"]["jobs"].append(key_job)
+
+    assert "both log in as siteadmin on web from client" in refused(data)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("no-password", "has no planted password"),
+        ("no-mistypes", "a password login needs mistypes"),
+        ("key-with-mistypes", "mistypes belongs to authentication: password"),
+        ("password-disabled", "does not accept SSH passwords"),
+        ("bad-mistypes", "needs mistypes: [least, most], from 1 to 3"),
+    ],
+)
+def test_mistyped_password_job_requires_a_real_password_login(change: str, reason: str) -> None:
+    data = selected_jobs("mistyped-admin")
+    if change == "no-password":
+        siteadmin = next(
+            account for account in data["hosts"]["web"]["accounts"] if account["name"] == "siteadmin"
+        )
+        del siteadmin["password"]
+    elif change == "no-mistypes":
+        del data["activity"]["jobs"][0]["mistypes"]
+    elif change == "key-with-mistypes":
+        data["activity"]["jobs"][0]["authentication"] = "key"
+    elif change == "password-disabled":
+        data["hosts"]["web"]["sshd"]["password_auth"] = False
+    else:
+        data["activity"]["jobs"][0]["mistypes"] = [0, 4]
+
+    assert reason in refused(data)
+
+
+def test_the_seed_draws_a_stable_mistype_schedule_on_about_half_the_runs() -> None:
+    first = loaded(selected_jobs("mistyped-admin")).activity
+    job = first.jobs[0]
+    again = loaded(selected_jobs("mistyped-admin")).activity
+    changed = selected_jobs("mistyped-admin")
+    changed["activity"]["seed"] = 2
+    other = loaded(changed).activity
+
+    drawn = activity.mistyped_passwords(first, job)
+    assert drawn == activity.mistyped_passwords(again, again.jobs[0])
+    assert drawn != activity.mistyped_passwords(other, other.jobs[0])
+    assert set(drawn) <= {0, 1, 2, 3}
+    first_six = drawn[:6]
+    first_seven = drawn[:7]
+    assert len(first_seven) == 7
+    assert all(
+        sum(value > 0 for value in pair) == 1 for pair in zip(first_six[::2], first_six[1::2], strict=True)
+    )
+    assert sum(value > 0 for value in first_six) == 3
+    assert sum(value > 0 for value in first_seven) in (3, 4)
+    assert activity.schedule(first)["mistyped-admin"]["mistyped passwords"] == drawn
+
+
+def test_password_ssh_renders_wrong_attempts_then_the_correct_tagged_command() -> None:
+    spec = loaded(selected_jobs("mistyped-admin"))
+    job = spec.activity.jobs[0]
+    loop = activity.loop_script(spec.activity, "client")
+
+    assert "mistakes=(" in loop
+    assert "SSH_ASKPASS_REQUIRE=force" in loop
+    assert "PubkeyAuthentication=no" in loop
+    assert "NumberOfPasswordPrompts=1" in loop
+    assert "bluefire-wrong-password" in loop
+    assert job.password in loop
+    assignment = loop.index('attempts="${mistakes[$1 % ${#mistakes[@]}]}"')
+    wrong_loop = loop.index("for ((attempt=0; attempt<attempts; attempt++)); do")
+    wrong_call = loop.index("BLUEFIRE_PASSWORD=bluefire-wrong-password", wrong_loop)
+    done = loop.index("done;", wrong_call)
+    correct_call = loop.index(f"BLUEFIRE_PASSWORD={job.password}", done)
+    assert assignment < wrong_loop < wrong_call < done < correct_call
+    assert "export BLUEFIRE_TAG=job:mistyped-admin; id -un; uptime" in loop
+
+
+def auth_event(stamp: str, text: str, account: str, address: str) -> dict:
+    return {
+        "agent": {"name": "web"},
+        "location": activity.AUTH_LOG,
+        "full_log": f"{stamp} web sshd[700]: {text} for {account} from {address} port 45000 ssh2",
+        "predecoder": {"timestamp": stamp},
+        "data": {"dstuser": account, "srcip": address},
+    }
+
+
+def snoopy_event(stamp: str, account: str, address: str, tag: str = "(undefined)") -> dict:
+    return {
+        "agent": {"name": "web"},
+        "location": activity.SNOOPY_LOG,
+        "full_log": (
+            f"{stamp} web snoopy[701]: [login:{account} ssh:({address} 45000 172.18.0.4 22) "
+            f"sid:701 uid:1001 euid:1001 cwd:/home/{account} exe:/usr/bin/id tag:{tag}]: id -un"
+        ),
+        "predecoder": {"timestamp": stamp},
+        "data": {
+            "login": account,
+            "ssh": f"{address} 45000 172.18.0.4 22",
+            "tag": tag,
+            "command": "id -un",
+        },
+    }
+
+
+def test_shared_jump_address_events_are_attributed_by_their_login_account() -> None:
+    spec = loaded(selected_jobs("mistyped-admin", "staff1-login", "staff2-login", "staff3-login")).activity
+    address = "172.18.0.3"
+    wrong_address = "172.18.0.99"
+    stamp = "2026-11-29T10:00:10.000000+00:00"
+    events = [
+        auth_event(stamp, "Failed password", "siteadmin", address),
+        auth_event(stamp, "Accepted password", "siteadmin", address),
+        snoopy_event(stamp, "siteadmin", address, "job:mistyped-admin"),
+        auth_event(stamp, "Accepted publickey", "staff1", address),
+        snoopy_event(stamp, "staff1", address),
+        auth_event(stamp, "Accepted publickey", "staff2", address),
+        snoopy_event(stamp, "staff2", address),
+        auth_event(stamp, "Accepted publickey", "staff3", address),
+        snoopy_event(stamp, "staff3", address),
+        auth_event(stamp, "Accepted publickey", "staff1", wrong_address),
+        snoopy_event(stamp, "staff1", wrong_address),
+    ]
+
+    found = activity.attribute(
+        spec,
+        events,
+        {"client": [address]},
+        {"client": 1795946400.0},
+        {"client": 1795946500.0},
+    )
+
+    assert [found[index][0] for index in range(9)] == [
+        "mistyped-admin",
+        "mistyped-admin",
+        "mistyped-admin",
+        "staff1-login",
+        "staff1-login",
+        "staff2-login",
+        "staff2-login",
+        "staff3-login",
+        "staff3-login",
+    ]
+    assert set(found) == set(range(9))
+
+
+def tagged_run(job: activity.Job, stamp: str, host: str) -> tuple[str, dict]:
+    line = (
+        f"{stamp} {host} snoopy[702]: [login:{job.account} ssh:((undefined)) sid:702 uid:1001 "
+        f"euid:1001 cwd:/home/{job.account} exe:/bin/bash tag:{job.tag}]: {job.command}"
+    )
+    event = {
+        "agent": {"name": host},
+        "location": activity.SNOOPY_LOG,
+        "full_log": line,
+        "predecoder": {"timestamp": stamp},
+        "data": {"tag": job.tag, "command": job.command},
+    }
+    return line, event
+
+
+def attempted_scan(target: str) -> list[str]:
+    return [f"attempted {target} {first} {min(first + 31, 65535)}" for first in range(1, 65536, 32)]
+
+
+def monitor_scan_proof(web_when: str = "150", db_when: str = "151") -> list[str]:
+    return [
+        "web 22 succeeded",
+        *attempted_scan("web"),
+        f"complete web 65535 {web_when}",
+        "db 3306 succeeded",
+        *attempted_scan("db"),
+        f"complete db 65535 {db_when}",
+    ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "coarse-range",
+        "gap",
+        "overlap",
+        "duplicate-attempt",
+        "unknown-target",
+        "malformed-attempt",
+        "missing-completion",
+        "malformed-completion",
+        "before-window",
+        "after-window",
+        "out-of-order",
+        "duplicate-completion",
+    ],
+)
+def test_monitor_raw_run_rejects_incomplete_or_invalid_scan_proof(case: str) -> None:
+    monitor = loaded(selected_jobs("monitor")).activity.jobs[0]
+    lines = monitor_scan_proof()
+    second = "attempted web 33 64"
+    if case == "coarse-range":
+        lines[1 : 1 + len(attempted_scan("web"))] = ["attempted web 1 65535"]
+    elif case == "gap":
+        lines.remove(second)
+    elif case == "overlap":
+        lines[lines.index(second)] = "attempted web 32 63"
+    elif case == "duplicate-attempt":
+        lines.append(second)
+    elif case == "unknown-target":
+        lines.append("attempted inet 1 32")
+    elif case == "malformed-attempt":
+        lines[lines.index(second)] = "attempted web thirty-three 64"
+    elif case == "missing-completion":
+        lines.remove("complete web 65535 150")
+    elif case == "malformed-completion":
+        lines[lines.index("complete web 65535 150")] = "complete web 65535"
+    elif case == "before-window":
+        lines[lines.index("complete web 65535 150")] = "complete web 65535 99"
+    elif case == "after-window":
+        lines[lines.index("complete db 65535 151")] = "complete db 65535 201"
+    elif case == "out-of-order":
+        first = lines.index("attempted web 1 32")
+        second_index = lines.index(second)
+        lines[first], lines[second_index] = lines[second_index], lines[first]
+    else:
+        lines.append("complete web 65535 150")
+
+    assert activity.runs(monitor, lines, [], 100, 200) == 0
+
+
+def test_monitor_must_run_once_per_activity_hour_for_last_output_to_prove_completion() -> None:
+    data = selected_jobs("monitor")
+    data["activity"]["jobs"][0]["every"] = 1800
+
+    assert "a monitor runs once in the activity hour, so every must be 3600" in refused(data)
+
+
+def test_monitor_raw_run_accepts_exact_chunks_answered_ports_and_completion_times() -> None:
+    monitor = loaded(selected_jobs("monitor")).activity.jobs[0]
+    lines = monitor_scan_proof()
+
+    assert len([line for line in lines if line.startswith("attempted ")]) == 4096
+    assert activity.runs(monitor, lines, [], 100, 200) == 1
+
+
+def test_monitor_and_offsite_upload_are_cron_gated_tagged_and_counted_from_their_real_logs() -> None:
+    whole = loaded(selected_jobs("monitor", "offsite-backup"))
+    monitor, upload = whole.activity.jobs
+    assert monitor.cron and upload.cron
+    monitor_output = "/run/bluefire/job-monitor/output"
+    assert activity.counted_from(monitor) == ("build", monitor_output)
+    assert activity.archived_from(monitor) == ("build", activity.SNOOPY_LOG)
+    assert activity.counted_from(upload) == ("inet", activity.INET_ACCESS)
+    assert activity.archived_from(upload) == ("web", activity.SNOOPY_LOG)
+
+    rendered = activity.files(whole.activity, "build") | activity.files(whole.activity, "web")
+    assert "BLUEFIRE_TAG=job:monitor" in rendered["files/build/cron-monitor"].decode()
+    monitor_script = rendered["files/build/job-monitor"].decode()
+    assert "1-65535" not in monitor_script
+    assert 'while [ "$first" -le 65535 ]' in monitor_script
+    assert "first + 31" in monitor_script
+    assert "first=$((last + 1))" in monitor_script
+    assert "scan web &" in monitor_script
+    assert "scan db &" in monitor_script
+    assert "*succeeded*)" in monitor_script
+    assert "nc -4 -zv -w 1" in monitor_script
+    assert 'expected=$((last - first + 1)); [ "$outcomes" -eq "$expected" ] || return 1' in monitor_script
+    verified = monitor_script.index('[ "$outcomes" -eq "$expected" ] || return 1')
+    attempted = monitor_script.index("printf 'attempted %s %s %s")
+    completed = monitor_script.index("printf 'complete %s 65535 %s")
+    assert verified < attempted < completed
+    assert 'wait "$web_pid" || status=1' in monitor_script
+    assert 'wait "$db_pid" || status=1' in monitor_script
+    assert '[ "$status" -eq 0 ] || exit 1' in monitor_script
+    assert "BLUEFIRE_TAG=job:offsite-backup" in rendered["files/web/cron-offsite-backup"].decode()
+    upload_script = rendered["files/web/job-offsite-backup"].decode()
+    assert "tar -czf /var/tmp/shop-backup.tar.gz -C /var/www app" in upload_script
+    assert "--data-binary @/var/tmp/shop-backup.tar.gz" in upload_script
+    assert "upload?job=offsite-backup" in upload_script
+
+    stamp = "2026-11-29T10:00:10.000000+00:00"
+    _, monitor_event = tagged_run(monitor, stamp, "build")
+    upload_line, upload_event = tagged_run(upload, stamp, "web")
+    upload_access = "172.18.0.4 POST /upload?job=offsite-backup 200 1795946410.000000"
+    upload_decoys = [
+        "172.18.0.4 POST /upload 200 1795946411.000000",
+        "172.18.0.4 POST /upload?job=another 200 1795946412.000000",
+    ]
+    counted = activity.count(
+        whole.activity,
+        {
+            ("build", monitor_output): monitor_scan_proof("1795946410.000000", "1795946411.000000"),
+            ("inet", activity.INET_ACCESS): [upload_access, *upload_decoys],
+        },
+        [monitor_event, upload_event],
+        {"build": ["172.19.0.5"], "web": ["172.18.0.4"]},
+        {"build": 1795946400.0, "web": 1795946400.0},
+        {"build": 1795946500.0, "web": 1795946500.0},
+    )
+
+    assert (counted["monitor"]["runs"], counted["monitor"]["archived runs"]) == (1, 1)
+    assert (counted["offsite-backup"]["runs"], counted["offsite-backup"]["archived runs"]) == (1, 1)
+    assert counted["offsite-backup"]["runs counted from"] == "inet: /var/log/inet/access.log"
+    assert counted["offsite-backup"]["archive events by source"] == {"snoopy, by tag": 1}

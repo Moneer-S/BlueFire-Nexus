@@ -19,6 +19,19 @@ from bluefire_lab.range import engine, recording, rulesets, score, sigma
 from bluefire_lab.range import spec as range_spec
 
 RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
+RANGE_ONE_JOBS = (
+    "browse",
+    "admin",
+    "cache",
+    "build",
+    "backup",
+    "mistyped-admin",
+    "monitor",
+    "offsite-backup",
+    "staff1-login",
+    "staff2-login",
+    "staff3-login",
+)
 # A made-up start of the first step, in seconds since the epoch.
 T0 = 1_795_000_000.0
 ADDRESSES = {
@@ -258,10 +271,7 @@ def small_run(folder: Path, lines: list[dict] | None = None, alerts: list[dict] 
             "stop": {host: T0 + 600 for host in ("client", "web", "build", "db")},
             "started": iso(T0 - 60),
             "minutes": 11.0,
-            "jobs": {
-                name: {"runs": 1, "archived runs": 1}
-                for name in ("browse", "admin", "cache", "build", "backup")
-            },
+            "jobs": {name: {"runs": 1, "archived runs": 1} for name in RANGE_ONE_JOBS},
         },
         "path": {
             "planned": ["s01", "s03"],
