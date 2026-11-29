@@ -778,6 +778,60 @@ def test_a_null_in_place_of_a_left_out_value_is_refused(service: BlueFireService
     ]
 
 
+def test_a_step_keeps_published_tool_provenance_without_claiming_an_atomic_test(
+    service: BlueFireService,
+) -> None:
+    legacy = small_recording("rec-legacy-step")
+    with_tool = small_recording("rec-tool-step")
+    with_tool["steps"][0]["tool"] = {
+        "name": "n" * 200,
+        "version": "v" * 200,
+    }
+    both = small_recording("rec-dual-step")
+    both["steps"][0]["test"] = {
+        "project": "Atomic Red Team",
+        "guid": "test-guid",
+        "executor": "sh",
+        "elevated": False,
+    }
+    both["steps"][0]["tool"] = {"name": "sqlmap", "version": "1.8.4-1"}
+
+    assert recordings.validate_recording(legacy) is legacy
+    assert recordings.validate_recording(with_tool) is with_tool
+    _, problems = refusal(service, both)
+
+    assert problems == [
+        "steps[0] has both test and tool provenance; a step names either a published test "
+        "or a published tool."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tool", "problem"),
+    [
+        (None, "steps[0].tool is null; a value that is not known is left out."),
+        ("sqlmap", "steps[0].tool must be an object."),
+        ({"version": "1.8.4-1"}, "steps[0].tool.name is missing."),
+        ({"name": "sqlmap"}, "steps[0].tool.version is missing."),
+        ({"name": "   ", "version": "1.8.4-1"},
+         "steps[0].tool.name must be non-empty text."),
+        ({"name": "\ufeff", "version": "1.8.4-1"},
+         "steps[0].tool.name must be non-empty text."),
+        ({"name": "sqlmap", "version": "v" * 201},
+         "steps[0].tool.version is longer than 200 characters."),
+    ],
+)  # fmt: skip
+def test_published_tool_provenance_is_a_complete_pair_of_bounded_nonempty_text(
+    service: BlueFireService, tool: Any, problem: str
+) -> None:
+    recording = small_recording()
+    recording["steps"][0]["tool"] = tool
+
+    _, problems = refusal(service, recording)
+
+    assert problems == [problem]
+
+
 _LEFT_OUT = object()
 
 
