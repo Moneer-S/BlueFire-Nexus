@@ -87,7 +87,7 @@ def small_delta(before: bytes, after: bytes) -> dict[str, Any]:
             {"id": "1", "role": "test", "title": "Clear Bash history (rm)", "technique": "T1070.003",
              "paired_by": "id", "before": same, "after": same, "changed": [], "underneath": [],
              "result": "same", "verdict": "no change"},
-            {"id": "2", "role": "test", "title": "List running processes", "technique": "T1057",
+            {"id": "2", "role": "test", "title": "List running processes", "technique": "T1070.003",
              "paired_by": "id", "before": outcomes("took effect", "no telemetry", "unseen"),
              "after": outcomes("took effect", "recorded", "seen"),
              "changed": ["recorded", "outcome", "outcome_with_lab_rules"],
@@ -112,6 +112,27 @@ def kept_pair(service: BlueFireService) -> tuple[bytes, bytes]:
     return before, after
 
 
+def tool_recording(recording_id: str) -> dict[str, Any]:
+    """A valid recording whose first step is a published tool, not an Atomic technique."""
+
+    recording = small_recording(recording_id)
+    step = recording["steps"][0]
+    step.pop("technique")
+    step["tool"] = {"name": "sqlmap", "version": "1.8.4-1"}
+    recording["source"]["tools"].append(
+        {"name": "sqlmap", "version": "1.8.4-1", "role": "executor"}
+    )
+    return recording
+
+
+def kept_tool_pair(service: BlueFireService) -> tuple[bytes, bytes]:
+    before = lab_file(tool_recording("rec-tool-before"))
+    after = lab_file(tool_recording("rec-tool-after"))
+    service.import_recording(sent(before))
+    service.import_recording(sent(after))
+    return before, after
+
+
 def imported_entries(listed: Any) -> list[dict[str, Any]]:
     """The entries of a delta list that were imported, leaving out the pair shipped with the app."""
 
@@ -129,6 +150,76 @@ def refused(service: BlueFireService, delta: Any) -> list[str]:
     assert imported_entries(service.recording_deltas()) == []
     assert isinstance(refusal.value.details, dict)
     return list(refusal.value.details["problems"])
+
+
+def test_a_delta_omits_technique_only_for_a_tool_step_kept_underneath(
+    service: BlueFireService,
+) -> None:
+    before, after = kept_tool_pair(service)
+    delta = small_delta(before, after)
+    delta["steps"][0].pop("technique")
+
+    imported = service.import_recording_delta({"delta": delta})
+    detail = service.recording_delta(recording_deltas.delta_id(delta))
+
+    assert imported["created"] is True
+    assert "technique" not in detail["delta"]["steps"][0]
+    assert detail["delta"]["steps"][1]["technique"] == "T1070.003"
+
+
+def test_a_delta_technique_must_agree_with_the_kept_after_recording_step(
+    service: BlueFireService,
+) -> None:
+    before, after = kept_tool_pair(service)
+    good = small_delta(before, after)
+    good["steps"][0].pop("technique")
+    invented = copy.deepcopy(good)
+    invented["steps"][0]["technique"] = "sqlmap"
+    omitted = copy.deepcopy(good)
+    omitted["steps"][1].pop("technique")
+
+    invented_problems = refused(service, invented)
+    omitted_problems = refused(service, omitted)
+
+    assert invented_problems == [
+        "steps[0].technique is given, but the after recording's step '1' has no ATT&CK technique.",
+    ]
+    assert omitted_problems == [
+        "steps[1].technique is not the ATT&CK technique of the after recording's step '2' "
+        "('T1070.003').",
+    ]
+
+
+@pytest.mark.parametrize("technique", [None, 7, {}, "   "])
+def test_an_optional_delta_technique_is_still_validated_when_present(
+    service: BlueFireService, technique: Any
+) -> None:
+    before, after = kept_pair(service)
+    delta = small_delta(before, after)
+    delta["steps"][0]["technique"] = technique
+
+    problems = refused(service, delta)
+
+    if technique is None:
+        assert problems == ["steps[0].technique is null; a value that is not known is left out."]
+    else:
+        assert problems == ["steps[0].technique must be non-empty text."]
+
+
+def test_a_listed_tool_step_can_omit_technique_but_not_give_an_invalid_one() -> None:
+    before = lab_file(small_recording("rec-before"))
+    after = lab_file(small_recording("rec-after"))
+    delta = small_delta(before, after)
+    delta["new"] = [{"id": "tool:new", "role": "test", "title": "A published tool step"}]
+    delta["counts"]["new"] = 1
+
+    assert recording_deltas.validate_delta(delta) is delta
+    invalid = copy.deepcopy(delta)
+    invalid["new"][0]["technique"] = {}
+    with pytest.raises(recordings.RecordingError) as refusal:
+        recording_deltas.validate_delta(invalid)
+
+    assert refusal.value.problems == ["new[0].technique must be non-empty text."]
 
 
 def test_a_recording_file_is_kept_as_it_was_sent(service: BlueFireService) -> None:

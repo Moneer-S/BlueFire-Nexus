@@ -49,9 +49,11 @@ function Kicker({ recording, step }: { recording: Recording; step: Step }) {
           <i className="lv-sep" />
         </>
       )}
-      <span className="lv-tech" title={[step.technique.name, step.technique.tactic ? `tactic: ${step.technique.tactic}` : ""].filter(Boolean).join(", ") || undefined}>
-        {step.technique.id}
-      </span>
+      {step.technique ? (
+        <span className="lv-tech" title={[step.technique.name, step.technique.tactic ? `tactic: ${step.technique.tactic}` : ""].filter(Boolean).join(", ") || undefined}>
+          {step.technique.id}
+        </span>
+      ) : null}
       <span className="lv-title">{step.title}</span>
       {step.role === "test" ? (
         <span className="lv-step-chip" title={progress}>

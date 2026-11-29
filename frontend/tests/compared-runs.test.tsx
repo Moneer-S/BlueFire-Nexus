@@ -206,6 +206,48 @@ function shippedRule() {
 }
 
 describe("the page of a change to the defense", () => {
+  it("shows a tool step without inventing or grouping an ATT&CK technique", async () => {
+    const delta = sensorDelta();
+    const toolMoved: DeltaStep = { ...better };
+    delete toolMoved.technique;
+    delta.steps = [delta.steps[0] ?? same("1", "List OS Information"), toolMoved];
+    delta.new = [{ id: "tool-only", role: "test", title: "A tool step only after" }];
+    delta.counts = { ...delta.counts, new: 1 };
+
+    const publishedTool = step("2", 3, 4, { title: toolMoved.title, tool: { name: "sqlmap", version: "1.8.4-1" } });
+    delete publishedTool.technique;
+    const after = { ...recording({ steps: [publishedTool] }), id: "run-after" };
+    const files: Files = new Map([[delta.after.sha256, after]]);
+    const { user } = mount(delta, { files });
+
+    expect(await screen.findByText("A published tool step using sqlmap 1.8.4-1.")).toBeVisible();
+    expect(screen.queryByText(/Technique undefined/)).toBeNull();
+    expect(screen.queryByRole("heading", { name: /published tests of/ })).toBeNull();
+
+    const proof = await openProof(user);
+    const verdict = proof.querySelector(".cmp-verdict-title");
+    expect(verdict?.textContent).toContain(toolMoved.title);
+    expect(verdict?.querySelector(".lv-tech")).toBeNull();
+    const listed = within(proof).getByText("A tool step only after").closest("li");
+    expect(listed?.querySelector(".lv-tech")).toBeNull();
+    expect(proof.textContent).not.toContain("undefined");
+  }, 20_000);
+
+  it("does not attach an Atomic technique to a tool title when both moved", async () => {
+    const delta = sensorDelta();
+    const toolMoved: DeltaStep = { ...better, id: "tool", title: "Read the staff table", procedures: undefined };
+    delete toolMoved.technique;
+    const atomicMoved: DeltaStep = { ...better, id: "atomic", title: "Clear Bash history" };
+    delta.steps = [toolMoved, atomicMoved];
+    delta.counts = { ...delta.counts, paired: 2, same: 0, better: 2 };
+    mount(delta);
+
+    const heading = await screen.findByRole("heading", { level: 1, name: "2 tests went from unseen to seen." });
+    const answer = heading.closest("header");
+    expect(answer).toHaveTextContent("Read the staff table and Clear Bash history.");
+    expect(answer).not.toHaveTextContent("T1070.003");
+  });
+
   it("says first what the change did, from the delta alone, with the basis of the verdict in sight", async () => {
     mount(sensorDelta());
     expect(await screen.findByRole("heading", { level: 1, name: "Clear Bash history (echo) went from unseen to seen." })).toBeVisible();

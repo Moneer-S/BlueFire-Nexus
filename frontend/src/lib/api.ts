@@ -253,7 +253,7 @@ export interface DeltaMoved {
   id: string;
   role: string;
   title: string;
-  technique: string;
+  technique?: string;
   result: DeltaResult;
   before: DeltaStepSide;
   after: DeltaStepSide;
@@ -291,7 +291,7 @@ export interface DeltaStep {
   before_id?: string;
   role: string;
   title: string;
-  technique: string;
+  technique?: string;
   paired_by: "id" | "role, test and order";
   before: DeltaStepSide;
   after: DeltaStepSide;
@@ -341,7 +341,7 @@ export interface DeltaListed {
   id: string;
   role: string;
   title: string;
-  technique: string;
+  technique?: string;
 }
 
 /** Every result with its number, and `by_mark`: of those, the steps credited by the change's own mark alone (left out by an older delta). */
@@ -473,7 +473,7 @@ function isMovedOrNone(value: unknown): boolean {
   return Array.isArray(value) && value.every((item) => {
     const step = jsonObject(item);
     return step !== null && typeof step.id === "string" && typeof step.title === "string" && typeof step.role === "string"
-      && typeof step.technique === "string" && typeof step.result === "string" && isStepSide(step.before) && isStepSide(step.after)
+      && (step.technique === undefined || typeof step.technique === "string") && typeof step.result === "string" && isStepSide(step.before) && isStepSide(step.after)
       && (step.price === undefined || typeof step.price === "string");
   });
 }

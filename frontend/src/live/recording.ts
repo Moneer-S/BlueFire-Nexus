@@ -175,7 +175,7 @@ export interface Step extends StepVerdict {
   role: StepRole;
   title: string;
   plain?: string;
-  technique: Technique;
+  technique?: Technique;
   test?: PublishedTest;
   tool?: PublishedTool;
   host: string;
@@ -532,23 +532,29 @@ export function readRecording(value: unknown, options: { running?: boolean } = {
     oneOf(step.role, ROLES, `The role of ${name}`);
     text(step.title, `The title of ${name}`);
     optionalText(step.plain, `The plain sentence of ${name}`);
-    const technique = object(step.technique, `The technique of ${name}`);
-    text(technique.id, `The technique id of ${name}`);
-    optionalText(technique.name, `The technique name of ${name}`);
-    optionalText(technique.tactic, `The tactic of ${name}`);
-    if (step.test !== undefined) {
+    const hasTest = step.test !== undefined;
+    const hasTool = step.tool !== undefined;
+    if (hasTest) {
       const test = object(step.test, `The published test of ${name}`);
       text(test.project, `The project of the test of ${name}`);
       text(test.guid, `The id of the test of ${name}`);
       text(test.executor, `The executor of the test of ${name}`);
       bool(test.elevated, `Whether the test of ${name} ran as root`);
     }
-    if (step.tool !== undefined) {
+    if (hasTool) {
       const tool = object(step.tool, `The published tool of ${name}`);
       provenanceText(tool.name, `The name of the tool of ${name}`);
       provenanceText(tool.version, `The version of the tool of ${name}`);
     }
-    if (step.test !== undefined && step.tool !== undefined) fail(`${name} has both test and tool provenance; a step names either a published test or a published tool.`);
+    if (step.technique !== undefined) {
+      const technique = object(step.technique, `The technique of ${name}`);
+      text(technique.id, `The technique id of ${name}`);
+      optionalText(technique.name, `The technique name of ${name}`);
+      optionalText(technique.tactic, `The tactic of ${name}`);
+    } else if (hasTest || !hasTool) {
+      fail(`The technique of ${name} is not an object.`);
+    }
+    if (hasTest && hasTool) fail(`${name} has both test and tool provenance; a step names either a published test or a published tool.`);
     known(hostIds, step.host, name, "host");
     if (step.from !== undefined) known(hostIds, step.from, `Where ${name} came from`, "host");
     optionalTime(step.started, `The start of ${name}`);

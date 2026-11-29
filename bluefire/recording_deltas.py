@@ -158,8 +158,9 @@ def _outcomes(check: _Checker, value: Any, where: str) -> None:
 
 def _listed(check: _Checker, value: Any, where: str) -> None:
     for index, step in enumerate(check.items(value, where, MAX_STEPS)):
-        for key in ("id", "role", "title", "technique"):
+        for key in ("id", "role", "title"):
             check.text(step, key, f"{where}[{index}]", limit=500)
+        check.text(step, "technique", f"{where}[{index}]", required=False, limit=500)
 
 
 def _limit(check: _Checker, value: Any) -> Mapping[str, Any] | None:
@@ -435,8 +436,9 @@ def validate_delta(value: Any) -> Mapping[str, Any]:
         where = f"steps[{index}]"
         check.text(step, "id", where, limit=500)
         check.text(step, "before_id", where, required=False, limit=500)
-        for key in ("role", "title", "technique"):
+        for key in ("role", "title"):
             check.text(step, key, where, limit=500)
+        check.text(step, "technique", where, required=False, limit=500)
         check.text(step, "paired_by", where, choices=_PAIRED_BY)
         _outcomes(check, step.get("before"), f"{where}.before")
         _outcomes(check, step.get("after"), f"{where}.after")
@@ -1122,7 +1124,8 @@ class DeltaLibrary:
                 )
             kept[side] = recording
         if len(kept) == 2:
-            ids = {side: {step["id"] for step in kept[side]["steps"]} for side in kept}
+            steps = {side: {step["id"]: step for step in kept[side]["steps"]} for side in kept}
+            ids = {side: set(found) for side, found in steps.items()}
 
             def has(side: str, step_id: str, where: str) -> None:
                 if step_id not in ids[side] and len(problems) < 20:
@@ -1130,13 +1133,43 @@ class DeltaLibrary:
                         f"{where} names step {step_id!r}, which the {side} recording does not have."
                     )
 
+            def technique_agrees(
+                side: str, step_id: str, step: Mapping[str, Any], where: str
+            ) -> None:
+                recorded = steps[side].get(step_id)
+                if recorded is None or len(problems) >= 20:
+                    return
+                technique = recorded.get("technique")
+                expected = technique.get("id") if isinstance(technique, Mapping) else None
+                actual = step.get("technique")
+                if actual == expected and ("technique" in step) == (expected is not None):
+                    return
+                if expected is None:
+                    problems.append(
+                        f"{where}.technique is given, but the {side} recording's step {step_id!r} "
+                        "has no ATT&CK technique."
+                    )
+                else:
+                    problems.append(
+                        f"{where}.technique is not the ATT&CK technique of the {side} recording's "
+                        f"step {step_id!r} ({expected!r})."
+                    )
+
             for index, step in enumerate(delta["steps"]):
-                has("after", step["id"], f"steps[{index}].id")
-                has("before", step.get("before_id", step["id"]), f"steps[{index}]")
+                where = f"steps[{index}]"
+                after_id = step["id"]
+                before_id = step.get("before_id", after_id)
+                has("after", after_id, f"{where}.id")
+                has("before", before_id, where)
+                technique_agrees("after", after_id, step, where)
             for index, step in enumerate(delta["new"]):
-                has("after", step["id"], f"new[{index}].id")
+                where = f"new[{index}]"
+                has("after", step["id"], f"{where}.id")
+                technique_agrees("after", step["id"], step, where)
             for index, step in enumerate(delta["gone"]):
-                has("before", step["id"], f"gone[{index}].id")
+                where = f"gone[{index}]"
+                has("before", step["id"], f"{where}.id")
+                technique_agrees("before", step["id"], step, where)
             for index, step_id in enumerate(delta["control"]["varied"]):
                 has("after", step_id, f"control.varied[{index}]")
             for index, step_id in enumerate(delta["unexplained"]):

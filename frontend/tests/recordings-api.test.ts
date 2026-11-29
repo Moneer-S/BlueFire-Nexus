@@ -47,6 +47,28 @@ describe("the recordings in the service's client", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("keeps a comparison summary step with no technique and still rejects a malformed one", async () => {
+    const side = { sha256: "a".repeat(64), id: "lab-run-1" };
+    const outcome = { outcome: "seen", outcome_with_lab_rules: "seen" };
+    const moved = { id: "tool-step", role: "test", title: "Read the staff table", result: "same", before: outcome, after: outcome };
+    const delta = {
+      id: "0000000000000001", claim: "one pair of runs", declared_change: null, comparable: true, refused_because: [], counts: { paired: 1 }, moved: [moved],
+      before: side, after: side, recordings: { before: summary, after: summary }, origin: { kind: "imported", note: "Imported." },
+    };
+    answer(200, {
+      schema_version: "bluefire.delta-list.v1",
+      deltas: [delta, { ...delta, id: "0000000000000002", moved: [{ ...moved, technique: { id: "sqlmap" } }] }],
+      unreadable_count: 0,
+      omitted_count: 0,
+    });
+
+    const list = await api.recordingDeltas();
+
+    expect(list.deltas).toHaveLength(1);
+    expect(list.deltas[0]?.moved?.[0]?.technique).toBeUndefined();
+    expect(list.unreadable_count).toBe(1);
+  });
+
   it("imports a recording file as the bytes it holds, and passes on a refusal with every problem the service named", async () => {
     const fetch = answer(201, { created: true, replaced: false, summary });
     // As the lab writes it: indented, with a character outside ASCII, so a file that was parsed and written again would differ.
