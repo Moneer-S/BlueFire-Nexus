@@ -3,12 +3,12 @@ live-view-first-alert.png), the picture of the Overview (app-overview.png)
 and the pages docs/live-view/attack-path.html and
 docs/live-view/replay.html are copied unchanged from the artifact
 live-view-pictures of the CI run
-https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46063911883
-(artifact 15229729107; ZIP SHA-256
-66ee32b9c966d9b46428fc22692abd5e2cdc9a887015e9e5b3beefcaccac53a0).
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46266355186
+(artifact 15312661855; ZIP SHA-256
+107eb6368274e02f78f4547add06171f5d466ee0dae1192c1155c350a9d0bb27).
 The workflow checked out the GitHub merge commit
-aa7e74fb32cf7b4963a7169d25fd29c6070d11d0, whose second parent is the
-pull-request head e022bd7637de34cef653347f8eef3036534eb2a1.
+f6313b2b2ff49ce0bcf9b66cdac3ef8274dfd7dc, whose second parent is the
+pull-request head 0764f1b3c5a43ae89123322236058c3eefb050e9.
 
 They show the two recordings shipped with BlueFire:
 20261127T192853Z-addfb8 (bluefire/data/recordings/lab-range-one-path.json),
