@@ -263,7 +263,19 @@ def test_password_list_argv_selects_only_the_account_without_putting_candidates_
     assert found.exec_argv[-2:] == ("webadmin@web", found.remote_command)
 
 
-def test_password_list_attempts_matching_entries_in_order_and_stops_on_success(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("code", "denial"),
+    [
+        (5, "webadmin@web: Permission denied (password).\n"),
+        (5, "webadmin@web: Permission denied (password).\r\n"),
+        (255, "webadmin@web: Permission denied (publickey,password).\n"),
+        (255, "webadmin@web: Permission denied (publickey,password).\r\n"),
+    ],
+    ids=["password-lf", "password-crlf", "publickey-password-lf", "hosted-publickey-password-crlf"],
+)
+def test_password_list_retries_only_complete_openssh_auth_denials(
+    tmp_path: Path, code: int, denial: str
+) -> None:
     credential = tmp_path / "credentials"
     credential.write_text(
         "someone:ignored\nwebadmin:wrong-password\nwebadmin:right-password\nwebadmin:unused\n"
@@ -279,7 +291,7 @@ def test_password_list_attempts_matching_entries_in_order_and_stops_on_success(t
     fake_ssh = (
         'printf "%s\\n" "$SSHPASS" >> "$1"; '
         'if [ "$SSHPASS" = right-password ]; then exit 0; fi; '
-        'printf "%s\\n" "webadmin@web: Permission denied (password)." >&2; exit 5'
+        'printf "%s" "$2" >&2; exit "$3"'
     )
 
     done = subprocess.run(
@@ -297,49 +309,8 @@ def test_password_list_attempts_matching_entries_in_order_and_stops_on_success(t
             fake_ssh,
             "fake-ssh",
             str(attempts),
-        ],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-    assert done.returncode == 0
-    assert attempts.read_text().splitlines() == ["wrong-password", "right-password"]
-    assert done.stdout == "" and done.stderr == ""
-
-
-def test_password_list_retries_the_exact_hosted_openssh_auth_denial(tmp_path: Path) -> None:
-    credential = tmp_path / "credentials"
-    credential.write_text("webadmin:wrong-password\nwebadmin:right-password\n")
-    attempts = tmp_path / "attempts"
-    runner = transport.invocation(
-        "attacker-container",
-        parse(contract("password-list")),
-        "step:s02",
-        "/tmp",
-        ("sh", "-c", "true"),
-    ).exec_argv[2]
-    fake_ssh = (
-        'printf "%s\\n" "$SSHPASS" >> "$1"; '
-        'if [ "$SSHPASS" = right-password ]; then exit 0; fi; '
-        'printf "%s\\n" "webadmin@web: Permission denied (publickey,password)." >&2; exit 255'
-    )
-
-    done = subprocess.run(
-        [
-            "sh",
-            "-c",
-            runner,
-            "password-list-test",
-            str(credential),
-            "webadmin",
-            "web",
-            str(transport.MAX_PASSWORD_CANDIDATES),
-            "sh",
-            "-c",
-            fake_ssh,
-            "fake-ssh",
-            str(attempts),
+            denial,
+            str(code),
         ],
         text=True,
         capture_output=True,
@@ -352,16 +323,18 @@ def test_password_list_retries_the_exact_hosted_openssh_auth_denial(tmp_path: Pa
 
 
 @pytest.mark.parametrize(
-    ("code", "error"),
+    ("code", "stderr"),
     [
         (5, ""),
-        (5, "remote command failed"),
+        (5, "remote command failed\n"),
         (255, ""),
-        (255, "Host key verification failed."),
-        (255, "ssh: connect to host web port 22: Connection refused"),
-        (255, "remote command failed"),
-        (255, "webadmin@web: Permission denied (publickey,password).\nextra output"),
-        (255, "other@web: Permission denied (publickey,password)."),
+        (255, "Host key verification failed.\n"),
+        (255, "ssh: connect to host web port 22: Connection refused\n"),
+        (255, "remote command failed\n"),
+        (255, "webadmin@web: Permission denied (publickey,password).\r\nextra output\r\n"),
+        (255, "webadmin@web: Permission denied (publickey,password).\r\r\n"),
+        (255, "webadmin@web: Permission denied (publickey,password)."),
+        (255, "other@web: Permission denied (publickey,password).\r\n"),
     ],
     ids=[
         "exit-5-empty",
@@ -371,11 +344,13 @@ def test_password_list_retries_the_exact_hosted_openssh_auth_denial(tmp_path: Pa
         "exit-255-network",
         "exit-255-remote-stderr",
         "exit-255-auth-extra-output",
+        "exit-255-auth-extra-carriage-return",
+        "exit-255-auth-missing-line-ending",
         "exit-255-auth-wrong-account",
     ],
 )
 def test_password_list_auth_exit_fails_closed_unless_denial_is_exact(
-    tmp_path: Path, code: int, error: str
+    tmp_path: Path, code: int, stderr: str
 ) -> None:
     credential = tmp_path / "credentials"
     credential.write_text("webadmin:wrong-password\nwebadmin:right-password\n")
@@ -387,9 +362,7 @@ def test_password_list_auth_exit_fails_closed_unless_denial_is_exact(
         "/tmp",
         ("sh", "-c", "true"),
     ).exec_argv[2]
-    fake_ssh = (
-        'printf "%s\\n" "$SSHPASS" >> "$1"; if [ -n "$2" ]; then printf "%s\\n" "$2" >&2; fi; exit "$3"'
-    )
+    fake_ssh = 'printf "%s\\n" "$SSHPASS" >> "$1"; printf "%s" "$2" >&2; exit "$3"'
 
     done = subprocess.run(
         [
@@ -406,20 +379,19 @@ def test_password_list_auth_exit_fails_closed_unless_denial_is_exact(
             fake_ssh,
             "fake-ssh",
             str(attempts),
-            error,
+            stderr,
             str(code),
         ],
-        text=True,
         capture_output=True,
         check=False,
     )
 
     assert done.returncode == code
     assert attempts.read_text().splitlines() == ["wrong-password"]
-    assert done.stdout == ""
-    assert done.stderr == (f"{error}\n" if error else "")
-    assert "wrong-password" not in done.stderr
-    assert "right-password" not in done.stderr
+    assert done.stdout == b""
+    assert done.stderr == stderr.encode()
+    assert b"wrong-password" not in done.stderr
+    assert b"right-password" not in done.stderr
 
 
 def test_password_list_fails_closed_when_missing_or_over_the_bound(tmp_path: Path) -> None:

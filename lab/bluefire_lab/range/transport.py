@@ -47,6 +47,7 @@ _PASSWORD_LIST_RUNNER = (
     "credential=$1; wanted=$2; target=$3; limit=$4; shift 4; " + _FILE_CHECK + "umask 077; "
     "attempt_stderr=$(mktemp /tmp/bluefire-ssh-password-list.XXXXXX) || exit 70; "
     "trap 'rm -f -- \"$attempt_stderr\"' EXIT HUP INT TERM; "
+    "carriage_return=$(printf '\\r'); "
     'auth_denied_password="$wanted@$target: Permission denied (password)."; '
     'auth_denied_publickey_password="$wanted@$target: Permission denied (publickey,password)."; '
     "is_auth_denied() { "
@@ -54,6 +55,8 @@ _PASSWORD_LIST_RUNNER = (
     'for expected in "$auth_denied_password" "$auth_denied_publickey_password"; do '
     '[ "$stderr_bytes" -eq "$((${#expected} + 1))" ] '
     '&& grep -Fqx -- "$expected" "$attempt_stderr" && return 0; '
+    '[ "$stderr_bytes" -eq "$((${#expected} + 2))" ] '
+    '&& grep -Fqx -- "${expected}${carriage_return}" "$attempt_stderr" && return 0; '
     "done; return 1; }; "
     "matches=0; "
     'while IFS=: read -r username password extra || [ -n "$username$password$extra" ]; do '
