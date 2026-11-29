@@ -86,9 +86,7 @@ def test_path_uses_collects_step_and_argument_accounts_from_every_named_route() 
         ("build", "deploy"),
     ],
 )
-def test_an_account_from_either_named_route_is_refused_for_ordinary_activity(
-    host: str, account: str
-) -> None:
+def test_an_account_from_either_named_route_is_refused_for_ordinary_activity(host: str, account: str) -> None:
     spec = loaded()
     hosts = spec.hosts.copy()
     hosts["web"] = replace(
