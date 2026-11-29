@@ -291,7 +291,7 @@ def test_range_one_loads_with_seven_hosts_on_three_networks() -> None:
     assert spec.hosts["web"].capture == "packets"
     assert "tcpdump" in spec.hosts["web"].packages
     assert spec.hosts["web"].account("siteadmin").password == "SiteAdmin-2026"  # pragma: allowlist secret
-    assert spec.hosts["web"].account("backup") is not None
+    assert spec.hosts["web"].account("shoparchive") is not None
     assert spec.hosts["build"].account("monitor") is not None
     assert "netcat-openbsd" in spec.hosts["build"].packages
     for account in ("staff1", "staff2", "staff3"):

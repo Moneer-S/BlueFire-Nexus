@@ -51,7 +51,7 @@ def test_range_one_has_the_busier_jobs_on_accounts_the_path_does_not_use() -> No
         ("cache", "web", "www-data", "cron"),
         ("build", "build", "ci", "cron"),
         ("monitor", "build", "monitor", "monitor"),
-        ("offsite-backup", "web", "backup", "upload"),
+        ("offsite-backup", "web", "shoparchive", "upload"),
         ("staff1-login", "client", "staff1", "ssh"),
         ("staff2-login", "client", "staff2", "ssh"),
         ("staff3-login", "client", "staff3", "ssh"),
