@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import atomic, compare, evaluate, pair, recording, replay, report, run
 from .range import engine as range_engine
+from .range import modsecurity as range_modsecurity
 from .range import retain as range_retain
 from .range import retained as range_retained
 
@@ -132,6 +133,12 @@ def main(arguments: list[str] | None = None) -> int:
         "--route",
         metavar="NAME",
         help="named route to run; without it a named path uses its declared default",
+    )
+    bringing.add_argument(
+        "--web-firewall-mode",
+        choices=range_modsecurity.MODES,
+        default=range_modsecurity.DETECTION,
+        help="run a configured ModSecurity/OWASP CRS host in detection or blocking mode (default: detection)",
     )
     bringing.add_argument(
         "--plant",
@@ -275,6 +282,7 @@ def main(arguments: list[str] | None = None) -> int:
             rule_engine=options.engine,
             route=options.route,
             suricata_image=options.suricata_image,
+            web_firewall_mode=options.web_firewall_mode,
         )
     if options.command == "atomic":
         return atomic.write(options.spec, options.atomics, options.out)

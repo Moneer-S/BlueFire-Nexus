@@ -27,6 +27,21 @@ through 2799999 are under the BSD 3-Clause terms printed by the distribution.
 Copyright (c) 2003-2026 Emerging Threats. Suricata reads the retained rule text
 as data after the range has ended.
 
+## Range web firewall
+
+The lab installs Ubuntu's `libnginx-mod-http-modsecurity` 1.0.3-1build3 and
+`modsecurity-crs` 3.3.5-2 packages from the range's pinned Ubuntu snapshot into
+the disposable web host. Their source and executable files are not copied into
+this repository. A run records the package versions that `dpkg-query` observes
+before the path starts.
+
+Ubuntu's copyright record for `libnginx-mod-http-modsecurity` identifies the
+ModSecurity-nginx files as Apache licensed, with copyright held by Trustwave
+Holdings, Inc., Felipe Zimmerle and Andrei Belov. Ubuntu's copyright record for
+`modsecurity-crs` identifies the upstream Core Rule Set as Apache Software
+License 2.0, copyright Trustwave Holdings, Inc.; the Debian packaging is GPL-2.
+The complete common license texts remain in the Ubuntu package environment.
+
 ## Inter web font
 
 The packaged interface includes `InterVariable.woff2` from Inter 4.1, released by

@@ -1,0 +1,630 @@
+"""Pinned ModSecurity/CRS configuration and bounded audit evidence.
+
+The firewall runs inside the existing web host. Its serial JSON audit log is
+kept as raw sensor evidence; it is not relabelled as Wazuh or packet telemetry.
+A caller takes a byte cursor before a request and asks for evidence only from
+the appended, bounded window afterwards.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import ipaddress
+import json
+import math
+import statistics
+from pathlib import Path, PurePosixPath
+
+MODULE_PACKAGE = "libnginx-mod-http-modsecurity"
+RULES_PACKAGE = "modsecurity-crs"
+SNAPSHOT = "20261120T000000Z"
+PACKAGE_VERSIONS = {
+    MODULE_PACKAGE: "1.0.3-1build3",
+    RULES_PACKAGE: "3.3.5-2",
+}
+DETECTION = "detection"
+BLOCKING = "blocking"
+MODES = (DETECTION, BLOCKING)
+RULE_ENGINE = {DETECTION: "DetectionOnly", BLOCKING: "On"}
+OBSERVED_ENGINE = {DETECTION: "DetectionOnly", BLOCKING: "Enabled"}
+MODE_ENV = "BLUEFIRE_WEB_FIREWALL_MODE"
+AUDIT_LOG = "/var/log/modsecurity/audit.json"
+ACTIVE_CONFIG = "/etc/nginx/bluefire-modsecurity.conf"
+CONFIGS = {
+    DETECTION: "/etc/nginx/bluefire-modsecurity-detection.conf",
+    BLOCKING: "/etc/nginx/bluefire-modsecurity-blocking.conf",
+}
+REQUEST_ID_HEADER = "X-Request-ID"
+PROBE_URI = "/search.php?q=Blue%20mug"
+PROBE_PATH = "/search.php"
+PROBE_METHOD = "GET"
+PROBE_USER_AGENT_PREFIX = "sqlmap/"
+PROBE_USER_AGENT = "sqlmap/1.8.4#stable (https://sqlmap.org)"
+ORDINARY_URI = "/"
+ORDINARY_USER_AGENT = "bluefire-ordinary-firewall-probe/1"
+ORDINARY_REQUESTS = 20
+SCANNER_RULE = "913100"
+INBOUND_BLOCK_RULE = "949110"
+REQUIRED_RULES = frozenset((SCANNER_RULE, INBOUND_BLOCK_RULE))
+MAX_AUDIT_WINDOW = 8 * 1024 * 1024
+MAX_AUDIT_FILE = 64 * 1024 * 1024
+MAX_AUDIT_TRANSACTIONS = 4096
+MAX_MESSAGES = 256
+MAX_COMPONENTS = 64
+
+
+class ConfigurationError(ValueError):
+    """The spec or runtime does not describe the one closed firewall setup."""
+
+
+class EvidenceError(ValueError):
+    """The audit evidence is malformed, contradictory or too large to trust."""
+
+
+def host_for(spec, mode: str = DETECTION) -> str | None:
+    """Return the one host carrying both pinned packages, or reject a partial setup."""
+
+    if mode not in MODES:
+        raise ConfigurationError(f"unknown web firewall mode: {mode}")
+    required = set(PACKAGE_VERSIONS)
+    found: list[str] = []
+    for host in spec.hosts.values():
+        present = required.intersection(host.packages)
+        if present and present != required:
+            missing = ", ".join(sorted(required - present))
+            raise ConfigurationError(f"web firewall host {host.name} lacks package {missing}")
+        if present:
+            if "nginx" not in host.services:
+                raise ConfigurationError(f"web firewall host {host.name} does not run nginx")
+            found.append(host.name)
+    if len(found) > 1:
+        raise ConfigurationError("the range configures a web firewall on more than one host")
+    if not found:
+        if mode == BLOCKING:
+            raise ConfigurationError("blocking mode was selected, but the range configures no web firewall")
+        return None
+    if spec.base is None or spec.base.apt_snapshot != SNAPSHOT:
+        raise ConfigurationError(
+            f"the web firewall packages require Ubuntu snapshot {SNAPSHOT}, not "
+            f"{getattr(spec.base, 'apt_snapshot', None)}"
+        )
+    return found[0]
+
+
+def config(mode: str, audit_log: str = AUDIT_LOG) -> str:
+    """The complete project-owned rules file for one runtime mode."""
+
+    if mode not in MODES:
+        raise ValueError(f"unknown web firewall mode: {mode}")
+    return f"""\
+# The range's web firewall: Ubuntu's ModSecurity nginx module and packaged OWASP CRS.
+# Request and response bodies are deliberately absent from the retained audit parts.
+Include /etc/nginx/modsecurity.conf
+SecRuleEngine {RULE_ENGINE[mode]}
+SecStatusEngine Off
+SecAuditEngine RelevantOnly
+SecAuditLogRelevantStatus "^(?:5|4(?!04))"
+SecAuditLogParts ABFHZ
+SecAuditLogType Serial
+SecAuditLogFormat JSON
+SecAuditLog {audit_log}
+Include /usr/share/modsecurity-crs/owasp-crs.load
+"""
+
+
+def expected_config_sha256(mode: str, audit_log: str = AUDIT_LOG) -> str:
+    """The digest the running host must report for its selected rules file."""
+
+    return hashlib.sha256(config(mode, audit_log).encode()).hexdigest()
+
+
+def manifest(host: str, mode: str) -> dict:
+    """The declared firewall record, before a running host supplies observations."""
+
+    return {
+        "host": host,
+        "mode": mode,
+        "snapshot": SNAPSHOT,
+        "packages": [
+            {
+                "package": package,
+                "declared_version": version,
+                "observed_version": None,
+                "snapshot": SNAPSHOT,
+            }
+            for package, version in PACKAGE_VERSIONS.items()
+        ],
+        "configuration": {
+            "active_file": ACTIVE_CONFIG,
+            "selected_file": CONFIGS[mode],
+            "raw_file": f"raw/hosts/{host}{CONFIGS[mode]}",
+            "copy": None,
+            "expected_sha256": expected_config_sha256(mode),
+            "observed_sha256": None,
+            "raw_sha256": None,
+            "matches": None,
+            "rule_engine": RULE_ENGINE[mode],
+            "audit_log": AUDIT_LOG,
+        },
+        "ordinary_request_probe": None,
+        "path_window": None,
+        "audit": {
+            "file": AUDIT_LOG,
+            "raw_file": f"raw/hosts/{host}{AUDIT_LOG}",
+            "copy": None,
+            "bytes": None,
+            "sha256": None,
+            "transactions": None,
+        },
+        "verified": False,
+        "error": None,
+    }
+
+
+def runtime_probe() -> str:
+    """A fixed in-host probe for package, selected-mode and exact-config observations."""
+
+    packages = " ".join(PACKAGE_VERSIONS)
+    return (
+        "set -eu; "
+        f"mode=${{{MODE_ENV}:-}}; "
+        f'case "$mode" in {DETECTION}|{BLOCKING}) ;; *) exit 2;; esac; '
+        f"selected=$(readlink -f -- {ACTIVE_CONFIG}); "
+        f'[ "$selected" = "{CONFIGS[DETECTION]}" ] || [ "$selected" = "{CONFIGS[BLOCKING]}" ] || exit 2; '
+        'set -- $(sha256sum -- "$selected"); digest=$1; '
+        'printf "mode\\t%s\\nselected\\t%s\\nsha256\\t%s\\n" "$mode" "$selected" "$digest"; '
+        "dpkg-query --show --showformat='package\\t${Package}\\t${Status}\\t${Version}\\n' -- " + packages
+    )
+
+
+def parse_runtime(text: str, mode: str) -> dict:
+    """Parse and verify the fixed runtime probe without retaining unexpected output."""
+
+    if mode not in MODES or len(text.encode()) > 16 * 1024:
+        raise EvidenceError("the ModSecurity runtime observation is invalid")
+    simple: dict[str, str] = {}
+    packages: dict[str, str] = {}
+    for line in text.splitlines():
+        fields = line.split("\t")
+        if len(fields) == 2 and fields[0] in {"mode", "selected", "sha256"}:
+            if fields[0] in simple or not fields[1]:
+                raise EvidenceError("the ModSecurity runtime observation has duplicate fields")
+            simple[fields[0]] = fields[1]
+        elif len(fields) == 4 and fields[0] == "package":
+            name, status, version = fields[1:]
+            if name in packages or name not in PACKAGE_VERSIONS or status != "install ok installed":
+                raise EvidenceError("the ModSecurity runtime package observation is invalid")
+            packages[name] = version
+        else:
+            raise EvidenceError("the ModSecurity runtime observation is malformed")
+    expected_simple = {
+        "mode": mode,
+        "selected": CONFIGS[mode],
+        "sha256": expected_config_sha256(mode),
+    }
+    if simple != expected_simple:
+        raise EvidenceError("the running ModSecurity mode or configuration differs from the selected one")
+    if packages != PACKAGE_VERSIONS:
+        raise EvidenceError("the running ModSecurity or CRS package differs from the pinned version")
+    return {
+        "packages": [
+            {
+                "package": name,
+                "declared_version": expected,
+                "observed_version": packages[name],
+                "snapshot": SNAPSHOT,
+            }
+            for name, expected in PACKAGE_VERSIONS.items()
+        ],
+        "configuration": {
+            "active_file": ACTIVE_CONFIG,
+            "selected_file": simple["selected"],
+            "expected_sha256": expected_simple["sha256"],
+            "observed_sha256": simple["sha256"],
+            "matches": True,
+            "rule_engine": RULE_ENGINE[mode],
+            "audit_log": AUDIT_LOG,
+        },
+    }
+
+
+def cursor_probe() -> str:
+    """The exact line-aligned byte end of the serial audit file."""
+
+    return (
+        f"set -eu; size=$(stat -c %s -- {AUDIT_LOG}); "
+        f'if [ "$size" -gt 0 ]; then [ "$(tail -c 1 -- {AUDIT_LOG} | od -An -tu1)" = "  10" ]; fi; '
+        'printf "%s\\n" "$size"'
+    )
+
+
+def parse_cursor(text: str) -> int:
+    value = text.strip()
+    if not value.isdecimal() or len(value) > 20:
+        raise EvidenceError("the ModSecurity audit cursor is not a byte offset")
+    return int(value)
+
+
+def live_window_probe(start: int, end: int) -> str:
+    """Read exactly one already-closed byte window as strict base64."""
+
+    if (
+        not isinstance(start, int)
+        or isinstance(start, bool)
+        or not isinstance(end, int)
+        or isinstance(end, bool)
+        or start < 0
+        or end < start
+        or end - start > MAX_AUDIT_WINDOW
+    ):
+        raise EvidenceError("the ModSecurity live audit cursor is invalid")
+    count = end - start
+    return (
+        f"set -euo pipefail; size=$(stat -c %s -- {AUDIT_LOG}); "
+        f'[ "$size" -ge {end} ]; '
+        f"dd if={AUDIT_LOG} iflag=skip_bytes,count_bytes skip={start} count={count} status=none | "
+        "base64 -w0; printf '\\n'"
+    )
+
+
+def parse_live_window(text: str, start: int, end: int) -> str:
+    """Decode the exact bounded bytes returned by :func:`live_window_probe`."""
+
+    if end < start or end - start > MAX_AUDIT_WINDOW or len(text.encode()) > MAX_AUDIT_WINDOW * 2:
+        raise EvidenceError("the ModSecurity live audit window is outside its bound")
+    rows = text.splitlines()
+    if len(rows) != 1:
+        raise EvidenceError("the ModSecurity live audit window is not one base64 row")
+    try:
+        data = base64.b64decode(rows[0], validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise EvidenceError("the ModSecurity live audit window is not strict base64") from error
+    if len(data) != end - start:
+        raise EvidenceError("the ModSecurity live audit window does not match its cursor")
+    if data and data[-1:] != b"\n":
+        raise EvidenceError("the ModSecurity live audit window ends inside a transaction")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise EvidenceError("the ModSecurity live audit window is not UTF-8") from error
+
+
+def ordinary_probe(requests: int = ORDINARY_REQUESTS) -> str:
+    """A fixed series of ordinary in-range requests whose status and time curl reports."""
+
+    if not isinstance(requests, int) or isinstance(requests, bool) or not 1 <= requests <= 100:
+        raise ValueError("ordinary firewall probe count must be from 1 to 100")
+    return (
+        "set -eu; i=0; "
+        f'while [ "$i" -lt {requests} ]; do '
+        f"curl --silent --show-error --output /dev/null --connect-timeout 5 --max-time 15 "
+        f"--request {PROBE_METHOD} --user-agent '{ORDINARY_USER_AGENT}' "
+        f"--write-out '%{{http_code}}\\t%{{time_total}}\\n' http://web{ORDINARY_URI}; "
+        "i=$((i + 1)); done"
+    )
+
+
+def parse_ordinary(text: str, requests: int = ORDINARY_REQUESTS) -> dict:
+    """Parse curl's bounded status/time rows and return reproducible aggregate cost."""
+
+    if len(text.encode()) > 32 * 1024:
+        raise EvidenceError("the ordinary firewall probe output is too large")
+    statuses: dict[str, int] = {}
+    durations: list[float] = []
+    for line in text.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 2 or len(fields[0]) != 3 or not fields[0].isdigit():
+            raise EvidenceError("the ordinary firewall probe output is malformed")
+        try:
+            duration = float(fields[1])
+        except ValueError as error:
+            raise EvidenceError("the ordinary firewall probe duration is malformed") from error
+        if not 100 <= int(fields[0]) <= 599 or not math.isfinite(duration) or not 0 <= duration <= 15:
+            raise EvidenceError("the ordinary firewall probe status or duration is outside its bound")
+        statuses[fields[0]] = statuses.get(fields[0], 0) + 1
+        durations.append(duration)
+    if len(durations) != requests:
+        raise EvidenceError(f"the ordinary firewall probe returned {len(durations)} of {requests} rows")
+    return {
+        "method": PROBE_METHOD,
+        "uri": ORDINARY_URI,
+        "user_agent": ORDINARY_USER_AGENT,
+        "requests": requests,
+        "statuses": statuses,
+        "total_seconds": round(sum(durations), 6),
+        "mean_ms": round(statistics.fmean(durations) * 1000, 3),
+        "median_ms": round(statistics.median(durations) * 1000, 3),
+        "max_ms": round(max(durations) * 1000, 3),
+    }
+
+
+def parse_window(text: str) -> list[dict]:
+    """Parse one bounded serial-JSON audit window, rejecting any malformed line."""
+
+    if len(text.encode()) > MAX_AUDIT_WINDOW:
+        raise EvidenceError(f"the ModSecurity audit window exceeds {MAX_AUDIT_WINDOW} bytes")
+    entries: list[dict] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise EvidenceError(f"ModSecurity audit line {number} is not JSON: {error.msg}") from error
+        if not isinstance(entry, dict) or not isinstance(entry.get("transaction"), dict):
+            raise EvidenceError(f"ModSecurity audit line {number} has no transaction object")
+        entries.append(entry["transaction"])
+        if len(entries) > MAX_AUDIT_TRANSACTIONS:
+            raise EvidenceError(
+                f"the ModSecurity audit window has more than {MAX_AUDIT_TRANSACTIONS} transactions"
+            )
+    return entries
+
+
+def audit_window(data: bytes, start: int, end: int) -> str:
+    """Return one exact, line-aligned byte window from the retained raw audit file."""
+
+    if len(data) > MAX_AUDIT_FILE:
+        raise EvidenceError(f"the ModSecurity audit file exceeds {MAX_AUDIT_FILE} bytes")
+    if not isinstance(start, int) or not isinstance(end, int) or start < 0 or end < start or end > len(data):
+        raise EvidenceError("the ModSecurity audit cursor is invalid for the retained file")
+    if end - start > MAX_AUDIT_WINDOW:
+        raise EvidenceError(f"the ModSecurity audit window exceeds {MAX_AUDIT_WINDOW} bytes")
+    if start and data[start - 1 : start] != b"\n":
+        raise EvidenceError("the ModSecurity audit window does not start after a complete transaction")
+    if end > start and data[end - 1 : end] != b"\n":
+        raise EvidenceError("the ModSecurity audit window does not end after a complete transaction")
+    try:
+        return data[start:end].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise EvidenceError("the ModSecurity audit window is not UTF-8") from error
+
+
+def _text(value: object, field: str, *, maximum: int = 2_000) -> str:
+    if not isinstance(value, str) or not value or len(value) > maximum or any(ord(c) < 32 for c in value):
+        raise EvidenceError(f"ModSecurity transaction {field} is not bounded text")
+    return value
+
+
+def _status(value: object) -> int:
+    if isinstance(value, str) and value.isdigit():
+        value = int(value)
+    if not isinstance(value, int) or isinstance(value, bool) or not 100 <= value <= 599:
+        raise EvidenceError("ModSecurity transaction response.http_code is not an HTTP status")
+    return value
+
+
+def _header(headers: object, name: str) -> str | None:
+    if not isinstance(headers, dict):
+        raise EvidenceError("ModSecurity transaction request.headers is not an object")
+    matches = [
+        value for key, value in headers.items() if isinstance(key, str) and key.lower() == name.lower()
+    ]
+    if not matches:
+        return None
+    if len(matches) != 1 or not isinstance(matches[0], str):
+        raise EvidenceError(f"ModSecurity transaction has an invalid {name} header")
+    return _text(matches[0], f"request.headers.{name}")
+
+
+def summary(transaction: dict) -> dict:
+    """A secret-free transaction summary suitable for a path's retained block proof."""
+
+    request = transaction.get("request")
+    response = transaction.get("response")
+    producer = transaction.get("producer")
+    messages = transaction.get("messages")
+    if not all(isinstance(value, dict) for value in (request, response, producer)):
+        raise EvidenceError("ModSecurity transaction lacks request, response or producer fields")
+    if not isinstance(messages, list):
+        raise EvidenceError("ModSecurity transaction messages is not a list")
+
+    source_ip = _text(transaction.get("client_ip"), "client_ip", maximum=64)
+    try:
+        source_ip = str(ipaddress.ip_address(source_ip))
+    except ValueError as error:
+        raise EvidenceError("ModSecurity transaction client_ip is not an IP address") from error
+    rule_ids: list[str] = []
+    if len(messages) > MAX_MESSAGES:
+        raise EvidenceError(f"ModSecurity transaction has more than {MAX_MESSAGES} messages")
+    for number, message in enumerate(messages, start=1):
+        if not isinstance(message, dict) or not isinstance(message.get("details"), dict):
+            raise EvidenceError(f"ModSecurity transaction message {number} has no details object")
+        rule_id = message["details"].get("ruleId")
+        if isinstance(rule_id, int) and not isinstance(rule_id, bool):
+            rule_id = str(rule_id)
+        if not isinstance(rule_id, str) or not rule_id.isdigit() or len(rule_id) > 20:
+            raise EvidenceError(f"ModSecurity transaction message {number} has no numeric ruleId")
+        if rule_id not in rule_ids:
+            rule_ids.append(rule_id)
+
+    uri = _text(request.get("uri"), "request.uri")
+    components = producer.get("components")
+    if (
+        not isinstance(components, list)
+        or len(components) > MAX_COMPONENTS
+        or not all(isinstance(value, str) for value in components)
+    ):
+        raise EvidenceError("ModSecurity transaction producer.components is not a list of text")
+    return {
+        "transaction_id": _text(transaction.get("unique_id"), "unique_id", maximum=200),
+        "source_ip": source_ip,
+        "method": _text(request.get("method"), "request.method", maximum=20),
+        "uri": uri,
+        "user_agent": _header(request.get("headers"), "User-Agent"),
+        "status": _status(response.get("http_code")),
+        "engine": _text(producer.get("secrules_engine"), "producer.secrules_engine", maximum=40),
+        "modsecurity": _text(producer.get("modsecurity"), "producer.modsecurity", maximum=200),
+        "connector": _text(producer.get("connector"), "producer.connector", maximum=200),
+        "components": [_text(value, "producer.components", maximum=200) for value in components],
+        "rule_ids": rule_ids,
+    }
+
+
+def evidence(
+    text: str,
+    *,
+    start: int,
+    end: int,
+    mode: str,
+    source_ip: str,
+    uri: str = PROBE_URI,
+    method: str = PROBE_METHOD,
+    user_agent: str = PROBE_USER_AGENT,
+    transaction_id: str | None = None,
+) -> dict | None:
+    """Return one fresh same-transaction WAF observation, or ``None`` when none matches.
+
+    Matching is the real stock request's source, exact URI, method and User-Agent,
+    or its transaction id when the caller has one. A matching transaction with a
+    contradictory mode, intervention, status or CRS rule field is an error rather
+    than weak proof.
+    """
+
+    if mode not in MODES:
+        raise EvidenceError(f"unknown web firewall mode: {mode}")
+    if not isinstance(start, int) or not isinstance(end, int) or start < 0 or end < start:
+        raise EvidenceError("the ModSecurity audit cursor is invalid")
+    if end - start > MAX_AUDIT_WINDOW or len(text.encode()) != end - start:
+        raise EvidenceError("the ModSecurity audit window does not match its cursor")
+    try:
+        source_ip = str(ipaddress.ip_address(source_ip))
+    except ValueError as error:
+        raise EvidenceError("the expected ModSecurity source is not an IP address") from error
+    if not uri.startswith("/") or PurePosixPath(uri.split("?", 1)[0]).as_posix() != uri.split("?", 1)[0]:
+        raise EvidenceError("the expected ModSecurity URI is not canonical")
+
+    candidates = []
+    for raw in parse_window(text):
+        found = summary(raw)
+        if transaction_id is not None:
+            if found["transaction_id"] == transaction_id:
+                candidates.append(found)
+            continue
+        if (
+            found["source_ip"] == source_ip
+            and found["uri"] == uri
+            and found["method"] == method
+            and found["user_agent"] == user_agent
+        ):
+            candidates.append(found)
+    if not candidates:
+        return None
+
+    expected_status = 403 if mode == BLOCKING else 200
+    expected_engine = OBSERVED_ENGINE[mode]
+    for found in candidates:
+        if (
+            found["source_ip"] != source_ip
+            or found["uri"] != uri
+            or found["method"] != method
+            or found["user_agent"] != user_agent
+            or found["status"] != expected_status
+            or found["engine"] != expected_engine
+            or not REQUIRED_RULES.issubset(found["rule_ids"])
+        ):
+            raise EvidenceError("the matching ModSecurity transaction contradicts the selected mode")
+    found = candidates[0]
+    return {
+        "transaction_id": found["transaction_id"],
+        "source_ip": found["source_ip"],
+        "method": found["method"],
+        "uri": found["uri"],
+        "user_agent": found["user_agent"],
+        "status": found["status"],
+        # JSON audit logs do not invent an interruption field. In Enabled mode,
+        # the same transaction's CRS blocking-evaluation rule and 403 response
+        # are the retained intervention proof; DetectionOnly remains non-disruptive.
+        "interrupted": mode == BLOCKING,
+        "engine": found["engine"],
+        "rule_ids": found["rule_ids"],
+        "matching_transactions": len(candidates),
+    }
+
+
+def analyse_raw(path: Path, record: dict) -> None:
+    """Fill a manifest firewall record from its retained raw audit file."""
+
+    data = path.read_bytes()
+    if len(data) > MAX_AUDIT_FILE:
+        raise EvidenceError(f"the ModSecurity audit file exceeds {MAX_AUDIT_FILE} bytes")
+    record["audit"].update(
+        {
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "transactions": len(parse_window(data.decode("utf-8")))
+            if len(data) <= MAX_AUDIT_WINDOW
+            else None,
+        }
+    )
+    window = record.get("path_window")
+    if window is not None:
+        start, end = window.get("start"), window.get("end")
+        if not isinstance(start, int) or not isinstance(end, int):
+            raise EvidenceError("the ModSecurity path window was not closed at the tool boundary")
+        text = audit_window(data, start, end)
+        window["bytes"] = end - start
+        proof = evidence(
+            text,
+            start=start,
+            end=end,
+            mode=record["mode"],
+            source_ip=window["request"]["source_ip"],
+            uri=window["request"]["uri"],
+            method=window["request"]["method"],
+            user_agent=window["request"]["user_agent"],
+        )
+        if proof is None:
+            raise EvidenceError("the fresh ModSecurity audit window has no matching stock sqlmap request")
+        live = window.get("evidence")
+        if live is not None and live != proof:
+            raise EvidenceError("the retained ModSecurity audit proof differs from the live path proof")
+        window["evidence"] = proof
+
+
+def analyse_config(path: Path, record: dict) -> None:
+    """Bind the copied selected configuration to the rendered and runtime digests."""
+
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    expected = record["configuration"]["expected_sha256"]
+    if digest != expected or record["configuration"].get("observed_sha256") != expected:
+        raise EvidenceError("the copied ModSecurity configuration differs from the rendered runtime file")
+    record["configuration"]["raw_sha256"] = digest
+
+
+def markdown(record: dict) -> str:
+    """A compact factual summary; the raw audit file remains the source evidence."""
+
+    packages = ", ".join(
+        f"{item['package']} {item.get('observed_version') or 'not observed'}" for item in record["packages"]
+    )
+    probe = record.get("ordinary_request_probe") or {}
+    window = record.get("path_window") or {}
+    proof = window.get("evidence") or {}
+    lines = [
+        "### Web firewall",
+        "",
+        f"Mode: {record['mode']}. Host: {record['host']}. Packages: {packages}.",
+        f"Configuration: {record['configuration']['selected_file']} "
+        f"({'matched' if record['configuration'].get('matches') else 'not verified'}).",
+        f"Raw audit: {record['audit']['raw_file']} ({record['audit'].get('bytes')} bytes).",
+        "",
+    ]
+    if probe:
+        lines += [
+            f"Ordinary probe: {probe['requests']} requests, statuses {probe['statuses']}, "
+            f"median {probe['median_ms']} ms, maximum {probe['max_ms']} ms.",
+            "",
+        ]
+    if proof:
+        lines += [
+            f"Stock sqlmap request: HTTP {proof['status']}, interrupted {str(proof['interrupted']).lower()}, "
+            f"rules {', '.join(proof['rule_ids'])}.",
+            "",
+        ]
+    if record.get("error"):
+        lines += [f"Evidence error: {record['error']}", ""]
+    return "\n".join(lines)

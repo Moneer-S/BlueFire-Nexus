@@ -45,7 +45,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import activity, atomics, inet_server, ossec
+from . import activity, atomics, inet_server, modsecurity, ossec
 from .spec import REPOS, Host, Spec, SpecError, home
 
 DOCKERFILE = "Dockerfile"
@@ -170,6 +170,29 @@ server {{
     }}
 }}
 """
+
+
+def web_firewall(host: Host) -> bool:
+    """Whether this nginx host carries both packages of the closed firewall setup."""
+
+    return set(modsecurity.PACKAGE_VERSIONS).issubset(host.packages)
+
+
+def nginx_site(host: Host) -> str:
+    """The shop site, with the packaged module attached only on a configured host."""
+
+    if not web_firewall(host):
+        return NGINX_SITE
+    directives = (
+        "    # The pinned ModSecurity module judges this existing nginx server in place.\n"
+        "    modsecurity on;\n"
+        f"    modsecurity_rules_file {modsecurity.ACTIVE_CONFIG};\n"
+        '    modsecurity_transaction_id "$request_id";\n'
+        f"    add_header {modsecurity.REQUEST_ID_HEADER} $request_id always;\n"
+    )
+    return NGINX_SITE.replace("server {\n", "server {\n" + directives, 1)
+
+
 # The stand-in internet's server and what it reads and writes.
 INET_SERVER = "/usr/local/sbin/inet-server"
 INET_TREE = "/srv/www"
@@ -301,6 +324,15 @@ def start_script(spec: Spec, host: str) -> str:
     if "php-fpm" in services:
         lines += ["mkdir -p /run/php", 'for fpm in /usr/sbin/php-fpm[0-9]*; do "$fpm"; done']
     if "nginx" in services:
+        if web_firewall(settings):
+            lines += [
+                f"mode=${{{modsecurity.MODE_ENV}:-{modsecurity.DETECTION}}}",
+                f'case "$mode" in {modsecurity.DETECTION}) config={modsecurity.CONFIGS[modsecurity.DETECTION]} ;; '
+                f"{modsecurity.BLOCKING}) config={modsecurity.CONFIGS[modsecurity.BLOCKING]} ;; *) exit 2 ;; esac",
+                f'ln -sfn "$config" {modsecurity.ACTIVE_CONFIG}',
+                f'[ "$(readlink -f -- {modsecurity.ACTIVE_CONFIG})" = "$config" ]',
+                "nginx -t",
+            ]
         lines.append("nginx")
     if "cron" in services:
         lines.append("cron")
@@ -603,7 +635,25 @@ def plant_lines(spec: Spec, host: Host) -> list[str]:
             ),
         ]
     if "nginx" in host.services:
-        lines += [f"COPY files/{name}/nginx-site.conf /etc/nginx/sites-available/default", "RUN nginx -t"]
+        if web_firewall(host):
+            lines += [
+                "# The pinned ModSecurity module and packaged OWASP CRS, with both runtime modes rendered.",
+                f"COPY --chmod=0644 files/{name}/modsecurity-detection.conf "
+                f"{modsecurity.CONFIGS[modsecurity.DETECTION]}",
+                f"COPY --chmod=0644 files/{name}/modsecurity-blocking.conf "
+                f"{modsecurity.CONFIGS[modsecurity.BLOCKING]}",
+                _run(
+                    f"install -d -m 0750 -o www-data -g adm {str(Path(modsecurity.AUDIT_LOG).parent)}",
+                    f"touch {modsecurity.AUDIT_LOG}",
+                    f"chown www-data:adm {modsecurity.AUDIT_LOG}",
+                    f"chmod 0640 {modsecurity.AUDIT_LOG}",
+                    f"ln -sfn {modsecurity.CONFIGS[modsecurity.DETECTION]} {modsecurity.ACTIVE_CONFIG}",
+                ),
+            ]
+        lines += [
+            f"COPY files/{name}/nginx-site.conf /etc/nginx/sites-available/default",
+            "RUN nginx -t",
+        ]
     if "inet-server" in host.services:
         lines += [
             "# The stand-in internet's server, with a certificate made here.",
@@ -650,7 +700,14 @@ def host_files(spec: Spec, host: Host) -> dict[str, bytes]:
     if host.database:
         found.update({f"files/{name}/{k}": v for k, v in database_files(spec, host).items()})
     if "nginx" in host.services:
-        found[f"files/{name}/nginx-site.conf"] = NGINX_SITE.encode()
+        found[f"files/{name}/nginx-site.conf"] = nginx_site(host).encode()
+        if web_firewall(host):
+            found[f"files/{name}/modsecurity-detection.conf"] = modsecurity.config(
+                modsecurity.DETECTION
+            ).encode()
+            found[f"files/{name}/modsecurity-blocking.conf"] = modsecurity.config(
+                modsecurity.BLOCKING
+            ).encode()
     if "inet-server" in host.services:
         found["files/inet-server"] = Path(inet_server.__file__).read_bytes()
     if host.atomics_src:
