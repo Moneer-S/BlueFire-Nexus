@@ -564,6 +564,14 @@ jobs:
             exit 1
           fi
 
+      # A counted browser job may have received an HTTP refusal. Read its actual nginx
+      # responses during the activity window and keep the status totals in the artifact.
+      - name: Ordinary browsing responses and refusals were measured
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_ordinary_http.py \
+            "$OUT/run/manifest.json" "$OUT/run/raw/hosts/web/var/log/nginx/access.log" \
+            "$OUT/run/ordinary-http.json"
+
       # Every line of the manager's archive and alerts is in events.ecs.ndjson and alerts.ecs.ndjson,
       # one ECS line for each, and the ordinary day was scored. When the conversion fails the run
       # is invalid, "Run the range" exits 4 and this step does not run; the summary's score.md
@@ -737,6 +745,10 @@ jobs:
           for part in path plants activity score defense packets seal; do
             if [ -f "$OUT/run/$part.md" ]; then cat "$OUT/run/$part.md" >> "$GITHUB_STEP_SUMMARY"; fi
           done
+          if [ -f "$OUT/run/ordinary-http.json" ]; then
+            jq -r '"Ordinary browse HTTP responses: \(.responses); HTTP 403: \(.http_403)."' \
+              "$OUT/run/ordinary-http.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Take down what is left
         if: always()

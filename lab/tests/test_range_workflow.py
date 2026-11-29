@@ -100,6 +100,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "The defense saw every mark and every line, and every plant is in place",
         "Every packet reached a bounded capture artifact",
         "Every job of the ordinary activity ran and reached the archive",
+        "Ordinary browsing responses and refusals were measured",
         "Every archived event and alert is an ECS line, and the ordinary day is scored",
         "Every step is scored, and the recording plays",
         "Every defense of the spec judged the run",
