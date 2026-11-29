@@ -278,6 +278,8 @@ path:
   start: {host: attacker, note: "the attacker has only an address on the internet"}
   hand_off: "After either first step, later tests reach web over SSH from attacker."
   default_route: ssh
+  edges:
+    - {from_step: s02, outcome: blocked, to_step: t01}
   routes:
     - name: ssh
       goal:
@@ -295,6 +297,7 @@ path:
            expect: [5710, 5716, 5712, 5720, 5763, 5715, 5501, 40112]}
         - {id: s02, technique: T1105, guid: bdc373c5-e9cf-4563-8a7b-a9ba720a90f3,
            name: Linux Download File and Run, host: web, account: webadmin, workdir: /tmp, transport: {kind: ssh, source: attacker, target: web, account: webadmin, credential: {kind: password-list, path: /tmp/credstuffuserpass.txt, from_step: s01}},
+           blocked_by: ssh-account,
            plain: "As webadmin on web, downloads a script from the stand-in internet and runs it.",
            args: {remote_url: "http://inet/atomics/T1105/src/atomic.sh", payload_name: atomic.sh},
            cleanup: after_check,
@@ -362,6 +365,7 @@ path:
       steps:
         - {id: t01, tool: sqlmap, name: Shop search with sqlmap, host: attacker, to: web,
            account: root, workdir: /tmp, args: {url: "http://web/search.php?q=Blue%20mug", table: staff},
+           blocked_by: web-firewall,
            timeout: 1200, cleanup: none,
            plain: "The published sqlmap tool tests the shop search and reads the planted staff table.",
            check: {host: attacker, run: "test -f /run/bluefire/release-manager.password && test -s /run/bluefire/release-manager.password && test \"$(stat -c %a -- /run/bluefire/release-manager.password)\" = 600"}, expect: []}

@@ -52,8 +52,8 @@ What the defense made of each step (`path_score`), in the words of
 docs/RECORDING.md: `alert` when an alert of the stock rules at the alert level
 or higher is tied to the step, `telemetry only` when at least one event is,
 `no telemetry` otherwise, and `not applicable` when the attack did not start;
-ties by `window` never count. A step cannot be stopped in a range that
-configures no active response. The race: the time from the start of the first
+ties by `window` never count. A proved response block is scored `stopped`
+regardless of visibility. The race: the time from the start of the first
 step to the first such alert, at the moment the manager raised it, against the
 time from the same start to the end of the step that reached the goal, when the
 goal check passed. Both are on one clock: the Docker daemon's for the steps,
@@ -1185,7 +1185,7 @@ def race(steps: list[dict], goal: dict | None, agree: bool = True) -> dict:
     return found
 
 
-def path_outcome(race_: dict) -> str:
+def path_outcome(race_: dict, stopped: list[str] | None = None) -> str:
     """Whether the path reached its goal, and after how long, in one sentence: it is the same for every defense."""
 
     if race_.get("start") is None:
@@ -1194,6 +1194,8 @@ def path_outcome(race_: dict) -> str:
         said = f"the path reached its goal {race_['goal_seconds']} s after its first step started"
     else:
         said = f"the path did not reach its goal ({race_.get('not reached') or 'the goal was not reached'})"
+        if stopped:
+            said += "; it was stopped at " + ", ".join(stopped)
     return said if race_.get("result") else f"not a result, the clocks are not shown to agree: {said}"
 
 
@@ -1341,7 +1343,8 @@ def path_score(
         "alert_level": alert_level,
         "steps": scored,
         "outcomes": {
-            word: words[word] for word in ("alerted", "seen", "unseen", "no effect", "inconclusive")
+            word: words[word]
+            for word in ("stopped", "alerted", "seen", "unseen", "no effect", "inconclusive")
         },
         "race": race(scored, path.get("goal"), checked["agree"]),
         "clock": checked,
@@ -1929,7 +1932,8 @@ def judge(
             del raced["first_alert"]["raised"]
         found["steps"] = steps
         found["outcomes"] = {
-            word: words[word] for word in ("alerted", "seen", "unseen", "no effect", "inconclusive")
+            word: words[word]
+            for word in ("stopped", "alerted", "seen", "unseen", "no effect", "inconclusive")
         }
         found["race"] = raced
     ordinary = matched_rules([m for m in mine if m["origin"] == ORDINARY])
@@ -2459,21 +2463,23 @@ def defenses_table(manifest: dict) -> list[str]:
     if not judged:
         return []
     lines = [
-        "| Defense | Sensors | Rules | Steps alerted on | Steps seen, no alert | Steps not seen | First alert "
+        "| Defense | Sensors | Rules | Steps stopped | Steps alerted on | Steps seen, no alert | Steps not seen | First alert "
         "| False alerts on the ordinary day |",
-        "|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for defense in judged:
         start = f"| {_cell(defense['name'])} (`{defense['id']}`) | {_sensors(defense['sensors'])} | "
         start += f"{_cell(_rule_words(manifest, defense))} | "
         if not defense["judged"]:
-            lines.append(start + "not judged | not judged | not judged | not judged | not judged |")
+            lines.append(
+                start + "not judged | not judged | not judged | not judged | not judged | not judged |"
+            )
             continue
         words, raced = defense.get("outcomes"), defense.get("race") or {}
         steps = (
-            f"{words['alerted']} | {words['seen']} | {words['unseen']}"
+            f"{words.get('stopped', 0)} | {words['alerted']} | {words['seen']} | {words['unseen']}"
             if words
-            else "no path | no path | no path"
+            else "no path | no path | no path | no path"
         )
         alert, reached = raced.get("first_alert_seconds"), raced.get("goal_seconds")
         if alert is None:
@@ -2649,7 +2655,15 @@ def path_summary(manifest: dict) -> str:
     level = found["alert_level"]
     race_ = found["race"]
     day = manifest.get("score") or {}
-    outcome = path_outcome(race_)
+    turned = {
+        record.get("id")
+        for record in (manifest.get("path") or {}).get("steps") or []
+        if record.get("turn") is not None
+    }
+    terminal_stops = [
+        step["id"] for step in found["steps"] if step["outcome"] == "stopped" and step["id"] not in turned
+    ]
+    outcome = path_outcome(race_, terminal_stops)
     lines = []
     if manifest.get("result") != "sealed":
         lines += [
@@ -2741,6 +2755,8 @@ def path_summary(manifest: dict) -> str:
             lines.append("")
     check = found["clock"]
     lag = check["manager's time against the line's"]
+    stopped_steps = [step["id"] for step in found["steps"] if step["outcome"] == "stopped"]
+    stopped_words = "Stopped steps: " + (", ".join(stopped_steps) if stopped_steps else "none") + ". "
     lines += [
         f"One clock. Steps: {check['steps']}. Alerts: {check['alerts']}. Checked: "
         f"{check['program starts checked']} program starts in the steps' sessions, at their containers' time, "
@@ -2759,7 +2775,7 @@ def path_summary(manifest: dict) -> str:
         f"{lag['earlier than the line']} of {lag['lines']} lines. An alert counts from the manager's time of "
         "it, or from its line's time when the manager's is earlier.",
         "",
-        "No step can be stopped: the range configures no active response. "
+        stopped_words + "A stopped step has both an absent effect and fresh positive response evidence. "
         f"An event that only falls inside a step's time span, from its start to {GRACE} s after its end, is "
         "coincident and is not counted as the step's. "
         "Unattributed: "

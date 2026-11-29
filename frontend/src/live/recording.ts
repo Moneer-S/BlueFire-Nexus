@@ -155,6 +155,12 @@ export interface HardeningChange {
   why: string;
 }
 
+/** A proved blocked step's declared hand-off to the next executed route step. */
+export interface StepTurn {
+  outcome: "blocked";
+  to_step: string;
+}
+
 /**
  * What a defense made of a step: the keys of a step that depend on who judges
  * the run. A recording with defenses holds them once for each defense, and
@@ -185,6 +191,7 @@ export interface Step extends StepVerdict {
   command?: string;
   output?: string;
   happened: Happened;
+  turn?: StepTurn;
   compared_with?: string;
   defense?: HardeningChange;
 }
@@ -564,6 +571,17 @@ export function readRecording(value: unknown, options: { running?: boolean } = {
     const happened = object(step.happened, `What happened in ${name}`);
     oneOf(happened.answer, HAPPENED, `What happened in ${name}`);
     text(happened.basis, `The basis of what happened in ${name}`);
+    if (step.turn !== undefined) {
+      const turn = object(step.turn, `The route turn of ${name}`);
+      const turnKeys = Object.keys(turn);
+      if (turnKeys.length !== 2 || !turnKeys.includes("outcome") || !turnKeys.includes("to_step")) fail(`The route turn of ${name} must contain exactly outcome and to_step.`);
+      oneOf(turn.outcome, ["blocked"] as const, `The outcome of the route turn of ${name}`);
+      known(stepIds, turn.to_step, `The destination of the route turn of ${name}`, "step");
+      if (happened.answer !== "blocked") fail(`The route turn of ${name} is set, but the source step did not happen blocked.`);
+      if (step.outcome !== "stopped") fail(`The route turn of ${name} is set, but the source step's outcome is not stopped.`);
+      const next = steps[steps.indexOf(step) + 1];
+      if (turn.to_step !== next?.id) fail(`The destination of the route turn of ${name} must be the next executed step.`);
+    }
     verdictShape(step, name);
     if (step.compared_with !== undefined) known(stepIds, step.compared_with, `What ${name} is compared with`, "step");
     if (step.defense !== undefined) {

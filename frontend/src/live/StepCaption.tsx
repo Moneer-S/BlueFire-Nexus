@@ -103,10 +103,11 @@ function why(step: Step, stood: Outcome, first: Alert | null, heard: readonly Al
   }
   if (step.outcome === "seen") return <>{seenWords(step.visibility.events ?? total, heard)}</>;
   if (step.outcome === "unseen") return <>{capital(unseenWords(step))}.</>;
-  if (step.outcome === "stopped" && step.defense) {
+  if (step.outcome === "stopped") {
     return (
       <>
-        Hardening change: <b>{step.defense.title}</b>.
+        {step.defense ? <>Hardening change: <b>{step.defense.title}</b>.</> : <>{sentence(step.happened.basis)}.</>}
+        {step.turn ? <> The path continued at <code>{step.turn.to_step}</code>.</> : null}
       </>
     );
   }
@@ -123,7 +124,10 @@ function whyText(step: Step, stood: Outcome, first: Alert | null, heard: readonl
   }
   if (step.outcome === "seen") return seenWords(step.visibility.events ?? total, heard);
   if (step.outcome === "unseen") return `${capital(unseenWords(step))}.`;
-  if (step.outcome === "stopped" && step.defense) return `Hardening change: ${step.defense.title}.`;
+  if (step.outcome === "stopped") {
+    const stopped = step.defense ? `Hardening change: ${step.defense.title}.` : `${sentence(step.happened.basis)}.`;
+    return step.turn ? `${stopped} The path continued at ${step.turn.to_step}.` : stopped;
+  }
   return `${sentence(step.happened.basis)}.`;
 }
 

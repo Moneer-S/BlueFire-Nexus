@@ -143,6 +143,30 @@ describe("reading a recording", () => {
     expect(() => readRecording(value)).toThrow('Two steps have the id "2".');
   });
 
+  it("keeps only a blocked route turn to the next executed step", () => {
+    const value = copy();
+    const steps = value.steps;
+    const first = Array.isArray(steps) ? steps[0] : undefined;
+    if (!isHolder(first)) throw new Error("fixture has no first step");
+    first.happened = { answer: "blocked", basis: "a fresh response denied the request" };
+    first.outcome = "stopped";
+    first.turn = { outcome: "blocked", to_step: "2" };
+
+    expect(readRecording(value).steps[0]?.turn).toEqual({ outcome: "blocked", to_step: "2" });
+
+    const extra = structuredClone(value);
+    const extraStep = Array.isArray(extra.steps) ? extra.steps[0] : undefined;
+    if (!isHolder(extraStep) || !isHolder(extraStep.turn)) throw new Error("fixture has no turn");
+    extraStep.turn.mode = "blocking";
+    expect(() => readRecording(extra)).toThrow("must contain exactly outcome and to_step");
+
+    const wrong = structuredClone(value);
+    const wrongStep = Array.isArray(wrong.steps) ? wrong.steps[0] : undefined;
+    if (!isHolder(wrongStep) || !isHolder(wrongStep.turn)) throw new Error("fixture has no turn");
+    wrongStep.turn.to_step = "1";
+    expect(() => readRecording(wrong)).toThrow("must be the next executed step");
+  });
+
   it("says a recording without an end time is still running, which the service keeps but makes no page of", () => {
     const value = copy();
     const source = value.source;

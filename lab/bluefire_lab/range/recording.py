@@ -41,7 +41,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import recording as lab
-from . import ecs, score, sigma, sqlmap_step, tool_pins
+from . import block_proof, ecs, score, sigma, sqlmap_step, tool_pins
 from . import path as range_path
 from .spec import PACKET_CAPTURE, WAZUH_AGENT, executor_commit, read
 
@@ -702,7 +702,7 @@ def basis(entry: dict, alert_level: int, live: bool = True) -> str:
 
 
 def selected_path_steps(spec: dict, path: dict) -> list[dict]:
-    """The selected route's declared steps, tied to the manifest's planned and executed ids."""
+    """The resolved declared traversal, tied to its proved turns and executed prefix."""
 
     declared = spec.get("path") or {}
     direct = declared.get("steps") if isinstance(declared, dict) else None
@@ -715,29 +715,123 @@ def selected_path_steps(spec: dict, path: dict) -> list[dict]:
     routes = declared.get("routes") if isinstance(declared, dict) else None
     if not isinstance(route, str) or not isinstance(routes, list):
         raise ValueError("a named path recording needs its selected manifest path.route")
-    matched = [entry for entry in routes if isinstance(entry, dict) and entry.get("name") == route]
-    if len(matched) != 1 or not isinstance(matched[0].get("steps"), list):
+    route_entries = {
+        entry.get("name"): entry
+        for entry in routes
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    }
+    if len(route_entries) != len(routes):
         raise ValueError(f"manifest path.route {route!r} is not exactly one route of the recorded spec")
-    steps = matched[0]["steps"]
-    if not all(isinstance(step, dict) for step in steps):
-        raise ValueError(f"the recorded spec's selected route {route!r} has a non-mapping step")
-    declared_ids = [step.get("id") for step in steps]
-    if not all(isinstance(step_id, str) and step_id for step_id in declared_ids):
-        raise ValueError(f"the recorded spec's selected route {route!r} has a step without an id")
-    if len(set(declared_ids)) != len(declared_ids):
-        raise ValueError(f"the recorded spec's selected route {route!r} has duplicate step ids")
-    planned = path.get("planned")
-    if planned != declared_ids:
-        raise ValueError(
-            f"manifest path.planned does not match the selected route {route!r} of the recorded spec"
-        )
+    matched = route_entries.get(route)
+    if matched is None or not isinstance(matched.get("steps"), list):
+        raise ValueError(f"manifest path.route {route!r} is not exactly one route of the recorded spec")
+    by_route: dict[str, list[dict]] = {}
+    by_step: dict[str, tuple[str, int, dict]] = {}
+    for route_name, entry in route_entries.items():
+        steps = entry.get("steps")
+        if not isinstance(steps, list) or not steps or not all(isinstance(step, dict) for step in steps):
+            raise ValueError(f"the recorded spec's route {route_name!r} has invalid steps")
+        by_route[route_name] = steps
+        for position, step in enumerate(steps):
+            step_id = step.get("id")
+            if not isinstance(step_id, str) or not step_id:
+                raise ValueError(f"the recorded spec's route {route_name!r} has a step without an id")
+            if step_id in by_step:
+                raise ValueError(f"the recorded spec's named path repeats step id {step_id!r}")
+            by_step[step_id] = (route_name, position, step)
+
+    raw_edges = declared.get("edges", [])
+    if not isinstance(raw_edges, list) or not all(isinstance(edge, dict) for edge in raw_edges):
+        raise ValueError("the recorded spec's path.edges is not a list of mappings")
+    edges: dict[tuple[str, str], tuple[str, str]] = {}
+    for edge in raw_edges:
+        if set(edge) != {"from_step", "outcome", "to_step"} or edge.get("outcome") != "blocked":
+            raise ValueError("the recorded spec has an invalid path edge")
+        source, target = edge.get("from_step"), edge.get("to_step")
+        if not isinstance(source, str) or source not in by_step:
+            raise ValueError("the recorded spec has a path edge with an unknown source step")
+        if not isinstance(target, str) or target not in by_step:
+            raise ValueError("the recorded spec has a path edge with an unknown target step")
+        from_route = by_step[source][0]
+        to_route, target_position, _ = by_step[target]
+        if by_step[source][2].get("blocked_by") not in ("ssh-account", "web-firewall"):
+            raise ValueError("the recorded spec has a blocked path edge without a closed response source")
+        if from_route == to_route or target_position != 0:
+            raise ValueError("the recorded spec has a path edge that is not a cross-route first-step turn")
+        key = (source, "blocked")
+        if key in edges:
+            raise ValueError("the recorded spec repeats a path edge outcome")
+        edges[key] = (target, to_route)
+
+    resolved = list(by_route[route])
+    active_route = route
+    turns = path.get("turns", [])
+    if not isinstance(turns, list) or not all(isinstance(turn, dict) for turn in turns):
+        raise ValueError("manifest path.turns is not a list of route-turn mappings")
     records = path.get("steps")
     if not isinstance(records, list) or not all(isinstance(record, dict) for record in records):
         raise ValueError("manifest path.steps is not a list of recorded step mappings")
+    records_by_id = {record.get("id"): record for record in records}
+    for record in records:
+        if record.get("happened") != "blocked":
+            continue
+        step_id = record.get("id")
+        declared_step = by_step.get(step_id, (None, None, {}))[2]
+        response_id = declared_step.get("blocked_by")
+        proof = record.get("block")
+        if not isinstance(proof, dict) or set(proof) != {"response", "result", "basis", "evidence"}:
+            raise ValueError(f"manifest blocked step {step_id!r} has no closed positive proof")
+        evidence = proof.get("evidence")
+        valid_evidence = (
+            isinstance(evidence, list)
+            and 0 < len(evidence) <= block_proof.MAX_EVIDENCE_ITEMS
+            and all(isinstance(item, dict) for item in evidence)
+        )
+        try:
+            evidence_bytes = len(json.dumps(evidence, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+        except (TypeError, ValueError):
+            evidence_bytes = block_proof.MAX_EVIDENCE_BYTES + 1
+        if (
+            response_id not in ("ssh-account", "web-firewall")
+            or proof.get("response") != response_id
+            or proof.get("result") != "pass"
+            or proof.get("basis") != record.get("why")
+            or not valid_evidence
+            or evidence_bytes > block_proof.MAX_EVIDENCE_BYTES
+        ):
+            raise ValueError(f"manifest blocked step {step_id!r} has no closed positive proof")
+    for number, turn in enumerate(turns, start=1):
+        if set(turn) != {"from_step", "outcome", "to_step", "from_route", "to_route"}:
+            raise ValueError(f"manifest path.turns item {number} has unknown or missing keys")
+        source, outcome, target = turn["from_step"], turn["outcome"], turn["to_step"]
+        edge = edges.get((source, outcome))
+        if edge is None or edge[0] != target:
+            raise ValueError(f"manifest path.turns item {number} is not a declared path edge")
+        if turn["from_route"] != active_route or turn["to_route"] != edge[1]:
+            raise ValueError(f"manifest path.turns item {number} names the wrong routes")
+        source_positions = [index for index, step in enumerate(resolved) if step.get("id") == source]
+        if len(source_positions) != 1 or by_step[source][0] != active_route:
+            raise ValueError(f"manifest path.turns item {number} does not leave the active route")
+        record = records_by_id.get(source)
+        if not isinstance(record, dict) or record.get("happened") != "blocked":
+            raise ValueError(f"manifest path.turns item {number} has no executed blocked source step")
+        expected_step_turn = {"outcome": outcome, "to_step": target}
+        if record.get("turn") != expected_step_turn:
+            raise ValueError(f"manifest path.turns item {number} differs from its source step's turn")
+        resolved = resolved[: source_positions[0] + 1] + list(by_route[edge[1]])
+        active_route = edge[1]
+
+    recorded_turns = [record for record in records if "turn" in record]
+    if len(recorded_turns) != len(turns):
+        raise ValueError("manifest path.turns does not account for every step turn")
+    declared_ids = [step["id"] for step in resolved]
+    planned = path.get("planned")
+    if planned != declared_ids:
+        raise ValueError("manifest path.planned does not match its resolved declared traversal")
     recorded_ids = [record.get("id") for record in records]
     if recorded_ids != declared_ids[: len(recorded_ids)]:
-        raise ValueError(f"manifest path.steps is not the executed prefix of selected route {route!r}")
-    return steps
+        raise ValueError("manifest path.steps is not the executed prefix of its resolved traversal")
+    return resolved
 
 
 def build(folder: Path) -> dict:
@@ -915,6 +1009,7 @@ def build(folder: Path) -> dict:
                 command=provenance.get("command"),
                 output=output(folder, step_id),
                 happened={"answer": record.get("happened"), "basis": record.get("why")},
+                turn=record.get("turn"),
             )
         )
     kept_events.sort(key=lambda found: found["time"])
