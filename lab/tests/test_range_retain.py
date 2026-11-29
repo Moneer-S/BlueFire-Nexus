@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from bluefire_lab.__main__ import main
-from bluefire_lab.range import build, retain, retained
+from bluefire_lab.range import build, retain, retained, tool_pins
 from bluefire_lab.range import path as range_path
 from bluefire_lab.range.spec import load
 
@@ -101,9 +101,12 @@ def numeric(values: set[str]) -> list[str]:
     )
 
 
-def source_run(tmp_path: Path) -> tuple[dict[str, str], Path, Path, Path]:
+def source_run(tmp_path: Path, route: str | None = None) -> tuple[dict[str, str], Path, Path, Path]:
     environment, spec_path = hosted_checkout(tmp_path)
     spec = load(spec_path)
+    selected_route = route or spec.default_route
+    selected = range_path.section(spec, selected_route)
+    selected_steps = selected["steps"]
     run = Path(environment["RUNNER_TEMP"]) / "range-run"
     run.mkdir()
     run_url = "https://github.com/example/bluefire/actions/runs/123456"
@@ -204,7 +207,7 @@ def source_run(tmp_path: Path) -> tuple[dict[str, str], Path, Path, Path]:
     startup.parent.mkdir(parents=True, exist_ok=True)
     startup.write_text("startup\nTotal rules enabled: '321'\n", encoding="utf-8")
 
-    step_ids = [entry["id"] for entry in range_path.section(spec)["steps"]]
+    step_ids = [entry["id"] for entry in selected_steps]
     for step_id in step_ids:
         folder = run / "raw/steps" / step_id
         folder.mkdir(parents=True)
@@ -266,18 +269,20 @@ def source_run(tmp_path: Path) -> tuple[dict[str, str], Path, Path, Path]:
         "containers": containers,
         "defense": defense,
         "atomic_red_team": {"commit": spec.atomics.commit},
+        "tools": [pin.record(pin.declared_version) for pin in tool_pins.from_text(spec.text)],
         "activity": {} if spec.activity is not None else None,
         "weaknesses": [],
         "path": {
+            "route": selected_route,
             "planned": step_ids,
             "steps": [
                 {
-                    "id": step_id,
-                    "host": host,
-                    "technique": technique,
+                    "id": entry["id"],
+                    "host": entry["host"],
+                    **{kind: entry[kind] for kind in ("technique", "tool") if kind in entry},
                     "happened": "took effect",
                 }
-                for step_id, (technique, host) in zip(step_ids, spec.steps, strict=True)
+                for entry in selected_steps
             ],
             "goal": None,
             "stopped": None,
@@ -434,6 +439,23 @@ def test_exports_identity_bytes_with_derived_hosted_provenance_and_actual_verifi
             assert (target / f"{interface}.pcap").read_bytes() == (source / f"{interface}.pcap").read_bytes()
             assert (target / f"{interface}.txt").read_bytes() == (source / f"{interface}.log").read_bytes()
     assert source_hashes(run) == before
+
+
+def test_exports_the_selected_named_route_with_published_tool_identity(tmp_path):
+    environment, spec_path, run, out = source_run(tmp_path, "shop")
+
+    retain.export(run, spec_path, out, environment)
+    projected = json.loads((out / "files/manifest.json").read_text(encoding="utf-8"))
+
+    assert projected["path"]["route"] == "shop"
+    assert projected["path"]["steps"][0] == {
+        "id": "t01",
+        "host": "attacker",
+        "tool": "sqlmap",
+        "happened": "took effect",
+    }
+    assert "technique" not in projected["path"]["steps"][0]
+    assert (out / "files/raw/steps/t01/command").read_bytes() == (run / "raw/steps/t01/command").read_bytes()
 
 
 def test_range_retain_command_passes_the_exact_public_interface(monkeypatch):
@@ -612,7 +634,7 @@ def test_refuses_packet_capture_that_differs_from_the_engine_and_spec_closure(tm
     assert not out.exists()
 
 
-@pytest.mark.parametrize("problem", ["renamed id", "order", "host", "technique"])
+@pytest.mark.parametrize("problem", ["renamed id", "order", "host", "technique", "wrong kind", "mixed kind"])
 def test_refuses_a_source_path_identity_that_differs_from_the_tracked_spec(tmp_path, problem):
     environment, spec_path, run, out = source_run(tmp_path)
     record = manifest(run)
@@ -627,8 +649,25 @@ def test_refuses_a_source_path_identity_that_differs_from_the_tracked_spec(tmp_p
         record["path"]["steps"][:2] = reversed(record["path"]["steps"][:2])
     elif problem == "host":
         first["host"] = next(host for host in load(spec_path).hosts if host != first["host"])
-    else:
+    elif problem == "technique":
         first["technique"] = "T9999"
+    elif problem == "wrong kind":
+        first["tool"] = first.pop("technique")
+    else:
+        first["tool"] = "sqlmap"
+    write_json(run / "manifest.json", record)
+
+    with pytest.raises(retain.RetainError, match="does not match every tracked step"):
+        retain.export(run, spec_path, out, environment)
+    assert not out.exists()
+
+
+def test_refuses_a_source_manifest_that_names_another_tracked_route(tmp_path):
+    environment, spec_path, run, out = source_run(tmp_path)
+    record = manifest(run)
+    record["path"]["route"] = next(
+        route.name for route in load(spec_path).routes if route.name != record["path"]["route"]
+    )
     write_json(run / "manifest.json", record)
 
     with pytest.raises(retain.RetainError, match="does not match every tracked step"):
