@@ -103,6 +103,29 @@ describe("the page's address", () => {
   });
 });
 
+describe("a published tool step without an ATT&CK technique", () => {
+  const publishedTool = step("1", 10, 11, { title: "Read the staff table", tool: { name: "sqlmap", version: "1.8.4-1" } });
+  delete publishedTool.technique;
+  const value = recording({ steps: [publishedTool] });
+
+  it("replays without a made-up technique chip", () => {
+    const { container, unmount } = open(value, { step: "1", at: 1, paused: true });
+    expect(container.querySelector(".lv-kicker .lv-title")?.textContent).toBe("Read the staff table");
+    expect(container.querySelector(".lv-kicker .lv-tech")).toBeNull();
+    unmount();
+  });
+
+  it("shows factual tool provenance in Analyse and no technique grouping", () => {
+    Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() }, configurable: true });
+    const { container, unmount } = open(value, { mode: "analyse", select: "1" });
+    expect(container.querySelector("tr[data-step='1'] td.is-tech")?.textContent).toBe("—");
+    expect(container.querySelector(".lv-dt-techline")).toBeNull();
+    expect(container.querySelector(".lv-dt")?.textContent).toContain("Tool sqlmap 1.8.4-1");
+    expect(container.textContent).not.toContain("Other runs of");
+    unmount();
+  });
+});
+
 describe("analyse mode of a network with the same sensor on several hosts", () => {
   it("names each sensor's host in its lane and its column, so their counts can be told apart", () => {
     const base = recording({

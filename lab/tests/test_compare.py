@@ -40,6 +40,22 @@ def a_step(
     }
 
 
+def a_tool_step(step_id: str, order: int, **extra) -> dict:
+    """A published-tool step, which truthfully has no ATT&CK technique or Atomic test."""
+
+    title = extra.pop("title", "Shop search with sqlmap")
+    step = a_step(
+        step_id,
+        order,
+        title=title,
+        tool={"name": "sqlmap", "version": "1.8.4-1"},
+        **extra,
+    )
+    step.pop("technique")
+    step.pop("test")
+    return step
+
+
 def a_recording(*steps: dict, setup: bool = True) -> dict:
     """A test list on one host, with two sensors and two rule sets, each with its digest."""
 
@@ -231,6 +247,33 @@ def test_a_declared_rule_change_names_the_step_it_changed_with_its_price(tmp_pat
         "The control, what happened, whether a sensor recorded the step and the outcome by the published rules, "
         "which the declared change" in text
     )
+
+
+def test_a_tool_step_compares_without_becoming_an_attack_technique_group(tmp_path: Path) -> None:
+    before = a_recording(a_tool_step("tool:sqlmap", 1), a_step("test:atomic", 2))
+    before["source"]["tools"].append({"name": "sqlmap", "version": "1.8.4-1", "role": "executor"})
+    after = a_lab_rule_change(before)
+    after["steps"][1]["outcome_with_lab_rules"] = "alerted"
+    after["alerts"].append(
+        {
+            "id": "alert-2",
+            "step": after["steps"][1]["id"],
+            "rule": RULE,
+            "counts": True,
+            "events": [],
+        }
+    )
+
+    delta, text = compared(tmp_path, before, after, "--change", "detectors:lab")
+
+    tool, atomic = delta["steps"]
+    assert tool["id"] == "tool:sqlmap" and tool["result"] == "better"
+    assert "technique" not in tool and "procedures" not in tool
+    assert atomic["technique"] == "T1552.004"
+    assert atomic["procedures"] == {"better": 1, "of": 1}
+    assert "| `tool:sqlmap` | Shop search with sqlmap |" in text
+    assert "published procedure of sqlmap" not in text
+    assert "published procedures of sqlmap" not in text
 
 
 def test_an_unchanged_lab_rule_accepted_by_this_run_only_is_not_the_declared_change(tmp_path: Path) -> None:
@@ -1362,6 +1405,20 @@ def test_a_step_on_one_side_only_is_listed_and_not_counted(tmp_path: Path) -> No
     ]
     assert "New: `test:9f1b2c3d` T1552.004 Test test:9f1b2c3d." in text
     assert "3 steps paired by id: 3 same. 1 new and 0 gone, listed and not counted." in text
+
+
+def test_tool_steps_on_one_side_only_are_listed_without_attack_techniques(tmp_path: Path) -> None:
+    before = a_recording(a_step("test:atomic", 1), a_tool_step("tool:gone", 2, title="Old tool step"))
+    after = a_recording(a_step("test:atomic", 1), a_tool_step("tool:new", 2, title="New tool step"))
+    for recording in (before, after):
+        recording["source"]["tools"].append({"name": "sqlmap", "version": "1.8.4-1", "role": "executor"})
+
+    delta, text = compared(tmp_path, before, after)
+
+    assert delta["new"] == [{"id": "tool:new", "role": "test", "title": "New tool step"}]
+    assert delta["gone"] == [{"id": "tool:gone", "role": "test", "title": "Old tool step"}]
+    assert "New: `tool:new` New tool step." in text
+    assert "Gone: `tool:gone` Old tool step." in text
 
 
 def test_recordings_without_stable_ids_pair_by_role_test_and_order_and_say_so(tmp_path: Path) -> None:

@@ -188,6 +188,13 @@ def key_of(step: dict, by_id: bool) -> object:
     )
 
 
+def technique_of(step: dict) -> str | None:
+    """The ATT&CK technique a recording step names, or none for a published-tool step."""
+
+    technique = step.get("technique")
+    return technique.get("id") if isinstance(technique, dict) else None
+
+
 def matches(recording: dict) -> dict[str, set[str]]:
     """The rules that matched each step, as "level: title", launcher-only matches left out."""
 
@@ -1095,7 +1102,7 @@ def compare(
                 **({"before_id": old["id"]} if old["id"] != step["id"] else {}),
                 "role": step["role"],
                 "title": step["title"],
-                "technique": step["technique"]["id"],
+                **({"technique": technique} if (technique := technique_of(step)) is not None else {}),
                 "paired_by": "id" if by_id else "role, test and order",
                 "before": {field: value(old, field) for field in FIELDS},
                 "after": {field: value(step, field) for field in FIELDS},
@@ -1109,14 +1116,18 @@ def compare(
                 "verdict": words,
             }
         )
-    tests = collections.Counter(row["technique"] for row in rows if row["role"] == "test")
+    tests = collections.Counter(
+        row["technique"] for row in rows if row["role"] == "test" and "technique" in row
+    )
     better = collections.Counter(
-        row["technique"] for row in rows if row["role"] == "test" and row["result"] == "better"
+        row["technique"]
+        for row in rows
+        if row["role"] == "test" and "technique" in row and row["result"] == "better"
     )
     for row in rows:
         if row["result"] == "better":
             row["price"] = gain_price
-            if row["role"] == "test":
+            if row["role"] == "test" and "technique" in row:
                 procedures = {"better": better[row["technique"]], "of": tests[row["technique"]]}
                 row["procedures"] = procedures
                 row["verdict"] += (
@@ -1156,7 +1167,7 @@ def compare(
                 "id": step["id"],
                 "role": step["role"],
                 "title": step["title"],
-                "technique": step["technique"]["id"],
+                **({"technique": technique} if (technique := technique_of(step)) is not None else {}),
             }
             for step in steps
         ]
@@ -1223,6 +1234,11 @@ def markdown(delta: dict) -> str:
 
     def cell(text: object) -> str:
         return str(text).replace("|", "\\|").replace("\n", " ")
+
+    def step_label(step: dict) -> str:
+        """A step title prefixed by its ATT&CK id only when the step has one."""
+
+        return " ".join(part for part in (step.get("technique"), step["title"]) if part)
 
     def run(facts: dict) -> str:
         address = facts.get("run_url")
@@ -1441,7 +1457,7 @@ def markdown(delta: dict) -> str:
             why = row["verdict"] + (f" ({'; '.join(row['underneath'])})" if row["underneath"] else "")
             paired = "" if row["paired_by"] == "id" else " (paired by role, test and order)"
             lines.append(
-                f"| `{cell(row['id'])}`{paired} | {cell(row['technique'] + ' ' + row['title'])} | "
+                f"| `{cell(row['id'])}`{paired} | {cell(step_label(row))} | "
                 + " | ".join(cell(move) for move in moves)
                 + f" | {cell(why)} |"
             )
@@ -1464,7 +1480,7 @@ def markdown(delta: dict) -> str:
         )
         lines += [f"What sensor `{sensor}` recorded of each step above in one run only{which}:", ""]
         lines += [
-            f"- `{cell(row['id'])}` {cell(row['technique'] + ' ' + row['title'])}: only after, "
+            f"- `{cell(row['id'])}` {cell(step_label(row))}: only after, "
             f"{listed(row['records']['new'])}; only before, {listed(row['records']['gone'])}."
             for row in recorded
         ]
@@ -1472,9 +1488,7 @@ def markdown(delta: dict) -> str:
     if declared and declared.startswith("sensors:"):
         # What a sensor change did to the steps nobody saw, said also when it did nothing.
         def steps_of(rows: list[dict]) -> str:
-            return "; ".join(
-                f"`{cell(row['id'])}` {cell(row['technique'] + ' ' + row['title'])}" for row in rows
-            )
+            return "; ".join(f"`{cell(row['id'])}` {cell(step_label(row))}" for row in rows)
 
         now = [
             row
@@ -1528,7 +1542,7 @@ def markdown(delta: dict) -> str:
         lines.append("")
     for label in ("new", "gone"):
         if delta[label]:
-            names = "; ".join(f"`{step['id']}` {step['technique']} {step['title']}" for step in delta[label])
+            names = "; ".join(f"`{step['id']}` {step_label(step)}" for step in delta[label])
             lines += [f"{label.capitalize()}: {cell(names)}.", ""]
     if "why" in delta["race"]:
         lines += [f"No race: {delta['race']['why']}.", ""]

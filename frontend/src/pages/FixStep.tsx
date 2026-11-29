@@ -111,7 +111,9 @@ function FixView({ recording, row, recordingId, file, sha256, list }: { recordin
   return <div className="lv fx-view">
     <div className="cmp-page fx-page">
       <header className="cmp-claim fx-step">
-        <p className="cmp-kicker">Fix this<span>{role}</span><span className="fx-tech">{step.technique.id}{step.technique.name ? ` ${step.technique.name}` : ""}</span></p>
+        <p className="cmp-kicker">Fix this<span>{role}</span>{step.technique
+          ? <span className="fx-tech">{step.technique.id}{step.technique.name ? ` ${step.technique.name}` : ""}</span>
+          : step.tool ? <span className="fx-tech">Tool {step.tool.name} {step.tool.version}</span> : null}</p>
         <h1 ref={heading} tabIndex={-1}>{step.title}</h1>
         {step.plain ? <p className="fx-plain">{step.plain}</p> : null}
         <p className="fx-outcome">
@@ -186,7 +188,7 @@ function Recorded({ recording, row, sensors, colours, start, runPath }: { record
         </div>)}
       </dl>
     </details>
-    {start.kind === "sensor" ? <div className="fx-others">
+    {start.kind === "sensor" && step.technique ? <div className="fx-others">
       <h3>Other {unitWord(recording)}s of the same technique in this run<span>{step.technique.id} · {others.length ? plural(others.length, "step") : "none"}</span></h3>
       {others.length ? <ul>{(allOthers ? others : others.slice(0, FIRST_OTHERS)).map(({ step: other, recorded: events }) => <li key={other.id}>
         <Link to={`${runPath}?${stepMoment(other.id).toString()}`} className="fx-other">

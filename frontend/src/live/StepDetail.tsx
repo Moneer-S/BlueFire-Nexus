@@ -324,7 +324,7 @@ export function StepDetail({ recording, row, colours, testNumber, testsTotal, or
   const recorded = row.recorded;
 
   const otherBlock =
-    others.length > 0 ? (
+    step.technique && others.length > 0 ? (
       <section className="lv-dt-sec">
         <h4>
           Other runs of {step.technique.id} <span>{others.length}</span>
@@ -379,11 +379,13 @@ export function StepDetail({ recording, row, colours, testNumber, testsTotal, or
         ) : null}
       </div>
       <h3 className="lv-dt-title">{step.title}</h3>
-      <div className="lv-dt-kicker lv-dt-techline">
-        <span className="lv-tech">{step.technique.id}</span>
-        {step.technique.name ? <span className="lv-dt-tname">{step.technique.name}</span> : null}
-        {step.technique.tactic ? <span>{step.technique.tactic}</span> : null}
-      </div>
+      {step.technique ? (
+        <div className="lv-dt-kicker lv-dt-techline">
+          <span className="lv-tech">{step.technique.id}</span>
+          {step.technique.name ? <span className="lv-dt-tname">{step.technique.name}</span> : null}
+          {step.technique.tactic ? <span>{step.technique.tactic}</span> : null}
+        </div>
+      ) : null}
       {step.plain ? (
         <p className="lv-dt-plain">
           <FreeText text={step.plain} />

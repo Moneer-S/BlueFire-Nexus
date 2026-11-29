@@ -187,15 +187,41 @@ function refusal(value: unknown): string {
 }
 
 describe("step provenance", () => {
-  it("keeps a published tool's bounded name and version", () => {
+  it("keeps a published tool's bounded name and version without inventing a technique", () => {
     const value = valid();
     const first = value.steps[0];
     if (!first) throw new Error("fixture has no first step");
     first.tool = { name: "sqlmap", version: "🧭".repeat(200) };
+    delete first.technique;
 
     const read = readRecording(value);
 
     expect(read.steps[0]?.tool).toEqual(first.tool);
+    expect(read.steps[0]?.technique).toBeUndefined();
+  });
+
+  it.each([
+    ["legacy", false],
+    ["Atomic-test", true],
+  ])("still requires a technique for a %s step", (_kind, atomic) => {
+    const value = valid();
+    const first = value.steps[0];
+    if (!first) throw new Error("fixture has no first step");
+    if (atomic) first.test = { project: "Atomic Red Team", guid: "test-guid", executor: "sh", elevated: false };
+    delete first.technique;
+
+    expect(() => readRecording(value)).toThrow('The technique of Step "1" is not an object.');
+  });
+
+  it("does not let malformed tool provenance make technique optional", () => {
+    const value = copy();
+    const steps = value.steps;
+    const first = Array.isArray(steps) ? steps[0] : undefined;
+    if (!isHolder(first)) throw new Error("fixture has no first step");
+    delete first.technique;
+    first.tool = { name: "sqlmap" };
+
+    expect(() => readRecording(value)).toThrow('The version of the tool of Step "1" is not text.');
   });
 
   it("refuses a step that claims both Atomic-test and tool provenance", () => {
@@ -206,6 +232,29 @@ describe("step provenance", () => {
     first.tool = { name: "sqlmap", version: "1.8.4-1" };
 
     expect(() => readRecording(value)).toThrow('Step "1" has both test and tool provenance; a step names either a published test or a published tool.');
+  });
+
+  it("does not let mixed provenance make technique optional", () => {
+    const value = valid();
+    const first = value.steps[0];
+    if (!first) throw new Error("fixture has no first step");
+    first.test = { project: "Atomic Red Team", guid: "test-guid", executor: "sh", elevated: false };
+    first.tool = { name: "sqlmap", version: "1.8.4-1" };
+    delete first.technique;
+
+    expect(() => readRecording(value)).toThrow('The technique of Step "1" is not an object.');
+  });
+
+  it("validates malformed test provenance before calling it mixed", () => {
+    const value = copy();
+    const steps = value.steps;
+    const first = Array.isArray(steps) ? steps[0] : undefined;
+    if (!isHolder(first)) throw new Error("fixture has no first step");
+    first.test = null;
+    first.tool = { name: "sqlmap", version: "1.8.4-1" };
+    delete first.technique;
+
+    expect(() => readRecording(value)).toThrow('The published test of Step "1" is not an object.');
   });
 
   it.each([

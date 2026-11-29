@@ -787,6 +787,7 @@ def test_a_step_keeps_published_tool_provenance_without_claiming_an_atomic_test(
         "name": "n" * 200,
         "version": "v" * 200,
     }
+    with_tool["steps"][0].pop("technique")
     both = small_recording("rec-dual-step")
     both["steps"][0]["test"] = {
         "project": "Atomic Red Team",
@@ -804,6 +805,73 @@ def test_a_step_keeps_published_tool_provenance_without_claiming_an_atomic_test(
         "steps[0] has both test and tool provenance; a step names either a published test "
         "or a published tool."
     ]
+
+
+@pytest.mark.parametrize(
+    ("provenance", "problems"),
+    [
+        ({}, [
+            "steps[0].technique must be an object.",
+            "steps[0].technique.id is missing.",
+        ]),
+        ({"test": {
+            "project": "Atomic Red Team", "guid": "test-guid", "executor": "sh",
+            "elevated": False,
+        }}, [
+            "steps[0].technique must be an object.",
+            "steps[0].technique.id is missing.",
+        ]),
+        ({"tool": {"name": "sqlmap"}}, [
+            "steps[0].tool.version is missing.",
+            "steps[0].technique must be an object.",
+            "steps[0].technique.id is missing.",
+        ]),
+        ({
+            "test": {
+                "project": "Atomic Red Team", "guid": "test-guid", "executor": "sh",
+                "elevated": False,
+            },
+            "tool": {"name": "sqlmap", "version": "1.8.4-1"},
+        }, [
+            "steps[0].technique must be an object.",
+            "steps[0].technique.id is missing.",
+            "steps[0] has both test and tool provenance; a step names either a published test "
+            "or a published tool.",
+        ]),
+    ],
+)  # fmt: skip
+def test_only_a_complete_unmixed_tool_makes_technique_optional(
+    service: BlueFireService,
+    provenance: dict[str, Any],
+    problems: list[str],
+) -> None:
+    recording = small_recording()
+    recording["steps"][0].pop("technique")
+    recording["steps"][0].update(copy.deepcopy(provenance))
+
+    _, found = refusal(service, recording)
+
+    assert found == problems
+
+
+@pytest.mark.parametrize(
+    ("technique", "problem"),
+    [
+        (None, "steps[0].technique is null; a value that is not known is left out."),
+        ("T1190", "steps[0].technique must be an object."),
+        ({}, "steps[0].technique.id is missing."),
+    ],
+)
+def test_a_tool_step_still_refuses_an_invalid_technique_when_one_is_given(
+    service: BlueFireService, technique: Any, problem: str
+) -> None:
+    recording = small_recording()
+    recording["steps"][0]["tool"] = {"name": "sqlmap", "version": "1.8.4-1"}
+    recording["steps"][0]["technique"] = technique
+
+    _, problems = refusal(service, recording)
+
+    assert problems == [problem]
 
 
 @pytest.mark.parametrize(

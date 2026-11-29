@@ -64,6 +64,19 @@ describe("a step's neighbours and its gap", () => {
     expect(otherRuns(run, own).map((item) => item.id)).toEqual(["4", "1", "5"]);
   });
 
+  it("does not group tool steps that have no ATT&CK technique", () => {
+    const own = step("7", 13, 14, { tool: { name: "sqlmap", version: "1.8.4-1" }, outcome: "unseen", visibility: { answer: "no telemetry", basis: "No event named the step.", events: 0 } });
+    const peer = step("8", 15, 16, { tool: { name: "sqlmap", version: "1.8.4-1" } });
+    delete own.technique;
+    delete peer.technique;
+    const tools = recording({ steps: [own, peer] });
+    const toolRows = stepRows(tools, buildTimeline(tools));
+
+    expect(otherRuns(tools, own)).toEqual([]);
+    expect(tableRows(toolRows, { role: "all", outcome: null }, { key: "technique", ascending: true }).map((row) => row.step.id)).toEqual(["7", "8"]);
+    expect(fixHint(tools, own)).toBe("Start with a sensor: no event named the step.");
+  });
+
   it("says where the gap is for a step that got through, and nothing for one that alerted or a canary", () => {
     const by = (id: string) => run.steps.find((item) => item.id === id);
     const seen = by("2");

@@ -142,7 +142,7 @@ function sortValue(row: StepRow, key: SortKey): number | string {
     case "title":
       return row.step.title.toLowerCase();
     case "technique":
-      return row.step.technique.id;
+      return row.step.technique?.id ?? "";
     case "events":
       return row.recorded ?? row.events.length;
     case "matches":
@@ -202,8 +202,10 @@ export function roleCount(role: StepRole, count: number, unit: "step" | "test" =
 
 /** The other runs of the same technique: tests first, then the rest, each in run order. */
 export function otherRuns(recording: Recording, step: Step): Step[] {
+  const technique = step.technique;
+  if (!technique) return [];
   return recording.steps
-    .filter((other) => other.id !== step.id && other.technique.id === step.technique.id)
+    .filter((other) => other.id !== step.id && other.technique?.id === technique.id)
     .sort((a, b) => (a.role === "test" ? 0 : 1) - (b.role === "test" ? 0 : 1) || a.order - b.order);
 }
 
@@ -252,7 +254,7 @@ export function fixHint(recording: Recording, step: Step, matches?: MatchGroups)
       .sort((a, b) => Number(b.outcome === "alerted") - Number(a.outcome === "alerted") || a.order - b.order);
     // Why a sensor is the place to start, in the recording's own words; for the lab, its one record is its launcher's start, named as the recording names it.
     const why = onlyItsLaunch(step) ? "its only record is its launcher's start, which never counts" : unseenWords(step);
-    if (recorded.length === 0) return `Start with a sensor: ${why}.`;
+    if (recorded.length === 0 || !step.technique) return `Start with a sensor: ${why}.`;
     const named = recorded.slice(0, 3).map((other) => `${stepLabel(recording, other)} ${other.outcome === "seen" ? "seen" : "alerted"}`);
     const more = recorded.length > 3 ? ` and ${recorded.length - 3} more` : "";
     return `Start with a sensor: ${why}. Other runs of ${step.technique.id} were recorded: ${named.join(", ")}${more}.`;
