@@ -35,12 +35,13 @@ from __future__ import annotations
 import gzip
 import json
 import re
+import shlex
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
 from .. import recording as lab
-from . import ecs, score, sigma
+from . import ecs, score, sigma, sqlmap_step, tool_pins
 from . import path as range_path
 from .spec import PACKET_CAPTURE, WAZUH_AGENT, executor_commit, read
 
@@ -129,6 +130,69 @@ def installed(folder: Path, hosts: list[str], package: str) -> str | None:
         if versions:
             return versions[-1]
     return None
+
+
+def published_tool_sources(spec: dict, manifest: dict, names: set[str]) -> list[dict]:
+    """Verified published path tools in the recording's source.tools form."""
+
+    made = []
+    for entry in tool_pins.verified_records(spec, manifest.get("tools")):
+        package = str(entry["package"])
+        if package in names:
+            raise ValueError(f"published tool package {package} collides with another source tool name")
+        names.add(package)
+        made.append(
+            {
+                "name": package,
+                "version": entry["observed_version"],
+                "role": "executor",
+                **entry,
+            }
+        )
+    return made
+
+
+def step_provenance(declared: dict, record: dict, tool_versions: dict[str, str]) -> dict:
+    """A path step's truthful Atomic or published-tool recording fields."""
+
+    tool = declared.get("tool")
+    argv = record.get("argv") or []
+    if tool is None:
+        if record.get("tool") is not None:
+            raise ValueError(f"manifest step {record.get('id')} claims a tool absent from the recorded spec")
+        return {
+            "technique": {"id": record.get("technique")},
+            "test": {
+                "project": "Atomic Red Team",
+                "guid": record.get("guid"),
+                "executor": argv[0] if argv else "sh",
+                "elevated": record.get("account") == "root",
+            },
+            "command": argv[-1] if argv else None,
+        }
+
+    if record.get("tool") != tool:
+        raise ValueError(f"manifest step {record.get('id')} does not name its declared published tool {tool}")
+    if record.get("technique") is not None or record.get("guid") is not None:
+        raise ValueError(f"published tool step {record.get('id')} must not claim an Atomic technique or GUID")
+    version = tool_versions.get(tool)
+    if version is None:
+        raise ValueError(
+            f"published tool step {record.get('id')} has no verified observed version for {tool}"
+        )
+    invocation = sqlmap_step.parse(tool, declared.get("args"))
+    if tuple(argv) != invocation.published_argv:
+        raise ValueError(
+            f"published tool step {record.get('id')} does not hold the adapter's exact published argv"
+        )
+    if tuple(record.get("launch_argv") or ()) != invocation.launch_argv:
+        raise ValueError(
+            f"published tool step {record.get('id')} does not hold the adapter's exact quiet launch argv"
+        )
+    return {
+        "tool": {"name": tool, "version": version},
+        "command": shlex.join(invocation.published_argv),
+    }
 
 
 def records(spec: dict, host: str) -> str:
@@ -637,11 +701,52 @@ def basis(entry: dict, alert_level: int, live: bool = True) -> str:
     return said
 
 
+def selected_path_steps(spec: dict, path: dict) -> list[dict]:
+    """The selected route's declared steps, tied to the manifest's planned and executed ids."""
+
+    declared = spec.get("path") or {}
+    direct = declared.get("steps") if isinstance(declared, dict) else None
+    if isinstance(direct, list):
+        if not all(isinstance(step, dict) for step in direct):
+            raise ValueError("the recorded spec's legacy path has a non-mapping step")
+        return direct
+
+    route = path.get("route")
+    routes = declared.get("routes") if isinstance(declared, dict) else None
+    if not isinstance(route, str) or not isinstance(routes, list):
+        raise ValueError("a named path recording needs its selected manifest path.route")
+    matched = [entry for entry in routes if isinstance(entry, dict) and entry.get("name") == route]
+    if len(matched) != 1 or not isinstance(matched[0].get("steps"), list):
+        raise ValueError(f"manifest path.route {route!r} is not exactly one route of the recorded spec")
+    steps = matched[0]["steps"]
+    if not all(isinstance(step, dict) for step in steps):
+        raise ValueError(f"the recorded spec's selected route {route!r} has a non-mapping step")
+    declared_ids = [step.get("id") for step in steps]
+    if not all(isinstance(step_id, str) and step_id for step_id in declared_ids):
+        raise ValueError(f"the recorded spec's selected route {route!r} has a step without an id")
+    if len(set(declared_ids)) != len(declared_ids):
+        raise ValueError(f"the recorded spec's selected route {route!r} has duplicate step ids")
+    planned = path.get("planned")
+    if planned != declared_ids:
+        raise ValueError(
+            f"manifest path.planned does not match the selected route {route!r} of the recorded spec"
+        )
+    records = path.get("steps")
+    if not isinstance(records, list) or not all(isinstance(record, dict) for record in records):
+        raise ValueError("manifest path.steps is not a list of recorded step mappings")
+    recorded_ids = [record.get("id") for record in records]
+    if recorded_ids != declared_ids[: len(recorded_ids)]:
+        raise ValueError(f"manifest path.steps is not the executed prefix of selected route {route!r}")
+    return steps
+
+
 def build(folder: Path) -> dict:
     """The recording of a range run's folder, after `score` has written its ECS lines and score."""
 
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     spec = read(manifest["spec"]["text"])
+    verified_tools = tool_pins.verified_records(spec, manifest.get("tools"))
+    tool_versions = {str(entry["package"]): str(entry["observed_version"]) for entry in verified_tools}
     path = manifest.get("path") or {}
     scored = ((manifest.get("score") or {}).get("path")) or {}
     if not scored.get("steps"):
@@ -710,11 +815,9 @@ def build(folder: Path) -> dict:
         for _, document in documents
         for event_id in ecs.evidence_ids(document)
     }
-    plain = {
-        step.get("id"): step.get("plain")
-        for step in ((spec.get("path") or {}).get("steps") or [])
-        if isinstance(step, dict)
-    }
+    declared_steps = selected_path_steps(spec, path)
+    declared_by_id = {step["id"]: step for step in declared_steps}
+    named_route = isinstance(path.get("route"), str)
     databases = error_logs(spec)
     steps, kept_events, kept_alerts, cut, late_cut = [], [], [], 0, 0
     placed_all: dict[str, dict] = {}
@@ -789,26 +892,27 @@ def build(folder: Path) -> dict:
             )
         to = record.get("to") or []
         daemon = ecs.step_clock(record) == "daemon"
-        argv = record.get("argv") or []
+        declared = declared_by_id[step_id]
+        provenance = step_provenance(declared, record, tool_versions)
         steps.append(
             lab.known(
                 id=step_id,
                 order=order,
                 role="test",
                 title=record.get("name"),
-                plain=record.get("plain") or plain.get(step_id),
-                technique={"id": record.get("technique")},
-                test={
-                    "project": "Atomic Red Team",
-                    "guid": record.get("guid"),
-                    "executor": argv[0] if argv else "sh",
-                    "elevated": record.get("account") == "root",
-                },
+                plain=(
+                    declared.get("plain") if named_route else record.get("plain") or declared.get("plain")
+                ),
+                technique=provenance.get("technique"),
+                test=provenance.get("test"),
+                tool=provenance.get("tool"),
                 host=to[0] if to else record.get("host"),
                 **({"from": record.get("host")} if to else {}),
+                launcher=record.get("launcher"),
+                transport=record.get("transport"),
                 started=record.get("started") if daemon else None,
                 ended=record.get("ended") if daemon else None,
-                command=argv[-1] if argv else None,
+                command=provenance.get("command"),
                 output=output(folder, step_id),
                 happened={"answer": record.get("happened"), "basis": record.get("why")},
             )
@@ -828,7 +932,8 @@ def build(folder: Path) -> dict:
     steps = [{**step, **first["steps"][step["id"]]} for step in steps]
     tests = [step for step in steps if step["role"] == "test"]
     # A published test that runs twice, as the port scan does against two hosts, is one test of two steps.
-    distinct = {step["test"]["guid"] for step in tests}
+    distinct = {step["test"]["guid"] for step in tests if step.get("test")}
+    distinct_tools = {step["tool"]["name"] for step in tests if step.get("tool")}
     environment = manifest.get("environment") or "containers on a developer machine"
     atomic = manifest.get("atomic_red_team") or {}
     # Source names what made the run, so it stays byte-for-byte stable when the same telemetry is
@@ -854,6 +959,32 @@ def build(folder: Path) -> dict:
         source = str(entry.get("source") or "")
         _, mark, version = source.rpartition("@")
         tools.append((name, version if mark else source, "rules"))
+    source_tools = [
+        {"name": name, "version": version, "role": role}
+        for name, version, role in dict.fromkeys(tools)
+        if version
+    ]
+    names = {entry["name"] for entry in source_tools}
+    source_tools += published_tool_sources(spec, manifest, names)
+    transported = [
+        record
+        for record in path.get("steps") or []
+        if isinstance(record.get("transport"), dict) and record["transport"].get("kind") == "ssh"
+    ]
+    launch_words = "through docker exec as the step's account"
+    if transported:
+        direct = len(tests) - len(transported)
+        launch_words = (
+            f"with {lab.count(direct, 'step')} directly through docker exec as the step's account and "
+            f"{lab.count(len(transported), 'step')} launched through docker exec only on the recorded "
+            "attacker launcher as root, then over the recorded SSH hop as the step's account"
+        )
+    published = []
+    if distinct:
+        published.append(lab.count(len(distinct), "published test"))
+    if distinct_tools:
+        published.append(lab.count(len(distinct_tools), "published tool"))
+    published_words = " and ".join(published)
     made = lab.known(
         schema="bluefire.recording/1",
         id=manifest["run_id"],
@@ -869,11 +1000,7 @@ def build(folder: Path) -> dict:
             finished=finished,
             run_url=manifest.get("run_url"),
             # A tool whose version the run does not hold is left out, and one is named once.
-            tools=[
-                {"name": name, "version": version, "role": role}
-                for name, version, role in dict.fromkeys(tools)
-                if version
-            ],
+            tools=source_tools,
             setup=lab.known(
                 atomic_commit=atomic.get("commit"),
                 images={host: str(image.get("id")) for host, image in (manifest.get("images") or {}).items()}
@@ -888,11 +1015,11 @@ def build(folder: Path) -> dict:
                 for part in (
                     str(spec.get("sentence") or "").strip(),
                     f"The engine ran the path's {lab.count(len(tests), 'step')} in turn inside the sealed "
-                    f"range {manifest.get('range')}, through docker exec as the step's account. The steps ran "
-                    f"{lab.count(len(distinct), 'published test')}."
+                    f"range {manifest.get('range')}, {launch_words}. The steps ran "
+                    f"{published_words}."
                     if manifest.get("result") == "sealed"
                     else f"The engine started {lab.count(len(tests), 'step')} of the path's "
-                    f"{len(path.get('planned') or tests)} in turn, through docker exec as the step's account; "
+                    f"{len(path.get('planned') or tests)} in turn, {launch_words}; "
                     f"then the run ended {manifest.get('result')}: {manifest.get('reason')}.",
                 )
                 if part

@@ -233,6 +233,8 @@ class Stretch:
     paths: tuple[str, ...] = ()
     # Range host names explicitly present in the step's arguments, beyond its published `to`.
     peers: tuple[str, ...] = ()
+    # Ordered SSH launcher hops, separate from the semantic host-to-peer action.
+    ssh_hops: tuple[tuple[str, str], ...] = ()
 
     def holds(self, when: float, whole: bool) -> bool:
         """True for a moment inside the window; `whole` for a time to the second."""
@@ -271,6 +273,40 @@ def network_peers(record: dict) -> tuple[str, ...]:
         if HOST_TOKEN.fullmatch(value):
             found.append(value)
     return tuple(dict.fromkeys(host for host in found if host != record.get("host")))
+
+
+def transport_hops(record: dict) -> tuple[tuple[str, str], ...]:
+    """The ordered, explicitly recorded SSH hops of a transported path step."""
+
+    route = record.get("transport")
+    if route is None:
+        return ()
+    where = f"step {record.get('id')}: transport"
+    if not isinstance(route, dict) or route.get("kind") != "ssh":
+        raise ValueError(f"{where} is not a recorded SSH transport")
+    hops = route.get("hops")
+    if not isinstance(hops, list) or not hops:
+        raise ValueError(f"{where}.hops is not a non-empty ordered list")
+    if len(hops) != 1:
+        raise ValueError(f"{where}.hops must hold the one source-to-target SSH hop")
+    hop = hops[0]
+    if not isinstance(hop, dict) or set(hop) != {"source", "target", "account"}:
+        raise ValueError(f"{where}.hops item 1 is not source, target and account")
+    source, target, account = hop["source"], hop["target"], hop["account"]
+    if not all(isinstance(value, str) and value for value in (source, target, account)):
+        raise ValueError(f"{where}.hops item 1 has an empty endpoint or account")
+    if source == target:
+        raise ValueError(f"{where}.hops item 1 joins a host to itself")
+    launcher = record.get("launcher")
+    if (
+        not isinstance(launcher, dict)
+        or set(launcher) != {"host", "account"}
+        or launcher != {"host": source, "account": "root"}
+    ):
+        raise ValueError(f"{where} does not start at its recorded root launcher")
+    if target != record.get("host") or account != record.get("account"):
+        raise ValueError(f"{where} hop does not end at the semantic step host and account")
+    return ((source, target),)
 
 
 def cleanup_paths(text: str, workdir: str) -> tuple[str, ...]:
@@ -312,6 +348,7 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
                     record["ended_ns"] / 1e9,
                     argument_paths(record.get("args")),
                     network_peers(record),
+                    transport_hops(record),
                 )
             )
         run = record.get("cleanup_run") or {}
@@ -681,7 +718,30 @@ def _connects(document: dict, first: list[str], second: list[str]) -> bool:
     return (source in first and destination in second) or (source in second and destination in first)
 
 
+def _ssh_hop_addresses(
+    document: dict,
+    hop: tuple[str, str],
+    addresses: dict[str, list[str]],
+) -> bool:
+    """True only for a TCP SSH flow initiated across the exact recorded hop."""
+
+    source_host, target_host = hop
+    source = document.get("source") or {}
+    destination = document.get("destination") or {}
+    network = document.get("network") or {}
+    return (
+        str(network.get("transport") or "").lower() == "tcp"
+        and str(network.get("protocol") or "").lower() in ("", "ssh")
+        and source.get("ip") in addresses.get(source_host, [])
+        and destination.get("ip") in addresses.get(target_host, [])
+        and destination.get("port") == 22
+    )
+
+
 def _step_addresses(document: dict, stretch: Stretch, addresses: dict[str, list[str]]) -> bool:
+    if any(_ssh_hop_addresses(document, hop, addresses) for hop in stretch.ssh_hops):
+        return True
+
     mine = addresses.get(stretch.host, [])
     peers = tuple(dict.fromkeys((*stretch.to, *stretch.peers)))
     if not mine or not peers:

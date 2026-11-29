@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 from bluefire_lab.range import engine, recording, rulesets, score, sigma
 from bluefire_lab.range import spec as range_spec
@@ -192,6 +193,21 @@ def step_record(step_id: str, host: str, start: float, end: float, **more) -> di
     }
 
 
+def small_spec_text(step_ids: tuple[str, ...] = ("s01", "s03")) -> str:
+    """Range one's settings with a fixture-local named route for the two made-up steps."""
+
+    document = range_spec.read(RANGE_ONE.read_text(encoding="utf-8"))
+    ssh = next(route for route in document["path"]["routes"] if route["name"] == "ssh")
+    by_id = {step["id"]: step for step in ssh["steps"]}
+    selected = [by_id[step_id] for step_id in step_ids]
+    document["path"] = {
+        "default_route": "small",
+        "routes": [{"name": "small", "steps": selected}],
+    }
+    document.pop("tools", None)
+    return yaml.safe_dump(document, sort_keys=False)
+
+
 def small_run(folder: Path, lines: list[dict] | None = None, alerts: list[dict] | None = None) -> Path:
     """A run folder of range one with two steps, as `bluefire-lab range run` leaves one, built by hand."""
 
@@ -255,7 +271,7 @@ def small_run(folder: Path, lines: list[dict] | None = None, alerts: list[dict] 
     manifest = {
         "range": "range-one",
         "run_id": "20261101T000000Z-abcdef",
-        "spec": {"file": "range-one.yaml", "text": RANGE_ONE.read_text(encoding="utf-8")},
+        "spec": {"file": "range-one.yaml", "text": small_spec_text()},
         "environment": "GitHub-hosted runner",
         "run_url": None,
         "result": "sealed",
@@ -274,6 +290,7 @@ def small_run(folder: Path, lines: list[dict] | None = None, alerts: list[dict] 
             "jobs": {name: {"runs": 1, "archived runs": 1} for name in RANGE_ONE_JOBS},
         },
         "path": {
+            "route": "small",
             "planned": ["s01", "s03"],
             "steps": [s01, s03],
             "goal": {"plain": "the system's name is written down", "after": "s03", "passed": True},
@@ -440,6 +457,7 @@ def test_a_step_whose_test_did_not_start_is_not_applicable(tmp_path: Path) -> No
     manifest["path"]["planned"].append("s04")
     manifest["path"]["steps"].append(s04)
     manifest["path"]["goal"]["passed"] = False
+    manifest["spec"]["text"] = small_spec_text(("s01", "s03", "s04"))
     (folder / "manifest.json").write_text(json.dumps(manifest))
 
     steps = {step["id"]: step for step in scored(folder)["score"]["path"]["steps"]}
@@ -475,7 +493,10 @@ def test_the_recording_holds_the_network_the_steps_their_events_and_the_race(tmp
     first, second = made["steps"]
     # s01 ran on attacker and went to web, so it is on web, from attacker.
     assert (first["host"], first["from"], first["outcome"]) == ("web", "attacker", "alerted")
-    assert second["plain"] == "Writes what the system is into a file." and second["output"] == "Linux web 6.1"
+    assert (
+        second["plain"] == "Writes what web's system, kernel and release are into a file in /tmp."
+        and second["output"] == "Linux web 6.1"
+    )
     assert [(e["step"], e["tied_by"]) for e in made["events"]] == [
         ("s01", "address"),
         ("s01", "account"),
@@ -491,6 +512,58 @@ def test_the_recording_holds_the_network_the_steps_their_events_and_the_race(tmp
         ],
     }
     assert made["score"]["false_alerts"] == 0
+
+
+def test_named_recording_uses_only_the_selected_routes_ordered_step_ids() -> None:
+    spec = {
+        "path": {
+            "routes": [
+                {"name": "password-door", "steps": [{"id": "s01"}, {"id": "s02"}]},
+                {"name": "shop-door", "steps": [{"id": "t01"}, {"id": "t02"}]},
+            ]
+        }
+    }
+    path = {
+        "route": "shop-door",
+        "planned": ["t01", "t02"],
+        "steps": [{"id": "t01"}],
+    }
+
+    assert recording.selected_path_steps(spec, path) == spec["path"]["routes"][1]["steps"]
+
+    path["steps"] = [{"id": "s01", "plain": "from the other route"}]
+    with pytest.raises(ValueError, match="executed prefix"):
+        recording.selected_path_steps(spec, path)
+
+    duplicate = {
+        "path": {
+            "routes": [
+                {"name": "shop-door", "steps": [{"id": "t01"}]},
+                {"name": "shop-door", "steps": [{"id": "t02"}]},
+            ]
+        }
+    }
+    with pytest.raises(ValueError, match="not exactly one route"):
+        recording.selected_path_steps(
+            duplicate,
+            {"route": "shop-door", "planned": ["t01"], "steps": [{"id": "t01"}]},
+        )
+
+
+def test_named_recording_refuses_planned_ids_from_another_route() -> None:
+    spec = {
+        "path": {
+            "routes": [
+                {"name": "password-door", "steps": [{"id": "s01"}]},
+                {"name": "shop-door", "steps": [{"id": "t01"}]},
+            ]
+        }
+    }
+    with pytest.raises(ValueError, match="path.planned"):
+        recording.selected_path_steps(
+            spec,
+            {"route": "shop-door", "planned": ["s01"], "steps": []},
+        )
 
 
 def rewrite(folder: Path, change) -> None:
@@ -751,6 +824,48 @@ def test_the_recordings_title_says_what_it_is_and_its_description_counts_the_pub
     assert made["attacker"]["description"].endswith("The steps ran 1 published test.")
 
 
+def test_a_transported_recording_keeps_semantic_and_launcher_provenance_separate(
+    tmp_path: Path,
+) -> None:
+    folder = small_run(tmp_path)
+
+    def transported(manifest: dict) -> None:
+        manifest["path"]["steps"][1].update(
+            launcher={"host": "attacker", "account": "root"},
+            transport={
+                "kind": "ssh",
+                "hops": [{"source": "attacker", "target": "web", "account": "webadmin"}],
+                "credential": {
+                    "kind": "password-list",
+                    "path": "/tmp/credstuffuserpass.txt",
+                    "from_step": "s01",
+                },
+            },
+        )
+
+    rewrite(folder, transported)
+    scored(folder)
+    made = json.loads((folder / recording.FILE).read_text())
+    step = made["steps"][1]
+
+    assert step["host"] == "web" and "from" not in step
+    assert step["launcher"] == {"host": "attacker", "account": "root"}
+    assert step["transport"] == {
+        "kind": "ssh",
+        "hops": [{"source": "attacker", "target": "web", "account": "webadmin"}],
+        "credential": {
+            "kind": "password-list",
+            "path": "/tmp/credstuffuserpass.txt",
+            "from_step": "s01",
+        },
+    }
+    assert "1 step directly through docker exec as the step's account" in made["attacker"]["description"]
+    assert (
+        "1 step launched through docker exec only on the recorded attacker launcher as root, then over "
+        "the recorded SSH hop as the step's account"
+    ) in made["attacker"]["description"]
+
+
 def test_the_recording_of_an_invalid_run_does_not_say_the_tests_ran_inside_the_sealed_range(
     tmp_path: Path,
 ) -> None:
@@ -759,6 +874,7 @@ def test_the_recording_of_an_invalid_run_does_not_say_the_tests_ran_inside_the_s
     def invalid(manifest: dict) -> None:
         manifest.update(result="invalid", exit_code=4, reason="the seal failed after the path: event watch")
         manifest["path"]["planned"].append("s04")
+        manifest["spec"]["text"] = small_spec_text(("s01", "s03", "s04"))
 
     rewrite(folder, invalid)
     scored(folder)
@@ -904,7 +1020,7 @@ PLACE = {name: number for number, name in enumerate(LINES)}
 def spec_text(block: str) -> str:
     """Range one's spec with its rule sets and defenses replaced by `block`, which may be empty."""
 
-    text = RANGE_ONE.read_text(encoding="utf-8")
+    text = small_spec_text()
     return text[: text.index("rule_sets:")] + block + text[text.index("networks:") :]
 
 
@@ -1414,7 +1530,7 @@ def test_a_defense_with_live_rules_and_a_rule_set_tells_each_alert_and_match_as_
 ) -> None:
     folder = small_run(tmp_path)
     with_rules(folder)
-    text = RANGE_ONE.read_text(encoding="utf-8")
+    text = small_spec_text()
     both = (
         "defenses:\n"
         "  - {id: wazuh-stock, name: Wazuh with its stock rules, sensors: [wazuh-agent], rules: [wazuh]}\n"

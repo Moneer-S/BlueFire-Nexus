@@ -28,10 +28,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import build, retained, wazuh
+from . import build, retained, tool_pins, wazuh
 from . import path as range_path
 from .path import iso
-from .spec import Spec, SpecError, load
+from .spec import AtomicRouteStep, Spec, SpecError, ToolRouteStep, load
 
 MAX_PCAP_BYTES = 8 * 1024 * 1024
 MAX_RETAINED_BYTES = 16 * 1024 * 1024
@@ -1196,9 +1196,24 @@ def _step_files(
     path_record = manifest.get("path")
     if not isinstance(path_record, dict):
         raise RetainError("the source manifest has no completed path record")
-    section = range_path.section(spec)
+    route = path_record.get("route")
+    selected = None
+    if spec.routes:
+        if not isinstance(route, str):
+            raise RetainError("the source manifest path does not name its selected tracked route")
+        selected = next((candidate for candidate in spec.routes if candidate.name == route), None)
+        if selected is None:
+            raise RetainError("the source manifest path names a route absent from the tracked spec")
+    elif route is not None:
+        raise RetainError("the source manifest path names a route absent from the tracked spec")
+    try:
+        section = range_path.section(spec, route)
+    except SpecError as error:
+        raise RetainError(f"the source manifest path route differs from the tracked spec: {error}") from error
     spec_steps = section.get("steps") if isinstance(section, dict) else None
-    if not isinstance(spec_steps, list) or len(spec_steps) != len(spec.steps):
+    declared_steps = selected.steps if selected is not None else ()
+    expected_count = len(declared_steps) if selected is not None else len(spec.steps)
+    if not isinstance(spec_steps, list) or len(spec_steps) != expected_count:
         raise RetainError("the tracked spec has no complete path identity")
     expected = []
     for number, entry in enumerate(spec_steps, start=1):
@@ -1206,28 +1221,52 @@ def _step_files(
             raise RetainError(f"step {number} of the tracked spec has no identity")
         step_id = entry.get("id")
         host = entry.get("host")
-        technique = entry.get("technique")
+        if selected is None:
+            kind = "technique"
+            declared_id = step_id
+            identity, declared_host = spec.steps[number - 1]
+        else:
+            declared = declared_steps[number - 1]
+            declared_id = declared.id
+            if isinstance(declared, AtomicRouteStep):
+                kind, identity = "technique", declared.technique
+            elif isinstance(declared, ToolRouteStep):
+                kind, identity = "tool", declared.tool
+            else:
+                raise RetainError(f"step {number} of the tracked spec has no identity")
+            declared_host = declared.host
         if (
             not isinstance(step_id, str)
             or len(_relative(step_id, f"tracked spec step {number} id").parts) != 1
             or not range_path.STEP_ID.fullmatch(step_id)
+            or step_id != declared_id
             or not isinstance(host, str)
-            or not isinstance(technique, str)
-            or (technique, host) != spec.steps[number - 1]
+            or not isinstance(identity, str)
+            or host != declared_host
+            or entry.get(kind) != identity
+            or any(other in entry for other in ({"technique", "tool"} - {kind}))
         ):
-            raise RetainError(f"step {number} of the tracked spec has no valid id, host and technique")
-        expected.append((step_id, host, technique))
+            raise RetainError(
+                f"step {number} of the tracked spec has no valid id, host and published identity"
+            )
+        expected.append((step_id, host, kind, identity))
     planned_ids = path_record.get("planned")
     steps = path_record.get("steps")
+
+    def recorded_identity(entry: object) -> tuple[object, object, str, object] | None:
+        if not isinstance(entry, dict):
+            return None
+        kinds = [kind for kind in ("technique", "tool") if kind in entry]
+        if len(kinds) != 1:
+            return None
+        kind = kinds[0]
+        return entry.get("id"), entry.get("host"), kind, entry.get(kind)
+
     if (
         not isinstance(planned_ids, list)
-        or planned_ids != [step_id for step_id, _, _ in expected]
+        or planned_ids != [step_id for step_id, _, _, _ in expected]
         or not isinstance(steps, list)
-        or [
-            (entry.get("id"), entry.get("host"), entry.get("technique")) if isinstance(entry, dict) else None
-            for entry in steps
-        ]
-        != expected
+        or [recorded_identity(entry) for entry in steps] != expected
         or path_record.get("stopped") is not None
         or path_record.get("skipped") is not None
     ):
@@ -1259,6 +1298,15 @@ def _step_files(
     return planned
 
 
+def _published_tools(spec_text: str, manifest: dict) -> list[dict[str, str | None]]:
+    """Verified tool provenance selected for a retained manifest."""
+
+    try:
+        return tool_pins.verified_from_text(spec_text, manifest.get("tools"))
+    except tool_pins.ToolPinError as error:
+        raise RetainError(f"the source published-tool provenance is not exact: {error}") from error
+
+
 def _project(
     context: HostedContext,
     run: SourceRoot,
@@ -1269,6 +1317,9 @@ def _project(
     source, projected, _ = _manifest(context, run, spec, spec_snapshot, snapshots)
     containers = _containers(source, spec)
     projected["containers"] = containers
+    published_tools = _published_tools(spec.text, source)
+    if published_tools:
+        projected["tools"] = published_tools
     projected["defense"] = _defense(source, spec)
     if spec.atomics is not None:
         atomic = source.get("atomic_red_team")

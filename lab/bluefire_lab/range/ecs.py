@@ -42,6 +42,7 @@ import io
 import ipaddress
 import json
 import re
+import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1018,7 +1019,8 @@ def step(record: dict) -> dict:
     _put(document, "event.id", record.get("id"))
     _put(document, "event.dataset", "bluefire.steps")
     _put(document, "event.module", "bluefire-lab")
-    _put(document, "event.action", "published test")
+    tool = record.get("tool")
+    _put(document, "event.action", "published tool" if isinstance(tool, str) and tool else "published test")
     _put(document, "event.category", ["process"])
     _put(document, "event.type", ["info"])
     _put(document, "event.outcome", STEP_OUTCOMES.get(record.get("happened"), "unknown"))
@@ -1032,7 +1034,11 @@ def step(record: dict) -> dict:
     _put(document, "user.name", record.get("account"))
     _put(document, "related.user", [record.get("account")] if record.get("account") else None)
     _put(document, "process.args", argv)
-    _put(document, "process.command_line", argv[-1] if argv else None)
+    _put(
+        document,
+        "process.command_line",
+        shlex.join(argv) if isinstance(tool, str) and tool and argv else (argv[-1] if argv else None),
+    )
     _put(document, "process.working_directory", record.get("workdir"))
     exit_code = record.get("exit_code")
     _put(document, "process.exit_code", exit_code if isinstance(exit_code, int) else None)

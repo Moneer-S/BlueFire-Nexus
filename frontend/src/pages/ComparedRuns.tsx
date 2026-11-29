@@ -255,6 +255,8 @@ function Answer({ delta, moved, after }: { delta: Delta; moved: readonly DeltaSt
   const [first] = moved;
   const recorded = first && after ? after.steps.find((step) => step.id === first.id) : undefined;
   const titles = titlesWords(moved);
+  const techniques = [...new Set(moved.flatMap((step) => step.technique ? [step.technique] : []))];
+  const allHaveTechniques = moved.every((step) => step.technique !== undefined);
   const labOnly = first !== undefined && moved.every((step) => alertedByLabOnly(step.after) && !alertedByLabOnly(step.before));
   let sub: ReactNode = null;
   if (!delta.comparable) sub = "The comparison was refused, so nothing here is credited to the change. It still lists what differed.";
@@ -262,11 +264,15 @@ function Answer({ delta, moved, after }: { delta: Delta; moved: readonly DeltaSt
   else if (moved.length === 0) sub = "Every step the change could move reads as it did before.";
   else if (headlineNamesStep(delta, moved) && first) {
     // The headline names the step: the line under it says what the step is.
-    const what = recorded?.test ? `A published test of ${recorded.test.project} for ${recorded.technique.id}${recorded.technique.name ? `, ${recorded.technique.name}` : ""}.` : `Technique ${first.technique}.`;
+    const what = recorded?.test && recorded.technique
+      ? `A published test of ${recorded.test.project} for ${recorded.technique.id}${recorded.technique.name ? `, ${recorded.technique.name}` : ""}.`
+      : recorded?.tool
+        ? `A published tool step using ${recorded.tool.name} ${recorded.tool.version}.`
+        : first.technique ? `Technique ${first.technique}.` : "No ATT&CK technique is recorded for this step.";
     sub = <>{what}{labOnly ? " Alerted by the lab's own rules." : null}</>;
   } else {
     const what = variants ? ", each as published and again with other arguments."
-      : ` (${[...new Set(moved.map((step) => step.technique))].join(", ")}).`;
+      : allHaveTechniques && techniques.length ? ` (${techniques.join(", ")}).` : ".";
     sub = <><b>{titles}</b>{what}{labOnly ? " Alerted by the lab's own rules." : null}</>;
   }
   return <header className={`cmp-answer${delta.comparable ? "" : " is-refused"}`}>
@@ -663,12 +669,12 @@ function RuleCard({ row, recordings }: { row: DeltaLabRule; recordings: Record<S
  * same test, and the first of a canary's runs stands for them.
  */
 function Ways({ delta, staged, moved, after }: { delta: Delta; staged: DeltaStep; moved: readonly DeltaStep[]; after: Recording | null }) {
-  if (!after || !delta.comparable) return null;
+  if (!after || !delta.comparable || !staged.technique) return null;
   const order = new Map(after.steps.map((step, index) => [step.id, index]));
   const once = new Map<string, Recording["steps"][number]>();
   for (const role of ["test", "canary"] as const) {
     for (const step of after.steps) {
-      if (step.role !== role || step.technique.id !== staged.technique || !step.test) continue;
+      if (step.role !== role || !step.test || step.technique?.id !== staged.technique) continue;
       if (!once.has(step.test.guid)) once.set(step.test.guid, step);
     }
   }
@@ -677,7 +683,7 @@ function Ways({ delta, staged, moved, after }: { delta: Delta; staged: DeltaStep
   const movedIds = new Set(moved.map((step) => step.id));
   const alerted = tests.filter((step) => (step.outcome_with_lab_rules ?? step.outcome) === "alerted").length;
   const published = tests.filter((step) => step.outcome === "alerted").length;
-  const name = after.steps.find((step) => step.technique.id === staged.technique)?.technique.name;
+  const name = after.steps.find((step) => step.technique?.id === staged.technique)?.technique?.name;
   const canary = tests.some((step) => step.role === "canary");
   return <section className="cmp-sec" aria-labelledby="cmp-ways-heading">
     <h2 id="cmp-ways-heading">The {count(tests.length)} published tests of {staged.technique} that ran</h2>

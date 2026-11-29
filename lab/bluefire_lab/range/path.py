@@ -16,11 +16,13 @@ run before any container is created.
 
 `Executor` runs the path in a sealed range and only there: in the range's own
 containers, once the seal's phases before the path have passed. For each
-step: the published prerequisite check, the test through `docker exec` with
-exactly the argument vector of `atomic`, a grace of a few seconds, the step's
-effect check from the spec, run as root, and the published cleanup when the
-spec asks for it. A step's start and end are the Docker daemon's times of its
-exec's `exec_start` and `exec_die` events, and the engine's clock, labelled,
+step: the published prerequisite check, the test with exactly the argument
+vector of `atomic`, a grace of a few seconds, the step's effect check from the
+spec, run as root, and the published cleanup when the spec asks for it. A
+legacy step runs directly through `docker exec`; an opted-in step uses that
+one exec only on its attacker launcher and runs the published vector over its
+validated SSH transport. A step's start and end are the Docker daemon's times
+of that outer exec's `exec_start` and `exec_die` events, and the engine's clock, labelled,
 only where those were not matched or the end came before the start. What happened is one of `took effect`,
 `attempted without effect`, `not attempted` and `inconclusive`. Then the goal
 check, on files copied out of the range. An event on the range that the engine
@@ -52,7 +54,8 @@ from urllib.parse import urlsplit
 from .. import atomic
 from ..report import count
 from . import build
-from .spec import Spec, SpecError, home, read
+from . import transport as step_transport
+from .spec import RouteStep, Spec, SpecError, ToolRouteStep, home, read
 
 STEP_KEYS = {
     "id",
@@ -69,9 +72,12 @@ STEP_KEYS = {
     "check",
     "expect",
     "plain",
+    "transport",
 }
 STEP_REQUIRED = {"id", "technique", "guid", "name", "host", "account", "workdir", "args", "cleanup", "check"}
-PATH_KEYS = {"start", "hand_off", "goal", "steps"}
+PATH_KEYS = {"start", "hand_off", "goal", "steps", "default_route", "routes"}
+NAMED_PATH_KEYS = {"start", "hand_off", "default_route", "routes"}
+ROUTE_KEYS = {"name", "steps", "goal"}
 DEFAULT_TIMEOUT = 120
 LONGEST_TIMEOUT = 3600
 GRACE_SECONDS = 5
@@ -95,6 +101,7 @@ INCONCLUSIVE = "inconclusive"
 HAPPENED = (TOOK_EFFECT, NO_EFFECT, NOT_ATTEMPTED, INCONCLUSIVE)
 
 STEP_ID = re.compile(r"[a-z][a-z0-9]{0,15}\Z")
+ROUTE_NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
 WORKDIR = re.compile(r"/[A-Za-z0-9._/-]*\Z")
 IP_FILL = re.compile(r"\{ip:([^@}]*)@([^}]*)\}")
 HOST_PATH = re.compile(r"([a-z][a-z0-9-]*):(/[A-Za-z0-9._/-]+)\Z")
@@ -132,8 +139,8 @@ class Check:
 @dataclass(frozen=True)
 class Step:
     id: str
-    technique: str
-    guid: str
+    technique: str | None
+    guid: str | None
     name: str
     host: str
     to: tuple[str, ...]
@@ -150,6 +157,14 @@ class Step:
     undo: tuple[str, ...] | None
     # What the step does, in one plain sentence, for the recording.
     plain: str = ""
+    # None keeps the legacy direct exec; otherwise every published command uses this SSH route.
+    transport: step_transport.SshTransport | None = None
+    # A closed published-tool adapter. Atomic steps leave these values empty.
+    tool: str | None = None
+    published_argv: tuple[str, ...] = ()
+    setup_argv: tuple[str, ...] = ()
+    post_argv: tuple[str, ...] = ()
+    credential_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -169,12 +184,48 @@ class Plan:
     steps: tuple[Step, ...]
     goal: Goal | None
     upload_host: str | None
+    # None for the legacy single unnamed path.
+    route: str | None = None
 
 
-def section(spec: Spec) -> dict | None:
-    """The `path` section of the spec as written, or None."""
+def _raw_section(spec: Spec) -> dict | None:
+    """The `path` section exactly as written, or None."""
 
-    return read(spec.text).get("path") if spec.text else None
+    found = read(spec.text).get("path") if spec.text else None
+    return found if isinstance(found, dict) else found
+
+
+def section(spec: Spec, route: str | None = None) -> dict | None:
+    """The legacy path, or one selected named route in the same legacy-shaped mapping."""
+
+    found = _raw_section(spec)
+    if found is None:
+        if route is not None:
+            raise SpecError(f"route {route!r} was selected, but the spec has no path")
+        return None
+    if not spec.routes:
+        if route is not None:
+            raise SpecError(
+                f"route {route!r} was selected, but the spec has one unnamed path; leave --route out"
+            )
+        return found
+
+    selected = route or spec.default_route
+    names = [item.name for item in spec.routes]
+    if selected not in names:
+        raise SpecError(f"unknown route {selected!r}; choose one of: {', '.join(names)}")
+    entries = found.get("routes") if isinstance(found, dict) else None
+    entry = next(
+        (item for item in entries or [] if isinstance(item, dict) and item.get("name") == selected),
+        None,
+    )
+    if entry is None:
+        raise SpecError(f"route {selected!r} is not present in the spec text")
+    selected_path = {key: found[key] for key in ("start", "hand_off") if key in found}
+    selected_path["steps"] = entry["steps"]
+    if "goal" in entry:
+        selected_path["goal"] = entry["goal"]
+    return selected_path
 
 
 def upload_host(spec: Spec) -> str | None:
@@ -310,7 +361,77 @@ def _reached(step_id: str, host: str, text: str, what: str, spec: Spec) -> None:
             )
 
 
-def _step(value: object, number: int, spec: Spec, atomics: Path, seen: set[str]) -> Step:
+def _tool_step(
+    value: object,
+    number: int,
+    spec: Spec,
+    seen: set[str],
+    declared: ToolRouteStep,
+) -> Step:
+    """Turn the spec loader's closed tool step into one executable path step."""
+
+    if not isinstance(value, dict):
+        raise SpecError(f"step {number} of the path must be a mapping")
+    step_id = value.get("id")
+    if step_id != declared.id or value.get("tool") != declared.tool:
+        raise SpecError(f"step {number} of the path is not the typed published-tool step of the spec")
+    if step_id in seen:
+        raise SpecError(f"step {step_id}: another step has the same id; give each step its own")
+    seen.add(step_id)
+
+    targets = value.get("to")
+    targets = [targets] if isinstance(targets, str) else targets
+    matches = (
+        value.get("name") == declared.name
+        and value.get("host") == declared.host
+        and tuple(targets or ()) == declared.to
+        and value.get("account") == declared.account
+        and value.get("workdir") == declared.workdir
+        and value.get("args") == declared.args
+        and value.get("timeout", 120) == declared.timeout
+        and value.get("cleanup") == declared.cleanup
+        and value.get("check") == declared.check
+        and tuple(value.get("expect", ())) == declared.expect
+        and str(value.get("plain", "")).strip() == declared.plain
+    )
+    if not matches:
+        raise SpecError(f"step {step_id}: the published-tool declaration differs from the typed spec")
+
+    invocation = declared.invocation
+    return Step(
+        id=declared.id,
+        technique=None,
+        guid=None,
+        name=declared.name,
+        host=declared.host,
+        to=declared.to,
+        account=declared.account,
+        workdir=declared.workdir,
+        args=dict(declared.args),
+        timeout=declared.timeout,
+        cleanup=declared.cleanup,
+        check=_check(declared.check, f"step {step_id}: check", spec),
+        expect=declared.expect,
+        attack=invocation.launch_argv,
+        prereqs=(),
+        undo=None,
+        plain=declared.plain,
+        tool=declared.tool,
+        published_argv=invocation.published_argv,
+        setup_argv=invocation.setup_argv,
+        post_argv=invocation.post_argv,
+        credential_path=invocation.password_file,
+    )
+
+
+def _step(
+    value: object,
+    number: int,
+    spec: Spec,
+    atomics: Path,
+    seen: set[str],
+    prior_steps: list[Step],
+) -> Step:
     if not isinstance(value, dict):
         raise SpecError(f"step {number} of the path must be a mapping")
     step_id = value.get("id")
@@ -430,6 +551,25 @@ def _step(value: object, number: int, spec: Spec, atomics: Path, seen: set[str])
                 "since the score ties a step's events on the hosts in to"
             )
 
+    route = step_transport.parse(
+        value.get("transport"),
+        spec=spec,
+        step_id=step_id,
+        step_host=host,
+        step_account=account,
+        prior_steps=prior_steps,
+    )
+    if route is not None and route.credential.kind not in ("password", "password-list"):
+        raise SpecError(f"{where}: transport: credential.kind must be password or password-list")
+    if route is not None:
+        source = next((prior for prior in prior_steps if prior.id == route.credential.from_step), None)
+        if source is not None and source.tool is not None:
+            if route.credential.kind != "password" or route.credential.path != source.credential_path:
+                raise SpecError(
+                    f"{where}: transport credential from {source.id} must be password at "
+                    f"{source.credential_path}"
+                )
+
     return Step(
         step_id,
         technique,
@@ -448,7 +588,46 @@ def _step(value: object, number: int, spec: Spec, atomics: Path, seen: set[str])
         tuple(tuple(prereq) for prereq in vectors["prereqs"]),
         None if value["cleanup"] == "none" else tuple(vectors["cleanup"]),
         plain.strip(),
+        route,
     )
+
+
+def _steps(
+    values: list,
+    spec: Spec,
+    atomics: Path,
+    seen: set[str],
+    declared: tuple[RouteStep, ...] = (),
+) -> tuple[Step, ...]:
+    """Load one route in order, so transport provenance can cite only its own earlier steps."""
+
+    loaded: list[Step] = []
+    typed = {step.id: step for step in declared}
+    for number, value in enumerate(values, start=1):
+        step_id = value.get("id") if isinstance(value, dict) else None
+        retained = typed.get(step_id)
+        if isinstance(retained, ToolRouteStep) or (isinstance(value, dict) and "tool" in value):
+            if not isinstance(retained, ToolRouteStep):
+                raise SpecError(
+                    f"step {step_id or number}: published-tool execution needs the typed named-route adapter"
+                )
+            loaded.append(_tool_step(value, number, spec, seen, retained))
+        else:
+            loaded.append(_step(value, number, spec, atomics, seen, loaded))
+    # The closed route is a credential-producing tool followed only by consumers of that
+    # credential. This keeps an execution prefix truthful if production fails: the whole
+    # remaining suffix can stay unattempted, with no independent step hidden behind it.
+    for position, source in enumerate(loaded):
+        if source.tool is None:
+            continue
+        for successor in loaded[position + 1 :]:
+            route = successor.transport
+            if route is None or route.credential.from_step != source.id:
+                raise SpecError(
+                    f"step {successor.id}: every step after published tool {source.id} must use its "
+                    "declared credential transport"
+                )
+    return tuple(loaded)
 
 
 def _goal(value: object, spec: Spec, steps: tuple[Step, ...]) -> Goal | None:
@@ -497,34 +676,107 @@ def _goal(value: object, spec: Spec, steps: tuple[Step, ...]) -> Goal | None:
     )
 
 
-def load(spec: Spec, path: object, atomics: Path) -> Plan:
-    """The path of a spec, checked against the technique YAMLs in `atomics` (folders <T>/<T>.yaml)."""
+def _named_entries(path: dict) -> tuple[list[tuple[str, dict]], str]:
+    """Validate the closed named-route wrapper before any route's steps are loaded."""
+
+    unknown = sorted(str(key) for key in path if key not in NAMED_PATH_KEYS)
+    if unknown:
+        raise SpecError(
+            "a path with named routes has unknown keys: "
+            + ", ".join(unknown)
+            + "; put steps and goal inside each route"
+        )
+    if "default_route" not in path or "routes" not in path:
+        raise SpecError("a path with named routes must have default_route and routes")
+    listed = path["routes"]
+    if not isinstance(listed, list) or not listed:
+        raise SpecError("path.routes must be a non-empty list of named routes")
+    found: list[tuple[str, dict]] = []
+    names: set[str] = set()
+    for number, value in enumerate(listed, start=1):
+        if not isinstance(value, dict):
+            raise SpecError(f"path.routes item {number} must be a mapping")
+        unknown = sorted(str(key) for key in value if key not in ROUTE_KEYS)
+        if unknown:
+            raise SpecError(f"path.routes item {number} has unknown keys: {', '.join(unknown)}")
+        missing = sorted({"name", "steps"} - set(value))
+        if missing:
+            raise SpecError(f"path.routes item {number} lacks: {', '.join(missing)}")
+        name = value["name"]
+        if not isinstance(name, str) or not ROUTE_NAME.match(name):
+            raise SpecError(
+                f"path.routes item {number}: name must be lower-case letters, digits and single hyphens"
+            )
+        if name in names:
+            raise SpecError(f"path.routes lists route {name!r} twice")
+        names.add(name)
+        if not isinstance(value["steps"], list) or not value["steps"]:
+            raise SpecError(f"route {name} must have steps, a non-empty list")
+        found.append((name, value))
+    default = path["default_route"]
+    if not isinstance(default, str) or default not in names:
+        raise SpecError(
+            f"path.default_route must name one of the routes: {', '.join(name for name, _ in found)}"
+        )
+    return found, default
+
+
+def load(spec: Spec, path: object, atomics: Path, route: str | None = None) -> Plan:
+    """Every route checked against `atomics`, then the requested route selected for execution."""
 
     if path is None:
+        if route is not None:
+            raise SpecError(f"route {route!r} was selected, but the spec has no path")
         return Plan((), None, upload_host(spec))
     if not isinstance(path, dict):
-        raise SpecError("path must be a mapping with steps")
-    unknown = sorted(str(key) for key in path if key not in PATH_KEYS)
-    if unknown:
-        raise SpecError(f"path has unknown keys: {', '.join(unknown)}")
-    if not isinstance(path.get("steps"), list) or not path["steps"]:
-        raise SpecError("path must have steps, a list")
+        raise SpecError("path must be a mapping with steps or named routes")
+    named = "routes" in path or "default_route" in path
+    if not named:
+        if route is not None:
+            raise SpecError(
+                f"route {route!r} was selected, but the spec has one unnamed path; leave --route out"
+            )
+        unknown = sorted(str(key) for key in path if key not in PATH_KEYS)
+        if unknown:
+            raise SpecError(f"path has unknown keys: {', '.join(unknown)}")
+        if not isinstance(path.get("steps"), list) or not path["steps"]:
+            raise SpecError("path must have steps, a list")
+        seen: set[str] = set()
+        steps = _steps(path["steps"], spec, atomics, seen)
+        return Plan(steps, _goal(path.get("goal"), spec, steps), upload_host(spec))
+
+    entries, default = _named_entries(path)
+    selected = route or default
+    names = [name for name, _ in entries]
+    if selected not in names:
+        raise SpecError(f"unknown route {selected!r}; choose one of: {', '.join(names)}")
     seen: set[str] = set()
-    steps = tuple(
-        _step(value, number, spec, atomics, seen) for number, value in enumerate(path["steps"], start=1)
-    )
-    return Plan(steps, _goal(path.get("goal"), spec, steps), upload_host(spec))
+    plans: dict[str, Plan] = {}
+    for name, entry in entries:
+        retained = next((candidate for candidate in spec.routes if candidate.name == name), None)
+        raw_ids = tuple(item.get("id") for item in entry["steps"] if isinstance(item, dict))
+        declared = retained.steps if retained is not None and retained.step_ids == raw_ids else ()
+        steps = _steps(entry["steps"], spec, atomics, seen, declared)
+        plans[name] = Plan(
+            steps,
+            _goal(entry.get("goal"), spec, steps),
+            upload_host(spec),
+            name,
+        )
+    return plans[selected]
 
 
-def plan(spec: Spec, rendered: Path | None) -> Plan:
+def plan(spec: Spec, rendered: Path | None, route: str | None = None) -> Plan:
     """The spec's path, read against the technique YAMLs of the rendered build folder.
 
     `rendered` is None when no host is built from the spec. A spec with a path
     is refused then, since the technique YAMLs are fetched for the build.
     """
 
-    found = section(spec)
+    found = _raw_section(spec)
     if found is None:
+        if route is not None:
+            raise SpecError(f"route {route!r} was selected, but the spec has no path")
         return Plan((), None, upload_host(spec))
     if rendered is None:
         raise SpecError(
@@ -532,7 +784,7 @@ def plan(spec: Spec, rendered: Path | None) -> Plan:
             "fetched and carried only by hosts built from base, so build the path's hosts from base "
             "or leave the path out"
         )
-    return load(spec, found, rendered / "atomics")
+    return load(spec, found, rendered / "atomics", route)
 
 
 # The executor
@@ -818,7 +1070,7 @@ def summary(manifest: dict) -> str:
         lines += [f"Stopped: {found['stopped']}", ""]
     if steps:
         lines += [
-            "| Step | Host | Technique | Test | Seconds | Exit code | What happened | The check |",
+            "| Step | Host | Technique / tool | Test | Seconds | Exit code | What happened | The check |",
             "|---|---|---|---|---|---|---|---|",
         ]
         for step in steps:
@@ -828,12 +1080,16 @@ def summary(manifest: dict) -> str:
             check = (step.get("check") or {}).get("result") or "not run"
             timeout = " (stopped by its timeout)" if step.get("stopped_by_timeout") else ""
             lines.append(
-                f"| {step['id']} | {step['host']} | {step['technique']} | {step['name']} | "
+                f"| {step['id']} | {step['host']} | {step.get('technique') or step.get('tool')} | "
+                f"{step['name']} | "
                 f"{'' if seconds is None else seconds} | {'' if step.get('exit_code') is None else step['exit_code']} | "
                 f"{step['happened']}{timeout} | {check} |"
             )
-        tests = {step.get("guid") for step in steps}
-        lines += ["", f"{count(len(steps), 'step')}, which ran {count(len(tests), 'published test')}.", ""]
+        tests = {step["guid"] for step in steps if step.get("guid")}
+        tools = {step["tool"] for step in steps if step.get("tool")}
+        ran = [count(len(tests), "published test")] if tests else []
+        ran += [count(len(tools), "published tool")] if tools else []
+        lines += ["", f"{count(len(steps), 'step')}, which ran {' and '.join(ran)}.", ""]
     goal = found.get("goal")
     if goal:
         state = (
@@ -916,15 +1172,53 @@ class Executor:
                 return found
             time.sleep(POLL_SECONDS)
 
+    def launch(
+        self, step: Step, tag: str, argv: tuple[str, ...]
+    ) -> tuple[
+        str,
+        str,
+        str,
+        list[str],
+        tuple[str, ...],
+        tuple[step_transport.TaggedCleanup, ...],
+    ]:
+        """Build one outer Docker exec and the tagged endpoints it can leave running."""
+
+        route = step.transport
+        if route is None:
+            host, account = step.host, step.account
+            identifier = self.container(host)
+            return (
+                host,
+                account,
+                identifier,
+                exec_argv(identifier, step, tag, argv),
+                argv,
+                (step_transport.TaggedCleanup(host, account, tag),),
+            )
+
+        identifier = self.container(route.source)
+        made = step_transport.invocation(identifier, route, tag, step.workdir, argv)
+        launcher = made.timeout_cleanup[0]
+        return (
+            launcher.host,
+            launcher.account,
+            identifier,
+            list(made.docker_argv),
+            made.exec_argv,
+            made.timeout_cleanup,
+        )
+
     def exec(
         self, step: Step, tag: str, argv: tuple[str, ...], timeout: float, folder: Path, name: str
     ) -> dict:
-        """Run one of a step's published commands as the step's account; stdout and stderr go to files."""
+        """Run one published vector directly or over its SSH transport; write stdout and stderr to files."""
 
-        identifier = self.container(step.host)
-        command = exec_argv(identifier, step, tag, argv)
+        launcher_host, _launcher_account, identifier, command, event_argv, timeout_cleanup = self.launch(
+            step, tag, argv
+        )
         out_path, err_path = folder / f"{name}.stdout", folder / f"{name}.stderr"
-        self.announce(identifier, argv)
+        self.announce(identifier, event_argv)
         engine_start = time.time_ns()
         timed_out = stopped = False
         with out_path.open("wb") as out, err_path.open("wb") as err:
@@ -940,10 +1234,10 @@ class Executor:
                         break
                     time.sleep(POLL_SECONDS)
             except BaseException:
-                self.kill(identifier, step.account, tag, process)
+                self.kill(timeout_cleanup, process)
                 raise
             if timed_out or stopped:
-                self.kill(identifier, step.account, tag, process)
+                self.kill(timeout_cleanup, process)
         engine_end = time.time_ns()
         stderr = err_path.read_text(encoding="utf-8", errors="replace")
         found = {
@@ -957,12 +1251,12 @@ class Executor:
             "engine_started_ns": engine_start,
             "engine_ended_ns": engine_end,
         }
-        events = self.events_of(identifier, argv)
+        events = self.events_of(identifier, event_argv)
         # The watch must report the command's own start and end: that shows it still reads Docker's events.
         if (events is None or events.get("die") is None) and self.blind is None:
             self.blind = (
                 f"the event watch did not report the {'end' if events else 'start'} of the exec of {name} on "
-                f"{step.host} within {EVENT_SECONDS + WATCH_SECONDS} s, so nothing watched the seal during "
+                f"{launcher_host} within {EVENT_SECONDS + WATCH_SECONDS} s, so nothing watched the seal during "
                 "that step"
             )
         found["stopped"] = stopped or self.stopped()
@@ -983,26 +1277,59 @@ class Executor:
             )
         return found
 
-    def kill(self, identifier: str, account: str, tag: str, process: subprocess.Popen) -> None:
-        """Kill every process of the step in its container (tag engine:kill), then the docker client if need be.
+    @staticmethod
+    def observed(found: dict) -> dict:
+        """One command's observed exit and timing, without its output or arguments."""
 
-        The kill runs as the step's own account: a container's root has no
-        CAP_SYS_PTRACE, so it cannot read the environment of another account's
-        processes, and a kill as root finds none of them.
+        kept = {
+            key: found.get(key)
+            for key in (
+                "exit_code",
+                "daemon_exit_code",
+                "timed_out",
+                "time_source",
+                "started_ns",
+                "ended_ns",
+                "seconds",
+            )
+            if found.get(key) is not None
+        }
+        kept["started"] = iso(found.get("started_ns"))
+        kept["ended"] = iso(found.get("ended_ns"))
+        return kept
+
+    def kill(
+        self,
+        cleanups: tuple[step_transport.TaggedCleanup, ...],
+        process: subprocess.Popen,
+    ) -> None:
+        """Kill the tag on every declared endpoint, then the outer Docker client if need be.
+
+        Each kill uses the tagged process's account: container root cannot read
+        another account's environment without CAP_SYS_PTRACE.
         """
 
-        entry: dict = {"tag": tag, "account": account}
-        self.record.setdefault("kills", []).append(entry)
-        try:
-            done = self.run.execute(identifier, kill_script(tag), KILL_SECONDS, "engine:kill", account)
-            entry["output"] = done.stdout.strip()[-200:]
-        except RuntimeError as error:
-            entry["error"] = str(error)[:300]
+        entries = []
+        for cleanup in cleanups:
+            entry: dict = {"tag": cleanup.tag, "account": cleanup.account}
+            # Keep legacy direct-exec kill records unchanged; transported kills need their two hosts.
+            if len(cleanups) > 1:
+                entry["host"] = cleanup.host
+            entries.append(entry)
+            self.record.setdefault("kills", []).append(entry)
+            try:
+                identifier = self.container(cleanup.host)
+                done = self.run.execute(
+                    identifier, kill_script(cleanup.tag), KILL_SECONDS, "engine:kill", cleanup.account
+                )
+                entry["output"] = done.stdout.strip()[-200:]
+            except RuntimeError as error:
+                entry["error"] = str(error)[:300]
         try:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            # The exec did not end: what the step started may still run in the container.
-            entry["docker client killed"] = True
+            if entries:
+                entries[0]["docker client killed"] = True
             process.kill()
             process.wait()
 
@@ -1157,50 +1484,95 @@ class Executor:
     def step(self, step: Step) -> dict:
         folder = self.folder / step.id
         folder.mkdir(parents=True, exist_ok=True)
-        identifier = self.container(step.host)
+        launcher_host, launcher_account, _identifier, attack_command, _event_argv, _cleanup = self.launch(
+            step, f"step:{step.id}", step.attack
+        )
+        semantic_argv = step.published_argv if step.tool is not None else step.attack
         record: dict = {
             "id": step.id,
             "host": step.host,
             "to": list(step.to),
             "account": step.account,
             "workdir": step.workdir,
-            "technique": step.technique,
-            "guid": step.guid,
             "name": step.name,
             "plain": step.plain,
             "args": step.args,
             "timeout": step.timeout,
             "cleanup": step.cleanup,
             "expect": list(step.expect),
-            "argv": list(step.attack),
+            "argv": list(semantic_argv),
             "handled": iso(time.time_ns()),
             "happened": INCONCLUSIVE,
             "why": "the step had not ended",
         }
+        if step.tool is not None:
+            record["tool"] = step.tool
+            record["launch_argv"] = list(step.attack)
+            record["launcher"] = {"host": launcher_host, "account": launcher_account}
+        else:
+            record["technique"] = step.technique
+            record["guid"] = step.guid
+        if step.transport is not None:
+            route = step.transport
+            record["launcher"] = {"host": launcher_host, "account": launcher_account}
+            record["transport"] = {
+                "kind": "ssh",
+                "hops": [{"source": route.source, "target": route.target, "account": route.account}],
+                "credential": {
+                    "kind": route.credential.kind,
+                    "path": route.credential.path,
+                    "from_step": route.credential.from_step,
+                },
+            }
         self.record["steps"].append(record)
-        (folder / "command").write_text(
-            shlex.join(exec_argv(identifier, step, f"step:{step.id}", step.attack)) + "\n"
-        )
+        (folder / "command").write_text(shlex.join(attack_command) + "\n")
         stopped = False
         try:
             prereq_passed, notes = True, []
-            for number, argv in enumerate(step.prereqs, start=1):
-                found = self.exec(step, f"engine:prereq:{step.id}", argv, PREREQ_SECONDS, folder, "prereq")
-                stdout = (folder / "prereq.stdout").read_text(encoding="utf-8", errors="replace")
-                notes += [
-                    f"prerequisite {number}: {shlex.join(found['command'])}",
-                    f"exit code: {found['exit_code']}",
-                    "stdout:",
-                    stdout,
-                    "stderr:",
-                    found["stderr"],
-                ]
-                stopped |= found["stopped"]
-                if found["exit_code"] != 0 or found["timed_out"] or found["stopped"]:
-                    prereq_passed = False
-                    break
+            if step.tool is not None:
+                setup = self.exec(
+                    step,
+                    f"engine:setup:{step.id}",
+                    step.setup_argv,
+                    PREREQ_SECONDS,
+                    folder,
+                    "setup",
+                )
+                record["setup_run"] = self.observed(setup)
+                (folder / "setup.txt").write_text(
+                    json.dumps(record["setup_run"], indent=2) + "\n", encoding="utf-8"
+                )
+                (folder / "setup.stdout").unlink(missing_ok=True)
+                (folder / "setup.stderr").unlink(missing_ok=True)
+                stopped |= setup["stopped"]
+                prereq_passed = not (setup["exit_code"] != 0 or setup["timed_out"] or setup["stopped"])
+                record["setup_passed"] = prereq_passed
+            else:
+                for number, argv in enumerate(step.prereqs, start=1):
+                    found = self.exec(
+                        step, f"engine:prereq:{step.id}", argv, PREREQ_SECONDS, folder, "prereq"
+                    )
+                    stdout = (folder / "prereq.stdout").read_text(encoding="utf-8", errors="replace")
+                    notes += [
+                        f"prerequisite {number}: {shlex.join(found['command'])}",
+                        f"exit code: {found['exit_code']}",
+                        "stdout:",
+                        stdout,
+                        "stderr:",
+                        found["stderr"],
+                    ]
+                    stopped |= found["stopped"]
+                    if found["exit_code"] != 0 or found["timed_out"] or found["stopped"]:
+                        prereq_passed = False
+                        break
             (folder / "prereq.txt").write_text(
-                "\n".join(notes) if notes else "The published test has no prerequisite check.\n",
+                "\n".join(notes)
+                if notes
+                else (
+                    "The published tool has no prerequisite check; its fixed setup is in setup.txt.\n"
+                    if step.tool is not None
+                    else "The published test has no prerequisite check.\n"
+                ),
                 encoding="utf-8",
             )
             (folder / "prereq.stdout").unlink(missing_ok=True)
@@ -1229,7 +1601,44 @@ class Executor:
                 )
                 if found.get("daemon_exit_code") is not None:
                     record["daemon_exit_code"] = found["daemon_exit_code"]
-                if not stopped and not docker_error(code, stderr_text):
+                can_check = not stopped and not docker_error(code, stderr_text)
+                if step.tool is not None and found["timed_out"]:
+                    can_check = False
+                if step.tool is not None and can_check and code == 0:
+                    post = self.exec(
+                        step,
+                        f"engine:post:{step.id}",
+                        step.post_argv,
+                        CHECK_SECONDS,
+                        folder,
+                        "post",
+                    )
+                    record["post_run"] = self.observed(post)
+                    (folder / "post.txt").write_text(
+                        json.dumps(record["post_run"], indent=2) + "\n", encoding="utf-8"
+                    )
+                    (folder / "post.stdout").unlink(missing_ok=True)
+                    (folder / "post.stderr").unlink(missing_ok=True)
+                    stopped |= post["stopped"]
+                    failed = post["exit_code"] != 0 or post["timed_out"]
+                    if not stopped and failed:
+                        check_result = (
+                            "error"
+                            if post["timed_out"] or docker_error(post["exit_code"], post["stderr"])
+                            else "fail"
+                        )
+                        record["check"] = {
+                            "result": check_result,
+                            "parts": [{"kind": "tool_post", "result": check_result}],
+                        }
+                        (folder / "check.txt").write_text(
+                            json.dumps(record["check"], indent=2) + "\n", encoding="utf-8"
+                        )
+                    else:
+                        can_check = not stopped
+                elif step.tool is not None:
+                    can_check = False
+                if can_check and "check" not in record:
                     time.sleep(GRACE_SECONDS)
                     if self.stopped():
                         stopped = True
@@ -1243,6 +1652,9 @@ class Executor:
             record["happened"], record["why"] = happened(
                 prereq_passed, code, stderr_text, check_result, stopped
             )
+            if step.tool is not None and not prereq_passed and not stopped:
+                record["happened"] = NOT_ATTEMPTED
+                record["why"] = "the fixed published-tool setup did not pass"
             if "check" not in record:
                 (folder / "check.txt").write_text("The check did not run: " + record["why"] + "\n")
             self.run.write()
@@ -1253,7 +1665,7 @@ class Executor:
                 self.undo(step, record)
             elif step.cleanup == "none":
                 (folder / "cleanup.txt").write_text(
-                    "cleanup: none. The published test has none, or the spec runs none.\n"
+                    "cleanup: none. The published step has none, or the spec runs none.\n"
                 )
         except BaseException:
             record["happened"], record["why"] = INCONCLUSIVE, "the run was stopped during the step"
@@ -1329,16 +1741,40 @@ class Executor:
         if not sealed(self.run.phases):
             raise RuntimeError("the path runs only once the seal's phases before it have passed")
         self.folder.mkdir(parents=True, exist_ok=True)
+        failed_tools: set[str] = set()
+        blocked_by = None
         for step in self.plan.steps:
             reason = self.stop_reason()
             if reason:
                 self.record["stopped"] = reason
                 break
-            self.step(step)
+            route = step.transport
+            dependency = route.credential.from_step if route is not None else None
+            if dependency in failed_tools:
+                blocked_by = dependency
+                self.record.setdefault("notes", []).append(
+                    f"Step {step.id} and the remaining path were not attempted because published tool step "
+                    f"{dependency} did not produce its declared credential."
+                )
+                break
+            record = self.step(step)
             if self.record.get("stopped"):
                 break
+            if step.tool is not None and record["happened"] != TOOK_EFFECT:
+                failed_tools.add(step.id)
         if self.plan.goal and not self.record.get("stopped"):
-            self.goal()
+            goal_blocker = blocked_by
+            if self.plan.goal.after in failed_tools:
+                goal_blocker = self.plan.goal.after
+            if goal_blocker is None:
+                self.goal()
+            else:
+                self.record["goal"] = {
+                    "plain": self.plan.goal.plain,
+                    "after": self.plan.goal.after,
+                    "passed": None,
+                    "why": f"not checked because published tool step {goal_blocker} did not produce its credential",
+                }
         for step in self.plan.steps:
             if step.cleanup != "after_path" or self.stopped():
                 continue
@@ -1349,8 +1785,9 @@ class Executor:
 
 
 NOTES = [
-    "Each test runs through docker exec as the step's account: its parent is the container runtime, not a login "
-    "shell, and no step runs inside the session of an earlier one.",
+    "Each test has one docker exec launcher. A legacy step launches directly as the step's account; an "
+    "opted-in step launches on its attacker source and runs the published command over its recorded SSH hop "
+    "as the semantic step account.",
     "A step's start and end are the Docker daemon's times of its exec_start and exec_die events, when they are "
     "in order; otherwise the engine's, and the step's time_source says so.",
     "blocked cannot occur: the range configures no active response.",

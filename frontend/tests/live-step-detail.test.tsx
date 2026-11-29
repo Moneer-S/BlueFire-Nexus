@@ -7,6 +7,26 @@ import { buildTimeline } from "../src/live/playback";
 import { timeOf } from "../src/live/recording";
 import { alert, at, event, recording, step } from "./live-fixture";
 
+it("shows a published tool's name and version without Atomic-test or GUID wording", () => {
+  const publishedTool = step("1", 10, 11, { tool: { name: "sqlmap", version: "1.8.4-1" }, command: "sqlmap --batch" });
+  delete publishedTool.technique;
+  const value = recording({
+    steps: [publishedTool],
+  });
+  const row = stepRows(value, buildTimeline(value))[0];
+  if (!row) throw new Error("no row");
+  const ignore = () => undefined;
+
+  const { container } = render(<StepDetail recording={value} row={row} colours={new Map()} testNumber={1} testsTotal={1} origin={timeOf(at(10))} onSelect={ignore} onWatch={ignore} onClose={ignore} takeFocus={false} />);
+
+  expect(screen.getByText(/Tool sqlmap 1\.8\.4-1/)).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Command" })).toBeTruthy();
+  expect(screen.queryByTitle("The published test's id")).toBeNull();
+  expect(screen.queryByText(/Atomic Red Team/)).toBeNull();
+  expect(container.querySelector(".lv-dt-techline")).toBeNull();
+  expect(screen.queryByText(/Other runs of/)).toBeNull();
+});
+
 it("times a step's first alert from when it was raised, as the rest of the detail does", () => {
   // The test starts at 10 s and ends at 11 s, its event is at 10.5 s and its alert is raised live at 25 s.
   const value = recording({

@@ -318,8 +318,8 @@ export function StepTable({ recording, rows, sensors, colours, state, onState, s
                       ) : null}
                     </div>
                   </td>
-                  <td className="is-tech" title={[step.technique.name, step.technique.tactic].filter(Boolean).join(", ")}>
-                    {step.technique.id}
+                  <td className="is-tech" title={step.technique ? [step.technique.name, step.technique.tactic].filter(Boolean).join(", ") || undefined : undefined}>
+                    {step.technique?.id ?? "—"}
                   </td>
                   {sensors.map((sensor) => {
                     const recorded = row.bySensor.get(sensor.id) ?? 0;

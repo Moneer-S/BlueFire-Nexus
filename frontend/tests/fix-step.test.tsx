@@ -180,6 +180,17 @@ function mount(stepId: string, options: { recording?: Recording; kind?: string |
 }
 
 describe("the page for fixing a step", () => {
+  it("shows tool provenance without a technique label or same-technique group", async () => {
+    const toolStep = step("tool", 1, 2, { title: "Read the staff table", tool: { name: "sqlmap", version: "1.8.4-1" }, outcome: "unseen", visibility: { answer: "no telemetry", basis: "No event named the step.", events: 0 } });
+    delete toolStep.technique;
+    const recording = { ...fixture({ steps: [toolStep] }), id: "rec-tool" };
+    mount("tool", { recording, pairs: [] });
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Read the staff table" })).toBeVisible();
+    expect(screen.getByText("Tool sqlmap 1.8.4-1")).toBeVisible();
+    expect(screen.queryByText(/Other tests of the same technique/)).toBeNull();
+  });
+
   it("leads with where to start and what was already tried, then the evidence, the draft, the model's place and how a rerun is made", async () => {
     mount("2");
     await screen.findByRole("heading", { level: 1, name: "Clear Bash history (cat dev/null)" });

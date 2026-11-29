@@ -621,15 +621,47 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
         check.count(step, "order", where, required=True)
         check.text(step, "role", where, choices=_STEP_ROLES)
         check.text(step, "title", where, limit=500)
-        technique = check.obj(step.get("technique"), f"{where}.technique")
-        check.text(technique, "id", f"{where}.technique", limit=100)
-        check.text(technique, "name", f"{where}.technique", required=False, limit=500)
-        check.text(technique, "tactic", f"{where}.technique", required=False, limit=500)
         test = check.part(step, "test", where)
         if test is not None:
             for key in ("project", "guid", "executor"):
                 check.text(test, key, f"{where}.test")
             check.flag(test, "elevated", f"{where}.test", required=True)
+        tool = check.part(step, "tool", where)
+        tool_is_valid = tool is not None
+        if tool is not None:
+            for key in ("name", "version"):
+                raw = tool.get(key)
+                # JavaScript trims U+FEFF as whitespace. Treat it the same here so a
+                # zero-width label cannot pass import and then fail in the replay page.
+                if isinstance(raw, str) and not raw.replace("\ufeff", "").strip():
+                    check.fail(f"{where}.tool.{key}", "must be non-empty text.")
+                    tool_is_valid = False
+                else:
+                    checked = check.text(tool, key, f"{where}.tool")
+                    tool_is_valid = (
+                        tool_is_valid
+                        and checked is not None
+                        and not _CONTROL.search(checked)
+                        and not _LONE_SURROGATE.search(checked)
+                    )
+
+        # A published tool need not pretend to be a MITRE ATT&CK technique. The
+        # exemption is deliberately narrow: an incomplete tool or any test key
+        # keeps the schema-v1 technique requirement.
+        if tool_is_valid and "test" not in step:
+            technique = check.part(step, "technique", where)
+        else:
+            technique = check.obj(step.get("technique"), f"{where}.technique")
+        if technique is not None:
+            check.text(technique, "id", f"{where}.technique", limit=100)
+            check.text(technique, "name", f"{where}.technique", required=False, limit=500)
+            check.text(technique, "tactic", f"{where}.technique", required=False, limit=500)
+        if test is not None and tool is not None:
+            check.fail(
+                where,
+                "has both test and tool provenance; a step names either a published test "
+                "or a published tool.",
+            )
         defense = check.part(step, "defense", where)
         if defense is not None:
             check.text(defense, "title", f"{where}.defense", limit=500)

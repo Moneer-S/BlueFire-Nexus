@@ -1,5 +1,5 @@
 // One step in analyse mode: the plain sentence, how it went and what that
-// rests on, its times, the published test, the command, the rules that
+// rests on, its times, the published test or tool, the command, the rules that
 // matched, its events as a log, and the other runs of the same technique.
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -324,7 +324,7 @@ export function StepDetail({ recording, row, colours, testNumber, testsTotal, or
   const recorded = row.recorded;
 
   const otherBlock =
-    others.length > 0 ? (
+    step.technique && others.length > 0 ? (
       <section className="lv-dt-sec">
         <h4>
           Other runs of {step.technique.id} <span>{others.length}</span>
@@ -379,11 +379,13 @@ export function StepDetail({ recording, row, colours, testNumber, testsTotal, or
         ) : null}
       </div>
       <h3 className="lv-dt-title">{step.title}</h3>
-      <div className="lv-dt-kicker lv-dt-techline">
-        <span className="lv-tech">{step.technique.id}</span>
-        {step.technique.name ? <span className="lv-dt-tname">{step.technique.name}</span> : null}
-        {step.technique.tactic ? <span>{step.technique.tactic}</span> : null}
-      </div>
+      {step.technique ? (
+        <div className="lv-dt-kicker lv-dt-techline">
+          <span className="lv-tech">{step.technique.id}</span>
+          {step.technique.name ? <span className="lv-dt-tname">{step.technique.name}</span> : null}
+          {step.technique.tactic ? <span>{step.technique.tactic}</span> : null}
+        </div>
+      ) : null}
       {step.plain ? (
         <p className="lv-dt-plain">
           <FreeText text={step.plain} />
@@ -505,6 +507,7 @@ export function StepDetail({ recording, row, colours, testNumber, testsTotal, or
             <small>
               {host ? host.role : ""}
               {step.test ? `${host ? ". " : ""}${step.test.project}, run by ${step.test.executor}${step.test.elevated ? " as root" : ""}` : ""}
+              {step.tool ? `${host ? ". " : ""}Tool ${step.tool.name} ${step.tool.version}` : ""}
             </small>
           </dd>
         </div>

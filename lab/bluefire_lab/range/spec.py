@@ -28,11 +28,25 @@ import ipaddress
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import yaml
 
+if TYPE_CHECKING:
+    from .sqlmap_step import SqlmapInvocation
+
 KEYS = {"range", "version", "prefix", "docker", "networks", "hosts"}
-READ_KEYS = {"base", "defense", "atomic_red_team", "path", "activity", "rule_sets", "defenses"}
+READ_KEYS = {
+    "base",
+    "defense",
+    "atomic_red_team",
+    "path",
+    "activity",
+    "rule_sets",
+    "defenses",
+    "tools",
+}
 LATER_KEYS = {"sentence", "executor"}
 HOST_KEYS = {
     "kind",
@@ -100,6 +114,23 @@ DB_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 MODE = re.compile(r"0?[0-7]{3}\Z")
 SUDO_COMMAND = re.compile(r"/[A-Za-z0-9._/-]+( [A-Za-z0-9._/=-]+)*\Z")
 TECHNIQUE = re.compile(r"T[0-9]{4}(\.[0-9]{3})?\Z")
+PATH_STEP_ID = re.compile(r"[a-z][a-z0-9]{0,15}\Z")
+TOOL_STEP_KEYS = {
+    "id",
+    "tool",
+    "name",
+    "host",
+    "to",
+    "account",
+    "workdir",
+    "args",
+    "timeout",
+    "cleanup",
+    "check",
+    "expect",
+    "plain",
+}
+TOOL_STEP_REQUIRED = {"name", "host", "to", "account", "workdir", "cleanup", "check"}
 ATOMIC_FILE = re.compile(r"atomic:(T[0-9]{4}(?:\.[0-9]{3})?/src/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)\Z")
 REPO = re.compile(r"repo:([a-z][a-z0-9-]*)\Z")
 RELATIVE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z")
@@ -132,6 +163,8 @@ FORBIDDEN_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e
 MAX_DEFENSES = 8
 MAX_RULES = 4
 MAX_NAME = 200
+MAX_PLAIN = 2_000
+MAX_TOOLS = 16
 
 
 class SpecError(ValueError):
@@ -371,6 +404,50 @@ def home(account: str) -> str:
 
 
 @dataclass(frozen=True)
+class AtomicRouteStep:
+    """One Atomic step retained in a named route's declared order."""
+
+    id: str
+    technique: str
+    host: str | None
+
+
+@dataclass(frozen=True)
+class ToolRouteStep:
+    """One validated published-tool step retained for the path planner."""
+
+    id: str
+    tool: str
+    name: str
+    host: str
+    to: tuple[str, ...]
+    account: str
+    workdir: str
+    args: dict[str, str]
+    timeout: int
+    cleanup: str
+    check: dict[str, object]
+    expect: tuple[int, ...]
+    plain: str
+    invocation: SqlmapInvocation
+
+
+RouteStep = AtomicRouteStep | ToolRouteStep
+
+
+@dataclass(frozen=True)
+class NamedRoute:
+    """One named path through the range, before its published tests are loaded."""
+
+    name: str
+    step_ids: tuple[str, ...]
+    atomics: tuple[tuple[str, str], ...]
+    # Every declared step in order. Tool steps already hold their closed adapter result; Atomic
+    # steps remain intentionally light until path.plan reads their pinned upstream test.
+    steps: tuple[RouteStep, ...] = ()
+
+
+@dataclass(frozen=True)
 class Spec:
     range: str
     version: int
@@ -392,12 +469,17 @@ class Spec:
     # The pinned rule sets the spec names, and the defenses that judge a run, in the spec's order.
     rule_sets: tuple[RuleSet, ...] = ()
     defenses: tuple[Defense, ...] = ()
+    # Named alternatives through the same range. `steps` above is their Atomic-test union.
+    routes: tuple[NamedRoute, ...] = ()
+    default_route: str | None = None
 
     @property
     def path_hosts(self) -> set[str]:
         """The hosts on which a step of the path runs."""
 
-        return {host for _, host in self.steps}
+        atomic_hosts = {host for _, host in self.steps}
+        route_hosts = {step.host for route in self.routes for step in route.steps if step.host is not None}
+        return atomic_hosts | route_hosts
 
     def key(self, name: str) -> tuple[str, Key]:
         """The host and the entry that hold the private half of a key."""
@@ -538,6 +620,7 @@ def parse(data: object, text: str = "", folder: Path | None = None) -> Spec:
     wazuh, watch = _defense(data["defense"]) if "defense" in data else (None, Watch())
     atomics = _atomics(data["atomic_red_team"]) if "atomic_red_team" in data else None
     executor_commit(data.get("executor"))
+    declared_tools = _tools(data["tools"]) if "tools" in data else ()
 
     hosts_data = data["hosts"]
     if not isinstance(hosts_data, dict) or not hosts_data:
@@ -552,15 +635,19 @@ def parse(data: object, text: str = "", folder: Path | None = None) -> Spec:
         if not any(network in host.networks for host in hosts.values()):
             raise SpecError(f"network {network} has no host")
     _defense_hosts(hosts, wazuh, watch)
-    steps = _steps(data.get("path"), hosts)
+    steps, routes, default_route = _steps(data.get("path"), hosts, declared_tools)
     spec = Spec(
         name, 1, prefix, min_engine, tuple(networks), hosts, text, base, wazuh, watch, atomics, steps, folder
     )
+    spec = replace(spec, routes=routes, default_route=default_route)
     if "activity" in data:
         # Imported here, since that module reads this one's types.
         from .activity import parse as parse_activity
 
-        spec = replace(spec, activity=parse_activity(data["activity"], hosts, data.get("path"), watch))
+        spec = replace(
+            spec,
+            activity=parse_activity(data["activity"], hosts, _activity_path(data.get("path")), watch),
+        )
     rule_sets = _rule_sets(data["rule_sets"], atomics) if "rule_sets" in data else ()
     defenses = _defenses(data["defenses"], rule_sets, wazuh) if "defenses" in data else ()
     capture_hosts = [host for host in hosts.values() if host.capture == "packets"]
@@ -606,6 +693,21 @@ def _mapping(value: object, where: str, allowed: set[str], required: set[str]) -
     if missing:
         raise SpecError(f"{where} lacks: {', '.join(missing)}")
     return value
+
+
+def _tools(value: object) -> tuple[tuple[str, str], ...]:
+    """Validate tool-pin shape and retain package/host identities for path steps."""
+
+    keys = {"package", "host", "version", "snapshot"}
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_TOOLS:
+        raise SpecError(f"tools must be a non-empty list of at most {MAX_TOOLS} tool pins")
+    found = []
+    for number, item in enumerate(value, start=1):
+        entry = _mapping(item, f"tools item {number}", keys, keys)
+        if not all(isinstance(entry[key], str) for key in keys):
+            raise SpecError(f"tools item {number} must map package, host, version and snapshot to strings")
+        found.append((entry["package"], entry["host"]))
+    return tuple(found)
 
 
 def _hex_pin(value: object, pattern: re.Pattern[str], chunks: int, message: str) -> str:
@@ -1509,26 +1611,254 @@ def _defenses(value: object, rule_sets: tuple[RuleSet, ...], wazuh: Wazuh | None
     return tuple(found)
 
 
-def _steps(path: object, hosts: dict[str, Host]) -> tuple[tuple[str, str], ...]:
-    """The technique and host of each step of the path. The path's own rules are read elsewhere."""
+def _tool_route_step(
+    step: dict,
+    hosts: dict[str, Host],
+    where: str,
+    step_id: str,
+    declared_tools: tuple[tuple[str, str], ...],
+) -> ToolRouteStep:
+    """Validate the closed published-tool part of one named-route step."""
 
-    if path is None:
-        return ()
-    steps = path.get("steps") if isinstance(path, dict) else None
+    label = f"step {step_id} of {where}"
+    unknown = sorted(str(key) for key in step if key not in TOOL_STEP_KEYS)
+    if unknown:
+        raise SpecError(f"{label} has unknown keys: {', '.join(unknown)}")
+    missing = sorted(TOOL_STEP_REQUIRED - set(step))
+    if missing:
+        raise SpecError(f"{label} lacks: {', '.join(missing)}")
+
+    # Imported here because the closed adapter's errors derive from SpecError.
+    from . import sqlmap_step
+
+    invocation = sqlmap_step.parse(step.get("tool"), step.get("args"))
+
+    host = step["host"]
+    if not isinstance(host, str) or host not in hosts:
+        raise SpecError(f"{label} runs on {host!r}, which hosts does not declare")
+    if hosts[host].kind != "attacker":
+        raise SpecError(f"{label} runs on {host!r}: the published tool must run on an attacker host")
+    if declared_tools.count((sqlmap_step.TOOL, host)) != 1:
+        raise SpecError(
+            f"{label} requires exactly one top-level tools declaration for package {sqlmap_step.TOOL} on {host}"
+        )
+    if sqlmap_step.TOOL not in hosts[host].packages:
+        raise SpecError(f"{label} requires package {sqlmap_step.TOOL} in hosts.{host}.packages")
+
+    targets = step["to"]
+    targets = [targets] if isinstance(targets, str) else targets
+    if not isinstance(targets, list) or not targets or not all(isinstance(target, str) for target in targets):
+        raise SpecError(f"{label}: to must name a host of the spec, or list several")
+    for target in targets:
+        if target not in hosts:
+            raise SpecError(f"{label} goes to {target!r}, which hosts does not declare")
+        if not set(hosts[host].networks) & set(hosts[target].networks):
+            raise SpecError(f"{label} goes to {target}, which shares no network with {host}")
+    target_host = urlsplit(sqlmap_step.TARGET_URL).hostname
+    if tuple(targets) != (target_host,):
+        raise SpecError(f"{label}: to must name only {target_host}, the host in sqlmap's sealed target")
+
+    name = step["name"]
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or name != name.strip()
+        or FORBIDDEN_TEXT.search(name)
+        or len(name) > MAX_NAME
+    ):
+        raise SpecError(
+            f"{label}: name must be canonical non-empty text of at most {MAX_NAME} characters on one line"
+        )
+
+    account = step["account"]
+    if account != "root" or account not in hosts[host].account_names:
+        raise SpecError(f"{label}: the closed sqlmap step must run as root on {host}")
+    workdir = step["workdir"]
+    if workdir != "/tmp":
+        raise SpecError(f"{label}: the closed sqlmap step workdir must be /tmp")
+    timeout = step.get("timeout", 120)
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or not 0 < timeout <= 3600:
+        raise SpecError(f"{label}: timeout must be a number of seconds from 1 to 3600")
+    if step["cleanup"] != "none":
+        raise SpecError(f"{label}: the closed sqlmap step cleanup must be none")
+    expect = step.get("expect", [])
+    if not isinstance(expect, list) or not all(
+        isinstance(rule, int) and not isinstance(rule, bool) for rule in expect
+    ):
+        raise SpecError(f"{label}: expect must list Wazuh rule ids, as in [5715, 5501]")
+    plain = step.get("plain", "")
+    if (
+        not isinstance(plain, str)
+        or plain != plain.strip()
+        or FORBIDDEN_TEXT.search(plain)
+        or len(plain) > MAX_PLAIN
+    ):
+        raise SpecError(
+            f"{label}: plain must be canonical text of at most {MAX_PLAIN} characters on one line"
+        )
+
+    check = step["check"]
+    if not isinstance(check, dict) or not check:
+        raise SpecError(f"{label}: check must be a non-empty mapping")
+    expected_check = {"host": host, "run": sqlmap_step.EFFECT_CHECK_RUN}
+    if check != expected_check:
+        raise SpecError(
+            f"{label}: check must verify the adapter's regular, non-empty mode-0600 credential file"
+        )
+
+    return ToolRouteStep(
+        id=step_id,
+        tool=sqlmap_step.TOOL,
+        name=name.strip(),
+        host=host,
+        to=tuple(targets),
+        account=account,
+        workdir=workdir,
+        args=dict(step["args"]),
+        timeout=timeout,
+        cleanup="none",
+        check=dict(check),
+        expect=tuple(expect),
+        plain=plain.strip(),
+        invocation=invocation,
+    )
+
+
+def _atomic_steps(
+    steps: object,
+    hosts: dict[str, Host],
+    where: str,
+    seen_ids: set[str] | None = None,
+    declared_tools: tuple[tuple[str, str], ...] = (),
+) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...], tuple[RouteStep, ...]]:
+    """The Atomic fetch set, ids and typed steps of one path or named route."""
+
     if not isinstance(steps, list):
-        raise SpecError("path must have steps, a list")
-    found = []
+        raise SpecError(f"{where} must have steps, a list")
+    found: list[tuple[str, str]] = []
+    step_ids: list[str] = []
+    route_steps: list[RouteStep] = []
     for number, step in enumerate(steps, start=1):
-        if not isinstance(step, dict) or not isinstance(step.get("technique"), str):
-            raise SpecError(f"step {number} of the path has no technique")
-        if not TECHNIQUE.match(step["technique"]):
-            raise SpecError(f"step {number} of the path: {step['technique']!r} is not a technique id")
+        if not isinstance(step, dict):
+            raise SpecError(f"step {number} of {where} must be a mapping")
+        if seen_ids is not None:
+            step_id = step.get("id")
+            if not isinstance(step_id, str) or not PATH_STEP_ID.match(step_id):
+                raise SpecError(
+                    f"step {number} of {where}: id must be short, lower-case letters and digits, as in s01"
+                )
+            if step_id in seen_ids:
+                raise SpecError(f"step {step_id}: another route has the same id; give each step its own")
+            seen_ids.add(step_id)
+            step_ids.append(step_id)
+
+        has_technique = "technique" in step
+        has_tool = "tool" in step
+        if has_technique and has_tool:
+            raise SpecError(
+                f"step {step.get('id', number)} of {where} must name exactly one of technique or tool"
+            )
+        if has_tool:
+            if seen_ids is not None:
+                route_steps.append(_tool_route_step(step, hosts, where, step_id, declared_tools))
+                continue
+            raise SpecError(
+                f"step {step.get('id', number)} of {where} names a published tool, "
+                "but no narrow tool-step adapter is installed"
+            )
+        technique = step.get("technique")
+        if not isinstance(technique, str):
+            raise SpecError(f"step {number} of {where} has no technique")
+        if not TECHNIQUE.match(technique):
+            raise SpecError(f"step {number} of {where}: {technique!r} is not a technique id")
         if step.get("host") is not None and step.get("host") not in hosts:
             raise SpecError(
-                f"step {step.get('id', number)} of the path runs on {step.get('host')}, which hosts does not declare"
+                f"step {step.get('id', number)} of {where} runs on {step.get('host')}, "
+                "which hosts does not declare"
             )
-        found.append((step["technique"], step.get("host")))
-    return tuple(found)
+        found.append((technique, step.get("host")))
+        if seen_ids is not None:
+            route_steps.append(AtomicRouteStep(step_id, technique, step.get("host")))
+    return tuple(found), tuple(step_ids), tuple(route_steps)
+
+
+def _steps(
+    path: object,
+    hosts: dict[str, Host],
+    declared_tools: tuple[tuple[str, str], ...],
+) -> tuple[tuple[tuple[str, str], ...], tuple[NamedRoute, ...], str | None]:
+    """Atomic steps from one legacy path or every named route, for fetching before selection."""
+
+    if path is None:
+        return (), (), None
+    if not isinstance(path, dict):
+        raise SpecError("path must be a mapping with steps or named routes")
+    named = "routes" in path or "default_route" in path
+    if not named:
+        atomics, _, _ = _atomic_steps(path.get("steps"), hosts, "the path")
+        return atomics, (), None
+
+    allowed = {"start", "hand_off", "default_route", "routes"}
+    unknown = sorted(str(key) for key in path if key not in allowed)
+    if unknown:
+        raise SpecError(
+            "a path with named routes has unknown keys: "
+            + ", ".join(unknown)
+            + "; put steps and goal inside each route"
+        )
+    if "default_route" not in path or "routes" not in path:
+        raise SpecError("a path with named routes must have default_route and routes")
+    listed = path["routes"]
+    if not isinstance(listed, list) or not listed:
+        raise SpecError("path.routes must be a non-empty list of named routes")
+
+    routes: list[NamedRoute] = []
+    seen_names: set[str] = set()
+    seen_ids: set[str] = set()
+    all_atomics: list[tuple[str, str]] = []
+    for number, item in enumerate(listed, start=1):
+        entry = _mapping(
+            item,
+            f"path.routes item {number}",
+            {"name", "steps", "goal"},
+            {"name", "steps"},
+        )
+        name = entry["name"]
+        if not isinstance(name, str) or not NAME.match(name):
+            raise SpecError(
+                f"path.routes item {number}: name must be lower-case letters, digits and single hyphens"
+            )
+        if name in seen_names:
+            raise SpecError(f"path.routes lists route {name!r} twice")
+        seen_names.add(name)
+        if not isinstance(entry["steps"], list) or not entry["steps"]:
+            raise SpecError(f"route {name} must have steps, a non-empty list")
+        atomics, step_ids, route_steps = _atomic_steps(
+            entry["steps"], hosts, f"route {name}", seen_ids, declared_tools
+        )
+        routes.append(NamedRoute(name, step_ids, atomics, route_steps))
+        all_atomics.extend(atomics)
+
+    default = path["default_route"]
+    if not isinstance(default, str) or default not in seen_names:
+        raise SpecError(
+            f"path.default_route must name one of the routes: {', '.join(route.name for route in routes)}"
+        )
+    return tuple(all_atomics), tuple(routes), default
+
+
+def _activity_path(path: object) -> object:
+    """Present every named route's accounts to ordinary-activity validation without changing that module."""
+
+    if not isinstance(path, dict) or not isinstance(path.get("routes"), list):
+        return path
+    steps = [
+        step
+        for route in path["routes"]
+        if isinstance(route, dict) and isinstance(route.get("steps"), list)
+        for step in route["steps"]
+    ]
+    return {"start": path.get("start"), "steps": steps}
 
 
 def matrix(spec: Spec) -> list[Probe]:

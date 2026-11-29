@@ -1,7 +1,7 @@
 name: range one
 
-# Range one is a small network of disposable containers with a path of published attack
-# tests through it, written in lab/range/range-one.yaml. Every container of a range sits
+# Range one is a small network of disposable containers with paths of published attack
+# tests and tools through it, written in lab/range/range-one.yaml. Every container sits
 # on internal networks with no route out. A run proves that on the created containers
 # before they start, and from inside them right after the start, before the engine waits
 # for anything in the range; the probes between the hosts follow once their services
@@ -38,9 +38,10 @@ defaults:
     shell: bash
 
 jobs:
-  # The lab starts each test of the path itself, so its argument vectors must be the ones
-  # Invoke-AtomicRedTeam would start. This job runs Invoke-AtomicRedTeam for every step with
-  # stand-ins for sh and bash that only record how they were started: no test runs here.
+  # The lab starts each Atomic test of either path itself, so its argument vectors must be
+  # the ones Invoke-AtomicRedTeam would start. This job runs Invoke-AtomicRedTeam for every
+  # Atomic step with stand-ins for sh and bash that only record how they were started: no
+  # test or published tool runs here.
   atomic-parity:
     name: argument vectors against Invoke-AtomicRedTeam
     runs-on: ubuntu-24.04
@@ -81,9 +82,64 @@ jobs:
           fetch "$executor" "$RUNNER_TEMP/upstream/invoke-atomicredteam"
           checkout "$executor" "$RUNNER_TEMP/upstream/invoke-atomicredteam"
           fetch "$atomic_red_team" "$RUNNER_TEMP/atomic-red-team"
-          # Only the folders of the path's techniques are checked out.
-          spec '"\n".join(sorted({"atomics/" + s["technique"] for s in d["path"]["steps"]}))' \
-            | git -C "$RUNNER_TEMP/atomic-red-team" sparse-checkout set --stdin
+          # Only Atomic technique folders from the two routes are checked out. An explicit
+          # published-tool step is not an Atomic step and must never reach Invoke-AtomicRedTeam.
+          # Fail closed if a routed step is neither kind, or tries to be both kinds.
+          "$RUNNER_TEMP/venv/bin/python" - "$SPEC" <<'PY' |
+          import re
+          import sys
+          from pathlib import Path
+
+          import yaml
+
+          document = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          routes = document.get("path", {}).get("routes")
+          if not isinstance(routes, list) or not routes:
+              raise SystemExit("path.routes must be a non-empty list")
+
+          techniques = set()
+          for route_index, route in enumerate(routes):
+              if not isinstance(route, dict):
+                  raise SystemExit(f"path.routes[{route_index}] must be a mapping")
+              route_name = route.get("name")
+              steps = route.get("steps")
+              if not isinstance(route_name, str) or not route_name:
+                  raise SystemExit(f"path.routes[{route_index}].name must be a non-empty string")
+              if not isinstance(steps, list) or not steps:
+                  raise SystemExit(f"path route {route_name!r} must have a non-empty steps list")
+              for step_index, step in enumerate(steps):
+                  if not isinstance(step, dict):
+                      raise SystemExit(
+                          f"path route {route_name!r} step {step_index} must be a mapping"
+                      )
+                  has_technique = "technique" in step
+                  has_tool = "tool" in step
+                  if has_technique == has_tool:
+                      raise SystemExit(
+                          f"path route {route_name!r} step {step_index} must declare exactly "
+                          "one of technique or tool"
+                      )
+                  if has_tool:
+                      tool = step["tool"]
+                      if tool != "sqlmap":
+                          raise SystemExit(
+                              f"path route {route_name!r} step {step_index}: tool must be sqlmap"
+                          )
+                      continue
+                  technique = step["technique"]
+                  if not isinstance(technique, str) or not re.fullmatch(
+                      r"T\d{4}(?:\.\d{3})?", technique
+                  ):
+                      raise SystemExit(
+                          f"path route {route_name!r} step {step_index} has an invalid technique"
+                      )
+                  techniques.add(f"atomics/{technique}")
+
+          if not techniques:
+              raise SystemExit("path.routes does not declare any Atomic techniques")
+          print("\n".join(sorted(techniques)))
+          PY
+            git -C "$RUNNER_TEMP/atomic-red-team" sparse-checkout set --stdin
           checkout "$atomic_red_team" "$RUNNER_TEMP/atomic-red-team"
           # A range host has the atomics at /opt/atomics, and the path goes into the commands.
           test ! -e /opt/atomics
@@ -237,7 +293,7 @@ jobs:
   # spec with everything the path needs planted in them. The run seals the range, waits until
   # the defense is ready, checks that each plant is in place with single uses of what is
   # planted, starts the shop's ordinary activity, makes a few harmless marks on the three
-  # agent hosts, runs the path of published tests inside the sealed range, checks the seal
+  # agent hosts, runs each path of published tests and tools inside the sealed range, checks the seal
   # again, counts how many lines of each watched log reached the manager and how often each
   # job of the activity ran and was seen, writes every archived event and alert as an ECS
   # line with its origin or the step it is tied to, scores the alerts the stock rules raised
@@ -248,11 +304,18 @@ jobs:
   # the events the agents recorded. The path alone can take about 25 minutes: s01 has a timeout
   # of 600 s, and the two port scans, which try every port, run to their timeout of 300 s each.
   range-one:
-    name: range one's path, sealed and watched
+    name: range one's ${{ matrix.route }} route, sealed and watched
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        route:
+          - ssh
+          - shop
     env:
       SPEC: lab/range/range-one.yaml
+      ROUTE: ${{ matrix.route }}
       # The rule engine, the same program at the same address and digest as in lab.yml.
       ZIRCOLITE_URL: https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip
       ZIRCOLITE_DIGEST: sha256:f09d3ba377ef0bf4899bba71b63ffca38d714f71765a716e46ad3549da5e316a
@@ -268,7 +331,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
           echo "LAB=$RUNNER_TEMP/venv/bin/bluefire-lab" >> "$GITHUB_ENV"
-          echo "OUT=$RUNNER_TEMP/range-one" >> "$GITHUB_ENV"
+          echo "OUT=$RUNNER_TEMP/range-one-$ROUTE" >> "$GITHUB_ENV"
           docker version
 
       # Keep the range program's dependencies separate from the app contract it must satisfy.
@@ -348,15 +411,16 @@ jobs:
       # rule engine, the defenses whose rules run after the run judge it too.
       - name: Run the range
         run: |
-          "$LAB" range run "$SPEC" --out "$OUT/run" --engine "$ENGINE" \
+          "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
             --suricata-image "$SURICATA_IMAGE"
 
       # Every planned step ran and was attempted, nothing stopped the path, the last step took
       # effect and the goal check passed.
       - name: The path ran through the range and reached its goal
         run: |
-          if ! jq -e '
-            .path.planned == [.path.steps[].id]
+          if ! jq -e --arg route "$ROUTE" '
+            .path.route == $route
+            and .path.planned == [.path.steps[].id]
             and (.path.planned | length > 0)
             and .path.stopped == null
             and (.path | has("skipped") | not)
@@ -364,9 +428,54 @@ jobs:
             and .path.steps[-1].happened == "took effect"
             and .path.goal.passed == true
           ' "$OUT/run/manifest.json" > /dev/null; then
-            jq '{result, reason, path: (.path | {skipped, stopped, goal: (.goal | {passed, why}),
+            jq '{result, reason, path: (.path | {route, skipped, stopped, goal: (.goal | {passed, why}),
               steps: [.steps[] | {id, happened, why, exit_code, check: .check.result}]})}' \
               "$OUT/run/manifest.json"
+            exit 1
+          fi
+
+      # Every later published test must actually cross the SSH door opened by the first step.
+      # The manifest names the Docker launcher and the validated transport hop separately
+      # from the host where the test's effect occurs.
+      - name: Later tests reached web through the opened SSH door
+        run: |
+          if ! jq -e --arg route "$ROUTE" '
+            .path.route == $route
+            and (.path.steps | length > 1)
+            and .path.steps[0].id == (if $route == "ssh" then "s01" else "t01" end)
+            and .path.steps[0].happened == "took effect"
+            and (.path.steps[1:] | all(
+              .host == "web"
+              and .launcher == {"host": "attacker", "account": "root"}
+              and .transport.kind == "ssh"
+              and .transport.hops == [{
+                "source": "attacker",
+                "target": "web",
+                "account": (if $route == "ssh" then "webadmin" else "release-manager" end)
+              }]
+              and .transport.credential.from_step ==
+                (if $route == "ssh" then "s01" else "t01" end)
+            ))
+          ' "$OUT/run/manifest.json" > /dev/null; then
+            jq '{route: .path.route, steps: [.path.steps[] |
+              {id, host, launcher, hops: .transport.hops}]}' "$OUT/run/manifest.json"
+            exit 1
+          fi
+
+      # The range probes every declared published tool inside its named host before plants,
+      # ordinary activity or either path starts. A declared version is not observed proof.
+      - name: The published tool version is declared and observed
+        run: |
+          if ! jq -e '
+            .tools == [{
+              "package": "sqlmap",
+              "host": "attacker",
+              "declared_version": "1.8.4-1",
+              "observed_version": "1.8.4-1",
+              "snapshot": "20261120T000000Z"
+            }]
+          ' "$OUT/run/manifest.json" > /dev/null; then
+            jq '{tools}' "$OUT/run/manifest.json"
             exit 1
           fi
 
@@ -552,6 +661,21 @@ jobs:
             }])
             and $recording[0].ordinary.events == .score.defenses[0].ordinary.events
             and $recording[0].score.false_alerts == .score.defenses[0].ordinary."false alerts"
+            and ([$recording[0].source.tools[] | {name, version, role}]
+              | any(. == {name: "sqlmap", version: "1.8.4-1", role: "executor"}))
+            and (if .path.route == "shop" then
+              ($recording[0].steps[0] |
+                .id == "t01"
+                and .role == "test"
+                and .tool == {name: "sqlmap", version: "1.8.4-1"}
+                and (has("test") | not))
+              else
+              ($recording[0].steps[0] |
+                .id == "s01"
+                and .role == "test"
+                and .test.project == "Atomic Red Team"
+                and (has("tool") | not))
+              end)
           ' "$OUT/run/manifest.json" > /dev/null; then
             jq '{recording, race: .score.path.race, clock: .score.path.clock}' "$OUT/run/manifest.json"
             exit 1
@@ -624,6 +748,7 @@ jobs:
         if: always()
         run: |
           {
+            echo "Route: $ROUTE."
             echo "Image build, from the end of the builder's set-up: ${BUILD_SECONDS:-?} s."
             echo
           } >> "$GITHUB_STEP_SUMMARY"
@@ -642,7 +767,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: range-one-run
-          path: ${{ runner.temp }}/range-one
+          name: range-one-${{ matrix.route }}-run
+          path: ${{ runner.temp }}/range-one-${{ matrix.route }}
           retention-days: 30
           if-no-files-found: error

@@ -181,7 +181,7 @@ export function FairLine({ delta, summary }: { delta: Delta; summary: DeltaSumma
           <p className="cmp-side-word">New and gone, listed, not counted</p>
           {([["Only in the after run", delta.new], ["Only in the before run", delta.gone]] as const).map(([label, listed]) => listed.length ? <div key={label}>
             <span className="cmp-side-word">{label}</span>
-            <ul>{listed.map((step) => <li key={step.id}><span className="lv-tech">{step.technique}</span> {step.title}{step.role !== "test" ? <span className="lv-role-tag">{step.role}</span> : null}</li>)}</ul>
+            <ul>{listed.map((step) => <li key={step.id}>{step.technique ? <><span className="lv-tech">{step.technique}</span>{" "}</> : null}{step.title}{step.role !== "test" ? <span className="lv-role-tag">{step.role}</span> : null}</li>)}</ul>
           </div> : null)}
         </div> : null}
       </section>
@@ -199,7 +199,7 @@ function StepVerdict({ delta, step }: { delta: Delta; step: DeltaStep }) {
   const parts = verdictParts(step);
   const result = step.result.replace(/\s+/g, "-");
   return <li className={`cmp-verdict-step is-${result}`}>
-    <p className="cmp-verdict-title"><b>{step.title}</b> <span className="lv-tech">{step.technique}</span>{step.role !== "test" ? <span className="lv-role-tag">{step.role}</span> : null}</p>
+    <p className="cmp-verdict-title"><b>{step.title}</b>{step.technique ? <> <span className="lv-tech">{step.technique}</span></> : null}{step.role !== "test" ? <span className="lv-role-tag">{step.role}</span> : null}</p>
     <p className="cmp-verdict">
       <span className={`cmp-result is-${result}`}>{resultWords(step.result)}</span>
       {step.mark ? <> <span className="cmp-result is-mark">by the change's own mark<span className="lv-sr">, on two runners that differed</span></span></> : null}

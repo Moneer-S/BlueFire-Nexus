@@ -63,7 +63,21 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from . import activity, atomics, build, ossec, packets, plants, rulesets, score, seal, sigma, suricata, wazuh
+from . import (
+    activity,
+    atomics,
+    build,
+    ossec,
+    packets,
+    plants,
+    rulesets,
+    score,
+    seal,
+    sigma,
+    suricata,
+    tool_pins,
+    wazuh,
+)
 from . import path as range_path
 from . import recording as range_recording
 from .spec import Spec, SpecError, load, parse, read
@@ -453,14 +467,18 @@ class Run:
         hold: float,
         rule_engine: Path | None = None,
         *,
+        route: str | None = None,
         suricata_image: str | None = None,
     ):
         self.spec = spec
+        self.published_tools = tool_pins.from_text(spec.text)
         self.out = out
         self.plant = plant
         self.hold = hold
         # The program that evaluates the rule sets of the spec's defenses after the run, when one was given.
         self.rule_engine = rule_engine
+        # The requested named route, or None for a named path's declared default and for legacy paths.
+        self.route = route
         # The already-present immutable image that evaluates retained PCAPs after teardown. The engine
         # never pulls it; the offline adapter uses Docker's --pull never.
         self.suricata_image = suricata_image
@@ -524,6 +542,8 @@ class Run:
                 "note": "the engine's own clock; no result uses it",
             },
         }
+        if self.published_tools:
+            self.manifest["tools"] = tool_pins.declared_records(self.published_tools)
         if spec.wazuh:
             self.manifest["defense"] = {
                 # The pinned version; the seal checks the version the manager and each agent report.
@@ -717,7 +737,7 @@ class Run:
         """
 
         if not any(host.built for host in self.spec.hosts.values()):
-            self.plan = range_path.plan(self.spec, None)
+            self.plan = range_path.plan(self.spec, None, self.route)
         for host in self.spec.hosts.values():
             if host.built:
                 continue
@@ -728,7 +748,7 @@ class Run:
             self.images[host.name] = {"reference": reference, "id": image["Id"], "digest": host.digest}
         if any(host.built for host in self.spec.hosts.values()):
             rendered = build.render(self.spec, self.out / "build")
-            self.plan = range_path.plan(self.spec, rendered.folder)
+            self.plan = range_path.plan(self.spec, rendered.folder, self.route)
             if self.spec.atomics and self.spec.atomics.lock:
                 locked = atomics.read_lock(
                     atomics.lock_path(self.spec).read_text(encoding="utf-8"), self.spec
@@ -937,6 +957,26 @@ class Run:
             timeout=timeout,
             check=False,
         )
+
+    def verify_published_tools(self) -> None:
+        """Prove declared package versions inside their running attacker hosts."""
+
+        if not self.published_tools:
+            return
+
+        def probe(host: str, command: str) -> subprocess.CompletedProcess:
+            return self.execute(self.containers[host], command, 30, "engine:tool-pin")
+
+        try:
+            observed = tool_pins.verify(self.published_tools, probe)
+        except tool_pins.VerificationError as error:
+            # Keep only the canonical partial observations, then fail before
+            # ordinary activity or any path step can start.
+            self.manifest["tools"] = error.records
+            self.write()
+            raise EngineError(str(error)) from error
+        self.manifest["tools"] = observed
+        self.write()
 
     def poll(self, host: str, script: str, deadline: float, tag: str = "engine:ready"):
         """Run a check of bash builtins in a host once a second until it exits 0; None when time ran out.
@@ -1912,6 +1952,8 @@ class Run:
             "stopped": None,
             "notes": list(range_path.NOTES),
         }
+        if self.plan.route is not None:
+            record["route"] = self.plan.route
         self.manifest["path"] = record
         if not (self.manifest.get("plants") or {}).get("passed"):
             record["skipped"] = "a plant check failed, so the range is not the one its spec describes"
@@ -2139,6 +2181,7 @@ class Run:
                 code, result = EXIT_SEAL, "seal failed"
                 reason = "seal failed after the ready gate: " + failing(segmentation)
                 return code
+            self.verify_published_tools()
             sealed = True
             code, result = EXIT_INVALID, "invalid"
             self.plant_checks()
@@ -2317,7 +2360,9 @@ def scored(
         host: list((entry.get("addresses") or {}).values())
         for host, entry in (manifest.get("containers") or {}).items()
     }
-    uses, _ = activity.path_uses(range_path.section(spec), spec.hosts)
+    uses, _ = activity.path_uses(
+        range_path.section(spec, (manifest.get("path") or {}).get("route")), spec.hosts
+    )
     named = judged_by or spec
     # The hashes each rule set's files had when they were fetched into the run's folder, by the run
     # itself, or, for the rule sets of another spec, by the lock beside that spec.
@@ -2567,6 +2612,7 @@ def run(
     hold: float = 0,
     rule_engine: Path | None = None,
     *,
+    route: str | None = None,
     suricata_image: str | None = None,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
@@ -2574,6 +2620,8 @@ def run(
         return EXIT_REFUSED
     try:
         spec = load(spec_path)
+        # Validate selection before creating an output folder or looking at Docker.
+        range_path.section(spec, route)
     except (OSError, SpecError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
@@ -2598,15 +2646,22 @@ def run(
 
     previous = signal.signal(signal.SIGTERM, stop)
     try:
-        engine = Run(
-            spec,
-            Path(spec_path).name,
-            out,
-            plant,
-            hold,
-            rule_engine,
-            suricata_image=suricata_image,
-        )
+        try:
+            run_options = {"suricata_image": suricata_image}
+            if route is not None:
+                run_options["route"] = route
+            engine = Run(
+                spec,
+                Path(spec_path).name,
+                out,
+                plant,
+                hold,
+                rule_engine,
+                **run_options,
+            )
+        except tool_pins.ToolPinError as error:
+            print(f"bluefire-lab range: {error}")
+            return EXIT_REFUSED
         engine.run()
         # The teardown can still change the outcome after the sequence returned.
         code = engine.manifest["exit_code"]
