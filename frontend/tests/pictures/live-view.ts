@@ -824,7 +824,13 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
     pace: 1,
   };
   const frames = loopFrames(path, loop);
-  const pictures = await takeFrames(page, openPath, frames);
+  const pictures = await takeFrames(page, openPath, frames, async ({ place }) => {
+    if (place.step !== copyLate.step || place.at !== copyLate.at) return;
+    await hint.scrollIntoViewIfNeeded();
+    for (const [part, name] of [[outcome, "selected step's outcome"], [fix, "Fix this"], [hint, "rule-start hint"]] as const) {
+      await expect(part, `the loop's held no-alert frame: the ${name} is not wholly inside the 1440 by 900 picture`).toBeInViewport({ ratio: 1 });
+    }
+  });
   // The last frame is the last step just before the loop's first frame.
   await expect(page.getByRole("region", { name: "The step", exact: true })).toContainText(pathLast.title);
   await writeLoop(pictures, frames, 1000, join(folder, "live-view-loop.gif"));
