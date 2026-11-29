@@ -44,7 +44,18 @@ _FILE_CHECK = (
 )
 _CREDENTIAL_GUARD = "credential=$1; shift; " + _FILE_CHECK + 'exec "$@"'
 _PASSWORD_LIST_RUNNER = (
-    "credential=$1; wanted=$2; limit=$3; shift 3; " + _FILE_CHECK + "matches=0; "
+    "credential=$1; wanted=$2; target=$3; limit=$4; shift 4; " + _FILE_CHECK + "umask 077; "
+    "attempt_stderr=$(mktemp /tmp/bluefire-ssh-password-list.XXXXXX) || exit 70; "
+    "trap 'rm -f -- \"$attempt_stderr\"' EXIT HUP INT TERM; "
+    'auth_denied_password="$wanted@$target: Permission denied (password)."; '
+    'auth_denied_publickey_password="$wanted@$target: Permission denied (publickey,password)."; '
+    "is_auth_denied() { "
+    'stderr_bytes=$(wc -c < "$attempt_stderr"); '
+    'for expected in "$auth_denied_password" "$auth_denied_publickey_password"; do '
+    '[ "$stderr_bytes" -eq "$((${#expected} + 1))" ] '
+    '&& grep -Fqx -- "$expected" "$attempt_stderr" && return 0; '
+    "done; return 1; }; "
+    "matches=0; "
     'while IFS=: read -r username password extra || [ -n "$username$password$extra" ]; do '
     '[ "$username" = "$wanted" ] || continue; '
     'if [ -z "$password" ] || [ -n "$extra" ]; then '
@@ -52,8 +63,11 @@ _PASSWORD_LIST_RUNNER = (
     "matches=$((matches + 1)); "
     'if [ "$matches" -gt "$limit" ]; then '
     'printf "%s\\n" "SSH password list has too many entries for $wanted" >&2; exit 69; fi; '
-    'SSHPASS=$password "$@"; code=$?; '
-    'if [ "$code" -ne 5 ]; then exit "$code"; fi; '
+    'SSHPASS=$password "$@" 2>"$attempt_stderr"; code=$?; '
+    'if [ "$code" -eq 0 ]; then cat "$attempt_stderr" >&2; exit 0; fi; '
+    'if [ "$code" -eq 5 ] || [ "$code" -eq 255 ]; then '
+    "if is_auth_denied; then continue; fi; fi; "
+    'cat "$attempt_stderr" >&2; exit "$code"; '
     'done < "$credential"; '
     'if [ "$matches" -eq 0 ]; then '
     'printf "%s\\n" "SSH password list has no entry for $wanted" >&2; exit 67; fi; '
@@ -378,6 +392,7 @@ def invocation(
             "bluefire-ssh-password-list",
             path,
             route.account,
+            route.target,
             str(MAX_PASSWORD_CANDIDATES),
             *launcher,
         )

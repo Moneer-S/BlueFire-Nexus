@@ -246,18 +246,19 @@ def test_password_list_argv_selects_only_the_account_without_putting_candidates_
         ("sh", "-c", "id -un"),
     )
 
-    assert found.exec_argv[:7] == (
+    assert found.exec_argv[:8] == (
         "sh",
         "-c",
         found.exec_argv[2],
         "bluefire-ssh-password-list",
         PASSWORD_LIST,
         "webadmin",
+        "web",
         str(transport.MAX_PASSWORD_CANDIDATES),
     )
-    assert found.exec_argv[7:9] == ("sshpass", "-e")
+    assert found.exec_argv[8:10] == ("sshpass", "-e")
     assert "SSHPASS=$password" in found.exec_argv[2]
-    assert 'if [ "$code" -ne 5 ]' in found.exec_argv[2]
+    assert "Permission denied (publickey,password)." in found.exec_argv[2]
     assert "wrong-password" not in "\0".join(found.docker_argv)
     assert found.exec_argv[-2:] == ("webadmin@web", found.remote_command)
 
@@ -276,7 +277,9 @@ def test_password_list_attempts_matching_entries_in_order_and_stops_on_success(t
         ("sh", "-c", "true"),
     ).exec_argv[2]
     fake_ssh = (
-        'printf "%s\\n" "$SSHPASS" >> "$1"; if [ "$SSHPASS" = right-password ]; then exit 0; fi; exit 5'
+        'printf "%s\\n" "$SSHPASS" >> "$1"; '
+        'if [ "$SSHPASS" = right-password ]; then exit 0; fi; '
+        'printf "%s\\n" "webadmin@web: Permission denied (password)." >&2; exit 5'
     )
 
     done = subprocess.run(
@@ -287,6 +290,7 @@ def test_password_list_attempts_matching_entries_in_order_and_stops_on_success(t
             "password-list-test",
             str(credential),
             "webadmin",
+            "web",
             str(transport.MAX_PASSWORD_CANDIDATES),
             "sh",
             "-c",
@@ -302,6 +306,120 @@ def test_password_list_attempts_matching_entries_in_order_and_stops_on_success(t
     assert done.returncode == 0
     assert attempts.read_text().splitlines() == ["wrong-password", "right-password"]
     assert done.stdout == "" and done.stderr == ""
+
+
+def test_password_list_retries_the_exact_hosted_openssh_auth_denial(tmp_path: Path) -> None:
+    credential = tmp_path / "credentials"
+    credential.write_text("webadmin:wrong-password\nwebadmin:right-password\n")
+    attempts = tmp_path / "attempts"
+    runner = transport.invocation(
+        "attacker-container",
+        parse(contract("password-list")),
+        "step:s02",
+        "/tmp",
+        ("sh", "-c", "true"),
+    ).exec_argv[2]
+    fake_ssh = (
+        'printf "%s\\n" "$SSHPASS" >> "$1"; '
+        'if [ "$SSHPASS" = right-password ]; then exit 0; fi; '
+        'printf "%s\\n" "webadmin@web: Permission denied (publickey,password)." >&2; exit 255'
+    )
+
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            runner,
+            "password-list-test",
+            str(credential),
+            "webadmin",
+            "web",
+            str(transport.MAX_PASSWORD_CANDIDATES),
+            "sh",
+            "-c",
+            fake_ssh,
+            "fake-ssh",
+            str(attempts),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert done.returncode == 0
+    assert attempts.read_text().splitlines() == ["wrong-password", "right-password"]
+    assert done.stdout == "" and done.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("code", "error"),
+    [
+        (5, ""),
+        (5, "remote command failed"),
+        (255, ""),
+        (255, "Host key verification failed."),
+        (255, "ssh: connect to host web port 22: Connection refused"),
+        (255, "remote command failed"),
+        (255, "webadmin@web: Permission denied (publickey,password).\nextra output"),
+        (255, "other@web: Permission denied (publickey,password)."),
+    ],
+    ids=[
+        "exit-5-empty",
+        "exit-5-remote-stderr",
+        "exit-255-empty",
+        "exit-255-host-key",
+        "exit-255-network",
+        "exit-255-remote-stderr",
+        "exit-255-auth-extra-output",
+        "exit-255-auth-wrong-account",
+    ],
+)
+def test_password_list_auth_exit_fails_closed_unless_denial_is_exact(
+    tmp_path: Path, code: int, error: str
+) -> None:
+    credential = tmp_path / "credentials"
+    credential.write_text("webadmin:wrong-password\nwebadmin:right-password\n")
+    attempts = tmp_path / "attempts"
+    runner = transport.invocation(
+        "attacker-container",
+        parse(contract("password-list")),
+        "step:s02",
+        "/tmp",
+        ("sh", "-c", "true"),
+    ).exec_argv[2]
+    fake_ssh = (
+        'printf "%s\\n" "$SSHPASS" >> "$1"; if [ -n "$2" ]; then printf "%s\\n" "$2" >&2; fi; exit "$3"'
+    )
+
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            runner,
+            "password-list-test",
+            str(credential),
+            "webadmin",
+            "web",
+            str(transport.MAX_PASSWORD_CANDIDATES),
+            "sh",
+            "-c",
+            fake_ssh,
+            "fake-ssh",
+            str(attempts),
+            error,
+            str(code),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert done.returncode == code
+    assert attempts.read_text().splitlines() == ["wrong-password"]
+    assert done.stdout == ""
+    assert done.stderr == (f"{error}\n" if error else "")
+    assert "wrong-password" not in done.stderr
+    assert "right-password" not in done.stderr
 
 
 def test_password_list_fails_closed_when_missing_or_over_the_bound(tmp_path: Path) -> None:
@@ -323,6 +441,7 @@ def test_password_list_fails_closed_when_missing_or_over_the_bound(tmp_path: Pat
             "password-list-test",
             str(credential),
             "webadmin",
+            "web",
             str(transport.MAX_PASSWORD_CANDIDATES),
             "sh",
             "-c",
@@ -344,10 +463,11 @@ def test_password_list_fails_closed_when_missing_or_over_the_bound(tmp_path: Pat
             "password-list-test",
             str(credential),
             "webadmin",
+            "web",
             str(transport.MAX_PASSWORD_CANDIDATES),
             "sh",
             "-c",
-            "exit 5",
+            'printf "%s\\n" "webadmin@web: Permission denied (password)." >&2; exit 5',
         ],
         text=True,
         capture_output=True,
