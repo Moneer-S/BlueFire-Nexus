@@ -409,8 +409,11 @@ def test_source_must_have_the_ssh_tools_and_strict_known_host() -> None:
     with pytest.raises(range_spec.SpecError, match="password credential needs sshpass"):
         parse(spec=configured_spec(source_packages=("openssh-client",)))
 
+    without_known_host = range_spec.load(RANGE_ONE)
+    hosts = dict(without_known_host.hosts)
+    hosts["attacker"] = replace(hosts["attacker"], known_hosts=())
     with pytest.raises(range_spec.SpecError, match="needs a known_hosts entry for web"):
-        parse(spec=range_spec.load(RANGE_ONE))
+        parse(spec=replace(without_known_host, hosts=hosts))
 
 
 def test_engine_planted_files_and_keys_cannot_be_transport_credentials() -> None:

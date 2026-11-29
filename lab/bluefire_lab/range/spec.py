@@ -130,7 +130,7 @@ TOOL_STEP_KEYS = {
     "expect",
     "plain",
 }
-TOOL_STEP_REQUIRED = {"host", "to", "check"}
+TOOL_STEP_REQUIRED = {"name", "host", "to", "account", "workdir", "cleanup", "check"}
 ATOMIC_FILE = re.compile(r"atomic:(T[0-9]{4}(?:\.[0-9]{3})?/src/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)\Z")
 REPO = re.compile(r"repo:([a-z][a-z0-9-]*)\Z")
 RELATIVE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z")
@@ -163,6 +163,7 @@ FORBIDDEN_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e
 MAX_DEFENSES = 8
 MAX_RULES = 4
 MAX_NAME = 200
+MAX_PLAIN = 2_000
 MAX_TOOLS = 16
 
 
@@ -417,10 +418,17 @@ class ToolRouteStep:
 
     id: str
     tool: str
+    name: str
     host: str
     to: tuple[str, ...]
+    account: str
+    workdir: str
     args: dict[str, str]
+    timeout: int
+    cleanup: str
     check: dict[str, object]
+    expect: tuple[int, ...]
+    plain: str
     invocation: SqlmapInvocation
 
 
@@ -1650,18 +1658,69 @@ def _tool_route_step(
     if tuple(targets) != (target_host,):
         raise SpecError(f"{label}: to must name only {target_host}, the host in sqlmap's sealed target")
 
+    name = step["name"]
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or name != name.strip()
+        or FORBIDDEN_TEXT.search(name)
+        or len(name) > MAX_NAME
+    ):
+        raise SpecError(
+            f"{label}: name must be canonical non-empty text of at most {MAX_NAME} characters on one line"
+        )
+
+    account = step["account"]
+    if account != "root" or account not in hosts[host].account_names:
+        raise SpecError(f"{label}: the closed sqlmap step must run as root on {host}")
+    workdir = step["workdir"]
+    if workdir != "/tmp":
+        raise SpecError(f"{label}: the closed sqlmap step workdir must be /tmp")
+    timeout = step.get("timeout", 120)
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or not 0 < timeout <= 3600:
+        raise SpecError(f"{label}: timeout must be a number of seconds from 1 to 3600")
+    if step["cleanup"] != "none":
+        raise SpecError(f"{label}: the closed sqlmap step cleanup must be none")
+    expect = step.get("expect", [])
+    if not isinstance(expect, list) or not all(
+        isinstance(rule, int) and not isinstance(rule, bool) for rule in expect
+    ):
+        raise SpecError(f"{label}: expect must list Wazuh rule ids, as in [5715, 5501]")
+    plain = step.get("plain", "")
+    if (
+        not isinstance(plain, str)
+        or plain != plain.strip()
+        or FORBIDDEN_TEXT.search(plain)
+        or len(plain) > MAX_PLAIN
+    ):
+        raise SpecError(
+            f"{label}: plain must be canonical text of at most {MAX_PLAIN} characters on one line"
+        )
+
     check = step["check"]
     if not isinstance(check, dict) or not check:
         raise SpecError(f"{label}: check must be a non-empty mapping")
+    expected_check = {"host": host, "run": sqlmap_step.EFFECT_CHECK_RUN}
+    if check != expected_check:
+        raise SpecError(
+            f"{label}: check must verify the adapter's regular, non-empty mode-0600 credential file"
+        )
 
     return ToolRouteStep(
-        step_id,
-        sqlmap_step.TOOL,
-        host,
-        tuple(targets),
-        dict(step["args"]),
-        dict(check),
-        invocation,
+        id=step_id,
+        tool=sqlmap_step.TOOL,
+        name=name.strip(),
+        host=host,
+        to=tuple(targets),
+        account=account,
+        workdir=workdir,
+        args=dict(step["args"]),
+        timeout=timeout,
+        cleanup="none",
+        check=dict(check),
+        expect=tuple(expect),
+        plain=plain.strip(),
+        invocation=invocation,
     )
 
 

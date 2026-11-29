@@ -238,6 +238,11 @@ def ordinary() -> dict:
 
 def manifest() -> dict:
     started, ended = iso(T0), iso(T0 + 10)
+    spec_text = RANGE_ONE.read_text(encoding="utf-8")
+    spec_document = range_spec.read(spec_text)
+    selected_name = spec_document["path"]["default_route"]
+    selected = next(route for route in spec_document["path"]["routes"] if route["name"] == selected_name)
+    pin = spec_document["tools"][0]
     stock = {
         "id": "wazuh-stock",
         "name": "Wazuh with its stock rules",
@@ -261,7 +266,7 @@ def manifest() -> dict:
     return {
         "range": "range-one",
         "run_id": "20261101T000000Z-packets",
-        "spec": {"file": "range-one.yaml", "text": RANGE_ONE.read_text(encoding="utf-8")},
+        "spec": {"file": "range-one.yaml", "text": spec_text},
         "environment": "made up for this test",
         "result": "sealed",
         "reason": None,
@@ -269,6 +274,15 @@ def manifest() -> dict:
         "containers": {},
         "images": {},
         "atomic_red_team": {"commit": "a" * 40},
+        "tools": [
+            {
+                "package": pin["package"],
+                "host": pin["host"],
+                "declared_version": pin["version"],
+                "observed_version": pin["version"],
+                "snapshot": pin["snapshot"],
+            }
+        ],
         "weaknesses": [],
         "defense": {"wazuh_version": "4.14.10", "agents": ["web"], "manager": "manager"},
         "packet_capture": {
@@ -284,7 +298,8 @@ def manifest() -> dict:
             }
         },
         "path": {
-            "planned": ["s01"],
+            "route": selected_name,
+            "planned": [step["id"] for step in selected["steps"]],
             "steps": [
                 {
                     "id": "s01",

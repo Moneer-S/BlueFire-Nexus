@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from bluefire_lab.range import engine, recording, seal, tool_pins
+from bluefire_lab.range import engine, recording, seal, sqlmap_step, tool_pins
 from bluefire_lab.range.spec import Base, Host, Spec
 
 SNAPSHOT = "20261120T000000Z"
@@ -173,6 +173,38 @@ def test_recording_source_uses_the_observed_version_and_only_canonical_provenanc
         )
     with pytest.raises(ValueError, match="collides"):
         recording.published_tool_sources(document(), {"tools": [record()]}, {"sqlmap"})
+
+
+def test_recorded_tool_step_uses_observed_version_and_no_atomic_identity() -> None:
+    declared = {"tool": "sqlmap", "args": {"url": sqlmap_step.TARGET_URL, "table": "staff"}}
+    invocation = sqlmap_step.parse("sqlmap", declared["args"])
+    manifest_step = {
+        "id": "t01",
+        "tool": "sqlmap",
+        "account": "root",
+        "argv": list(invocation.published_argv),
+        "launch_argv": list(invocation.launch_argv),
+    }
+    verified = tool_pins.verified_records(document(), [record()])
+    versions = {str(entry["package"]): str(entry["observed_version"]) for entry in verified}
+
+    made = recording.step_provenance(declared, manifest_step, versions)
+
+    assert made == {
+        "tool": {"name": "sqlmap", "version": VERSION},
+        "command": "sqlmap -u 'http://web/search.php?q=Blue%20mug' --batch --non-interactive "
+        "--ignore-stdin --ignore-proxy --output-dir /run/bluefire/sqlmap --dump -T staff",
+    }
+    assert "test" not in made and "technique" not in made
+
+    with pytest.raises(ValueError, match="must not claim an Atomic technique or GUID"):
+        recording.step_provenance(declared, {**manifest_step, "guid": "made-up"}, versions)
+    with pytest.raises(ValueError, match="no verified observed version"):
+        recording.step_provenance(declared, manifest_step, {})
+    with pytest.raises(ValueError, match="exact quiet launch argv"):
+        recording.step_provenance(declared, {**manifest_step, "launch_argv": []}, versions)
+    with pytest.raises(ValueError, match="exact published argv"):
+        recording.step_provenance(declared, {**manifest_step, "argv": ["sqlmap"]}, versions)
 
 
 def spec() -> Spec:
