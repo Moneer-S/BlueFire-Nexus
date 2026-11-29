@@ -79,6 +79,103 @@ def test_step_peers_come_only_from_recorded_targets_and_arguments(tmp_path):
     }
 
 
+def transported_record() -> dict:
+    return {
+        "id": "s08",
+        "host": "web",
+        "to": ["build", "inet"],
+        "account": "webadmin",
+        "args": {"domain": "deploy@build"},
+        "started_ns": 100_000_000_000,
+        "ended_ns": 110_000_000_000,
+        "launcher": {"host": "attacker", "account": "root"},
+        "transport": {
+            "kind": "ssh",
+            "hops": [{"source": "attacker", "target": "web", "account": "webadmin"}],
+            "credential": {
+                "kind": "password-list",
+                "path": "/tmp/credstuffuserpass.txt",
+                "from_step": "s01",
+            },
+        },
+    }
+
+
+def test_transport_and_semantic_packet_edges_are_both_tied_to_the_step(tmp_path):
+    stretches, _ = score.stretches({"steps": [transported_record()]}, tmp_path)
+    assert len(stretches) == 1
+    stretch = stretches[0]
+    assert stretch.ssh_hops == (("attacker", "web"),)
+    addresses = {
+        "attacker": ["10.0.0.2"],
+        "web": ["10.0.0.3"],
+        "build": ["10.0.0.4"],
+        "inet": ["10.0.0.5"],
+    }
+    events = [
+        network_event(
+            "10.0.0.2",
+            "10.0.0.3",
+            101.0,
+            102.0,
+            destination_port=22,
+            protocol="ssh",
+        ),
+        network_event(
+            "10.0.0.3",
+            "10.0.0.4",
+            103.0,
+            104.0,
+            destination_port=22,
+            protocol="ssh",
+        ),
+        network_event(
+            "10.0.0.3",
+            "10.0.0.5",
+            105.0,
+            106.0,
+            destination_port=443,
+            protocol="tls",
+        ),
+        network_event(
+            "10.0.0.2",
+            "10.0.0.3",
+            107.0,
+            108.0,
+            destination_port=443,
+            protocol="tls",
+        ),
+    ]
+
+    attributed = score.network_attributed(events, None, addresses, {}, {}, stretches)
+
+    assert attributed == [
+        (score.STEP, None, "s08", "address"),
+        (score.STEP, None, "s08", "address"),
+        (score.STEP, None, "s08", "address"),
+        (score.UNATTRIBUTED, None, None, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda record: record["launcher"].update(account="webadmin"),
+        lambda record: record["transport"]["hops"][0].update(target="db"),
+        lambda record: record["transport"]["hops"][0].update(account="release-manager"),
+        lambda record: record["transport"]["hops"].append(
+            {"source": "web", "target": "build", "account": "deploy"}
+        ),
+    ],
+)
+def test_transport_packet_attribution_refuses_mismatched_provenance(tmp_path, change):
+    record = transported_record()
+    change(record)
+
+    with pytest.raises(ValueError):
+        score.stretches({"steps": [record]}, tmp_path)
+
+
 def test_ordinary_and_step_candidates_are_ambiguous_not_precedence_choices():
     addresses = {
         "client": ["10.0.0.2"],
