@@ -369,9 +369,9 @@ def _a_first_alert_only_another_defense_raised(value: dict[str, Any]) -> list[st
     second["score"]["first_alert_seconds"] = value["score"]["first_alert_seconds"]
     return [
         "defenses[1].steps.s01.first_alert is set, but the step has no counting alert of a "
-        "published rule.",
+        "pinned rule in the defense.",
         "defenses[1].score.first_alert_seconds is set, but no step of role test has a counting "
-        "alert of a published rule.",
+        "alert of a pinned rule in the defense.",
     ]
 
 
