@@ -254,6 +254,27 @@ def test_blocking_mode_retains_a_truthful_non_intervention_when_the_request_cont
     ]
 
 
+def test_non_intervention_can_retain_a_matched_scanner_without_blocking_evaluation() -> None:
+    line = audit_line(
+        modsecurity.BLOCKING,
+        response={"http_code": 200},
+        messages=[{"message": "scanner", "details": {"ruleId": modsecurity.SCANNER_RULE}}],
+    )
+
+    proof = modsecurity.evidence(
+        line,
+        start=0,
+        end=len(line.encode()),
+        mode=modsecurity.BLOCKING,
+        source_ip="172.18.0.2",
+    )
+
+    assert proof is not None
+    assert proof["status"] == 200
+    assert proof["interrupted"] is False
+    assert proof["rule_ids"] == [modsecurity.SCANNER_RULE]
+
+
 def test_blocking_mode_can_truthfully_have_no_relevant_audit_transaction() -> None:
     assert (
         modsecurity.evidence(

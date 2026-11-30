@@ -663,7 +663,7 @@ def evidence(
             # request returned normally and neither scanner+threshold pair
             # claims an intervention. RelevantOnly can also retain no matching
             # line at all; that is represented by evidence() returning None.
-            consistent = found["status"] == 200 and REQUIRED_RULES.isdisjoint(found["rule_ids"])
+            consistent = found["status"] == 200 and INBOUND_BLOCK_RULE not in found["rule_ids"]
             interrupted = False
         if not consistent:
             raise EvidenceError("the matching ModSecurity transaction contradicts the selected mode")
