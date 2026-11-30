@@ -10,6 +10,101 @@ REQUEST = {
         "user_agent_prefix": "sqlmap/",
     },
 }
+SSH_REQUEST = {
+    "id": "s02",
+    "_source_host": "attacker",
+    "_target_host": "web",
+    "_source_ip": "10.0.0.2",
+}
+
+
+def test_fail2ban_proof_binds_the_closed_window_and_exact_ssh_identity() -> None:
+    calls = []
+
+    class Run:
+        def fail2ban_cursor(self, **identity):
+            calls.append(("cursor", identity))
+            return {"journal_cursor": "s=41"}
+
+        def fail2ban_finish(self, cursor):
+            calls.append(("finish", cursor))
+
+        def fail2ban_proof(self, cursor, **identity):
+            calls.append(("proof", cursor, identity))
+            return {
+                "response_id": "fail2ban-sshd",
+                "jail": "sshd",
+                "source_ip": identity["source_ip"],
+                "nft_source_member": True,
+                "attacker_tcp22_denied": True,
+                "control_tcp22_reachable": True,
+            }
+
+    provider = block_proof.for_run(Run())
+    assert provider is not None
+    cursor = provider.before("fail2ban-sshd", SSH_REQUEST)
+    cursor = provider.finish("fail2ban-sshd", SSH_REQUEST, cursor)
+    proof = provider.after("fail2ban-sshd", SSH_REQUEST, cursor)
+
+    identity = {
+        "step_id": "s02",
+        "source_host": "attacker",
+        "target_host": "web",
+        "source_ip": "10.0.0.2",
+    }
+    assert calls == [
+        ("cursor", identity),
+        ("finish", {"journal_cursor": "s=41"}),
+        ("proof", {"journal_cursor": "s=41"}, identity),
+    ]
+    assert proof is not None and proof.result == "pass"
+    assert proof.evidence[0]["response_id"] == "fail2ban-sshd"
+
+
+def test_fail2ban_denial_without_the_runtime_proof_hook_is_rejected() -> None:
+    class Run:
+        def fail2ban_cursor(self, **_identity):
+            return {"journal_cursor": "s=41"}
+
+        def fail2ban_finish(self, _cursor):
+            return None
+
+    provider = block_proof.for_run(Run())
+    assert provider is not None
+    cursor = provider.before("fail2ban-sshd", SSH_REQUEST)
+    cursor = provider.finish("fail2ban-sshd", SSH_REQUEST, cursor)
+    proof = provider.after("fail2ban-sshd", SSH_REQUEST, cursor)
+
+    assert proof is not None and proof.result == "error"
+    assert "lacks its closed real-SSH identity" in proof.basis
+
+
+def test_fail2ban_no_match_or_wrong_response_id_cannot_prove_a_block() -> None:
+    class Run:
+        def __init__(self, evidence):
+            self.evidence = evidence
+
+        def fail2ban_cursor(self, **_identity):
+            return {"journal_cursor": "s=41"}
+
+        def fail2ban_finish(self, _cursor):
+            return None
+
+        def fail2ban_proof(self, _cursor, **_identity):
+            return self.evidence
+
+    def proof(evidence):
+        provider = block_proof.for_run(Run(evidence))
+        assert provider is not None
+        cursor = provider.before("fail2ban-sshd", SSH_REQUEST)
+        cursor = provider.finish("fail2ban-sshd", SSH_REQUEST, cursor)
+        return provider.after("fail2ban-sshd", SSH_REQUEST, cursor)
+
+    no_match = proof(None)
+    wrong_response = proof({"response_id": "ssh-account"})
+
+    assert no_match is not None and no_match.result == "fail"
+    assert wrong_response is not None and wrong_response.result == "error"
 
 
 def test_web_firewall_proof_binds_the_fresh_cursor_and_closed_sqlmap_request() -> None:
