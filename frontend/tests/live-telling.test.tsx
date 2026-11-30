@@ -142,6 +142,25 @@ describe("a step's outcome, told by the step's own clock", () => {
     expect(shownWhileRunning).toBe(true);
     expect(markedAfter).toBe(true);
   }, 60_000);
+
+  it("shows a proved blocked step's declared route turn without inventing a result", () => {
+    const turned = recording({
+      steps: [
+        step("1", 10, 11, {
+          happened: { answer: "blocked", basis: "a fresh response denied this request" },
+          outcome: "stopped",
+          turn: { outcome: "blocked", to_step: "2" },
+        }),
+        step("2", 20, 21),
+      ],
+    });
+
+    const view = open(turned, { step: "1", at: 1.5, paused: true });
+
+    expect(text(view.container, ".lv-badge")).toBe("stopped");
+    expect(text(view.container, ".lv-why")).toContain("The path continued at 2.");
+    expect(text(view.container, ".lv-caption .lv-sr")).toContain("The path continued at 2.");
+  });
 });
 
 describe("the shipped recordings, step by step", () => {

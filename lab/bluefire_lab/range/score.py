@@ -52,8 +52,8 @@ What the defense made of each step (`path_score`), in the words of
 docs/RECORDING.md: `alert` when an alert of the stock rules at the alert level
 or higher is tied to the step, `telemetry only` when at least one event is,
 `no telemetry` otherwise, and `not applicable` when the attack did not start;
-ties by `window` never count. A step cannot be stopped in a range that
-configures no active response. The race: the time from the start of the first
+ties by `window` never count. A proved response block is scored `stopped`
+regardless of visibility. The race: the time from the start of the first
 step to the first such alert, at the moment the manager raised it, against the
 time from the same start to the end of the step that reached the goal, when the
 goal check passed. Both are on one clock: the Docker daemon's for the steps,
@@ -98,7 +98,15 @@ from urllib.parse import urlsplit
 from ..recording import outcome as score_word
 from ..report import count
 from . import activity, ecs, packets, rulesets, sigma, suricata, wazuh
-from .spec import PACKET_CAPTURE, WAZUH_AGENT, WAZUH_RULES, Defense, RuleSet, SpecError
+from .spec import (
+    PACKET_CAPTURE,
+    SSH_ACCOUNT_RESPONSE,
+    WAZUH_AGENT,
+    WAZUH_RULES,
+    Defense,
+    RuleSet,
+    SpecError,
+)
 
 ENGINE = "engine"
 CLEANUP = "cleanup"
@@ -141,6 +149,59 @@ def sensor_id(kind: str, host: str) -> str:
     """A sensor's id in a recording: its kind and the host it runs on."""
 
     return f"{kind}-{host}"
+
+
+def packet_delivery_gaps(capture: dict | None) -> list[dict]:
+    """Exact structurally valid tcpdump delivery gaps, by capture host and interface."""
+
+    if not isinstance(capture, dict):
+        return []
+    hosts = capture.get("hosts")
+    if not isinstance(hosts, dict):
+        return []
+    found = []
+    for host in sorted(hosts):
+        entry = hosts[host]
+        files = entry.get("files") if isinstance(entry, dict) else None
+        if not isinstance(files, dict):
+            continue
+        for name in sorted(files):
+            record = files[name]
+            counters = record.get("tcpdump") if isinstance(record, dict) else None
+            if not isinstance(counters, dict):
+                continue
+            captured = counters.get("captured")
+            received = counters.get("received by filter")
+            dropped = counters.get("dropped by kernel")
+            if not all(type(value) is int and value >= 0 for value in (captured, received, dropped)):
+                continue
+            unaccounted = received - captured - dropped
+            if unaccounted < 0:
+                continue
+            if dropped or unaccounted:
+                found.append(
+                    {
+                        "host": host,
+                        "interface": name.removesuffix(".pcap"),
+                        "received by filter": received,
+                        "captured": captured,
+                        "dropped by kernel": dropped,
+                        "unaccounted": unaccounted,
+                    }
+                )
+    return found
+
+
+def packet_gap_reason(gaps: list[dict]) -> str:
+    """A short exact reason that a packet-backed defense is incomplete."""
+
+    detail = "; ".join(
+        f"{gap['host']}/{gap['interface']}: {gap['received by filter']} received by filter, "
+        f"{gap['captured']} captured, {gap['dropped by kernel']} dropped by kernel, "
+        f"{gap['unaccounted']} unaccounted"
+        for gap in gaps
+    )
+    return f"packet capture has {count(len(gaps), 'delivery gap')} ({detail})"
 
 
 def detector_id(rules: str) -> str:
@@ -1185,7 +1246,7 @@ def race(steps: list[dict], goal: dict | None, agree: bool = True) -> dict:
     return found
 
 
-def path_outcome(race_: dict) -> str:
+def path_outcome(race_: dict, stopped: list[str] | None = None) -> str:
     """Whether the path reached its goal, and after how long, in one sentence: it is the same for every defense."""
 
     if race_.get("start") is None:
@@ -1194,10 +1255,121 @@ def path_outcome(race_: dict) -> str:
         said = f"the path reached its goal {race_['goal_seconds']} s after its first step started"
     else:
         said = f"the path did not reach its goal ({race_.get('not reached') or 'the goal was not reached'})"
+        if stopped:
+            said += "; it was stopped at " + ", ".join(stopped)
     return said if race_.get("result") else f"not a result, the clocks are not shown to agree: {said}"
 
 
-def clock(steps: list[Stretch], events: list[dict], found: list[tuple], records: list[dict]) -> dict:
+def response_clock_lines(
+    steps: list[Stretch], events: list[dict], records: list[dict], out: Path
+) -> tuple[int, int, int]:
+    """Check a stopped SSH step's exact retained denial against its daemon window.
+
+    The path proof names one raw auth.log line. The same full line must have
+    reached Wazuh's archive with an rsyslog timestamp. An address/window tie
+    alone is never a clock anchor.
+    """
+
+    windows = {stretch.step: stretch for stretch in steps}
+    checked, outside, missing = 0, 0, 0
+    for record in records:
+        block = record.get("block")
+        if (
+            record.get("happened") != "blocked"
+            or not isinstance(block, dict)
+            or block.get("response") != SSH_ACCOUNT_RESPONSE
+        ):
+            continue
+        evidence = block.get("evidence")
+        effects = (
+            [
+                item
+                for item in evidence
+                if isinstance(item, dict)
+                and item.get("kind") == "ssh-password-denied"
+                and item.get("step") == record.get("id")
+            ]
+            if isinstance(evidence, list)
+            else []
+        )
+        if block.get("result") != "pass" or len(effects) != 1:
+            missing += 1
+            continue
+        effect = effects[0]
+        auth = effect.get("auth")
+        ref = auth.get("raw") if isinstance(auth, dict) else None
+        target, account, source_ip = (
+            effect.get("target"),
+            effect.get("account"),
+            effect.get("source_ip"),
+        )
+        stamp = auth.get("time") if isinstance(auth, dict) else None
+        number = ref.get("line") if isinstance(ref, dict) else None
+        if (
+            effect.get("source") != "attacker"
+            or (record.get("id"), account, effect.get("exit_code"))
+            not in (("s02", "webadmin", 5), ("t03", "release-manager", 255))
+            or not isinstance(target, str)
+            or HOST_TOKEN.fullmatch(target) is None
+            or not isinstance(account, str)
+            or not account
+            or not isinstance(source_ip, str)
+            or not source_ip
+            or not isinstance(stamp, str)
+            or not stamp
+            or not isinstance(ref, dict)
+            or ref.get("host") != target
+            or ref.get("path") != "/var/log/auth.log"
+            or not isinstance(number, int)
+            or isinstance(number, bool)
+            or number < 1
+        ):
+            missing += 1
+            continue
+        raw = out / "raw" / "hosts" / target / "var" / "log" / "auth.log"
+        try:
+            if raw.stat().st_size > 8 * 1024 * 1024:
+                raise ValueError("the response auth log exceeds its bound")
+            lines = raw.read_text(encoding="utf-8").splitlines()
+            line = lines[number - 1]
+        except (OSError, UnicodeDecodeError, IndexError, ValueError):
+            missing += 1
+            continue
+        wanted = (
+            rf"^{re.escape(stamp)} {re.escape(target)} sshd\[\d+\]: "
+            rf"Failed password for {re.escape(account)} from {re.escape(source_ip)} port \d+ ssh2$"
+        )
+        if re.fullmatch(wanted, line) is None:
+            missing += 1
+            continue
+        archived = [
+            event
+            for event in events
+            if event.get("full_log") == line
+            and (event.get("agent") or {}).get("name") == target
+            and event.get("location") == "/var/log/auth.log"
+        ]
+        if len(archived) != 1 or record.get("id") not in windows:
+            missing += 1
+            continue
+        moment, source = ecs.chosen_time(archived[0])
+        try:
+            raw_moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            missing += 1
+            continue
+        if source != "rsyslog" or raw_moment != moment:
+            missing += 1
+            continue
+        checked += 1
+        window = windows[record["id"]]
+        outside += not (window.started <= moment.timestamp() <= window.ended)
+    return checked, outside, missing
+
+
+def clock(
+    steps: list[Stretch], events: list[dict], found: list[tuple], records: list[dict], out: Path
+) -> dict:
     """Whether the steps' clock and the containers' agree: each program start snoopy logged in a step's session,
     at rsyslog's time in its container, against the Docker daemon's start and end of the step's test.
 
@@ -1226,6 +1398,7 @@ def clock(steps: list[Stretch], events: list[dict], found: list[tuple], records:
         early, late = stretch.started - when, when - stretch.ended
         before, after = max(before, early), max(after, late)
         outside += early > 0 or late > 0
+    response_checked, response_outside, response_missing = response_clock_lines(steps, events, records, out)
     return {
         "steps": "the Docker daemon's times of each test's exec_start and exec_die",
         "alerts": "the manager's time of each alert, or the time on the line it was raised on when that is "
@@ -1235,10 +1408,17 @@ def clock(steps: list[Stretch], events: list[dict], found: list[tuple], records:
         "engine": "the engine's own clock is not used for any of these",
         "program starts checked": counted,
         "outside their step": outside,
+        "response auth lines checked": response_checked,
+        "response auth lines outside their step": response_outside,
+        "response auth lines without exact raw and archive match": response_missing,
         "most seconds before a step's start": round(before, 6),
         "most seconds after a step's end": round(after, 6),
         "steps on the engine's clock": engine_timed,
-        "agree": counted > 0 and outside == 0 and not engine_timed,
+        "agree": (counted + response_checked) > 0
+        and outside == 0
+        and response_outside == 0
+        and response_missing == 0
+        and not engine_timed,
         "manager's time against the line's": {
             "lines": len(lags),
             "earlier than the line": sum(1 for lag in lags if lag < 0),
@@ -1259,6 +1439,7 @@ def path_score(
     alerts: list[dict],
     picked: list[tuple],
     alert_level: int,
+    out: Path,
 ) -> dict:
     """What the defense made of each step of the path, the race, and how the run's clocks agree."""
 
@@ -1336,12 +1517,13 @@ def path_score(
         }
         scored.append(entry)
     words = Counter(step["outcome"] for step in scored)
-    checked = clock(steps, events, found, path["steps"])
+    checked = clock(steps, events, found, path["steps"], out)
     return {
         "alert_level": alert_level,
         "steps": scored,
         "outcomes": {
-            word: words[word] for word in ("alerted", "seen", "unseen", "no effect", "inconclusive")
+            word: words[word]
+            for word in ("stopped", "alerted", "seen", "unseen", "no effect", "inconclusive")
         },
         "race": race(scored, path.get("goal"), checked["agree"]),
         "clock": checked,
@@ -1929,7 +2111,8 @@ def judge(
             del raced["first_alert"]["raised"]
         found["steps"] = steps
         found["outcomes"] = {
-            word: words[word] for word in ("alerted", "seen", "unseen", "no effect", "inconclusive")
+            word: words[word]
+            for word in ("stopped", "alerted", "seen", "unseen", "no effect", "inconclusive")
         }
         found["race"] = raced
     ordinary = matched_rules([m for m in mine if m["origin"] == ORDINARY])
@@ -1967,8 +2150,9 @@ def not_judged(
     hosts: dict[str, list[str]],
     sets: dict[str, dict],
     sensor_errors: dict[str, str] | None = None,
+    sensor_incomplete: dict[str, str] | None = None,
 ) -> dict:
-    """A defense that did not judge the run, with unavailable sensors and rule sets named."""
+    """A defense that did not judge the run, with unavailable or incomplete inputs named."""
 
     why = [
         f"its rule set {rules} was not evaluated: {sets[rules].get('not evaluated')}"
@@ -1979,6 +2163,11 @@ def not_judged(
         f"its sensor {kind} was unavailable: {(sensor_errors or {})[kind]}"
         for kind in defense.sensors
         if kind in (sensor_errors or {})
+    ]
+    why += [
+        f"its sensor {kind} was incomplete: {(sensor_incomplete or {})[kind]}"
+        for kind in defense.sensors
+        if kind in (sensor_incomplete or {})
     ]
     return {
         "id": defense.id,
@@ -2110,7 +2299,7 @@ def record(
         result = ordinary_day(alerts, [p[:2] for p in picked], counts, alert_level, jobs, activity_record)
         result["unattributed events by host and source"] = dict(sorted(unattributed.items()))
         if path and path.get("steps"):
-            result["path"] = path_score(path, steps, events, found, alerts, picked, alert_level)
+            result["path"] = path_score(path, steps, events, found, alerts, picked, alert_level, out)
             written = []
             for step_record in path["steps"]:
                 scored = next(s for s in result["path"]["steps"] if s["id"] == step_record["id"])
@@ -2195,7 +2384,7 @@ def record(
                     shutil.rmtree(stale_network)
                 section["network"] = {"evaluated": False, "not evaluated": network_error}
 
-        # Every defense judges the same run: live manager alerts plus matches from the evaluator
+        # Every complete defense judges the same run: live manager alerts plus matches from the evaluator
         # appropriate to each retained rule-set kind.
         matches = {PINNED: live_matches(alerts, picked, places, alert_level)}
         sets: dict[str, dict] = {}
@@ -2229,6 +2418,8 @@ def record(
             PACKET_CAPTURE: packet_hosts,
         }
         sensor_errors = {PACKET_CAPTURE: network_error} if network_error else {}
+        gaps = packet_delivery_gaps(packet_capture)
+        sensor_incomplete = {PACKET_CAPTURE: packet_gap_reason(gaps)} if gaps else {}
         agree = result["path"]["clock"]["agree"] if "path" in result else True
         all_events = [*events, *network_documents]
         all_ties = [*found, *network_ties]
@@ -2243,10 +2434,10 @@ def record(
                 }
             )
             ready = all(detector_id(rules) in matches for rules in defense.rules) and not any(
-                kind in unavailable for kind in defense.sensors
+                kind in unavailable or kind in sensor_incomplete for kind in defense.sensors
             )
-            judged.append(
-                judge(
+            if ready:
+                defense_result = judge(
                     defense,
                     hosts,
                     matches,
@@ -2257,9 +2448,17 @@ def record(
                     agree,
                     result,
                 )
-                if ready
-                else not_judged(defense, hosts, sets, unavailable)
-            )
+            else:
+                defense_result = not_judged(
+                    defense,
+                    hosts,
+                    sets,
+                    unavailable,
+                    sensor_incomplete,
+                )
+                if gaps and PACKET_CAPTURE in defense.sensors:
+                    defense_result["incomplete"] = {"packet delivery gaps": gaps}
+            judged.append(defense_result)
         result["defenses"] = judged
         # A spec that names no defense has the one above, and its recording is written as before.
         result["defenses named"] = bool(defenses)
@@ -2451,29 +2650,42 @@ def _rule(match: dict) -> str:
     return f"{_cell(match['title'])} (level {match['level']})"
 
 
+def _defense_result(defense: dict) -> str:
+    """A complete, unavailable or packet-delivery-incomplete defense result in table words."""
+
+    incomplete = defense.get("incomplete") or {}
+    gaps = incomplete.get("packet delivery gaps") or []
+    if gaps:
+        return "INCOMPLETE: " + packet_gap_reason(gaps)
+    return "complete" if defense.get("judged") else "not judged"
+
+
 def defenses_table(manifest: dict) -> list[str]:
     """One row for each defense: its sensors, its rules, how many steps it alerted on, saw and did not see,
-    its first alert against the goal, and its false alerts on the ordinary day."""
+    whether that result is complete, its first alert against the goal, and its false alerts on the ordinary
+    day."""
 
     judged = (manifest.get("score") or {}).get("defenses") or []
     if not judged:
         return []
     lines = [
-        "| Defense | Sensors | Rules | Steps alerted on | Steps seen, no alert | Steps not seen | First alert "
+        "| Defense | Sensors | Rules | Result | Steps stopped | Steps alerted on | Steps seen, no alert | Steps not seen | First alert "
         "| False alerts on the ordinary day |",
-        "|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for defense in judged:
         start = f"| {_cell(defense['name'])} (`{defense['id']}`) | {_sensors(defense['sensors'])} | "
-        start += f"{_cell(_rule_words(manifest, defense))} | "
+        start += f"{_cell(_rule_words(manifest, defense))} | {_cell(_defense_result(defense))} | "
         if not defense["judged"]:
-            lines.append(start + "not judged | not judged | not judged | not judged | not judged |")
+            lines.append(
+                start + "not judged | not judged | not judged | not judged | not judged | not judged |"
+            )
             continue
         words, raced = defense.get("outcomes"), defense.get("race") or {}
         steps = (
-            f"{words['alerted']} | {words['seen']} | {words['unseen']}"
+            f"{words.get('stopped', 0)} | {words['alerted']} | {words['seen']} | {words['unseen']}"
             if words
-            else "no path | no path | no path"
+            else "no path | no path | no path | no path"
         )
         alert, reached = raced.get("first_alert_seconds"), raced.get("goal_seconds")
         if alert is None:
@@ -2497,7 +2709,7 @@ def defenses_table(manifest: dict) -> list[str]:
         if not defense["judged"]:
             lines += [f"The defense `{defense['id']}` was not judged: {_cell(defense['not judged'])}.", ""]
     lines += [
-        "Every defense judges the same run and counts only what its own sensors recorded and its own rules "
+        "Every complete defense judges the same run and counts only what its own sensors recorded and its own rules "
         "matched. A match counts as an alert at level high or critical, which for Wazuh's rules is level 12 "
         "or higher; a rule that ran after the run counts from the time of the event it matched. A false "
         "alert is a rule that counts and matched ordinary work, whatever the number of its matches.",
@@ -2649,7 +2861,15 @@ def path_summary(manifest: dict) -> str:
     level = found["alert_level"]
     race_ = found["race"]
     day = manifest.get("score") or {}
-    outcome = path_outcome(race_)
+    turned = {
+        record.get("id")
+        for record in (manifest.get("path") or {}).get("steps") or []
+        if record.get("turn") is not None
+    }
+    terminal_stops = [
+        step["id"] for step in found["steps"] if step["outcome"] == "stopped" and step["id"] not in turned
+    ]
+    outcome = path_outcome(race_, terminal_stops)
     lines = []
     if manifest.get("result") != "sealed":
         lines += [
@@ -2741,10 +2961,20 @@ def path_summary(manifest: dict) -> str:
             lines.append("")
     check = found["clock"]
     lag = check["manager's time against the line's"]
+    stopped_steps = [step["id"] for step in found["steps"] if step["outcome"] == "stopped"]
+    stopped_words = "Stopped steps: " + (", ".join(stopped_steps) if stopped_steps else "none") + ". "
     lines += [
         f"One clock. Steps: {check['steps']}. Alerts: {check['alerts']}. Checked: "
         f"{check['program starts checked']} program starts in the steps' sessions, at their containers' time, "
         f"{check['outside their step']} outside their step's daemon times"
+        + (
+            f"; {check['response auth lines checked']} response auth lines matched exact raw and "
+            f"archived lines, {check['response auth lines outside their step']} outside their "
+            "step's daemon times"
+            if check["response auth lines checked"]
+            or check["response auth lines without exact raw and archive match"]
+            else ""
+        )
         + (
             "; the daemon's times of "
             + ", ".join(check["steps on the engine's clock"])
@@ -2759,7 +2989,7 @@ def path_summary(manifest: dict) -> str:
         f"{lag['earlier than the line']} of {lag['lines']} lines. An alert counts from the manager's time of "
         "it, or from its line's time when the manager's is earlier.",
         "",
-        "No step can be stopped: the range configures no active response. "
+        stopped_words + "A stopped step has both an absent effect and fresh positive response evidence. "
         f"An event that only falls inside a step's time span, from its start to {GRACE} s after its end, is "
         "coincident and is not counted as the step's. "
         "Unattributed: "

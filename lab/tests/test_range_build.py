@@ -5,14 +5,16 @@ import dataclasses
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from bluefire_lab.range import atomics, build
+from bluefire_lab.range import active_response, atomics, build
 from bluefire_lab.range import spec as range_spec
 
 SMALL = Path(__file__).parent / "fixtures" / "range" / "small" / "small.yaml"
+RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
 # Stand-in contents of the published files the small range carries, as its lock gives them.
 PUBLISHED = {
     "LICENSE.txt": b"The MIT License, a stand-in\n",
@@ -33,6 +35,17 @@ def loaded(changed: dict | None = None) -> range_spec.Spec:
     return range_spec.parse(changed or document(), folder=SMALL.parent)
 
 
+def response_loaded() -> range_spec.Spec:
+    changed = document()
+    changed["defense"]["wazuh"]["ssh_response"] = {
+        "id": "ssh-account",
+        "rule_id": 40112,
+        "account": "admin",
+    }
+    changed["defense"]["watch"]["logs"].append({"path": range_spec.ACTIVE_RESPONSE_LOG, "format": "syslog"})
+    return loaded(changed)
+
+
 def rendered_files(spec: range_spec.Spec) -> dict[str, bytes]:
     return build.files(spec, atomics.fetch(spec, fake_get))
 
@@ -48,21 +61,58 @@ def stage(dockerfile: str, name: str) -> str:
     return "\n".join(lines[start:end])
 
 
-def test_the_same_spec_renders_the_same_files_and_tags(tmp_path: Path) -> None:
-    first = build.render(loaded(), tmp_path / "one", fake_get)
-    second = build.render(loaded(), tmp_path / "two", fake_get)
+def test_each_render_gets_fresh_keys_and_the_exact_context_reopens_with_the_same_tags(
+    tmp_path: Path,
+) -> None:
+    spec = loaded()
+    first = build.render(spec, tmp_path / "one", fake_get)
+    second = build.render(spec, tmp_path / "two", fake_get)
 
     names = sorted(p.relative_to(first.folder).as_posix() for p in first.folder.rglob("*") if p.is_file())
     assert names == sorted(
         p.relative_to(second.folder).as_posix() for p in second.folder.rglob("*") if p.is_file()
     )
-    for name in names:
+    deterministic = [
+        name for name in names if name != build.BAKE and not name.startswith(build.KEY_BUNDLE + "/")
+    ]
+    for name in deterministic:
         assert (first.folder / name).read_bytes() == (second.folder / name).read_bytes(), name
-    assert first.tags == second.tags
+    assert first.digest != second.digest
+    assert first.tags != second.tags
     assert first.tags == {
         host: f"bluefire-lab-sm-{host}:{first.digest}" for host in ("manager", "web", "db", "inet")
     }
     assert len(first.digest) == 16
+    reopened = build.load_rendered(spec, first.folder, fake_get)
+    assert reopened.digest == first.digest
+    assert reopened.tags == first.tags
+
+
+def test_the_account_response_changes_the_build_and_ships_only_inside_agent_hosts() -> None:
+    spec = response_loaded()
+    fetched = atomics.fetch(spec, fake_get)
+    off = build.files(spec, fetched)
+    guarded = build.files(spec, fetched, ssh_response_mode=active_response.ACCOUNT)
+    dockerfile = guarded[build.DOCKERFILE].decode()
+
+    assert "files/end-account-sessions.py" not in off
+    assert guarded["files/end-account-sessions.py"].startswith(b"#!/usr/bin/python3\n")
+    settings = json.loads(guarded["files/ossec-settings.json"])
+    assert settings["ssh_response"] == {"id": "ssh-account", "rule_id": 40112, "account": "admin"}
+    web = stage(dockerfile, "host-web")
+    assert "python3-minimal" in web
+    assert (
+        "COPY --chown=root:wazuh --chmod=0750 files/end-account-sessions.py "
+        "/var/ossec/active-response/bin/end-account-sessions"
+    ) in web
+    assert "end-account-sessions" not in stage(dockerfile, "host-db")
+    assert "end-account-sessions" not in stage(dockerfile, "host-inet")
+    assert build.context_hash(off) != build.context_hash(guarded)
+
+
+def test_account_response_mode_needs_a_declared_response() -> None:
+    with pytest.raises(ValueError, match="needs defense.wazuh.ssh_response"):
+        build.dockerfile(loaded(), active_response.ACCOUNT)
 
 
 def a_copy(tmp_path: Path) -> Path:
@@ -141,7 +191,7 @@ def test_every_base_image_is_pinned_and_the_agent_package_is_checked() -> None:
 
     froms = [line.split()[1] for line in dockerfile.splitlines() if line.startswith("FROM ")]
     assert {f for f in froms if "@" in f} == {spec.base.image, spec.wazuh.manager_image}
-    assert set(froms) - {spec.base.image, spec.wazuh.manager_image} == {"ubuntu", "base"}
+    assert set(froms) - {spec.base.image, spec.wazuh.manager_image} == {"ubuntu", "base", "scratch"}
     assert f'echo "{spec.wazuh.agent_sha512}  /wazuh-agent.deb" | sha512sum -c -' in stage(
         dockerfile, "fetch"
     )
@@ -298,21 +348,17 @@ def test_the_sudo_rule_names_only_the_commands_the_spec_gives() -> None:
     assert files["files/web/sudoers-admin"] == b"admin ALL=(root) NOPASSWD: /usr/bin/id\n"
 
 
-def test_keys_are_made_in_the_keys_stage_and_copied_with_their_owner_and_mode() -> None:
+def test_images_copy_the_renderer_key_bundle_with_their_owner_and_mode() -> None:
     spec = loaded()
     web = stage(build.dockerfile(spec), "host-web")
-    script = build.keys_script(spec)
+    keys = stage(build.dockerfile(spec), "keys")
     admin_ssh = build.home("admin") + "/.ssh"
     app_ssh = build.home("app") + "/.ssh"
 
-    assert "ssh-keygen -q -t ed25519 -N '' -C 'host key of web' -f /keys/host/web" in script
-    assert "ssh-keygen -q -t rsa -b 3072 -N '' -C 'admin@web' -f /keys/key/deploy" in script
-    assert "cat /keys/key/deploy.pub >> /keys/authorized/web/app" in script
-    # The known_hosts entry names the host as the path's ssh looks it up: by its name alone.
-    assert (
-        "printf '%s %s\\n' web \"$(cut -d' ' -f1,2 /keys/host/web.pub)\" >> /keys/known_hosts/web/admin"
-        in script
-    )
+    assert "FROM scratch AS keys" in keys
+    assert "COPY files/keys/ /keys/" in keys
+    assert "RUN" not in keys
+    assert "ssh-keygen" not in build.dockerfile(spec)
     assert f"COPY --from=keys --chown=admin:admin --chmod=0600 /keys/key/deploy {admin_ssh}/id_rsa" in web
     assert (
         f"COPY --from=keys --chown=app:app --chmod=0600 /keys/authorized/web/app {app_ssh}/authorized_keys"
@@ -321,6 +367,153 @@ def test_keys_are_made_in_the_keys_stage_and_copied_with_their_owner_and_mode() 
     assert f"install -d -m 0700 -o admin -g admin {admin_ssh}" in web
     # The host keys the package made are replaced by the one made in the keys stage.
     assert web.index("RUN rm -f /etc/ssh/ssh_host_*") < web.index(f"/keys/host/web {build.HOST_KEY}")
+
+
+def test_render_writes_one_coherent_key_bundle_before_bake(tmp_path: Path) -> None:
+    spec = loaded()
+    rendered = build.render(spec, tmp_path / "range", fake_get)
+    plan = json.loads((rendered.folder / build.BAKE).read_text())
+    bundle = rendered.folder / build.KEY_BUNDLE
+    expected = {
+        "host/web",
+        "host/web.pub",
+        "key/deploy",
+        "key/deploy.pub",
+        "authorized/web/app",
+        "known_hosts/web/admin",
+    }
+    found = {path.relative_to(bundle).as_posix() for path in bundle.rglob("*") if path.is_file()}
+
+    assert found == expected
+    assert (bundle / "host/web").stat().st_mode & 0o777 == 0o600
+    assert (bundle / "key/deploy").stat().st_mode & 0o777 == 0o600
+    assert (bundle / "host/web.pub").stat().st_mode & 0o777 == 0o644
+
+    derived = subprocess.run(
+        ["ssh-keygen", "-y", "-f", str(bundle / "key/deploy")],
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout.split()
+    public = (bundle / "key/deploy.pub").read_text().split()
+    assert derived[:2] == public[:2]
+    assert (bundle / "authorized/web/app").read_text().split()[:2] == public[:2]
+
+    host_public = (bundle / "host/web.pub").read_text().split()
+    known = (bundle / "known_hosts/web/admin").read_text().split()
+    assert known[0] == "web"
+    assert known[1:3] == host_public[:2]
+
+    assert set(plan["target"]) == {"manager", "web", "db", "inet"}
+    assert all(target["context"] == "." for target in plan["target"].values())
+    assert all("no-cache-filter" not in target for target in plan["target"].values())
+
+
+def test_range_one_bundle_has_all_seven_live_host_keys_and_matching_authorizations(
+    tmp_path: Path,
+) -> None:
+    spec = range_spec.load(RANGE_ONE)
+    bundle = tmp_path / "keys"
+    build.generate_key_bundle(spec, bundle)
+
+    known_entries = 0
+    for host in spec.hosts.values():
+        for known in host.known_hosts:
+            known_file = bundle / "known_hosts" / host.name / known.account
+            for target in known.hosts:
+                found = subprocess.run(
+                    ["ssh-keygen", "-F", target, "-f", str(known_file)],
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                ).stdout.splitlines()
+                lines = [line.split() for line in found if line and not line.startswith("#")]
+                assert len(lines) == 1
+                assert lines[0][1:3] == (bundle / "host" / f"{target}.pub").read_text().split()[:2]
+                known_entries += 1
+    assert known_entries == 7
+
+    for (target, account), names in build.authorized(spec).items():
+        accepted = [
+            line.split()[:2] for line in (bundle / "authorized" / target / account).read_text().splitlines()
+        ]
+        expected = [(bundle / "key" / f"{name}.pub").read_text().split()[:2] for name in names]
+        assert accepted == expected
+
+
+def test_separate_known_host_declarations_for_one_account_are_all_kept(tmp_path: Path) -> None:
+    changed = document()
+    changed["hosts"]["web"]["known_hosts"] = [
+        {"account": "admin", "hosts": ["web"], "hashed": False},
+        {"account": "admin", "hosts": ["web"], "hashed": False},
+    ]
+    bundle = tmp_path / "keys"
+
+    build.generate_key_bundle(loaded(changed), bundle)
+
+    lines = (bundle / "known_hosts/web/admin").read_text().splitlines()
+    assert len(lines) == 2
+    assert all(line.split()[0] == "web" for line in lines)
+
+
+def test_loaded_context_is_bound_to_the_spec_and_both_guard_modes(tmp_path: Path) -> None:
+    spec = response_loaded()
+    rendered = build.render(
+        spec,
+        tmp_path / "range",
+        fake_get,
+        ssh_response_mode=active_response.ACCOUNT,
+    )
+    settings = json.loads((rendered.folder / build.BUILD_SETTINGS).read_text())
+
+    assert settings == {
+        "version": 1,
+        "spec_sha256": spec.sha256,
+        "ssh_response_mode": "account",
+        "web_firewall_mode": "detection",
+    }
+    assert (
+        build.load_rendered(
+            spec,
+            rendered.folder,
+            fake_get,
+            ssh_response_mode=active_response.ACCOUNT,
+        ).tags
+        == rendered.tags
+    )
+    with pytest.raises(range_spec.SpecError, match="does not match the spec and guard modes"):
+        build.load_rendered(spec, rendered.folder, fake_get, ssh_response_mode=active_response.OFF)
+    with pytest.raises(ValueError, match="blocking mode was selected"):
+        build.load_rendered(
+            spec,
+            rendered.folder,
+            fake_get,
+            ssh_response_mode=active_response.ACCOUNT,
+            web_firewall_mode="blocking",
+        )
+
+
+def test_retained_context_has_a_receipt_but_no_private_key_bytes(tmp_path: Path) -> None:
+    spec = loaded()
+    rendered = build.render(spec, tmp_path / "range", fake_get)
+    retained = tmp_path / "retained"
+    private = {
+        relative: (rendered.folder / build.KEY_BUNDLE / relative).read_bytes()
+        for relative in build.private_key_files(spec)
+    }
+
+    build.retain(rendered, spec, retained)
+
+    assert all(not (retained / build.KEY_BUNDLE / relative).exists() for relative in private)
+    assert (retained / build.KEY_BUNDLE / "host/web.pub").is_file()
+    assert (retained / build.KEY_BUNDLE / "key/deploy.pub").is_file()
+    receipt = json.loads((retained / build.KEY_RECEIPT).read_text())
+    assert receipt["context_sha256"] == rendered.digest
+    assert {item["path"] for item in receipt["private_files"]} == {
+        f"{build.KEY_BUNDLE}/{relative}" for relative in private
+    }
+    retained_bytes = [path.read_bytes() for path in retained.rglob("*") if path.is_file()]
+    assert all(secret not in retained_bytes for secret in private.values())
 
 
 def test_the_ssh_server_takes_the_spec_settings_and_pam_unix_loses_its_delay() -> None:

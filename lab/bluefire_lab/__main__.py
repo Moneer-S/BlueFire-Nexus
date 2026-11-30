@@ -8,7 +8,9 @@ import sys
 from pathlib import Path
 
 from . import atomic, compare, evaluate, pair, recording, replay, report, run
+from .range import active_response
 from .range import engine as range_engine
+from .range import modsecurity as range_modsecurity
 from .range import retain as range_retain
 from .range import retained as range_retained
 
@@ -134,6 +136,23 @@ def main(arguments: list[str] | None = None) -> int:
         help="named route to run; without it a named path uses its declared default",
     )
     bringing.add_argument(
+        "--ssh-response-mode",
+        choices=active_response.MODES,
+        default=active_response.OFF,
+        help="enable the declared Wazuh account response; default: off",
+    )
+    bringing.add_argument(
+        "--web-firewall-mode",
+        choices=range_modsecurity.MODES,
+        default=range_modsecurity.DETECTION,
+        help="run a configured ModSecurity/OWASP CRS host in detection or blocking mode (default: detection)",
+    )
+    bringing.add_argument(
+        "--build-context",
+        type=Path,
+        help="an exact context previously written by range render and baked for these guard modes",
+    )
+    bringing.add_argument(
         "--plant",
         choices=range_engine.PLANTS,
         help="plant one break, to show that the seal catches it; the run then fails",
@@ -160,6 +179,18 @@ def main(arguments: list[str] | None = None) -> int:
     )
     rendering.add_argument("spec", type=Path, help="the range's spec file")
     rendering.add_argument("--out", type=Path, required=True, help="folder for the build context")
+    rendering.add_argument(
+        "--ssh-response-mode",
+        choices=active_response.MODES,
+        default=active_response.OFF,
+        help="render the declared Wazuh account response into the images; default: off",
+    )
+    rendering.add_argument(
+        "--web-firewall-mode",
+        choices=range_modsecurity.MODES,
+        default=range_modsecurity.DETECTION,
+        help="bind this context to detection or blocking mode (default: detection)",
+    )
     locking = actions.add_parser(
         "lock",
         help="fetch the published files the spec's hosts carry and the files of its public rule sets, each at "
@@ -262,11 +293,21 @@ def main(arguments: list[str] | None = None) -> int:
                 suricata_image=options.suricata_image,
             )
         if options.action == "render":
-            return range_engine.render(options.spec, options.out)
+            return range_engine.render(
+                options.spec,
+                options.out,
+                ssh_response_mode=options.ssh_response_mode,
+                web_firewall_mode=options.web_firewall_mode,
+            )
         if options.action == "lock":
             return range_engine.lock(options.spec)
         if options.action == "rules":
             return range_engine.rules(options.spec, options.out)
+        response_options = {}
+        if options.ssh_response_mode != active_response.OFF:
+            response_options["ssh_response_mode"] = options.ssh_response_mode
+        if options.build_context is not None:
+            response_options["build_context"] = options.build_context
         return range_engine.run(
             options.spec,
             options.out,
@@ -275,6 +316,8 @@ def main(arguments: list[str] | None = None) -> int:
             rule_engine=options.engine,
             route=options.route,
             suricata_image=options.suricata_image,
+            web_firewall_mode=options.web_firewall_mode,
+            **response_options,
         )
     if options.command == "atomic":
         return atomic.write(options.spec, options.atomics, options.out)

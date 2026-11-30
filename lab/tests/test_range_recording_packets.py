@@ -286,9 +286,22 @@ def manifest() -> dict:
         "weaknesses": [],
         "defense": {"wazuh_version": "4.14.10", "agents": ["web"], "manager": "manager"},
         "packet_capture": {
-            "hosts": {"web": {"files": {"eth0.pcap": {"packets": 320}}}},
-            "delivery_gap": True,
-            "delivery_findings": ["web: eth0.pcap: 2 packets dropped by the kernel"],
+            "hosts": {
+                "web": {
+                    "files": {
+                        "eth0.pcap": {
+                            "packets": 320,
+                            "tcpdump": {
+                                "captured": 320,
+                                "received by filter": 320,
+                                "dropped by kernel": 0,
+                            },
+                        }
+                    }
+                }
+            },
+            "delivery_gap": False,
+            "delivery_findings": [],
         },
         "ecs": {
             "network": {
@@ -356,6 +369,68 @@ def manifest() -> dict:
             },
         },
     }
+
+
+def test_packet_delivery_gap_keeps_the_host_defense_and_names_the_packet_defense_incomplete() -> None:
+    made_up = manifest()
+    gaps = [
+        {
+            "host": "web",
+            "interface": "eth0",
+            "received by filter": 321,
+            "captured": 320,
+            "dropped by kernel": 0,
+            "unaccounted": 1,
+        }
+    ]
+    capture = made_up["packet_capture"]
+    capture["hosts"]["web"]["files"]["eth0.pcap"]["tcpdump"]["received by filter"] = 321
+    capture["delivery_gap"] = True
+    capture["delivery_findings"] = [
+        "web: eth0.pcap: tcpdump received 321 packets by the filter, captured 320 and dropped 0"
+    ]
+    complete = made_up["score"]["defenses"][1]
+    made_up["score"]["defenses"][1] = {
+        "id": complete["id"],
+        "name": complete["name"],
+        "sensors": complete["sensors"],
+        "rules": complete["rules"],
+        "detectors": complete["detectors"],
+        "judged": False,
+        "not judged": (
+            "its sensor packet-capture was incomplete: packet capture has 1 delivery gap "
+            "(web/eth0: 321 received by filter, 320 captured, 0 dropped by kernel, 1 unaccounted)"
+        ),
+        "incomplete": {"packet delivery gaps": gaps},
+    }
+    stock, packets = made_up["score"]["defenses"]
+
+    assert made_up["result"] == "sealed" and made_up["exit_code"] == 0
+    assert stock["judged"] is True
+    assert packets["judged"] is False
+    assert packets["incomplete"] == {"packet delivery gaps": gaps}
+    notes = " ".join(
+        recording.notes(
+            made_up,
+            made_up["score"]["path"],
+            made_up["path"],
+            range_spec.read(made_up["spec"]["text"]),
+            0,
+            0,
+        )
+    )
+    assert "1 defense judged this one run" in notes
+    assert (
+        "The defense packets-et-open of the spec is not in this recording: it was not judged, since "
+        "its sensor packet-capture was incomplete: packet capture has 1 delivery gap (web/eth0: "
+        "321 received by filter, 320 captured, 0 dropped by kernel, 1 unaccounted)."
+    ) in notes
+    assert "The detector et-open" not in notes
+    assert (
+        "Packet capture has a delivery gap: web: eth0.pcap: tcpdump received 321 packets by the "
+        "filter, captured 320 and dropped 0; see packet_capture in the manifest."
+    ) in notes
+    assert "packets dropped by the kernel" not in notes
 
 
 def test_packet_cut_keeps_each_sensor_share_and_every_rule_match(tmp_path: Path) -> None:
@@ -432,7 +507,7 @@ def test_packet_cut_keeps_each_sensor_share_and_every_rule_match(tmp_path: Path)
     assert len(matches) == 2
     assert all(alert["host"] == "web" and alert["events"] and "raised" not in alert for alert in matches)
     assert {alert["rule"]["level"] for alert in matches} == {"high", "informational"}
-    assert "Packet capture has a delivery gap" in " ".join(made["notes"])
+    assert "Packet capture has a delivery gap" not in " ".join(made["notes"])
     assert any(f"Invoke-AtomicRedTeam {executor} does;" in note for note in made["notes"])
     assert all(str(chunks) not in note for note in made["notes"])
     tools = {(tool["name"], tool["version"], tool["role"]) for tool in made["source"]["tools"]}

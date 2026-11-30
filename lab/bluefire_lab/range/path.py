@@ -53,9 +53,9 @@ from urllib.parse import urlsplit
 
 from .. import atomic
 from ..report import count
-from . import build
+from . import block_proof, build
 from . import transport as step_transport
-from .spec import RouteStep, Spec, SpecError, ToolRouteStep, home, read
+from .spec import PathEdge, RouteStep, Spec, SpecError, ToolRouteStep, home, read
 
 STEP_KEYS = {
     "id",
@@ -73,10 +73,11 @@ STEP_KEYS = {
     "expect",
     "plain",
     "transport",
+    "blocked_by",
 }
 STEP_REQUIRED = {"id", "technique", "guid", "name", "host", "account", "workdir", "args", "cleanup", "check"}
 PATH_KEYS = {"start", "hand_off", "goal", "steps", "default_route", "routes"}
-NAMED_PATH_KEYS = {"start", "hand_off", "default_route", "routes"}
+NAMED_PATH_KEYS = {"start", "hand_off", "default_route", "routes", "edges"}
 ROUTE_KEYS = {"name", "steps", "goal"}
 DEFAULT_TIMEOUT = 120
 LONGEST_TIMEOUT = 3600
@@ -98,7 +99,8 @@ TOOK_EFFECT = "took effect"
 NO_EFFECT = "attempted without effect"
 NOT_ATTEMPTED = "not attempted"
 INCONCLUSIVE = "inconclusive"
-HAPPENED = (TOOK_EFFECT, NO_EFFECT, NOT_ATTEMPTED, INCONCLUSIVE)
+BLOCKED = "blocked"
+HAPPENED = (TOOK_EFFECT, NO_EFFECT, BLOCKED, NOT_ATTEMPTED, INCONCLUSIVE)
 
 STEP_ID = re.compile(r"[a-z][a-z0-9]{0,15}\Z")
 ROUTE_NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
@@ -165,6 +167,8 @@ class Step:
     setup_argv: tuple[str, ...] = ()
     post_argv: tuple[str, ...] = ()
     credential_path: str | None = None
+    # A response id opts the step into positive proof. It is not itself evidence of a block.
+    blocked_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -180,12 +184,21 @@ class Goal:
 
 
 @dataclass(frozen=True)
+class RoutePlan:
+    name: str
+    steps: tuple[Step, ...]
+    goal: Goal | None
+
+
+@dataclass(frozen=True)
 class Plan:
     steps: tuple[Step, ...]
     goal: Goal | None
     upload_host: str | None
     # None for the legacy single unnamed path.
     route: str | None = None
+    routes: tuple[RoutePlan, ...] = ()
+    edges: tuple[PathEdge, ...] = ()
 
 
 def _raw_section(spec: Spec) -> dict | None:
@@ -361,6 +374,16 @@ def _reached(step_id: str, host: str, text: str, what: str, spec: Spec) -> None:
             )
 
 
+def _blocked_by(value: object, where: str) -> str | None:
+    """A closed response id. Its presence opts into proof; it never proves a block."""
+
+    if value is None:
+        return None
+    if value not in ("ssh-account", "web-firewall"):
+        raise SpecError(f"{where}: blocked_by must be ssh-account or web-firewall")
+    return value
+
+
 def _tool_step(
     value: object,
     number: int,
@@ -393,6 +416,7 @@ def _tool_step(
         and value.get("check") == declared.check
         and tuple(value.get("expect", ())) == declared.expect
         and str(value.get("plain", "")).strip() == declared.plain
+        and value.get("blocked_by") == declared.blocked_by
     )
     if not matches:
         raise SpecError(f"step {step_id}: the published-tool declaration differs from the typed spec")
@@ -421,6 +445,7 @@ def _tool_step(
         setup_argv=invocation.setup_argv,
         post_argv=invocation.post_argv,
         credential_path=invocation.password_file,
+        blocked_by=declared.blocked_by,
     )
 
 
@@ -589,6 +614,7 @@ def _step(
         None if value["cleanup"] == "none" else tuple(vectors["cleanup"]),
         plain.strip(),
         route,
+        blocked_by=_blocked_by(value.get("blocked_by"), where),
     )
 
 
@@ -750,20 +776,38 @@ def load(spec: Spec, path: object, atomics: Path, route: str | None = None) -> P
     names = [name for name, _ in entries]
     if selected not in names:
         raise SpecError(f"unknown route {selected!r}; choose one of: {', '.join(names)}")
+    same_typed_routes = [
+        (name, tuple(item.get("id") for item in entry["steps"] if isinstance(item, dict)))
+        for name, entry in entries
+    ] == [(candidate.name, candidate.step_ids) for candidate in spec.routes]
+    raw_edges = path.get("edges", [])
+    expected_edges = [
+        {"from_step": edge.from_step, "outcome": edge.outcome, "to_step": edge.to_step}
+        for edge in spec.path_edges
+    ]
+    if same_typed_routes and raw_edges != expected_edges:
+        raise SpecError("path.edges differs from the typed blocked-edge contract of the spec")
+    if not same_typed_routes and raw_edges:
+        raise SpecError("path.edges requires the routes retained by the typed spec")
+    retained_edges = spec.path_edges if same_typed_routes else ()
+
     seen: set[str] = set()
-    plans: dict[str, Plan] = {}
+    route_plans: list[RoutePlan] = []
     for name, entry in entries:
         retained = next((candidate for candidate in spec.routes if candidate.name == name), None)
         raw_ids = tuple(item.get("id") for item in entry["steps"] if isinstance(item, dict))
         declared = retained.steps if retained is not None and retained.step_ids == raw_ids else ()
         steps = _steps(entry["steps"], spec, atomics, seen, declared)
-        plans[name] = Plan(
-            steps,
-            _goal(entry.get("goal"), spec, steps),
-            upload_host(spec),
-            name,
-        )
-    return plans[selected]
+        route_plans.append(RoutePlan(name, steps, _goal(entry.get("goal"), spec, steps)))
+    chosen = next(candidate for candidate in route_plans if candidate.name == selected)
+    return Plan(
+        chosen.steps,
+        chosen.goal,
+        upload_host(spec),
+        selected,
+        tuple(route_plans),
+        retained_edges,
+    )
 
 
 def plan(spec: Spec, rendered: Path | None, route: str | None = None) -> Plan:
@@ -837,13 +881,18 @@ def docker_error(code: int | None, stderr: str) -> bool:
 
 
 def happened(
-    prereq_passed: bool, exit_code: int | None, stderr: str, check: str | None, stopped: bool
+    prereq_passed: bool,
+    exit_code: int | None,
+    stderr: str,
+    check: str | None,
+    stopped: bool,
+    proof: block_proof.BlockProof | None = None,
 ) -> tuple[str, str]:
     """What happened in a step, and why, by the design's words.
 
     `check` is the effect check's result: "pass", "fail", "error", or None when
-    it did not run. `blocked` cannot occur: range one configures no active
-    response.
+    it did not run. A block is a failed effect check plus a separate positive
+    response proof; command exits and response modes are never enough.
     """
 
     if stopped:
@@ -854,6 +903,10 @@ def happened(
         return NOT_ATTEMPTED, "Docker could not start the test"
     if check == "pass":
         return TOOK_EFFECT, "the effect check passed"
+    if check == "fail" and proof is not None and proof.result == "pass":
+        return BLOCKED, proof.basis
+    if proof is not None and proof.result == "error":
+        return INCONCLUSIVE, proof.basis
     if check == "fail":
         return NO_EFFECT, "the test ran and the effect check failed"
     return INCONCLUSIVE, "the effect check itself could not be run"
@@ -1103,7 +1156,8 @@ def summary(manifest: dict) -> str:
         "Times are the Docker daemon's times of each test's exec_start and exec_die; a time marked "
         "(engine clock) is the engine's own, used only when those events were not matched or the end came "
         "before the start. "
-        "No step can be blocked here: the range configures no active response.",
+        "A step is blocked only when its effect is absent and fresh evidence positively ties the real attempt "
+        "to a response that took effect.",
         "",
     ]
     return "\n".join(lines)
@@ -1125,6 +1179,7 @@ class Executor:
         self.blind: str | None = None
         self.record = run.manifest["path"]
         self.folder = run.out / "raw" / "steps"
+        self.block_proofs = block_proof.for_run(run)
 
     # Helpers
 
@@ -1148,6 +1203,55 @@ class Executor:
 
     def stopped(self) -> bool:
         return self.stop_reason() is not None
+
+    def proof_view(self, step: Step, record: dict) -> dict:
+        """The non-secret step facts a response adapter may bind to its fresh evidence."""
+
+        found = dict(record)
+        source = step.transport.source if step.transport is not None else step.host
+        target = (
+            step.transport.target if step.transport is not None else (step.to[0] if step.to else step.host)
+        )
+        shared = sorted(set(self.addresses.get(source, {})) & set(self.addresses.get(target, {})))
+        if len(shared) == 1:
+            found["_source_ip"] = self.addresses[source][shared[0]]
+        if step.blocked_by == "web-firewall" and step.tool == "sqlmap":
+            target_url = urlsplit(str(step.args.get("url", "")))
+            found["_request"] = {
+                "uri_path": target_url.path,
+                "request_method": "GET",
+                "user_agent_prefix": "sqlmap/",
+            }
+        return found
+
+    def prepare_block(self, step: Step, record: dict) -> object | None:
+        """Snapshot fresh response evidence immediately before the published command."""
+
+        if step.blocked_by is None or self.block_proofs is None:
+            return None
+        return self.block_proofs.before(step.blocked_by, self.proof_view(step, record))
+
+    def finish_block(self, step: Step, record: dict, cursor: object | None) -> object | None:
+        """Close a real request's evidence window immediately after its command returns."""
+
+        if step.blocked_by is None or self.block_proofs is None or cursor is None:
+            return cursor
+        return self.block_proofs.finish(step.blocked_by, self.proof_view(step, record), cursor)
+
+    def prove_block(self, step: Step, record: dict, cursor: object | None) -> block_proof.BlockProof | None:
+        """Correlate the completed real attempt with the prepared response evidence."""
+
+        if step.blocked_by is None or self.block_proofs is None or cursor is None:
+            return None
+        proof = self.block_proofs.after(step.blocked_by, self.proof_view(step, record), cursor)
+        if proof is not None:
+            record["block"] = {
+                "response": step.blocked_by,
+                "result": proof.result,
+                "basis": proof.basis,
+                "evidence": [dict(item) for item in proof.evidence],
+            }
+        return proof
 
     def announce(self, identifier: str, argv: list[str] | tuple[str, ...]) -> None:
         action = " ".join(argv)
@@ -1580,8 +1684,15 @@ class Executor:
             record["prereq_passed"] = prereq_passed
             check_result = None
             stdout_text, stderr_text, code = "", "", None
+            attack_found: dict | None = None
+            block_cursor: object | None = None
             if prereq_passed and not stopped:
-                found = self.exec(step, f"step:{step.id}", step.attack, step.timeout, folder, "attack")
+                block_cursor = self.prepare_block(step, record)
+                try:
+                    found = self.exec(step, f"step:{step.id}", step.attack, step.timeout, folder, "attack")
+                finally:
+                    block_cursor = self.finish_block(step, record, block_cursor)
+                attack_found = found
                 (folder / "attack.stdout").replace(folder / "stdout")
                 (folder / "attack.stderr").replace(folder / "stderr")
                 stdout_text = (folder / "stdout").read_text(encoding="utf-8", errors="replace")
@@ -1637,7 +1748,10 @@ class Executor:
                     else:
                         can_check = not stopped
                 elif step.tool is not None:
-                    can_check = False
+                    # A block-capable tool whose process was refused can still conclusively show
+                    # that its freshly cleared credential effect is absent. Other tool failures
+                    # retain the established inconclusive result.
+                    can_check = step.blocked_by is not None and block_cursor is not None and can_check
                 if can_check and "check" not in record:
                     time.sleep(GRACE_SECONDS)
                     if self.stopped():
@@ -1649,8 +1763,17 @@ class Executor:
             else:
                 (folder / "stdout").write_text("")
                 (folder / "stderr").write_text("")
+            proof = None
+            if (
+                check_result == "fail"
+                and attack_found is not None
+                and not attack_found["timed_out"]
+                and not stopped
+                and not docker_error(code, stderr_text)
+            ):
+                proof = self.prove_block(step, record, block_cursor)
             record["happened"], record["why"] = happened(
-                prereq_passed, code, stderr_text, check_result, stopped
+                prereq_passed, code, stderr_text, check_result, stopped, proof
             )
             if step.tool is not None and not prereq_passed and not stopped:
                 record["happened"] = NOT_ATTEMPTED
@@ -1676,8 +1799,8 @@ class Executor:
         self.run.write()
         return record
 
-    def goal(self) -> dict:
-        goal = self.plan.goal
+    def goal(self, selected: Goal | None = None) -> dict:
+        goal = selected if selected is not None else self.plan.goal
         assert goal is not None
         result: dict = {"plain": goal.plain, "after": goal.after, "passed": None}
         self.record["goal"] = result
@@ -1741,45 +1864,111 @@ class Executor:
         if not sealed(self.run.phases):
             raise RuntimeError("the path runs only once the seal's phases before it have passed")
         self.folder.mkdir(parents=True, exist_ok=True)
+        routes = {route.name: route for route in self.plan.routes}
+        current = routes.get(self.plan.route) if self.plan.route is not None else None
+        if current is None:
+            current = RoutePlan(self.plan.route or "", self.plan.steps, self.plan.goal)
         failed_tools: set[str] = set()
-        blocked_by = None
-        for step in self.plan.steps:
-            reason = self.stop_reason()
-            if reason:
-                self.record["stopped"] = reason
+        executed: list[Step] = []
+        active_goal = current.goal
+        goal_blocker: str | None = None
+        stopped_step: Step | None = None
+        while current is not None:
+            switched = False
+            for step in current.steps:
+                reason = self.stop_reason()
+                if reason:
+                    self.record["stopped"] = reason
+                    current = None
+                    break
+                route = step.transport
+                dependency = route.credential.from_step if route is not None else None
+                if dependency in failed_tools:
+                    goal_blocker = dependency
+                    self.record.setdefault("notes", []).append(
+                        f"Step {step.id} and the remaining path were not attempted because published tool step "
+                        f"{dependency} did not produce its declared credential."
+                    )
+                    current = None
+                    break
+                record = self.step(step)
+                executed.append(step)
+                if self.record.get("stopped"):
+                    current = None
+                    break
+                if record["happened"] == BLOCKED:
+                    edge = next(
+                        (
+                            candidate
+                            for candidate in self.plan.edges
+                            if candidate.from_step == step.id and candidate.outcome == BLOCKED
+                        ),
+                        None,
+                    )
+                    if edge is None:
+                        stopped_step = step
+                        current = None
+                        break
+                    target = routes[edge.to_route]
+                    turn = {
+                        "from_step": edge.from_step,
+                        "outcome": edge.outcome,
+                        "to_step": edge.to_step,
+                        "from_route": edge.from_route,
+                        "to_route": edge.to_route,
+                    }
+                    record["turn"] = {"outcome": edge.outcome, "to_step": edge.to_step}
+                    self.record.setdefault("turns", []).append(turn)
+                    # `planned` remains the exact resolved traversal: its already executed prefix,
+                    # followed by the declared destination route whose first step is the edge target.
+                    self.record["planned"] = [item["id"] for item in self.record["steps"]] + [
+                        item.id for item in target.steps
+                    ]
+                    current = target
+                    active_goal = target.goal
+                    switched = True
+                    self.run.write()
+                    break
+                if step.tool is not None and record["happened"] != TOOK_EFFECT:
+                    failed_tools.add(step.id)
+            if self.record.get("stopped") or current is None:
                 break
-            route = step.transport
-            dependency = route.credential.from_step if route is not None else None
-            if dependency in failed_tools:
-                blocked_by = dependency
-                self.record.setdefault("notes", []).append(
-                    f"Step {step.id} and the remaining path were not attempted because published tool step "
-                    f"{dependency} did not produce its declared credential."
-                )
-                break
-            record = self.step(step)
-            if self.record.get("stopped"):
-                break
-            if step.tool is not None and record["happened"] != TOOK_EFFECT:
-                failed_tools.add(step.id)
-        if self.plan.goal and not self.record.get("stopped"):
-            goal_blocker = blocked_by
-            if self.plan.goal.after in failed_tools:
-                goal_blocker = self.plan.goal.after
-            if goal_blocker is None:
-                self.goal()
-            else:
+            if switched:
+                continue
+            active_goal = current.goal
+            current = None
+
+        if active_goal is not None and not self.record.get("stopped"):
+            if stopped_step is not None:
                 self.record["goal"] = {
-                    "plain": self.plan.goal.plain,
-                    "after": self.plan.goal.after,
+                    "plain": active_goal.plain,
+                    "after": active_goal.after,
                     "passed": None,
-                    "why": f"not checked because published tool step {goal_blocker} did not produce its credential",
+                    "why": f"not checked because step {stopped_step.id} was blocked by a proved response",
                 }
-        for step in self.plan.steps:
+            else:
+                if active_goal.after in failed_tools:
+                    goal_blocker = active_goal.after
+                if goal_blocker is None:
+                    self.goal(active_goal)
+                else:
+                    self.record["goal"] = {
+                        "plain": active_goal.plain,
+                        "after": active_goal.after,
+                        "passed": None,
+                        "why": (
+                            f"not checked because published tool step {goal_blocker} did not produce its credential"
+                        ),
+                    }
+        for step in executed:
             if step.cleanup != "after_path" or self.stopped():
                 continue
             record = next((r for r in self.record["steps"] if r["id"] == step.id), None)
-            if record and record.get("exit_code") is not None and record["happened"] != NOT_ATTEMPTED:
+            if (
+                record
+                and record.get("exit_code") is not None
+                and record["happened"] not in (NOT_ATTEMPTED, BLOCKED)
+            ):
                 self.undo(step, record)
         self.run.write()
 
@@ -1790,7 +1979,8 @@ NOTES = [
     "as the semantic step account.",
     "A step's start and end are the Docker daemon's times of its exec_start and exec_die events, when they are "
     "in order; otherwise the engine's, and the step's time_source says so.",
-    "blocked cannot occur: the range configures no active response.",
+    "A blocked step needs both an absent effect and fresh positive response evidence; a mode or exit code alone "
+    "does not count.",
     "An effect check that exits nonzero counts as no effect, also when it could not find the file it reads; "
     "only a check that could not be run at all makes a step inconclusive.",
 ]

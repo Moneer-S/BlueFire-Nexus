@@ -804,11 +804,23 @@ def test_record_dispatches_each_rule_kind_and_removes_stale_network_output(tmp_p
 
     def sigma_set(*args, **kwargs):
         calls.append("sigma")
-        return {"evaluated": True}, []
+        return {
+            "evaluated": True,
+            "source": "example/sigma@" + "b" * 40,
+            "engine": {"name": "test sigma", "version": "1"},
+            "rules": 1,
+            "loaded": 1,
+        }, []
 
     def suricata_set(*args, **kwargs):
         calls.append("suricata")
-        return {"evaluated": True}, []
+        return {
+            "evaluated": True,
+            "source": "example/packets@" + "c" * 40,
+            "engine": {"name": "test suricata", "version": "1"},
+            "rules": 1,
+            "loaded": 1,
+        }, []
 
     monkeypatch.setattr(score, "network_telemetry", telemetry)
     monkeypatch.setattr(score, "after_the_run", sigma_set)
@@ -819,8 +831,41 @@ def test_record_dispatches_each_rule_kind_and_removes_stale_network_output(tmp_p
         logs,
         "run",
         12,
+        defenses=(
+            Defense("wazuh", "Wazuh", (WAZUH_AGENT,), (score.WAZUH_RULES,)),
+            Defense("sigma", "Sigma", (WAZUH_AGENT,), ("sigma-set",)),
+            Defense("packets", "Packets", (PACKET_CAPTURE,), ("packet-set",)),
+            Defense(
+                "mixed",
+                "Host and packet sensors",
+                (WAZUH_AGENT, PACKET_CAPTURE),
+                ("sigma-set", "packet-set"),
+            ),
+        ),
         rule_sets=(RuleSet("sigma-set", "sigma"), RuleSet("packet-set", "suricata")),
-        packet_capture={"hosts": {"web": {}}},
+        agents=["web"],
+        packet_capture={
+            "hosts": {
+                "web": {
+                    "files": {
+                        "eth0.pcap": {
+                            "tcpdump": {
+                                "captured": 10,
+                                "received by filter": 12,
+                                "dropped by kernel": 2,
+                            }
+                        },
+                        "eth1.pcap": {
+                            "tcpdump": {
+                                "captured": 10,
+                                "received by filter": 11,
+                                "dropped by kernel": 0,
+                            }
+                        },
+                    }
+                }
+            }
+        },
         suricata_image="suricata:test@sha256:" + "a" * 64,
     )
 
@@ -829,6 +874,44 @@ def test_record_dispatches_each_rule_kind_and_removes_stale_network_output(tmp_p
     assert section["files"][score.NETWORK_EVENTS_FILE]["origins"] == {score.UNATTRIBUTED: 1}
     assert "origins" not in section["network"]
     assert calls == ["telemetry", "sigma", "suricata"]
+    wazuh, sigma_defense, packets, mixed = result["defenses"]
+    assert wazuh["judged"] is True and "incomplete" not in wazuh
+    assert sigma_defense["judged"] is True and "incomplete" not in sigma_defense
+    expected_gaps = [
+        {
+            "host": "web",
+            "interface": "eth0",
+            "received by filter": 12,
+            "captured": 10,
+            "dropped by kernel": 2,
+            "unaccounted": 0,
+        },
+        {
+            "host": "web",
+            "interface": "eth1",
+            "received by filter": 11,
+            "captured": 10,
+            "dropped by kernel": 0,
+            "unaccounted": 1,
+        },
+    ]
+    for incomplete in (packets, mixed):
+        assert incomplete["judged"] is False
+        assert incomplete["incomplete"] == {"packet delivery gaps": expected_gaps}
+        assert (
+            "packet capture has 2 delivery gaps (web/eth0: 12 received by filter, 10 captured, "
+            "2 dropped by kernel, 0 unaccounted; web/eth1: 11 received by filter, 10 captured, "
+            "0 dropped by kernel, 1 unaccounted)"
+        ) in incomplete["not judged"]
+    summary = "\n".join(score.defenses_table({"score": result, "defense": {}}))
+    assert (
+        summary.count(
+            "INCOMPLETE: packet capture has 2 delivery gaps (web/eth0: 12 received by filter, "
+            "10 captured, 2 dropped by kernel, 0 unaccounted; web/eth1: 11 received by filter, "
+            "10 captured, 0 dropped by kernel, 1 unaccounted)"
+        )
+        == 2
+    )
     assert not stale_network.exists()
     assert not stale_plain_network.exists()
     assert not (tmp_path / "alerts.old.ecs.ndjson").exists()

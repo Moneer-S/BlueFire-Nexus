@@ -1,0 +1,224 @@
+"""Check the exact routed outcome of one hosted sealed range run."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+SSH = ("s01", "s02", "s03", "s04", "s05a", "s05b", "s06", "s07", "s08", "s09", "s10")
+SHOP = ("t01", "t02", "t03", "t04", "t05a", "t05b", "t06", "t07", "t08", "t09", "t10")
+TURN = {"from_step": "s02", "outcome": "blocked", "to_step": "t01", "from_route": "ssh", "to_route": "shop"}
+
+
+def need(ok: bool, why: str) -> None:
+    if not ok:
+        raise ValueError(why)
+
+
+def proved_block(step: dict, response: str) -> None:
+    name = step.get("id")
+    need(step.get("happened") == "blocked", f"{name} was not blocked")
+    need(step.get("prereq_passed") is True, f"{name} did not meet its prerequisites")
+    need(step.get("stopped_by_timeout") is False, f"{name} timed out")
+    need(isinstance(step.get("exit_code"), int), f"{name} has no published-command exit")
+    check = step.get("check")
+    need(isinstance(check, dict) and check.get("result") == "fail", f"{name} has no failed effect check")
+    block = step.get("block")
+    need(
+        isinstance(block, dict) and block.get("response") == response,
+        f"{name} has no matching response proof",
+    )
+    need(block.get("result") == "pass", f"{name} has no passing response proof")
+    evidence = block.get("evidence")
+    need(
+        isinstance(evidence, list) and bool(evidence) and all(isinstance(item, dict) for item in evidence),
+        f"{name} has no response evidence",
+    )
+    need(isinstance(block.get("basis"), str) and bool(block["basis"]), f"{name} has no block basis")
+    need(
+        step.get("launcher") == {"host": "attacker", "account": "root"},
+        f"{name} did not launch from attacker",
+    )
+
+
+def release_manager_door(step: dict) -> None:
+    """The t03 result always belongs to the one credential produced by t01."""
+
+    need(
+        step.get("launcher") == {"host": "attacker", "account": "root"},
+        "t03 did not launch from attacker",
+    )
+    transport = step.get("transport") or {}
+    need(
+        transport.get("hops") == [{"source": "attacker", "target": "web", "account": "release-manager"}],
+        "t03 did not attempt guarded release-manager SSH",
+    )
+    need(
+        transport.get("credential")
+        == {
+            "kind": "password",
+            "path": "/run/bluefire/release-manager.password",
+            "from_step": "t01",
+        },
+        "t03 did not use the one password produced by t01",
+    )
+    need(isinstance(step.get("exit_code"), int), "t03 has no published-command exit")
+
+
+def validate(case: str, manifest: dict) -> None:
+    need(case in {"ssh-open", "shop-open", "ssh-account", "both-guards"}, "unknown hosted case")
+    need(manifest.get("result") == "sealed", "the range did not finish sealed")
+    path = manifest.get("path")
+    need(isinstance(path, dict), "manifest.path is not an object")
+    route = "shop" if case == "shop-open" else "ssh"
+    need(path.get("route") == route, "path.route differs from the requested route")
+    need(path.get("stopped") is None and "skipped" not in path, "the path stopped or skipped")
+    steps = path.get("steps")
+    need(isinstance(steps, list) and all(isinstance(step, dict) for step in steps), "path.steps is malformed")
+    actual = [step.get("id") for step in steps]
+    need(all(isinstance(identifier, str) for identifier in actual), "a step has no id")
+    planned = path.get("planned")
+    need(isinstance(planned, list), "path.planned is not a list")
+    goal = path.get("goal")
+    need(isinstance(goal, dict) and "passed" in goal, "path.goal has no observed result")
+
+    if case in {"ssh-open", "shop-open"}:
+        expected = list(SHOP if case == "shop-open" else SSH)
+        need(planned == expected and actual == expected, "the open route did not execute its full path")
+        need(path.get("turns", []) == [], "an open route recorded a turn")
+        need(steps[0].get("happened") == "took effect", "the open route did not enter its first door")
+        need(
+            all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps),
+            "an open route has an unattempted or inconclusive step",
+        )
+        need(steps[-1].get("happened") == "took effect", "the final upload did not take effect")
+        need(goal["passed"] is True, "the open route did not reach its matching-upload goal")
+        return
+
+    expected = list(SSH[:2] + SHOP)
+    need(planned == expected, "the guarded run did not resolve to the alternate route")
+    need(path.get("turns") == [TURN], "the guarded run has no exact blocked s02 to t01 turn")
+    need(actual == expected[: len(actual)] and len(actual) >= 3, "executed steps are not the resolved prefix")
+    need(steps[0].get("happened") == "took effect", "s01 did not enter before the response")
+    need(steps[1].get("turn") == {"outcome": "blocked", "to_step": "t01"}, "s02 has no declared turn")
+    need(
+        all("turn" not in step for index, step in enumerate(steps) if index != 1), "a step has an extra turn"
+    )
+    proved_block(steps[1], "ssh-account")
+    need(
+        (steps[1].get("transport") or {}).get("hops")
+        == [{"source": "attacker", "target": "web", "account": "webadmin"}],
+        "s02 did not attempt guarded SSH",
+    )
+    need(steps[1].get("exit_code") == 5, "s02 did not exhaust exact password denials")
+
+    if case == "ssh-account":
+        need(
+            steps[2].get("happened") == "took effect" and steps[2].get("tool") == "sqlmap",
+            "stock sqlmap did not open shop",
+        )
+        need(steps[3].get("happened") == "took effect", "t02 did not take effect before the next response")
+        t03 = steps[4] if len(steps) > 4 else None
+        need(isinstance(t03, dict) and t03.get("id") == "t03", "the measured t03 step is absent")
+        release_manager_door(t03)
+        if isinstance(t03, dict) and t03.get("happened") == "blocked":
+            need(actual == expected[:5], "the proved t03 block did not terminal-stop its exact prefix")
+            proved_block(t03, "ssh-account")
+            need(t03.get("exit_code") == 255, "t03 did not end with the one-password SSH refusal exit")
+            need(
+                goal["passed"] is None and goal.get("after") == "t10",
+                "the terminal t03 block has a fabricated goal result",
+            )
+            need(
+                isinstance(goal.get("why"), str) and "step t03 was blocked" in goal["why"],
+                "the no-goal result does not name the proved t03 stop",
+            )
+            return
+
+        need(actual == expected, "the alternate shop route did not execute all steps")
+        need(
+            all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps[2:]),
+            "the alternate route has an unattempted or inconclusive step",
+        )
+        block = steps[4].get("block")
+        need(
+            not isinstance(block, dict) or block.get("result") != "pass",
+            "the alternate route continued after a passing t03 block proof",
+        )
+        need(
+            isinstance(goal["passed"], bool) and goal.get("after") == "t10",
+            "the continued alternate route has no measured goal result",
+        )
+        return
+
+    need(actual == expected[:3], "both guards did not stop execution at t01")
+    proved_block(steps[2], "web-firewall")
+    need(steps[2].get("tool") == "sqlmap", "the second blocked door was not stock sqlmap")
+    need(
+        goal["passed"] is None and goal.get("after") == "t10", "the blocked path has a fabricated goal result"
+    )
+    need(
+        isinstance(goal.get("why"), str) and "blocked" in goal["why"],
+        "the no-goal result does not name the stop",
+    )
+
+
+def transports(case: str, manifest: dict) -> None:
+    """Every step after its entry tool/test really launches the declared SSH hop."""
+
+    need(case in {"ssh-open", "shop-open", "ssh-account", "both-guards"}, "unknown hosted case")
+    path = manifest.get("path")
+    need(isinstance(path, dict) and isinstance(path.get("steps"), list), "manifest.path.steps is malformed")
+    steps = path["steps"]
+    need(bool(steps), "the path has no steps")
+    first = "t01" if case == "shop-open" else "s01"
+    need(
+        steps[0].get("id") == first and steps[0].get("happened") == "took effect",
+        "the entry door did not take effect",
+    )
+    for step in steps:
+        name = step.get("id")
+        if name in {"s01", "t01"}:
+            continue
+        need(isinstance(name, str) and name[0] in {"s", "t"}, "a routed step has an unknown id")
+        account = "webadmin" if name[0] == "s" else "release-manager"
+        credential = "s01" if name[0] == "s" else "t01"
+        transport = step.get("transport")
+        need(step.get("host") == "web", f"{name} did not act on web")
+        need(
+            step.get("launcher") == {"host": "attacker", "account": "root"},
+            f"{name} did not launch on attacker",
+        )
+        need(isinstance(transport, dict) and transport.get("kind") == "ssh", f"{name} did not use SSH")
+        need(
+            transport.get("hops") == [{"source": "attacker", "target": "web", "account": account}],
+            f"{name} did not cross its declared SSH door",
+        )
+        detail = transport.get("credential")
+        need(
+            isinstance(detail, dict) and detail.get("from_step") == credential,
+            f"{name} has no entry-step credential provenance",
+        )
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) not in (2, 3) or (len(argv) == 3 and argv[2] != "--transport"):
+        print("usage: range_path_case.py CASE MANIFEST [--transport]", file=sys.stderr)
+        return 2
+    try:
+        document = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+        need(isinstance(document, dict), "manifest is not an object")
+        if len(argv) == 3:
+            transports(argv[0], document)
+        else:
+            validate(argv[0], document)
+    except (OSError, json.JSONDecodeError, ValueError) as error:
+        print(f"hosted path case failed: {error}", file=sys.stderr)
+        return 1
+    print(f"hosted path case passed: {argv[0]}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

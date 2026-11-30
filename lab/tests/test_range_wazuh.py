@@ -34,6 +34,7 @@ WEB = {
     "fim_realtime": ["/etc", "/tmp"],
     "off": ["command_monitoring", "sca", "rootcheck", "syscollector"],
 }
+SSH_RESPONSE = {"id": "ssh-account", "rule_id": 40112, "account": "admin"}
 
 
 def fixture(name: str) -> dict:
@@ -114,6 +115,37 @@ def test_the_manager_archives_every_event_and_drops_what_needs_an_indexer_or_the
     assert "<white_list>127.0.0.1</white_list>" in text
     assert [c["label"] for c in changes].count(ossec.LAB) == 1
     assert "<use_password>no</use_password>" in text
+
+
+def test_the_manager_uses_stock_40112_to_lock_the_account_and_end_its_sessions() -> None:
+    text, changes = ossec.manager(MANAGER_STOCK, SSH_RESPONSE)
+
+    assert text.count("<name>disable-account</name>") == 1
+    assert text.count("<name>end-account-sessions</name>") == 1
+    disable = (
+        "  <active-response>\n"
+        "    <disabled>no</disabled>\n"
+        "    <command>disable-account</command>\n"
+        "    <location>local</location>\n"
+        "    <rules_id>40112</rules_id>\n"
+        "  </active-response>"
+    )
+    sessions = disable.replace("disable-account", "end-account-sessions")
+    assert disable in text and sessions in text
+    assert text.index(disable) < text.index(sessions)
+    assert "<timeout>" not in disable + sessions
+    response_changes = [change["change"] for change in changes if "40112" in change["change"]]
+    assert response_changes == [
+        "stock disable-account runs locally on stock rule 40112, with no timeout",
+        "end-account-sessions runs locally on stock rule 40112, paired with the account lock",
+    ]
+
+
+def test_the_manager_refuses_to_replace_a_missing_stock_disable_account_command() -> None:
+    changed = MANAGER_STOCK.replace("    <executable>disable-account</executable>\n", "")
+
+    with pytest.raises(ossec.ConfError, match="exactly one disable-account command"):
+        ossec.manager(changed, SSH_RESPONSE)
 
 
 def test_a_stock_file_without_the_text_an_edit_expects_stops_the_edit() -> None:

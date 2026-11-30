@@ -88,6 +88,7 @@ def test_range_run_forwards_both_post_run_engines(monkeypatch, tmp_path: Path) -
         *,
         route: str | None = None,
         suricata_image: str | None = None,
+        web_firewall_mode: str | None = None,
     ) -> int:
         called.update(
             spec=spec,
@@ -97,6 +98,7 @@ def test_range_run_forwards_both_post_run_engines(monkeypatch, tmp_path: Path) -
             rule_engine=rule_engine,
             route=route,
             suricata_image=suricata_image,
+            web_firewall_mode=web_firewall_mode,
         )
         return 4
 
@@ -133,6 +135,7 @@ def test_range_run_forwards_both_post_run_engines(monkeypatch, tmp_path: Path) -
         "rule_engine": engine,
         "route": "web-door",
         "suricata_image": IMAGE,
+        "web_firewall_mode": "detection",
     }
 
 
@@ -148,6 +151,7 @@ def test_range_run_does_not_invent_a_suricata_image(monkeypatch, tmp_path: Path)
         *,
         route=None,
         suricata_image=None,
+        web_firewall_mode=None,
     ) -> int:
         called.update(
             spec=spec,
@@ -157,6 +161,7 @@ def test_range_run_does_not_invent_a_suricata_image(monkeypatch, tmp_path: Path)
             rule_engine=rule_engine,
             route=route,
             suricata_image=suricata_image,
+            web_firewall_mode=web_firewall_mode,
         )
         return 0
 
@@ -173,4 +178,5 @@ def test_range_run_does_not_invent_a_suricata_image(monkeypatch, tmp_path: Path)
         "rule_engine": None,
         "route": None,
         "suricata_image": None,
+        "web_firewall_mode": "detection",
     }

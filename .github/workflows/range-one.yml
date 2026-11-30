@@ -304,18 +304,23 @@ jobs:
   # the events the agents recorded. The path alone can take about 25 minutes: s01 has a timeout
   # of 600 s, and the two port scans, which try every port, run to their timeout of 300 s each.
   range-one:
-    name: range one's ${{ matrix.route }} route, sealed and watched
+    name: range one's ${{ matrix.case }} path, sealed and watched
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        route:
-          - ssh
-          - shop
+        include:
+          - {case: ssh-open, route: ssh, ssh_response: off, web_firewall: detection}
+          - {case: shop-open, route: shop, ssh_response: off, web_firewall: detection}
+          - {case: ssh-account, route: ssh, ssh_response: account, web_firewall: detection}
+          - {case: both-guards, route: ssh, ssh_response: account, web_firewall: blocking}
     env:
       SPEC: lab/range/range-one.yaml
+      CASE: ${{ matrix.case }}
       ROUTE: ${{ matrix.route }}
+      SSH_RESPONSE: ${{ matrix.ssh_response }}
+      WEB_FIREWALL: ${{ matrix.web_firewall }}
       # The rule engine, the same program at the same address and digest as in lab.yml.
       ZIRCOLITE_URL: https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip
       ZIRCOLITE_DIGEST: sha256:f09d3ba377ef0bf4899bba71b63ffca38d714f71765a716e46ad3549da5e316a
@@ -331,7 +336,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
           echo "LAB=$RUNNER_TEMP/venv/bin/bluefire-lab" >> "$GITHUB_ENV"
-          echo "OUT=$RUNNER_TEMP/range-one-$ROUTE" >> "$GITHUB_ENV"
+          echo "OUT=$RUNNER_TEMP/range-one-$CASE" >> "$GITHUB_ENV"
           docker version
 
       # Keep the range program's dependencies separate from the app contract it must satisfy.
@@ -358,7 +363,8 @@ jobs:
       - name: Render the images
         id: render
         run: |
-          "$LAB" range render "$SPEC" --out range-build
+          "$LAB" range render "$SPEC" --out range-build \
+            --ssh-response-mode "$SSH_RESPONSE" --web-firewall-mode "$WEB_FIREWALL"
           {
             echo "cache<<EOF"
             jq -r '.target | keys[] | "\(.).cache-from=type=gha,scope=range-one-\(.)",
@@ -412,51 +418,28 @@ jobs:
       - name: Run the range
         run: |
           "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
-            --suricata-image "$SURICATA_IMAGE"
+            --suricata-image "$SURICATA_IMAGE" --ssh-response-mode "$SSH_RESPONSE" \
+            --web-firewall-mode "$WEB_FIREWALL" --build-context range-build
 
-      # Every planned step ran and was attempted, nothing stopped the path, the last step took
-      # effect and the goal check passed.
-      - name: The path ran through the range and reached its goal
+      # Open paths reach the matching-upload goal. A guarded path may turn only after a
+      # proved block; with both doors guarded it ends at the second proved block and
+      # leaves the goal unchecked. The case gate checks the exact recorded traversal.
+      - name: The path followed its declared route and recorded each stop
         run: |
-          if ! jq -e --arg route "$ROUTE" '
-            .path.route == $route
-            and .path.planned == [.path.steps[].id]
-            and (.path.planned | length > 0)
-            and .path.stopped == null
-            and (.path | has("skipped") | not)
-            and (.path.steps | all(.happened == "took effect" or .happened == "attempted without effect"))
-            and .path.steps[-1].happened == "took effect"
-            and .path.goal.passed == true
-          ' "$OUT/run/manifest.json" > /dev/null; then
-            jq '{result, reason, path: (.path | {route, skipped, stopped, goal: (.goal | {passed, why}),
-              steps: [.steps[] | {id, happened, why, exit_code, check: .check.result}]})}' \
+          if ! "$RUNNER_TEMP/venv/bin/python" lab/tests/range_path_case.py "$CASE" "$OUT/run/manifest.json"; then
+            jq '{result, reason, path: (.path | {route, planned, turns, skipped, stopped,
+              goal: (.goal | {passed, why}), steps: [.steps[] |
+              {id, happened, why, exit_code, check: .check.result, block: (.block | {response, result})}]})}' \
               "$OUT/run/manifest.json"
             exit 1
           fi
 
-      # Every later published test must actually cross the SSH door opened by the first step.
-      # The manifest names the Docker launcher and the validated transport hop separately
-      # from the host where the test's effect occurs.
-      - name: Later tests reached web through the opened SSH door
+      # Every later published test crosses the SSH door it opened from attacker.
+      # The guarded path may also include the shop's tool entry between two SSH suffixes.
+      - name: Later tests reached web through their opened SSH door
         run: |
-          if ! jq -e --arg route "$ROUTE" '
-            .path.route == $route
-            and (.path.steps | length > 1)
-            and .path.steps[0].id == (if $route == "ssh" then "s01" else "t01" end)
-            and .path.steps[0].happened == "took effect"
-            and (.path.steps[1:] | all(
-              .host == "web"
-              and .launcher == {"host": "attacker", "account": "root"}
-              and .transport.kind == "ssh"
-              and .transport.hops == [{
-                "source": "attacker",
-                "target": "web",
-                "account": (if $route == "ssh" then "webadmin" else "release-manager" end)
-              }]
-              and .transport.credential.from_step ==
-                (if $route == "ssh" then "s01" else "t01" end)
-            ))
-          ' "$OUT/run/manifest.json" > /dev/null; then
+          if ! "$RUNNER_TEMP/venv/bin/python" lab/tests/range_path_case.py \
+            "$CASE" "$OUT/run/manifest.json" --transport; then
             jq '{route: .path.route, steps: [.path.steps[] |
               {id, host, launcher, hops: .transport.hops}]}' "$OUT/run/manifest.json"
             exit 1
@@ -506,15 +489,44 @@ jobs:
           fi
 
       # Every ready interface has a retained, non-empty capture with tcpdump's final counters.
+      # Reconciled packet delivery gaps make packet-backed defenses incomplete, but do not discard the run.
       # Packet traffic is the run artifact's only newly unbounded part: keep it under 128 MiB.
-      - name: Every packet reached a bounded capture artifact
+      - name: Every packet capture is reconciled and bounded
         run: |
           manifest="$OUT/run/manifest.json"
           if ! jq -e '
             .packet_capture as $capture
+            | ([
+                $capture.hosts | to_entries[] | .key as $host
+                | .value.files | to_entries[]
+                | .key as $name
+                | .value.tcpdump as $tcpdump
+                | {
+                    host: $host,
+                    interface: ($name | sub("[.]pcap$"; "")),
+                    captured: $tcpdump.captured,
+                    "received by filter": $tcpdump."received by filter",
+                    "dropped by kernel": $tcpdump."dropped by kernel",
+                    unaccounted: ($tcpdump."received by filter" - $tcpdump.captured
+                      - $tcpdump."dropped by kernel")
+                  }
+              ]) as $packet_records
+            | ($packet_records
+              | map(select(."dropped by kernel" > 0 or .unaccounted > 0))
+              | sort_by(.host, .interface)) as $packet_delivery_gaps
+            | ([
+                $packet_records[]
+                | (if .unaccounted > 0 then
+                    "\(.host): \(.interface).pcap: tcpdump received \(."received by filter") packets by the filter, captured \(.captured) and dropped \(."dropped by kernel")"
+                  else empty end),
+                  (if ."dropped by kernel" > 0 then
+                    "\(.host): \(.interface).pcap: \(."dropped by kernel") packets dropped by the kernel"
+                  else empty end)
+              ]) as $gap_findings
             | $capture != null
               and $capture.analysed == true
-              and $capture.delivery_gap == false
+              and $capture.delivery_gap == (($packet_delivery_gaps | length) > 0)
+              and $capture.delivery_findings == $gap_findings
               and ($capture | has("collect_error") | not)
               and ($capture.hosts | type == "object" and length > 0)
               and ($capture.hosts | all(
@@ -525,12 +537,20 @@ jobs:
                   and all(.seen == true and (.interface | type == "string" and length > 0)))
                 and (([.ready[].interface + ".pcap"] | unique | sort) == (.files | keys | sort))
                 and (.files | type == "object" and length > 0 and all(
-                  (.file | type == "string"
+                  (has("error") | not)
+                  and (has("counter error") | not)
+                  and (.file | type == "string"
                     and test("^raw/hosts/[a-z0-9-]+/var/log/bluefire/packets/[A-Za-z0-9_.-]+[.]pcap$"))
                   and (.packets | type == "number" and . > 0)
+                  and ."whole packets" == true
                   and (.bytes | type == "number" and . > 0)
                   and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"))
-                  and .tcpdump."dropped by kernel" == 0
+                  and (.tcpdump.captured | type == "number" and . >= 0)
+                  and (.tcpdump."received by filter" | type == "number" and . >= 0)
+                  and (.tcpdump."dropped by kernel" | type == "number" and . >= 0)
+                  and .tcpdump.captured == .packets
+                  and .tcpdump."received by filter"
+                    >= (.tcpdump.captured + .tcpdump."dropped by kernel")
                 ))
               ))
           ' "$manifest" > /dev/null; then
@@ -581,6 +601,30 @@ jobs:
             jq '.activity | {go, stop, jobs}' "$OUT/run/manifest.json"
             exit 1
           fi
+
+      # A Wazuh alert says a response started, not that it locked an account or denied
+      # the later attacker-origin SSH step. Cross-check its retained alert, action,
+      # account-state and auth evidence, and measure effects on ordinary SSH jobs.
+      - name: The SSH response and ordinary cost were observed
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_ssh_response.py \
+            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/ssh-response-cost.json"
+
+      # The firewall uses the pinned Ubuntu module and OWASP CRS inside web. Its
+      # declared mode is checked against the running config and the retained
+      # transaction that actually handled stock sqlmap's request.
+      - name: The web firewall and its audit evidence were observed
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_web_firewall.py \
+            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/web-firewall-cost.json"
+
+      # A counted browser job may have received an HTTP refusal. Read its actual nginx
+      # responses during the activity window and keep the status totals in the artifact.
+      - name: Ordinary browsing responses and refusals were measured
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_ordinary_http.py \
+            "$OUT/run/manifest.json" "$OUT/run/raw/hosts/web/var/log/nginx/access.log" \
+            "$OUT/run/ordinary-http.json"
 
       # Every line of the manager's archive and alerts is in events.ecs.ndjson and alerts.ecs.ndjson,
       # one ECS line for each, and the ordinary day was scored. When the conversion fails the run
@@ -648,13 +692,18 @@ jobs:
       - name: Every step is scored, and the recording plays
         run: |
           if ! jq -e --slurpfile recording "$OUT/run/recording.json" '
-            (.score.path.steps | length) == (.path.planned | length)
+            ([.score.path.steps[].id] == [.path.steps[].id])
+            and ([$recording[0].steps[].id] == [.path.steps[].id])
+            and ([.score.path.steps[] | select(.happened == "blocked" and .outcome == "stopped") | .id]
+              == [.path.steps[] | select(.happened == "blocked") | .id])
+            and ([$recording[0].steps[] | select(.happened.answer == "blocked" and .outcome == "stopped") | .id]
+              == [.path.steps[] | select(.happened == "blocked") | .id])
             and (.score.path.race | has("says"))
             and .score.path.clock.agree == true
             and .recording.error == null
             and .score.scored == true
-            and (.score.defenses | all(.ordinary.scored == true))
-            and ([.score.defenses[] | {
+            and (.score.defenses | map(select(.judged)) | all(.ordinary.scored == true))
+            and ([.score.defenses[] | select(.judged) | {
               id, events: .ordinary.events, false_alerts: .ordinary."false alerts"
             }] == [$recording[0].defenses[] | {
               id, events: .ordinary.events, false_alerts: .score.false_alerts
@@ -686,13 +735,38 @@ jobs:
           "$LAB" replay "$OUT/run/recording.json" --template bluefire/ui/replay.html \
             --out "$OUT/run/replay.html"
 
-      # Every defense the spec names judged the run: each rule set was read from the run's own
-      # folder, where every file had the lock's SHA-256, and the rule engine evaluated it. A
-      # defense that was not judged is not a defense that alerted on nothing, so it fails the job.
-      - name: Every defense of the spec judged the run
+      # Every defense either judged the run completely or names the exact packet delivery gaps that
+      # made its packet sensor incomplete. Each rule set was still read from the run's own locked folder
+      # and evaluated; an unrelated unavailable defense still fails the job.
+      - name: Every defense has a complete or measured incomplete result
         run: |
           if ! jq -e --arg image "$SURICATA_IMAGE" '
-            (.score.defenses | length > 0 and all(.judged == true))
+            ([
+              .packet_capture.hosts | to_entries[] | .key as $host
+              | .value.files | to_entries[]
+              | .key as $name
+              | .value.tcpdump as $tcpdump
+              | {
+                  host: $host,
+                  interface: ($name | sub("[.]pcap$"; "")),
+                  captured: $tcpdump.captured,
+                  "received by filter": $tcpdump."received by filter",
+                  "dropped by kernel": $tcpdump."dropped by kernel",
+                  unaccounted: ($tcpdump."received by filter" - $tcpdump.captured
+                    - $tcpdump."dropped by kernel")
+                }
+              | select(."dropped by kernel" > 0 or .unaccounted > 0)
+            ] | sort_by(.host, .interface)) as $packet_delivery_gaps
+            | (.score.defenses | length > 0 and all(
+                (any(.sensors[]?; startswith("packet-capture-"))) as $packet_backed
+                | if $packet_backed and (($packet_delivery_gaps | length) > 0) then
+                    .judged == false
+                    and .incomplete."packet delivery gaps" == $packet_delivery_gaps
+                    and (."not judged" | contains("was incomplete"))
+                  else
+                    .judged == true and (has("incomplete") | not)
+                  end
+              ))
             and ((.score."rule sets" // {}) | all(.evaluated == true and .loaded > 0))
             and (.score."rule sets"."et-open" |
               ."source type" == "tracked" and ."repository authored" == false)
@@ -710,24 +784,43 @@ jobs:
               and (.loaded | type == "number" and . > 0)
               and .engine.image == $image
               and .file == "alerts.et-open.ecs.ndjson")
-            and (.score.defenses | any(.id == "packets-et-open" and .judged == true))
+            and (.score.defenses | any(.id == "packets-et-open"))
             and (.recording.error == null)
           ' "$OUT/run/manifest.json" > /dev/null; then
-            jq '{defenses: [.score.defenses[]? | {id, judged, "not judged"}],
+            jq '{defenses: [.score.defenses[]? | {id, judged, incomplete, "not judged"}],
               rule_sets: ((.score."rule sets" // {}) | map_values({evaluated, "not evaluated", rules, loaded}))}' \
               "$OUT/run/manifest.json"
             exit 1
           fi
-          jq -r '.score.defenses[] | "\(.id): \(.outcomes.alerted) alerted, \(.outcomes.seen) seen, \(.outcomes.unseen) unseen"' \
+          jq -r '.score.defenses[] | if .judged then
+              "\(.id): \(.outcomes.alerted) alerted, \(.outcomes.seen) seen, \(.outcomes.unseen) unseen"
+            else
+              "\(.id): INCOMPLETE, "
+              + (.incomplete."packet delivery gaps"
+                | map("\(.host)/\(.interface): received \(."received by filter"), captured \(.captured), kernel dropped \(."dropped by kernel"), unaccounted \(.unaccounted)")
+                | join("; "))
+            end' \
             "$OUT/run/manifest.json"
-          jq -e '[.defenses[].id] == [input.score.defenses[].id]' "$OUT/run/recording.json" "$OUT/run/manifest.json" > /dev/null
-          jq -e '
+          jq -e '[.defenses[].id] == [input.score.defenses[] | select(.judged) | .id]' \
+            "$OUT/run/recording.json" "$OUT/run/manifest.json" > /dev/null
+          jq -e --slurpfile manifest "$OUT/run/manifest.json" '
+            ($manifest[0].score.defenses | any(
+              .id == "packets-et-open" and ((.incomplete."packet delivery gaps" // []) | length > 0)
+            )) as $packets_incomplete
+            |
             any(.network.detectors[];
               .id == "ordered-credential"
               and (.name | startswith("Repository-authored Sigma rules (lab/rules/ordered-credential/SHA256SUMS at 1)")))
-            and any(.network.detectors[];
-              .id == "et-open"
-              and (.name | startswith("Published packet rules (lab/rules/et-open/SHA256SUMS at 11342)")))
+            and (if $packets_incomplete then
+              all(.network.detectors[]; .id != "et-open")
+              and any(.notes[];
+                startswith("The defense packets-et-open of the spec is not in this recording")
+                and contains("packet-capture was incomplete"))
+            else
+              any(.network.detectors[];
+                .id == "et-open"
+                and (.name | startswith("Published packet rules (lab/rules/et-open/SHA256SUMS at 11342)")))
+            end)
             and any(.notes[];
               startswith("The detector ordered-credential is the repository-authored rule set lab/rules/ordered-credential/SHA256SUMS at version 1,"))
             and all(.notes[]; contains("The detector ordered-credential is the public rule set") | not)
@@ -748,13 +841,25 @@ jobs:
         if: always()
         run: |
           {
-            echo "Route: $ROUTE."
+            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL."
             echo "Image build, from the end of the builder's set-up: ${BUILD_SECONDS:-?} s."
             echo
           } >> "$GITHUB_STEP_SUMMARY"
           for part in path plants activity score defense packets seal; do
             if [ -f "$OUT/run/$part.md" ]; then cat "$OUT/run/$part.md" >> "$GITHUB_STEP_SUMMARY"; fi
           done
+          if [ -f "$OUT/run/ordinary-http.json" ]; then
+            jq -r '"Ordinary browse HTTP responses: \(.responses); HTTP 403: \(.http_403)."' \
+              "$OUT/run/ordinary-http.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$OUT/run/ssh-response-cost.json" ]; then
+            jq -r '"SSH response actions: \(.actions); ordinary actions: \(.ordinary_actions); ordinary disruption: \(.ordinary_disrupted)."' \
+              "$OUT/run/ssh-response-cost.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$OUT/run/web-firewall-cost.json" ]; then
+            jq -r '"Web firewall: \(.mode); ordinary probe statuses: \(.probe_statuses); stock sqlmap request: \(.shop_request)."' \
+              "$OUT/run/web-firewall-cost.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Take down what is left
         if: always()
@@ -767,7 +872,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: range-one-${{ matrix.route }}-run
-          path: ${{ runner.temp }}/range-one-${{ matrix.route }}
+          name: range-one-${{ matrix.case }}-run
+          path: ${{ runner.temp }}/range-one-${{ matrix.case }}
           retention-days: 30
           if-no-files-found: error

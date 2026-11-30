@@ -32,11 +32,13 @@ defense:
       sha512: 5ee41846e81b2f5f5017bb0f968ac039443f09a400e5feb8121a4e52db6bb8d1c91683667b03a657a0236c858bd1f159026b493ace504ec8f92e491e6c8ae04d  # pragma: allowlist secret
     alert_level: 12
     off: [command_monitoring, sca, rootcheck, syscollector]
+    ssh_response: {id: ssh-account, rule_id: 40112, account: webadmin}
   watch:                           # every host with an agent
     logs:
       - {path: /var/log/auth.log, format: syslog}
       - {path: /var/log/snoopy.log, format: syslog}
       - {path: /var/log/dpkg.log, format: syslog}
+      - {path: /var/ossec/logs/active-responses.log, format: syslog}
     fim_realtime: [/etc, /home, /root, /tmp, /var/tmp]
 rule_sets:                         # rule sets, each file pinned before use
   sigma:
@@ -156,7 +158,8 @@ hosts:
     kind: host
     role: web application
     networks: [edge, inside, mgmt]
-    packages: [nginx, php-fpm, php-mysql, curl, wget, procps, openssh-client, openssh-server, sudo, cron, tcpdump]
+    packages: [nginx, libnginx-mod-http-modsecurity, modsecurity-crs, php-fpm, php-mysql, curl, wget,
+               procps, openssh-client, openssh-server, sudo, cron, tcpdump]
     capture: packets
     services: [sshd, nginx, php-fpm, cron]
     listens: [22, 80]
@@ -278,6 +281,8 @@ path:
   start: {host: attacker, note: "the attacker has only an address on the internet"}
   hand_off: "After either first step, later tests reach web over SSH from attacker."
   default_route: ssh
+  edges:
+    - {from_step: s02, outcome: blocked, to_step: t01}
   routes:
     - name: ssh
       goal:
@@ -295,6 +300,7 @@ path:
            expect: [5710, 5716, 5712, 5720, 5763, 5715, 5501, 40112]}
         - {id: s02, technique: T1105, guid: bdc373c5-e9cf-4563-8a7b-a9ba720a90f3,
            name: Linux Download File and Run, host: web, account: webadmin, workdir: /tmp, transport: {kind: ssh, source: attacker, target: web, account: webadmin, credential: {kind: password-list, path: /tmp/credstuffuserpass.txt, from_step: s01}},
+           blocked_by: ssh-account,
            plain: "As webadmin on web, downloads a script from the stand-in internet and runs it.",
            args: {remote_url: "http://inet/atomics/T1105/src/atomic.sh", payload_name: atomic.sh},
            cleanup: after_check,
@@ -362,6 +368,7 @@ path:
       steps:
         - {id: t01, tool: sqlmap, name: Shop search with sqlmap, host: attacker, to: web,
            account: root, workdir: /tmp, args: {url: "http://web/search.php?q=Blue%20mug", table: staff},
+           blocked_by: web-firewall,
            timeout: 1200, cleanup: none,
            plain: "The published sqlmap tool tests the shop search and reads the planted staff table.",
            check: {host: attacker, run: "test -f /run/bluefire/release-manager.password && test -s /run/bluefire/release-manager.password && test \"$(stat -c %a -- /run/bluefire/release-manager.password)\" = 600"}, expect: []}
@@ -375,6 +382,7 @@ path:
            expect: [554]}
         - {id: t03, technique: T1082, guid: cccb070c-df86-4216-a5bc-9fb60c74e27c,
            name: List OS Information, host: web, account: release-manager, workdir: /tmp, transport: {kind: ssh, source: attacker, target: web, account: release-manager, credential: {kind: password, path: /run/bluefire/release-manager.password, from_step: t01}},
+           blocked_by: ssh-account,
            plain: "Writes what web's system, kernel and release are into a file in /tmp.",
            args: {output_file: /tmp/T1082.txt}, cleanup: after_check,
            check: {host: web, run: "grep -q Linux /tmp/T1082.txt"}, expect: [554]}

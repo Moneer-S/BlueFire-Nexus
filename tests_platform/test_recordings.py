@@ -807,6 +807,32 @@ def test_a_step_keeps_published_tool_provenance_without_claiming_an_atomic_test(
     ]
 
 
+def test_a_recording_keeps_only_a_blocked_turn_to_the_next_executed_step() -> None:
+    value = attack_path("rec-blocked-turn")
+    first = value["steps"][0]
+    first["happened"] = {"answer": "blocked", "basis": "a fresh response denied the request"}
+    first["outcome"] = "stopped"
+    first["turn"] = {"outcome": "blocked", "to_step": "2"}
+    value["score"].update(took_effect=1, alerted=0, stopped=1)
+
+    assert recordings.validate_recording(value) is value
+
+    extra = copy.deepcopy(value)
+    extra["steps"][0]["turn"]["mode"] = "blocking"
+    with pytest.raises(recordings.RecordingError, match="must contain exactly outcome and to_step"):
+        recordings.validate_recording(extra)
+
+    no_block = copy.deepcopy(value)
+    no_block["steps"][0]["happened"]["answer"] = "attempted without effect"
+    with pytest.raises(recordings.RecordingError, match="source step did not happen blocked"):
+        recordings.validate_recording(no_block)
+
+    wrong_target = copy.deepcopy(value)
+    wrong_target["steps"][0]["turn"]["to_step"] = "1"
+    with pytest.raises(recordings.RecordingError, match="must name the next executed step"):
+        recordings.validate_recording(wrong_target)
+
+
 @pytest.mark.parametrize(
     ("provenance", "problems"),
     [

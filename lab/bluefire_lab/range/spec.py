@@ -129,6 +129,7 @@ TOOL_STEP_KEYS = {
     "check",
     "expect",
     "plain",
+    "blocked_by",
 }
 TOOL_STEP_REQUIRED = {"name", "host", "to", "account", "workdir", "cleanup", "check"}
 ATOMIC_FILE = re.compile(r"atomic:(T[0-9]{4}(?:\.[0-9]{3})?/src/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)\Z")
@@ -149,6 +150,11 @@ PACKET_CAPTURE = "packet-capture"
 SENSORS = {WAZUH_AGENT: "defense.wazuh", PACKET_CAPTURE: "a host with capture: packets"}
 # The rules the Wazuh manager of defense.wazuh runs live, as a defense names them.
 WAZUH_RULES = "wazuh"
+# The one Wazuh response this range can declare. Runtime selection is separate: a
+# declared response is available to a run, not necessarily enabled for it.
+SSH_ACCOUNT_RESPONSE = "ssh-account"
+SSH_ACCOUNT_RULE = 40112
+ACTIVE_RESPONSE_LOG = "/var/ossec/logs/active-responses.log"
 # The kinds of rule set the lab can give a recorded run to, and the kinds of sensor whose records
 # each kind reads. The live rules read what the agents send.
 RULE_KINDS = {"sigma": (WAZUH_AGENT,), "suricata": (PACKET_CAPTURE,)}
@@ -197,6 +203,15 @@ class Base:
 
 
 @dataclass(frozen=True)
+class SshResponse:
+    """The bounded account response used to guard the password-list SSH route."""
+
+    id: str
+    rule_id: int
+    account: str
+
+
+@dataclass(frozen=True)
 class Wazuh:
     manager_image: str
     agent_version: str
@@ -206,6 +221,7 @@ class Wazuh:
     # are still written to alerts.json and can be shown for review. It changes no image.
     alert_level: int
     off: tuple[str, ...]
+    ssh_response: SshResponse | None = None
 
     @property
     def version(self) -> str:
@@ -410,6 +426,7 @@ class AtomicRouteStep:
     id: str
     technique: str
     host: str | None
+    blocked_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -430,6 +447,7 @@ class ToolRouteStep:
     expect: tuple[int, ...]
     plain: str
     invocation: SqlmapInvocation
+    blocked_by: str | None = None
 
 
 RouteStep = AtomicRouteStep | ToolRouteStep
@@ -445,6 +463,17 @@ class NamedRoute:
     # Every declared step in order. Tool steps already hold their closed adapter result; Atomic
     # steps remain intentionally light until path.plan reads their pinned upstream test.
     steps: tuple[RouteStep, ...] = ()
+
+
+@dataclass(frozen=True)
+class PathEdge:
+    """One declared cross-route turn after a proved step outcome."""
+
+    from_step: str
+    outcome: str
+    to_step: str
+    from_route: str
+    to_route: str
 
 
 @dataclass(frozen=True)
@@ -472,6 +501,9 @@ class Spec:
     # Named alternatives through the same range. `steps` above is their Atomic-test union.
     routes: tuple[NamedRoute, ...] = ()
     default_route: str | None = None
+    # Routing is not evidence. The executor follows one of these only after a positive
+    # response proof establishes the declared outcome of its source step.
+    path_edges: tuple[PathEdge, ...] = ()
 
     @property
     def path_hosts(self) -> set[str]:
@@ -520,6 +552,15 @@ class Spec:
         """What the agent on a host collects: the defense's watch for every agent, then the host's own."""
 
         return self.watch.merged(self.hosts[host].watch)
+
+    @property
+    def ssh_response_host(self) -> str | None:
+        """The one SSH/agent host that owns the declared guarded account."""
+
+        if self.wazuh is None or self.wazuh.ssh_response is None:
+            return None
+        account = self.wazuh.ssh_response.account
+        return next((host.name for host in self.hosts.values() if host.account(account) is not None), None)
 
 
 @dataclass(frozen=True)
@@ -636,10 +677,11 @@ def parse(data: object, text: str = "", folder: Path | None = None) -> Spec:
             raise SpecError(f"network {network} has no host")
     _defense_hosts(hosts, wazuh, watch)
     steps, routes, default_route = _steps(data.get("path"), hosts, declared_tools)
+    path_edges = _path_edges(data.get("path"), routes)
     spec = Spec(
         name, 1, prefix, min_engine, tuple(networks), hosts, text, base, wazuh, watch, atomics, steps, folder
     )
-    spec = replace(spec, routes=routes, default_route=default_route)
+    spec = replace(spec, routes=routes, default_route=default_route, path_edges=path_edges)
     if "activity" in data:
         # Imported here, since that module reads this one's types.
         from .activity import parse as parse_activity
@@ -648,6 +690,7 @@ def parse(data: object, text: str = "", folder: Path | None = None) -> Spec:
             spec,
             activity=parse_activity(data["activity"], hosts, _activity_path(data.get("path")), watch),
         )
+    _ssh_response_host(hosts, wazuh, watch)
     rule_sets = _rule_sets(data["rule_sets"], atomics) if "rule_sets" in data else ()
     defenses = _defenses(data["defenses"], rule_sets, wazuh) if "defenses" in data else ()
     capture_hosts = [host for host in hosts.values() if host.capture == "packets"]
@@ -790,7 +833,7 @@ def _defense(value: object) -> tuple[Wazuh, Watch]:
     wazuh = _mapping(
         defense["wazuh"],
         "defense.wazuh",
-        {"manager_image", "agent_deb", "alert_level", "off"},
+        {"manager_image", "agent_deb", "alert_level", "off", "ssh_response"},
         {"manager_image", "agent_deb", "alert_level"},
     )
     manager_image = wazuh["manager_image"]
@@ -827,8 +870,30 @@ def _defense(value: object) -> tuple[Wazuh, Watch]:
     off = wazuh.get("off", [])
     if not isinstance(off, list) or any(item not in OFF for item in off) or len(set(off)) != len(off):
         raise SpecError(f"defense.wazuh.off may list only these agent features, once each: {', '.join(OFF)}")
+    ssh_response = None
+    if "ssh_response" in wazuh:
+        entry = _mapping(
+            wazuh["ssh_response"],
+            "defense.wazuh.ssh_response",
+            {"id", "rule_id", "account"},
+            {"id", "rule_id", "account"},
+        )
+        if entry["id"] != SSH_ACCOUNT_RESPONSE:
+            raise SpecError(
+                f"defense.wazuh.ssh_response.id must be {SSH_ACCOUNT_RESPONSE}: no other Wazuh response "
+                "is implemented"
+            )
+        if entry["rule_id"] != SSH_ACCOUNT_RULE or isinstance(entry["rule_id"], bool):
+            raise SpecError(
+                f"defense.wazuh.ssh_response.rule_id must be the stock success-after-failures rule "
+                f"{SSH_ACCOUNT_RULE}"
+            )
+        account = entry["account"]
+        if not isinstance(account, str) or not ACCOUNT.match(account) or account == "root":
+            raise SpecError("defense.wazuh.ssh_response.account must be a non-root Unix account name")
+        ssh_response = SshResponse(entry["id"], entry["rule_id"], account)
     watch = _watch(defense.get("watch", {}), "defense.watch")
-    return Wazuh(manager_image, version, sha512, level, tuple(off)), watch
+    return Wazuh(manager_image, version, sha512, level, tuple(off), ssh_response), watch
 
 
 def _defense_hosts(hosts: dict[str, Host], wazuh: Wazuh | None, watch: Watch) -> None:
@@ -862,6 +927,31 @@ def _defense_hosts(hosts: dict[str, Host], wazuh: Wazuh | None, watch: Watch) ->
                 "defense.watch.logs (format syslog), since the engine's ready and end nonces and its "
                 "marks are lines in auth.log and snoopy.log, and without them the range is never ready"
             )
+
+
+def _ssh_response_host(hosts: dict[str, Host], wazuh: Wazuh | None, watch: Watch) -> None:
+    """Validate the one host that can apply and retain the declared SSH response."""
+
+    if wazuh is None or wazuh.ssh_response is None:
+        return
+    account = wazuh.ssh_response.account
+    owners = [host for host in hosts.values() if host.account(account) is not None]
+    if len(owners) != 1:
+        raise SpecError(f"defense.wazuh.ssh_response.account {account} must belong to exactly one host")
+    owner = owners[0]
+    if not owner.agent or "sshd" not in owner.services:
+        raise SpecError(
+            f"defense.wazuh.ssh_response.account {account} belongs to host {owner.name}, which must "
+            "run sshd with a Wazuh agent"
+        )
+    response_log = next(
+        (log for log in watch.merged(owner.watch).logs if log.path == ACTIVE_RESPONSE_LOG), None
+    )
+    if response_log is None or response_log.format != "syslog":
+        raise SpecError(
+            f"the SSH response needs {ACTIVE_RESPONSE_LOG} in the guarded host's watched logs "
+            "with format syslog, so its raw actions and delivery are retained"
+        )
 
 
 def _host(name: str, settings: object, networks: dict, base: Base | None, wazuh: Wazuh | None) -> Host:
@@ -1611,6 +1701,17 @@ def _defenses(value: object, rule_sets: tuple[RuleSet, ...], wazuh: Wazuh | None
     return tuple(found)
 
 
+def _blocked_by(step: dict, where: str) -> str | None:
+    """The closed response id that may prove this step blocked, never the proof itself."""
+
+    value = step.get("blocked_by")
+    if value is None:
+        return None
+    if value not in ("ssh-account", "web-firewall"):
+        raise SpecError(f"{where}: blocked_by must be ssh-account or web-firewall")
+    return value
+
+
 def _tool_route_step(
     step: dict,
     hosts: dict[str, Host],
@@ -1706,6 +1807,10 @@ def _tool_route_step(
             f"{label}: check must verify the adapter's regular, non-empty mode-0600 credential file"
         )
 
+    blocked_by = _blocked_by(step, label)
+    if blocked_by is not None and (blocked_by != "web-firewall" or step_id != "t01"):
+        raise SpecError(f"{label}: only the closed t01 sqlmap request can be blocked_by web-firewall")
+
     return ToolRouteStep(
         id=step_id,
         tool=sqlmap_step.TOOL,
@@ -1721,6 +1826,7 @@ def _tool_route_step(
         expect=tuple(expect),
         plain=plain.strip(),
         invocation=invocation,
+        blocked_by=blocked_by,
     )
 
 
@@ -1778,7 +1884,57 @@ def _atomic_steps(
             )
         found.append((technique, step.get("host")))
         if seen_ids is not None:
-            route_steps.append(AtomicRouteStep(step_id, technique, step.get("host")))
+            label = f"step {step_id} of {where}"
+            blocked_by = _blocked_by(step, label)
+            if blocked_by is not None:
+                transport = step.get("transport")
+                credential = transport.get("credential") if isinstance(transport, dict) else None
+                common_ssh = (
+                    blocked_by == "ssh-account"
+                    and step.get("host") == "web"
+                    and isinstance(transport, dict)
+                    and transport.get("kind") == "ssh"
+                    and transport.get("source") == "attacker"
+                    and transport.get("target") == "web"
+                    and isinstance(credential, dict)
+                )
+                compatible = common_ssh and (
+                    (
+                        step_id == "s02"
+                        and step.get("account") == "webadmin"
+                        and transport.get("account") == "webadmin"
+                        and credential
+                        == {
+                            "kind": "password-list",
+                            "path": "/tmp/credstuffuserpass.txt",
+                            "from_step": "s01",
+                        }
+                    )
+                    or (
+                        step_id == "t03"
+                        and step.get("account") == "release-manager"
+                        and transport.get("account") == "release-manager"
+                        and credential
+                        == {
+                            "kind": "password",
+                            "path": "/run/bluefire/release-manager.password",
+                            "from_step": "t01",
+                        }
+                    )
+                )
+                if not compatible:
+                    raise SpecError(
+                        f"{label}: only s02's declared webadmin password-list hop or t03's declared "
+                        "release-manager password hop can be blocked_by ssh-account"
+                    )
+            route_steps.append(
+                AtomicRouteStep(
+                    step_id,
+                    technique,
+                    step.get("host"),
+                    blocked_by,
+                )
+            )
     return tuple(found), tuple(step_ids), tuple(route_steps)
 
 
@@ -1795,10 +1951,12 @@ def _steps(
         raise SpecError("path must be a mapping with steps or named routes")
     named = "routes" in path or "default_route" in path
     if not named:
+        if "edges" in path:
+            raise SpecError("path.edges is available only on a path with named routes")
         atomics, _, _ = _atomic_steps(path.get("steps"), hosts, "the path")
         return atomics, (), None
 
-    allowed = {"start", "hand_off", "default_route", "routes"}
+    allowed = {"start", "hand_off", "default_route", "routes", "edges"}
     unknown = sorted(str(key) for key in path if key not in allowed)
     if unknown:
         raise SpecError(
@@ -1845,6 +2003,66 @@ def _steps(
             f"path.default_route must name one of the routes: {', '.join(route.name for route in routes)}"
         )
     return tuple(all_atomics), tuple(routes), default
+
+
+def _path_edges(path: object, routes: tuple[NamedRoute, ...]) -> tuple[PathEdge, ...]:
+    """Validate the narrow, deterministic cross-route blocked-edge contract."""
+
+    if not isinstance(path, dict) or not routes:
+        return ()
+    raw = path.get("edges", [])
+    if not isinstance(raw, list):
+        raise SpecError("path.edges must be a list")
+
+    by_step = {
+        step.id: (route, position, step) for route in routes for position, step in enumerate(route.steps)
+    }
+    found: list[PathEdge] = []
+    keys: set[tuple[str, str]] = set()
+    for number, item in enumerate(raw, start=1):
+        where = f"path.edges item {number}"
+        edge = _mapping(item, where, {"from_step", "outcome", "to_step"}, {"from_step", "outcome", "to_step"})
+        source_id, outcome, target_id = edge["from_step"], edge["outcome"], edge["to_step"]
+        if outcome != "blocked":
+            raise SpecError(f"{where}: outcome must be blocked")
+        if source_id not in by_step:
+            raise SpecError(f"{where}: from_step names unknown step {source_id!r}")
+        if target_id not in by_step:
+            raise SpecError(f"{where}: to_step names unknown step {target_id!r}")
+        source_route, _source_position, source = by_step[source_id]
+        target_route, target_position, _target = by_step[target_id]
+        if source.blocked_by is None:
+            raise SpecError(f"{where}: source step {source_id} has no blocked_by response id")
+        if source_route.name == target_route.name:
+            raise SpecError(f"{where}: a route turn must go to another route")
+        if target_position != 0:
+            raise SpecError(f"{where}: to_step must be the first step of its route")
+        key = (source_id, outcome)
+        if key in keys:
+            raise SpecError(f"path.edges contains duplicate outcome route for {source_id} {outcome}")
+        keys.add(key)
+        found.append(PathEdge(source_id, outcome, target_id, source_route.name, target_route.name))
+
+    graph: dict[str, set[str]] = {route.name: set() for route in routes}
+    for edge in found:
+        graph[edge.from_route].add(edge.to_route)
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(route: str) -> None:
+        if route in visiting:
+            raise SpecError("path.edges must not form a cycle between routes")
+        if route in visited:
+            return
+        visiting.add(route)
+        for target in graph[route]:
+            visit(target)
+        visiting.remove(route)
+        visited.add(route)
+
+    for route in graph:
+        visit(route)
+    return tuple(found)
 
 
 def _activity_path(path: object) -> object:

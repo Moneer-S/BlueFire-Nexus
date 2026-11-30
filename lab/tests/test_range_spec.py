@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ SEAL_CHECK = Path(__file__).parents[1] / "range" / "seal-check.yaml"
 IMAGE = "nginx:1.28.0-bookworm@sha256:" + "5" * 64
 BASE_IMAGE = "ubuntu:noble@sha256:" + "6" * 64
 TOOL_SNAPSHOT = "20261120T000000Z"
+RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
 
 
 def a_spec(**changes) -> dict:
@@ -167,6 +169,98 @@ def named_routes(*routes: tuple[str, list[dict]], default: str = "password-door"
         "default_route": default,
         "routes": [{"name": name, "steps": steps} for name, steps in routes],
     }
+
+
+def range_one_document() -> dict:
+    return range_spec.read(RANGE_ONE.read_text(encoding="utf-8"))
+
+
+def range_one_step(document: dict, step_id: str) -> dict:
+    return next(
+        step for route in document["path"]["routes"] for step in route["steps"] if step["id"] == step_id
+    )
+
+
+def test_range_one_declares_only_the_three_closed_response_steps_and_one_blocked_turn() -> None:
+    spec = range_spec.load(RANGE_ONE)
+
+    assert spec.path_edges == (range_spec.PathEdge("s02", "blocked", "t01", "ssh", "shop"),)
+    by_id = {step.id: step for route in spec.routes for step in route.steps}
+    assert by_id["s02"].blocked_by == "ssh-account"
+    assert by_id["t01"].blocked_by == "web-firewall"
+    assert by_id["t03"].blocked_by == "ssh-account"
+    assert all(
+        step.blocked_by is None for step_id, step in by_id.items() if step_id not in ("s02", "t01", "t03")
+    )
+
+
+def test_blocked_by_rejects_an_unknown_response_and_the_wrong_door() -> None:
+    unknown = range_one_document()
+    range_one_step(unknown, "s02")["blocked_by"] = "some-mode-flag"
+    with pytest.raises(range_spec.SpecError, match="must be ssh-account or web-firewall"):
+        range_spec.parse(unknown)
+
+    wrong_ssh_step = range_one_document()
+    range_one_step(wrong_ssh_step, "s03")["blocked_by"] = "ssh-account"
+    with pytest.raises(range_spec.SpecError, match="only s02's declared webadmin password-list hop"):
+        range_spec.parse(wrong_ssh_step)
+
+    wrong_t03_credential = range_one_document()
+    range_one_step(wrong_t03_credential, "t03")["transport"]["credential"]["from_step"] = "t02"
+    with pytest.raises(range_spec.SpecError, match="t03's declared release-manager password hop"):
+        range_spec.parse(wrong_t03_credential)
+
+    wrong_web_response = range_one_document()
+    range_one_step(wrong_web_response, "t01")["blocked_by"] = "ssh-account"
+    with pytest.raises(range_spec.SpecError, match="only the closed t01 sqlmap request"):
+        range_spec.parse(wrong_web_response)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda document: document["path"]["edges"][0].update(outcome="failed"), "outcome must be blocked"),
+        (lambda document: document["path"]["edges"][0].update(to_step="missing"), "unknown step"),
+        (lambda document: document["path"]["edges"][0].update(to_step="t02"), "first step"),
+        (lambda document: document["path"]["edges"][0].update(to_step="s01"), "another route"),
+        (
+            lambda document: document["path"]["edges"].append(copy.deepcopy(document["path"]["edges"][0])),
+            "duplicate outcome route",
+        ),
+        (
+            lambda document: document["path"]["edges"].append(
+                {"from_step": "t01", "outcome": "blocked", "to_step": "s01"}
+            ),
+            "must not form a cycle",
+        ),
+    ],
+)
+def test_blocked_edges_fail_closed(change, message: str) -> None:
+    document = range_one_document()
+    change(document)
+
+    with pytest.raises(range_spec.SpecError, match=message):
+        range_spec.parse(document)
+
+
+def test_a_blocked_edge_requires_a_response_bound_source_step() -> None:
+    document = range_one_document()
+    del range_one_step(document, "s02")["blocked_by"]
+
+    with pytest.raises(range_spec.SpecError, match="source step s02 has no blocked_by"):
+        range_spec.parse(document)
+
+
+def test_edges_are_not_available_on_a_legacy_unnamed_path() -> None:
+    document = a_spec(
+        path={
+            "steps": [route_step("s01", "T1000", "left")],
+            "edges": [{"from_step": "s01", "outcome": "blocked", "to_step": "s01"}],
+        }
+    )
+
+    with pytest.raises(range_spec.SpecError, match="available only on a path with named routes"):
+        range_spec.parse(document)
 
 
 def test_named_routes_are_typed_and_all_their_atomic_steps_are_collected_for_fetching() -> None:
@@ -551,11 +645,36 @@ def test_range_one_loads_with_seven_hosts_on_three_networks() -> None:
     assert spec.hosts["web"].account("shoparchive") is not None
     assert spec.hosts["build"].account("monitor") is not None
     assert "netcat-openbsd" in spec.hosts["build"].packages
+    assert spec.wazuh.ssh_response == range_spec.SshResponse("ssh-account", 40112, "webadmin")
+    assert spec.ssh_response_host == "web"
+    assert range_spec.ACTIVE_RESPONSE_LOG in {log.path for log in spec.watch_for("web").logs}
     for account in ("staff1", "staff2", "staff3"):
         holder, key = spec.key(f"{account}-login")
         assert holder == "client"
         assert key.private == account
         assert key.authorized == (account, "web")
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda response, document: response.update(id="source-block"), "id must be ssh-account"),
+        (lambda response, document: response.update(rule_id=5763), "rule_id must be the stock"),
+        (lambda response, document: response.update(account="root"), "must be a non-root Unix account"),
+        (lambda response, document: response.update(account="missing"), "must belong to exactly one host"),
+        (
+            lambda response, document: document["defense"]["watch"]["logs"].pop(),
+            "active-responses.log in the guarded host's watched logs",
+        ),
+    ],
+)
+def test_the_ssh_response_declaration_is_bounded_and_retains_its_raw_log(change, message: str) -> None:
+    document = range_spec.read(RANGE_ONE.read_text(encoding="utf-8"))
+    response = document["defense"]["wazuh"]["ssh_response"]
+    change(response, document)
+
+    with pytest.raises(range_spec.SpecError, match=message):
+        range_spec.parse(document, folder=RANGE_ONE.parent)
 
 
 def test_range_one_monitor_proves_every_port_was_attempted_before_completion() -> None:

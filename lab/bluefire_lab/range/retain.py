@@ -924,11 +924,9 @@ def _packet_files(
         capture.get("program") != "tcpdump"
         or capture.get("path") != CAPTURE_PATH
         or capture.get("analysed") is not True
-        or capture.get("delivery_gap") is not False
-        or capture.get("delivery_findings") != []
         or capture.get("collect_error")
     ):
-        raise RetainError("the source packet capture is incomplete, has a delivery gap, or was not analysed")
+        raise RetainError("the source packet capture is incomplete or was not analysed")
     if capture.get("filter") != build.CAPTURE_FILTER:
         raise RetainError("packet_capture.filter differs from the packet engine's exact filter")
     hosts = capture.get("hosts")
@@ -955,6 +953,7 @@ def _packet_files(
 
     planned = []
     total = 0
+    delivery_findings = []
     for host, entry in hosts.items():
         if not isinstance(entry, dict) or entry.get("started") is not True:
             raise RetainError(f"packet capture on {host} did not start")
@@ -1041,12 +1040,19 @@ def _packet_files(
             counts = _counter(counter_snapshot)
             if record.get("tcpdump") != counts:
                 raise RetainError(f"packet capture {host}/{name} has other counters than its manifest")
-            if (
-                counts["captured"] != facts["packets"]
-                or counts["received by filter"] != counts["captured"] + counts["dropped by kernel"]
-                or counts["dropped by kernel"] != 0
-            ):
-                raise RetainError(f"packet capture {host}/{name} has inconsistent counters or kernel drops")
+            captured = counts["captured"]
+            received = counts["received by filter"]
+            dropped = counts["dropped by kernel"]
+            unaccounted = received - captured - dropped
+            if captured != facts["packets"] or unaccounted < 0:
+                raise RetainError(f"packet capture {host}/{name} has inconsistent counters")
+            if unaccounted:
+                delivery_findings.append(
+                    f"{host}: {name}: tcpdump received {received} packets by the filter, "
+                    f"captured {captured} and dropped {dropped}"
+                )
+            if dropped:
+                delivery_findings.append(f"{host}: {name}: {dropped} packets dropped by the kernel")
             total += pcap_snapshot.bytes
             planned += [
                 PlannedFile(
@@ -1059,6 +1065,13 @@ def _packet_files(
                     source=counter_snapshot,
                 ),
             ]
+    if (
+        capture.get("delivery_gap") is not bool(delivery_findings)
+        or capture.get("delivery_findings") != delivery_findings
+    ):
+        raise RetainError(
+            "the source packet capture delivery findings do not exactly match its verified packet delivery gaps"
+        )
     if total > MAX_PCAP_BYTES:
         raise RetainError(f"the packet captures total {total} bytes, above the {MAX_PCAP_BYTES}-byte limit")
     return capture, planned
