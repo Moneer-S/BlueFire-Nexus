@@ -166,8 +166,8 @@ def action_text() -> str:
             "nft add rule inet f2b-table f2b-chain tcp dport { ssh } "
             "ip saddr @<addr_set> reject"
         ),
-        actionban="nft add element inet f2b-table <addr_set> { <ip> }",
-        actionunban="nft delete element inet f2b-table <addr_set> { <ip> }",
+        actionban=r"nft add element inet f2b-table <addr_set> \{ <ip> \}",
+        actionunban=r"nft delete element inet f2b-table <addr_set> \{ <ip> \}",
         port="ssh",
         protocol="tcp",
         chain_hook="input",
@@ -511,6 +511,96 @@ def make_passed_prerequisite_run(tmp_path: Path) -> tuple[dict, Path]:
     return manifest, run
 
 
+def make_retained_ban_then_proved_stop_run(tmp_path: Path) -> tuple[dict, Path]:
+    manifest, run = make_run(tmp_path, banned=True)
+    raw = manifest["fail2ban"]["raw"]
+
+    s02_entry = rename_canonical_attempt(manifest, run, identifier="s02", phase="step")
+    denial = {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+    s02_effect = observed_effect(banned=True, failed=0, denial=denial)
+    s02_effect["step"] = "s02"
+    s02_effect["ticket"]["before_banned"] = True
+    s02_effect["fail2ban"]["ban_records"] = 0
+    write(
+        run,
+        s02_entry["files"]["cursor"],
+        cursor(jail_status(ATTACKER), nft_ruleset(ATTACKER)),
+    )
+    write(
+        run,
+        s02_entry["files"]["finish"],
+        finish(jail_status(ATTACKER), nft_ruleset(ATTACKER), failed=0, banned=False),
+    )
+    write_json(run, s02_entry["files"]["effect"], s02_effect)
+
+    s01_effect = observed_effect(banned=True, failed=1, denial=None)
+    s01_effect.update(
+        proved=False,
+        reason="published-step-denial-absent",
+        step="s01",
+    )
+    s01_folder = gate.RAW_ROOT / "steps/s01/step"
+    s01_files = {
+        "cursor": write(
+            run,
+            (s01_folder / "cursor.txt").as_posix(),
+            cursor(jail_status(), nft_ruleset()),
+        ),
+        "finish": write(
+            run,
+            (s01_folder / "finish.txt").as_posix(),
+            finish(jail_status(ATTACKER), nft_ruleset(ATTACKER), failed=1, banned=True),
+        ),
+        "attacker_tcp": write_json(
+            run,
+            (s01_folder / "attacker-tcp.txt").as_posix(),
+            tcp_receipt(False),
+        ),
+        "control_tcp": write_json(
+            run,
+            (s01_folder / "control-tcp.txt").as_posix(),
+            tcp_receipt(True),
+        ),
+        "effect": write_json(run, (s01_folder / "effect.json").as_posix(), s01_effect),
+    }
+    raw["steps"]["s01"] = {
+        "proved": False,
+        "reason": "published-step-denial-absent",
+        "files": s01_files,
+    }
+
+    s01 = {
+        "id": "s01",
+        "happened": "attempted without effect",
+        "prereq_passed": True,
+        "exit_code": 1,
+        "check": {"result": "fail"},
+        "block": {
+            "response": gate.RESPONSE_ID,
+            "result": "fail",
+            "basis": "the retained SSH attempt did not report the exact web port 22 connection refusal",
+            "evidence": [],
+        },
+    }
+    write(run, "raw/steps/s01/stderr", "credential attempts exhausted\n")
+
+    s02 = manifest["path"]["steps"][1]
+    s02["id"] = "s02"
+    s02["block"]["evidence"] = [s02_effect]
+    write(run, "raw/steps/s02/stderr", "ssh: connect to host web port 22: Connection refused\n")
+
+    manifest["path"]["route"] = "ssh"
+    manifest["path"]["steps"] = [s01, s02]
+    manifest["fail2ban"]["effects"] = [s02_effect]
+    return manifest, run
+
+
 def test_no_ban_is_a_measured_result(tmp_path: Path) -> None:
     manifest, run = make_run(tmp_path, banned=False)
 
@@ -519,6 +609,85 @@ def test_no_ban_is_a_measured_result(tmp_path: Path) -> None:
     assert result["proved_stops"] == 0
     assert result["ordinary_banned"] is False
     assert result["ordinary_refused"] == 0
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout"),
+    [(2, ""), (3, "not an SSH banner\n")],
+)
+def test_tcp_socket_connection_survives_banner_probe_outcomes(returncode: int, stdout: str) -> None:
+    observed = gate.tcp({"returncode": returncode, "stdout": stdout, "stderr": ""})
+
+    assert observed["outcome"] == "connected"
+    assert observed["returncode"] == returncode
+
+
+@pytest.mark.parametrize(
+    ("before_banned", "fresh_ban"),
+    [(False, True), (True, False)],
+)
+def test_expired_ban_remains_a_truthful_no_stop(
+    tmp_path: Path,
+    before_banned: bool,
+    fresh_ban: bool,
+) -> None:
+    manifest, run = make_run(tmp_path, banned=False)
+    entry = manifest["fail2ban"]["raw"]["steps"]["t02"]
+    before_status = jail_status(ATTACKER, total=1) if before_banned else jail_status()
+    before_nft = nft_ruleset(ATTACKER) if before_banned else nft_ruleset()
+    failed = 1 if fresh_ban else 0
+    effect = observed_effect(banned=False, failed=failed, denial=None)
+    effect["ticket"]["before_banned"] = before_banned
+    effect["ticket"]["total_banned"] = 1
+    effect["fail2ban"]["ban_records"] = int(fresh_ban)
+    write(run, entry["files"]["cursor"], cursor(before_status, before_nft))
+    write(
+        run,
+        entry["files"]["finish"],
+        finish(jail_status(total=1), nft_ruleset(), failed=failed, banned=fresh_ban),
+    )
+    write_json(run, entry["files"]["effect"], effect)
+
+    result = gate.validate("shop-fail2ban", manifest, run)
+
+    assert result["proved_stops"] == 0
+    assert manifest["fail2ban"]["effects"] == []
+
+
+def test_stock_action_getter_shell_escaped_braces_are_accepted() -> None:
+    observed = gate.action(action_text(), "nftables")
+
+    assert observed["actionban"] == r"nft add element inet f2b-table <addr_set> \{ <ip> \}"
+    assert observed["actionunban"] == r"nft delete element inet f2b-table <addr_set> \{ <ip> \}"
+
+
+@pytest.mark.parametrize("replacement", [r"\{ <ip> }", r"{ <ip> \}"])
+def test_stock_action_rejects_mixed_brace_escaping(replacement: str) -> None:
+    malformed = action_text().replace(r"\{ <ip> \}", replacement, 1)
+
+    with pytest.raises(ValueError, match="does not add and remove one stock source set"):
+        gate.action(malformed, "nftables")
+
+
+def test_live_ban_waits_for_later_transported_denial_before_counting_a_stop(
+    tmp_path: Path,
+) -> None:
+    manifest, run = make_retained_ban_then_proved_stop_run(tmp_path)
+
+    result = gate.validate("ssh-fail2ban", manifest, run)
+
+    assert result["proved_stops"] == 1
+    assert result["stop_steps"] == ["s02"]
+    assert manifest["fail2ban"]["raw"]["steps"]["s01"]["proved"] is False
+    assert manifest["path"]["steps"][0]["block"]["result"] == "fail"
+
+
+def test_unproved_live_ban_cannot_be_reported_as_a_block(tmp_path: Path) -> None:
+    manifest, run = make_retained_ban_then_proved_stop_run(tmp_path)
+    manifest["path"]["steps"][0]["happened"] = "blocked"
+
+    with pytest.raises(ValueError, match="unproved fail2ban effect was reported as blocked"):
+        gate.validate("ssh-fail2ban", manifest, run)
 
 
 def test_one_fresh_failure_can_prove_the_first_real_ban_and_cost(tmp_path: Path) -> None:
@@ -538,6 +707,44 @@ def test_passed_prerequisite_and_published_attempt_are_both_verified(tmp_path: P
     result = gate.validate("ssh-fail2ban", manifest, run)
 
     assert result["proved_stops"] == 0
+
+
+def test_step_phase_proof_does_not_rewrite_a_passing_prerequisite(tmp_path: Path) -> None:
+    manifest, run = make_passed_prerequisite_run(tmp_path)
+    entry = manifest["fail2ban"]["raw"]["steps"]["s09"]
+    denial = {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+    effect = observed_effect(banned=True, failed=1, denial=denial)
+    effect["step"] = "s09"
+    write(
+        run,
+        entry["files"]["finish"],
+        finish(jail_status(ATTACKER), nft_ruleset(ATTACKER), failed=1, banned=True),
+    )
+    write_json(run, entry["files"]["attacker_tcp"], tcp_receipt(False))
+    write_json(run, entry["files"]["effect"], effect)
+    entry.update(proved=True, reason=None)
+
+    step = manifest["path"]["steps"][0]
+    step.update(happened="blocked", exit_code=255, check={"result": "fail"})
+    step["block"] = {
+        "response": gate.RESPONSE_ID,
+        "result": "pass",
+        "basis": "retained stock-jail evidence",
+        "evidence": [effect],
+    }
+    write(run, "raw/steps/s09/stderr", "ssh: connect to host web port 22: Connection refused\n")
+    manifest["fail2ban"]["effects"] = [effect]
+
+    result = gate.validate("ssh-fail2ban", manifest, run)
+
+    assert result["stop_steps"] == ["s09"]
+    assert manifest["fail2ban"]["raw"]["prerequisites"]["s09"]["proved"] is False
 
 
 def test_passing_prerequisite_cannot_replace_missing_published_attempt(tmp_path: Path) -> None:
