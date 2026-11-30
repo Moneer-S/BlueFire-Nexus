@@ -42,12 +42,12 @@ CONFIGS = {
 PL2_CONFIG = "/etc/nginx/bluefire-modsecurity-blocking-pl2.conf"
 PL2_ACTION = 'SecAction "id:900000,phase:1,nolog,pass,t:none,setvar:tx.paranoia_level=2"'
 PACKAGE_FILE_SHA256 = {
-    "/etc/modsecurity/crs/crs-setup.conf": "bf702cca7e5078eaef50a86084d43582634470e883f133acd966539352fee589",
-    "/etc/modsecurity/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf": "76930665d3543d09edfba45be58395dce26e75dbd36cd54159fe793f6692b9a9",
-    "/etc/modsecurity/crs/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf": "b3bbd3f8e26035eeb4f32f5a331794bb5235cb08e594beb9f80a8829e5167b9a",
-    "/usr/share/modsecurity-crs/rules/REQUEST-901-INITIALIZATION.conf": "e548d4b1e5080874fb6bd08030a8426d5ee2b8ddf6ab9f4a7d8a9820b40447bf",
-    "/usr/share/modsecurity-crs/rules/REQUEST-913-SCANNER-DETECTION.conf": "230b56a9447066e822587bb3cc3abedb8b8b3ec43467edee3bae6d22efe41241",
-    "/usr/share/modsecurity-crs/rules/REQUEST-949-BLOCKING-EVALUATION.conf": "c173d4e4e2d456ea1a7b6254502d607b4e5a5728022468ca8328510299fab9fe",
+    "/etc/modsecurity/crs/crs-setup.conf": "bf702cca7e5078eaef50a86084d43582634470e883f133acd966539352fee589",  # pragma: allowlist secret
+    "/etc/modsecurity/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf": "76930665d3543d09edfba45be58395dce26e75dbd36cd54159fe793f6692b9a9",  # pragma: allowlist secret
+    "/etc/modsecurity/crs/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf": "b3bbd3f8e26035eeb4f32f5a331794bb5235cb08e594beb9f80a8829e5167b9a",  # pragma: allowlist secret
+    "/usr/share/modsecurity-crs/rules/REQUEST-901-INITIALIZATION.conf": "e548d4b1e5080874fb6bd08030a8426d5ee2b8ddf6ab9f4a7d8a9820b40447bf",  # pragma: allowlist secret
+    "/usr/share/modsecurity-crs/rules/REQUEST-913-SCANNER-DETECTION.conf": "230b56a9447066e822587bb3cc3abedb8b8b3ec43467edee3bae6d22efe41241",  # pragma: allowlist secret
+    "/usr/share/modsecurity-crs/rules/REQUEST-949-BLOCKING-EVALUATION.conf": "c173d4e4e2d456ea1a7b6254502d607b4e5a5728022468ca8328510299fab9fe",  # pragma: allowlist secret
 }
 REQUEST_ID_HEADER = "X-Request-ID"
 PROBE_URI = "/search.php?q=Blue%20mug"
