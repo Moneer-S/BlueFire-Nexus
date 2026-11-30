@@ -133,6 +133,104 @@ def audit_transaction(*, stopped: bool, scanner_only: bool = False) -> dict:
     }
 
 
+def activation_transaction(request_id: str) -> dict:
+    return {
+        "client_ip": "172.18.0.4",
+        "unique_id": request_id,
+        "request": {
+            "method": gate.ACTIVATION_REQUEST["method"],
+            "uri": gate.ACTIVATION_REQUEST["uri"],
+            "headers": {
+                "Host": gate.ACTIVATION_REQUEST["host"],
+                "User-Agent": gate.ACTIVATION_REQUEST["user_agent"],
+                "Accept": gate.ACTIVATION_REQUEST["accept"],
+            },
+        },
+        "response": {"http_code": 403},
+        "producer": {
+            "secrules_engine": "Enabled",
+            "modsecurity": "ModSecurity v3.0.12 (Linux)",
+            "connector": "ModSecurity-nginx v1.0.3",
+            "components": [gate.ACTIVATION_COMPONENT],
+        },
+        "messages": [
+            {
+                "message": gate.ACTIVATION_RULE_MESSAGE,
+                "details": {
+                    "ruleId": gate.ACTIVATION_RULE,
+                    "severity": "2",
+                    "tags": [gate.ACTIVATION_TAG, "attack-reputation-scripting"],
+                },
+            },
+            {
+                "message": f"Inbound Anomaly Score Exceeded ({gate.ACTIVATION_SCORE})",
+                "details": {
+                    "ruleId": gate.BLOCK_RULE,
+                    "severity": "2",
+                    "tags": ["blocking-evaluation"],
+                },
+            },
+        ],
+    }
+
+
+def add_activation_canary(manifest: dict, run: Path, *, level: int) -> None:
+    record = manifest["web_firewall"]
+    audit = record["audit"]
+    audit_path = run / audit["raw_file"]
+    data = audit_path.read_bytes()
+    start = len(data)
+    request_id = "b" * 32
+    transaction = None
+    if level == 2:
+        raw_transaction = activation_transaction(request_id)
+        data += json.dumps({"transaction": raw_transaction}, separators=(",", ":")).encode() + b"\n"
+        transaction = gate.canary_transaction_summary(raw_transaction)
+    end = len(data)
+    audit_path.write_bytes(data)
+    audit.update(bytes=len(data), sha256=digest(data), transactions=len(gate.audit_transactions(data)))
+
+    status = 200 if level == 1 else 403
+    reason = "OK" if status == 200 else "Forbidden"
+    stdout = (
+        f"HTTP/1.1 {status} {reason}\r\n"
+        f"X-Request-ID: {request_id}\r\n"
+        "Content-Type: text/plain\r\n"
+        "\r\n"
+        f"\nBLUEFIRE_HTTP_STATUS\t{status}\n"
+    )
+    raw = {
+        "argv": list(gate.ACTIVATION_ARGV),
+        "command": shlex.join(gate.ACTIVATION_ARGV),
+        "host": "client",
+        "label": gate.ACTIVATION_LABEL,
+        "request": dict(gate.ACTIVATION_REQUEST),
+        "returncode": 0,
+        "source_ip": "172.18.0.4",
+        "stderr": "",
+        "stdout": stdout,
+    }
+    response = {"status": status, "request_id": request_id}
+    record["activation_canary"] = {
+        "label": gate.ACTIVATION_LABEL,
+        "host": "client",
+        "source_ip": "172.18.0.4",
+        "request": dict(gate.ACTIVATION_REQUEST),
+        "response": response,
+        "audit_window": {
+            "raw_file": audit["raw_file"],
+            "start": start,
+            "end": end,
+            "bytes": end - start,
+            "line_aligned": True,
+            "error": None,
+        },
+        "transaction": transaction,
+        "raw_receipt": write_receipt(run, gate.ACTIVATION_FILE, raw, gate.ACTIVATION_BOUNDS),
+        "error": None,
+    }
+
+
 def step(identifier: str) -> dict:
     return {"id": identifier, "happened": "took effect"}
 
@@ -449,6 +547,7 @@ def add_ordinary(manifest: dict, run: Path, *, level: int) -> None:
     )
     audit_path.write_bytes(data)
     audit.update(bytes=len(data), sha256=digest(data), transactions=len(gate.audit_transactions(data)))
+    add_activation_canary(manifest, run, level=level)
 
 
 @pytest.mark.parametrize("level", [1, 2])
@@ -548,7 +647,7 @@ def test_incomplete_ordinary_evidence_cannot_emit_a_comparison_result(tmp_path: 
     manifest, run = fixture(tmp_path, monkeypatch, 1)
     add_ssh_path(manifest, run)
 
-    with pytest.raises(ValueError, match="retained range spec is absent"):
+    with pytest.raises(ValueError, match="activation canary manifest is absent"):
         gate.validate("ssh-waf-pl1", manifest, run)
 
 
@@ -720,6 +819,10 @@ def test_complete_gate_reports_raw_path_and_ordinary_costs(
 
     assert result["paranoia_level"] == level
     assert result["path"]["outcome"] == ("stopped" if stopped else "completed")
+    activation = result["activation_canary"]
+    assert activation["response"]["status"] == (200 if level == 1 else 403)
+    assert activation["retained_transaction"] is (level == 2)
+    assert activation["excluded_from_path_and_ordinary_measurements"] is True
     ordinary = result["ordinary"]
     assert ordinary["shared_address"] == "172.18.0.4"
     assert ordinary["browse"] == {
@@ -745,6 +848,7 @@ def test_complete_gate_reports_raw_path_and_ordinary_costs(
     assert ordinary["waf_audit"]["messages"] == [
         {"rule_id": "920350", "tags": [f"paranoia-level/{level}"], "count": 1}
     ]
+    assert ordinary["waf_audit"]["excluded_activation_canary_transactions"] == (level == 2)
     assert ordinary["waf_audit"]["absence_is_zero_matches"] is False
 
 
@@ -753,6 +857,85 @@ def complete_fixture(tmp_path: Path, monkeypatch, *, level: int = 2) -> tuple[di
     add_ssh_path(manifest, run)
     add_ordinary(manifest, run, level=level)
     return manifest, run
+
+
+def test_activation_gate_rejects_self_consistent_retry_argv(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = complete_fixture(tmp_path, monkeypatch)
+    raw_path = run / gate.ACTIVATION_FILE
+    raw = json.loads(raw_path.read_text(encoding="utf-8"))
+    retry = raw["argv"].index("--retry") + 1
+    raw["argv"][retry] = "1"
+    raw["command"] = shlex.join(raw["argv"])
+    manifest["web_firewall"]["activation_canary"]["raw_receipt"] = write_receipt(
+        run, gate.ACTIVATION_FILE, raw, gate.ACTIVATION_BOUNDS
+    )
+
+    with pytest.raises(ValueError, match="fixed one-attempt request"):
+        gate.validate("ssh-waf-pl2", manifest, run)
+
+
+def test_activation_gate_binds_response_id_to_raw_audit_transaction(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = complete_fixture(tmp_path, monkeypatch)
+    raw_path = run / gate.ACTIVATION_FILE
+    raw = json.loads(raw_path.read_text(encoding="utf-8"))
+    changed = "c" * 32
+    raw["stdout"] = raw["stdout"].replace("b" * 32, changed)
+    canary = manifest["web_firewall"]["activation_canary"]
+    canary["response"]["request_id"] = changed
+    canary["raw_receipt"] = write_receipt(run, gate.ACTIVATION_FILE, raw, gate.ACTIVATION_BOUNDS)
+
+    with pytest.raises(ValueError, match="no single matching audit transaction"):
+        gate.validate("ssh-waf-pl2", manifest, run)
+
+
+def test_activation_gate_rejects_self_consistent_missing_pl2_tag(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = complete_fixture(tmp_path, monkeypatch)
+    record = manifest["web_firewall"]
+    audit_path = run / record["audit"]["raw_file"]
+    documents = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
+    transaction = documents[-1]["transaction"]
+    scanner = next(
+        item for item in transaction["messages"] if str(item["details"]["ruleId"]) == gate.ACTIVATION_RULE
+    )
+    scanner["details"]["tags"] = ["paranoia-level/1", "attack-reputation-scripting"]
+    data = b"".join(json.dumps(document, separators=(",", ":")).encode() + b"\n" for document in documents)
+    audit_path.write_bytes(data)
+    record["audit"].update(bytes=len(data), sha256=digest(data), transactions=len(documents))
+    record["activation_canary"]["transaction"] = gate.canary_transaction_summary(transaction)
+
+    with pytest.raises(ValueError, match="lacks its exact CRS rule proof"):
+        gate.validate("ssh-waf-pl2", manifest, run)
+
+
+def test_pl1_activation_negative_control_rejects_a_same_id_transaction(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = complete_fixture(tmp_path, monkeypatch, level=1)
+    record = manifest["web_firewall"]
+    canary = record["activation_canary"]
+    audit_path = run / record["audit"]["raw_file"]
+    transaction = activation_transaction(canary["response"]["request_id"])
+    data = audit_path.read_bytes() + (
+        json.dumps({"transaction": transaction}, separators=(",", ":")).encode() + b"\n"
+    )
+    audit_path.write_bytes(data)
+    record["audit"].update(
+        bytes=len(data), sha256=digest(data), transactions=len(gate.audit_transactions(data))
+    )
+    canary["audit_window"]["end"] = len(data)
+    canary["audit_window"]["bytes"] = len(data) - canary["audit_window"]["start"]
+
+    with pytest.raises(ValueError, match="PL1 activation canary unexpectedly retained"):
+        gate.validate("ssh-waf-pl1", manifest, run)
+
+
+def test_activation_window_must_follow_the_measured_path(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = fixture(tmp_path, monkeypatch, 2)
+    add_shop_path(manifest, run, stopped=True)
+    add_ordinary(manifest, run, level=2)
+    record = manifest["web_firewall"]
+    record["activation_canary"]["audit_window"]["start"] = record["path_window"]["end"] - 1
+
+    with pytest.raises(ValueError, match="overlaps or precedes the measured path window"):
+        gate.validate("shop-waf-pl2", manifest, run)
 
 
 def test_gate_rejects_an_unexplained_browse_launch_gap(tmp_path: Path, monkeypatch) -> None:

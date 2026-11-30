@@ -98,6 +98,54 @@ ORDINARY_PROBE_BOUNDS = {
 }
 ORDINARY_PROBE_USER_AGENT = "bluefire-ordinary-firewall-probe/1"
 ORDINARY_REQUESTS = 20
+ACTIVATION_LABEL = "stock-crs-pl2-activation"
+ACTIVATION_FILE = Path("raw/response/web-firewall/activation-canary.json")
+ACTIVATION_BOUNDS = {
+    "stdout_bytes": 16 * 1024,
+    "stderr_bytes": 4 * 1024,
+    "receipt_bytes": 64 * 1024,
+}
+ACTIVATION_REQUEST = {
+    "method": "GET",
+    "uri": "/",
+    "host": "web",
+    "user_agent": "python-requests/2.31.0",
+    "accept": "*/*",
+    "attempts": 1,
+}
+ACTIVATION_ARGV = (
+    "curl",
+    "--silent",
+    "--show-error",
+    "--http1.1",
+    "--request",
+    "GET",
+    "--header",
+    "Host: web",
+    "--header",
+    "Accept: */*",
+    "--user-agent",
+    "python-requests/2.31.0",
+    "--connect-timeout",
+    "5",
+    "--max-time",
+    "15",
+    "--retry",
+    "0",
+    "--output",
+    "/dev/null",
+    "--dump-header",
+    "-",
+    "--write-out",
+    "\\nBLUEFIRE_HTTP_STATUS\\t%{http_code}\\n",
+    "http://web/",
+)
+ACTIVATION_REQUEST_ID = re.compile(r"[0-9a-f]{32}")
+ACTIVATION_COMPONENT = "OWASP_CRS/3.3.5"
+ACTIVATION_RULE = "913101"
+ACTIVATION_RULE_MESSAGE = "Found User-Agent associated with scripting/generic HTTP client"
+ACTIVATION_TAG = "paranoia-level/2"
+ACTIVATION_SCORE = "Total Score: 5"
 ORDINARY_HOSTS = ("client", "web", "build", "db")
 BROWSE_PATHS = ("/", "/?item=1", "/?item=2", "/?item=3", "/cart", "/missing")
 JOB_CONTRACTS = {
@@ -263,6 +311,109 @@ def receipt(
         f"the {expected.name} probe did not finish cleanly",
     )
     return document
+
+
+def activation_response(text: object) -> dict:
+    need(
+        isinstance(text, str) and len(text.encode()) <= ACTIVATION_BOUNDS["stdout_bytes"],
+        "the activation canary response exceeded its byte bound",
+    )
+    marker = "\nBLUEFIRE_HTTP_STATUS\t"
+    need(text.count(marker) == 1 and text.endswith("\n"), "the activation canary response framing differs")
+    header_block, status_row = text.split(marker, 1)
+    status_text = status_row[:-1]
+    need(
+        len(status_text) == 3 and status_text.isdigit() and 100 <= int(status_text) <= 599,
+        "the activation canary status is invalid",
+    )
+    need(header_block.endswith("\r\n\r\n"), "the activation canary response is not one raw header block")
+    lines = header_block[:-4].split("\r\n")
+    status = re.fullmatch(r"HTTP/1\.1 ([1-5][0-9]{2}) [^\r\n]+", lines[0] if lines else "")
+    need(
+        status is not None and int(status.group(1)) == int(status_text),
+        "the activation canary response statuses contradict each other",
+    )
+    request_ids = []
+    for line in lines[1:]:
+        name, separator, value = line.partition(":")
+        need(
+            bool(separator)
+            and bool(name)
+            and name.strip() == name
+            and value.startswith(" ")
+            and all(ord(character) >= 32 for character in value),
+            "the activation canary response header is malformed",
+        )
+        if name.lower() == "x-request-id":
+            request_ids.append(value.strip())
+    need(
+        len(request_ids) == 1 and ACTIVATION_REQUEST_ID.fullmatch(request_ids[0]) is not None,
+        "the activation canary has no single valid X-Request-ID",
+    )
+    return {"status": int(status_text), "request_id": request_ids[0]}
+
+
+def activation_receipt(run: Path, metadata: object, source_ip: str) -> dict:
+    need(
+        isinstance(metadata, dict) and set(metadata) == {"raw_file", "bytes", "sha256", "bounds"},
+        "the activation canary receipt metadata differs",
+    )
+    need(metadata.get("bounds") == ACTIVATION_BOUNDS, "the activation canary receipt bounds differ")
+    data = raw_bytes(
+        run,
+        metadata.get("raw_file"),
+        ACTIVATION_FILE,
+        ACTIVATION_BOUNDS["receipt_bytes"],
+    )
+    need(
+        metadata.get("bytes") == len(data) and metadata.get("sha256") == sha256(data),
+        "the activation canary receipt metadata differs from its raw bytes",
+    )
+    try:
+        text = data.decode("utf-8")
+        document = json.loads(text)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("the activation canary receipt is not UTF-8 JSON") from error
+    need(
+        text == json.dumps(document, indent=2, sort_keys=True) + "\n",
+        "the activation canary receipt is not canonical JSON",
+    )
+    need(
+        isinstance(document, dict)
+        and set(document)
+        == {
+            "argv",
+            "command",
+            "host",
+            "label",
+            "request",
+            "returncode",
+            "source_ip",
+            "stderr",
+            "stdout",
+        }
+        and type(document.get("returncode")) is int
+        and isinstance(document.get("stderr"), str)
+        and isinstance(document.get("stdout"), str),
+        "the activation canary receipt fields are malformed",
+    )
+    need(
+        len(document["stdout"].encode()) <= ACTIVATION_BOUNDS["stdout_bytes"]
+        and len(document["stderr"].encode()) <= ACTIVATION_BOUNDS["stderr_bytes"],
+        "the activation canary receipt output exceeded its bound",
+    )
+    need(
+        document.get("label") == ACTIVATION_LABEL
+        and document.get("host") == "client"
+        and document.get("source_ip") == source_ip
+        and document.get("request") == ACTIVATION_REQUEST
+        and document.get("argv") == list(ACTIVATION_ARGV)
+        and document.get("command") == shlex.join(ACTIVATION_ARGV)
+        and document.get("returncode") == 0
+        and document.get("stderr") == "",
+        "the activation canary receipt differs from the fixed one-attempt request",
+    )
+    return activation_response(document["stdout"])
 
 
 def expected_runtime(level: int, config_sha256: str) -> str:
@@ -453,6 +604,72 @@ def transaction_summary(transaction: object) -> dict:
     }
 
 
+def canary_transaction_summary(transaction: object) -> dict:
+    """Reconstruct the producer's bounded summary from one raw audit transaction."""
+
+    summary = transaction_summary(transaction)
+    need(isinstance(transaction, dict), "the activation canary transaction is not an object")
+    request = transaction.get("request")
+    producer = transaction.get("producer")
+    raw_messages = transaction.get("messages")
+    need(
+        isinstance(request, dict) and isinstance(producer, dict) and isinstance(raw_messages, list),
+        "the activation canary transaction fields are malformed",
+    )
+    components = producer.get("components")
+    need(
+        isinstance(components, list)
+        and len(components) <= 64
+        and all(
+            isinstance(component, str)
+            and component
+            and len(component) <= 200
+            and all(ord(character) >= 32 for character in component)
+            for component in components
+        ),
+        "the activation canary producer components are malformed",
+    )
+    for name in ("modsecurity", "connector"):
+        value = producer.get(name)
+        need(
+            isinstance(value, str)
+            and value
+            and len(value) <= 200
+            and all(ord(character) >= 32 for character in value),
+            f"the activation canary producer {name} is malformed",
+        )
+    messages = []
+    for raw, observed in zip(raw_messages, summary["messages"], strict=True):
+        message = dict(observed)
+        details = raw["details"]
+        severity = details.get("severity")
+        if isinstance(severity, int) and not isinstance(severity, bool):
+            severity = str(severity)
+        need(
+            severity is None or isinstance(severity, str) and severity.isdecimal() and len(severity) <= 3,
+            "an activation canary message has invalid severity",
+        )
+        if severity is not None:
+            message["severity"] = severity
+        messages.append(message)
+    return {
+        "transaction_id": summary["transaction_id"],
+        "source_ip": summary["source_ip"],
+        "method": summary["method"],
+        "uri": summary["uri"],
+        "host": header(request.get("headers"), "Host"),
+        "user_agent": summary["user_agent"],
+        "accept": header(request.get("headers"), "Accept"),
+        "status": summary["status"],
+        "engine": summary["engine"],
+        "modsecurity": producer["modsecurity"],
+        "connector": producer["connector"],
+        "components": components,
+        "rule_ids": summary["rule_ids"],
+        "messages": messages,
+    }
+
+
 def audit_transactions(data: bytes) -> list[dict]:
     try:
         text = data.decode("utf-8")
@@ -586,6 +803,183 @@ def window_transactions(data: bytes, window: dict) -> list[dict]:
     need(start == 0 or data[start - 1 : start] == b"\n", "the t01 WAF window starts inside a transaction")
     need(end == start or data[end - 1 : end] == b"\n", "the t01 WAF window ends inside a transaction")
     return audit_transactions(data[start:end])
+
+
+def activation_window_transactions(data: bytes, window: dict) -> list[dict]:
+    start, end = window.get("start"), window.get("end")
+    need(
+        type(start) is int
+        and type(end) is int
+        and 0 <= start <= end <= len(data)
+        and end - start <= 8 * 1024 * 1024,
+        "the activation canary audit window is outside its bound",
+    )
+    need(window.get("bytes") == end - start, "the activation canary audit byte count differs")
+    need(
+        start == 0 or data[start - 1 : start] == b"\n",
+        "the activation canary audit window starts inside a transaction",
+    )
+    need(
+        end == start or data[end - 1 : end] == b"\n",
+        "the activation canary audit window ends inside a transaction",
+    )
+    try:
+        text = data[start:end].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError("the activation canary audit window is not UTF-8") from error
+    found = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"activation canary audit line {number} is not JSON") from error
+        need(
+            isinstance(entry, dict) and isinstance(entry.get("transaction"), dict),
+            f"activation canary audit line {number} has no transaction",
+        )
+        found.append(canary_transaction_summary(entry["transaction"]))
+        need(
+            len(found) <= MAX_AUDIT_TRANSACTIONS,
+            "the activation canary audit window has too many transactions",
+        )
+    return found
+
+
+def activation_canary(
+    manifest: dict,
+    record: dict,
+    audit_data: bytes,
+    transactions: list[dict],
+    run: Path,
+    level: int,
+) -> dict:
+    canary = record.get("activation_canary")
+    need(
+        isinstance(canary, dict)
+        and set(canary)
+        == {
+            "label",
+            "host",
+            "source_ip",
+            "request",
+            "response",
+            "audit_window",
+            "transaction",
+            "raw_receipt",
+            "error",
+        },
+        "the activation canary manifest is absent or malformed",
+    )
+    client = ((manifest.get("containers") or {}).get("client") or {}).get("addresses") or {}
+    source_ip = ip_address(client.get("edge"), "the activation canary client address is absent")
+    need(
+        canary.get("label") == ACTIVATION_LABEL
+        and canary.get("host") == "client"
+        and canary.get("source_ip") == source_ip
+        and canary.get("request") == ACTIVATION_REQUEST
+        and canary.get("error") is None,
+        "the activation canary manifest differs from the fixed request",
+    )
+    response = activation_receipt(run, canary.get("raw_receipt"), source_ip)
+    expected_status = 200 if level == 1 else 403
+    need(
+        response == canary.get("response") and response["status"] == expected_status,
+        "the activation canary raw response differs from the selected stock level",
+    )
+
+    window = canary.get("audit_window")
+    expected_audit = Path("raw/hosts/web/var/log/modsecurity/audit.json").as_posix()
+    need(
+        isinstance(window, dict)
+        and set(window) == {"raw_file", "start", "end", "bytes", "line_aligned", "error"}
+        and window.get("raw_file") == expected_audit
+        and window.get("raw_file") == (record.get("audit") or {}).get("raw_file")
+        and window.get("line_aligned") is True
+        and window.get("error") is None,
+        "the activation canary audit window metadata differs",
+    )
+    path_window = record.get("path_window")
+    if path_window is not None:
+        need(
+            isinstance(path_window, dict)
+            and type(path_window.get("end")) is int
+            and type(window.get("start")) is int
+            and window["start"] >= path_window["end"],
+            "the activation canary overlaps or precedes the measured path window",
+        )
+    observed = activation_window_transactions(audit_data, window)
+    request_id = response["request_id"]
+    matching_id = [item for item in observed if item["transaction_id"] == request_id]
+    matching_identity = [
+        item
+        for item in observed
+        if item["source_ip"] == source_ip
+        and item["method"] == ACTIVATION_REQUEST["method"]
+        and item["uri"] == ACTIVATION_REQUEST["uri"]
+        and item["user_agent"] == ACTIVATION_REQUEST["user_agent"]
+    ]
+    all_matching_ids = [item for item in transactions if item["transaction_id"] == request_id]
+    if level == 1:
+        need(
+            not matching_id and not matching_identity and not all_matching_ids,
+            "the stock PL1 activation canary unexpectedly retained an audit transaction",
+        )
+        need(canary.get("transaction") is None, "the stock PL1 activation canary fabricated a transaction")
+        proof = None
+    else:
+        need(
+            len(matching_id) == 1 and matching_identity == matching_id and len(all_matching_ids) == 1,
+            "the stock PL2 activation canary has no single matching audit transaction",
+        )
+        proof = matching_id[0]
+        need(
+            canary.get("transaction") == proof,
+            "the activation canary manifest summary differs from the raw audit transaction",
+        )
+        need(
+            ACTIVATION_REQUEST_ID.fullmatch(proof["transaction_id"]) is not None
+            and proof["source_ip"] == source_ip
+            and proof["method"] == ACTIVATION_REQUEST["method"]
+            and proof["uri"] == ACTIVATION_REQUEST["uri"]
+            and proof["host"] == ACTIVATION_REQUEST["host"]
+            and proof["user_agent"] == ACTIVATION_REQUEST["user_agent"]
+            and proof["accept"] == ACTIVATION_REQUEST["accept"]
+            and proof["status"] == 403
+            and proof["engine"] == "Enabled"
+            and ACTIVATION_COMPONENT in proof["components"],
+            "the stock PL2 activation canary transaction is contradictory",
+        )
+        scanner = [message for message in proof["messages"] if message["rule_id"] == ACTIVATION_RULE]
+        threshold = [message for message in proof["messages"] if message["rule_id"] == BLOCK_RULE]
+        need(
+            len(scanner) == 1
+            and scanner[0].get("severity") == "2"
+            and scanner[0].get("message") == ACTIVATION_RULE_MESSAGE
+            and ACTIVATION_TAG in scanner[0]["tags"]
+            and len(threshold) == 1
+            and ACTIVATION_SCORE in (threshold[0].get("message") or ""),
+            "the stock PL2 activation canary lacks its exact CRS rule proof",
+        )
+    return {
+        "label": ACTIVATION_LABEL,
+        "paranoia_level": level,
+        "request": dict(ACTIVATION_REQUEST),
+        "response": response,
+        "retained_transaction": proof is not None,
+        "rule_ids": [] if proof is None else proof["rule_ids"],
+        "messages": [] if proof is None else proof["messages"],
+        "raw_receipt": ACTIVATION_FILE.as_posix(),
+        "audit_window": {
+            "raw_file": expected_audit,
+            "start": window["start"],
+            "end": window["end"],
+            "bytes": window["bytes"],
+        },
+        "excluded_from_path_and_ordinary_measurements": True,
+        "proof_scope": "the one servicing nginx worker for this post-measurement request",
+    }
 
 
 def exact_t01(
@@ -1269,6 +1663,7 @@ def ordinary_waf_surface(
     client_ip: str,
     browse_rows: Counter,
     probe: dict,
+    activation: dict,
 ) -> dict:
     browse_available = browse_rows.copy()
     probe_available = Counter(
@@ -1279,9 +1674,25 @@ def ordinary_waf_surface(
     )
     kinds: Counter[str] = Counter()
     messages: Counter[tuple[str, tuple[str, ...]]] = Counter()
+    excluded_activation = 0
+    activation_id = activation["response"]["request_id"]
     for transaction in transactions:
         if transaction["source_ip"] != client_ip:
             continue
+        if transaction["transaction_id"] == activation_id:
+            need(
+                activation["retained_transaction"] is True
+                and transaction["method"] == ACTIVATION_REQUEST["method"]
+                and transaction["uri"] == ACTIVATION_REQUEST["uri"]
+                and transaction["user_agent"] == ACTIVATION_REQUEST["user_agent"],
+                "the excluded activation transaction has a contradictory raw identity",
+            )
+            excluded_activation += 1
+            continue
+        need(
+            transaction["user_agent"] != ACTIVATION_REQUEST["user_agent"],
+            "an extra activation-like transaction entered the ordinary WAF surface",
+        )
         identity = (
             transaction["method"],
             transaction["uri"],
@@ -1304,9 +1715,14 @@ def ordinary_waf_surface(
         kinds[kind] += 1
         for message in transaction["messages"]:
             messages[(message["rule_id"], tuple(message["tags"]))] += 1
+    need(
+        excluded_activation == int(activation["retained_transaction"]),
+        "the activation transaction was not excluded exactly once from ordinary evidence",
+    )
     return {
         "retained_transactions": sum(kinds.values()),
         "retained_by_kind": dict(sorted(kinds.items())),
+        "excluded_activation_canary_transactions": excluded_activation,
         "messages": [
             {"rule_id": rule_id, "tags": list(tags), "count": count}
             for (rule_id, tags), count in sorted(messages.items())
@@ -1321,6 +1737,7 @@ def ordinary_cost(
     record: dict,
     transactions: list[dict],
     run: Path,
+    activation: dict,
 ) -> dict:
     declared = pinned_activity(manifest)
     activity, windows = ordinary_context(manifest, declared)
@@ -1344,7 +1761,7 @@ def ordinary_cost(
         probe_nginx == probe["statuses"],
         "the fixed supplemental probe raw rows differ from its nginx responses",
     )
-    surface = ordinary_waf_surface(transactions, client_ip, browse_rows, probe)
+    surface = ordinary_waf_surface(transactions, client_ip, browse_rows, probe, activation)
     return {
         "spec_sha256": SPEC_SHA256,
         "shared_address": client_ip,
@@ -1375,12 +1792,21 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
     supply = verify_supply(manifest, run, level)
     audit_data, transactions = retained_audit(manifest["web_firewall"], run)
     path = path_result(case, manifest, manifest["web_firewall"], audit_data, run)
-    ordinary = ordinary_cost(manifest, manifest["web_firewall"], transactions, run)
+    activation = activation_canary(
+        manifest,
+        manifest["web_firewall"],
+        audit_data,
+        transactions,
+        run,
+        level,
+    )
+    ordinary = ordinary_cost(manifest, manifest["web_firewall"], transactions, run, activation)
     return {
         "case": case,
         "route": route,
         **supply,
         "path": path,
+        "activation_canary": activation,
         "ordinary": ordinary,
     }
 
