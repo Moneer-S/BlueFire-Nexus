@@ -34,12 +34,12 @@ PACKAGE_VERSIONS = {
     "modsecurity-crs": "3.3.5-2",
 }
 PACKAGE_SHA256 = {
-    "/etc/modsecurity/crs/crs-setup.conf": "bf702cca7e5078eaef50a86084d43582634470e883f133acd966539352fee589",
-    "/etc/modsecurity/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf": "76930665d3543d09edfba45be58395dce26e75dbd36cd54159fe793f6692b9a9",
-    "/etc/modsecurity/crs/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf": "b3bbd3f8e26035eeb4f32f5a331794bb5235cb08e594beb9f80a8829e5167b9a",
-    "/usr/share/modsecurity-crs/rules/REQUEST-901-INITIALIZATION.conf": "e548d4b1e5080874fb6bd08030a8426d5ee2b8ddf6ab9f4a7d8a9820b40447bf",
-    "/usr/share/modsecurity-crs/rules/REQUEST-913-SCANNER-DETECTION.conf": "230b56a9447066e822587bb3cc3abedb8b8b3ec43467edee3bae6d22efe41241",
-    "/usr/share/modsecurity-crs/rules/REQUEST-949-BLOCKING-EVALUATION.conf": "c173d4e4e2d456ea1a7b6254502d607b4e5a5728022468ca8328510299fab9fe",
+    "/etc/modsecurity/crs/crs-setup.conf": "bf702cca7e5078eaef50a86084d43582634470e883f133acd966539352fee589",  # pragma: allowlist secret
+    "/etc/modsecurity/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf": "76930665d3543d09edfba45be58395dce26e75dbd36cd54159fe793f6692b9a9",  # pragma: allowlist secret
+    "/etc/modsecurity/crs/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf": "b3bbd3f8e26035eeb4f32f5a331794bb5235cb08e594beb9f80a8829e5167b9a",  # pragma: allowlist secret
+    "/usr/share/modsecurity-crs/rules/REQUEST-901-INITIALIZATION.conf": "e548d4b1e5080874fb6bd08030a8426d5ee2b8ddf6ab9f4a7d8a9820b40447bf",  # pragma: allowlist secret
+    "/usr/share/modsecurity-crs/rules/REQUEST-913-SCANNER-DETECTION.conf": "230b56a9447066e822587bb3cc3abedb8b8b3ec43467edee3bae6d22efe41241",  # pragma: allowlist secret
+    "/usr/share/modsecurity-crs/rules/REQUEST-949-BLOCKING-EVALUATION.conf": "c173d4e4e2d456ea1a7b6254502d607b4e5a5728022468ca8328510299fab9fe",  # pragma: allowlist secret
 }
 RUNTIME_FILE = Path("raw/response/web-firewall/runtime.json")
 RUNTIME_BOUNDS = {
@@ -59,7 +59,7 @@ PROBE_URI = "/search.php?q=Blue%20mug"
 PROBE_USER_AGENT = "sqlmap/1.8.4#stable (https://sqlmap.org)"
 SCANNER_RULE = "913100"
 BLOCK_RULE = "949110"
-SPEC_SHA256 = "2f2a9916e706d561ba97ad5d07eb37203e11a565a473764c415c21af0b57df3e"
+SPEC_SHA256 = "2f2a9916e706d561ba97ad5d07eb37203e11a565a473764c415c21af0b57df3e"  # pragma: allowlist secret
 SPEC_FILE = "lab/range/range-one.yaml"
 ORDINARY_PROBE_FILE = Path("raw/response/web-firewall/ordinary-request-probe.json")
 ORDINARY_PROBE_BOUNDS = {
