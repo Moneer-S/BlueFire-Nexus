@@ -1693,6 +1693,8 @@ class Run:
         name: str,
         done: subprocess.CompletedProcess,
         stdout_limit: int,
+        *,
+        details: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
         """Retain one bounded, non-secret WAF probe receipt for independent gates."""
 
@@ -1703,21 +1705,20 @@ class Run:
             or len(done.stderr.encode()) > modsecurity.MAX_PROBE_STDERR
         ):
             raise EngineError(f"the web firewall {name} receipt exceeded its byte bound")
+        payload = dict(details or {})
+        if {"returncode", "stdout", "stderr"}.intersection(payload):
+            raise EngineError(f"the web firewall {name} receipt details use a reserved field")
+        payload.update(
+            {
+                "returncode": done.returncode,
+                "stdout": done.stdout,
+                "stderr": done.stderr,
+            }
+        )
         relative = f"raw/response/web-firewall/{name}.json"
         path = self.out / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = (
-            json.dumps(
-                {
-                    "returncode": done.returncode,
-                    "stdout": done.stdout,
-                    "stderr": done.stderr,
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n"
-        ).encode()
+        data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode()
         if len(data) > modsecurity.MAX_PROBE_RECEIPT:
             raise EngineError(f"the web firewall {name} receipt exceeded its serialized byte bound")
         path.write_bytes(data)
@@ -1845,6 +1846,27 @@ class Run:
             "user_agent": modsecurity.PROBE_USER_AGENT,
         }
 
+    def _web_firewall_activation_source(self) -> tuple[str, str]:
+        """Return the fixed client and its one sealed address toward the web host."""
+
+        target_name = self.web_firewall_host
+        source = self.spec.hosts.get("client")
+        if (
+            target_name is None
+            or source is None
+            or "curl" not in source.packages
+            or source.name == target_name
+        ):
+            raise EngineError("the web firewall activation canary requires the range client with curl")
+        target = self.spec.hosts[target_name]
+        common = [network for network in source.networks if network in target.networks]
+        if len(common) != 1:
+            raise EngineError("the web firewall activation client does not have one route to the web host")
+        source_ip = (self.manifest["containers"].get(source.name, {}).get("addresses") or {}).get(common[0])
+        if not isinstance(source_ip, str):
+            raise EngineError("the web firewall activation client address was not recorded by the seal")
+        return source.name, source_ip
+
     def web_firewall_cursor(self) -> object | None:
         """Open the one audit window immediately before the actual t01 launch."""
 
@@ -1954,6 +1976,118 @@ class Run:
         # firewall-blocked. Mode selection alone never supplies that proof.
         return proof if proof is not None and proof.get("interrupted") is True else None
 
+    def verify_web_firewall_activation(self) -> None:
+        """Run the one post-measurement request that distinguishes stock blocking PL1 and PL2."""
+
+        record = self.manifest["web_firewall"]
+        if record is None:
+            return
+        if self.web_firewall_mode != modsecurity.BLOCKING:
+            if record.get("activation_canary") is not None:
+                raise EngineError("detection mode unexpectedly retained a web firewall activation canary")
+            return
+        if record.get("activation_canary") is not None:
+            raise EngineError("the web firewall activation canary was already attempted")
+
+        source_host, source_ip = self._web_firewall_activation_source()
+        request = modsecurity.activation_canary_request()
+        audit_record = record["audit"]
+        canary = {
+            "label": modsecurity.ACTIVATION_CANARY_LABEL,
+            "host": source_host,
+            "source_ip": source_ip,
+            "request": request,
+            "response": None,
+            "audit_window": {
+                "raw_file": audit_record["raw_file"],
+                "start": None,
+                "end": None,
+                "bytes": None,
+                "line_aligned": True,
+                "error": None,
+            },
+            "transaction": None,
+            "raw_receipt": None,
+            "error": None,
+        }
+        record["activation_canary"] = canary
+        self.write()
+        window = canary["audit_window"]
+        try:
+            start = self._web_firewall_cursor()
+            window["start"] = start
+            done = self.execute(
+                self.containers[source_host],
+                modsecurity.activation_canary_probe(),
+                30,
+                "engine:web-firewall-activation-canary",
+            )
+            end = self._web_firewall_cursor()
+            window["end"] = end
+            window["bytes"] = end - start if end >= start else None
+            if end < start or end - start > modsecurity.MAX_AUDIT_WINDOW:
+                raise EngineError("the web firewall activation canary audit window is outside its bound")
+
+            details = {
+                "label": modsecurity.ACTIVATION_CANARY_LABEL,
+                "host": source_host,
+                "source_ip": source_ip,
+                "request": request,
+                "argv": modsecurity.activation_canary_argv(),
+                "command": modsecurity.activation_canary_probe(),
+            }
+            canary["raw_receipt"] = self._web_firewall_process(
+                "activation-canary",
+                done,
+                modsecurity.MAX_ACTIVATION_CANARY_OUTPUT,
+                details=details,
+            )
+            if canary["raw_receipt"]["raw_file"] != modsecurity.ACTIVATION_CANARY_RAW_FILE:
+                raise EngineError("the web firewall activation canary raw receipt path is contradictory")
+            if done.returncode != 0 or done.stderr:
+                raise EngineError("the web firewall activation canary request failed")
+            try:
+                response = modsecurity.parse_activation_canary_response(done.stdout)
+            except modsecurity.EvidenceError as error:
+                raise EngineError(str(error)) from error
+            canary["response"] = response
+            expected_status = 200 if self.web_firewall_paranoia_level == 1 else 403
+            if response["status"] != expected_status:
+                raise EngineError(
+                    "the web firewall activation canary returned a status outside its stock PL expectation"
+                )
+
+            host = self.web_firewall_host
+            assert host is not None
+            live = self.execute(
+                self.containers[host],
+                modsecurity.live_window_probe(start, end),
+                30,
+                "engine:web-firewall-activation-proof",
+            )
+            if live.returncode != 0 or live.stderr:
+                raise EngineError("the web firewall activation canary audit window could not be read")
+            text = modsecurity.parse_live_window(live.stdout, start, end)
+            canary["transaction"] = modsecurity.activation_canary_evidence(
+                text,
+                start=start,
+                end=end,
+                source_ip=source_ip,
+                request_id=response["request_id"],
+                paranoia_level=self.web_firewall_paranoia_level,
+            )
+        except Exception as error:
+            detail = f"{type(error).__name__}: {error}"[:500]
+            canary["error"] = detail
+            if window.get("start") is None or window.get("end") is None:
+                window["error"] = detail
+            self.write()
+            if isinstance(error, EngineError):
+                raise
+            raise EngineError(str(error)) from error
+        canary["error"] = None
+        self.write()
+
     def collect_web_firewall(self) -> None:
         """Copy the serial audit log and selected project config before teardown."""
 
@@ -1986,6 +2120,20 @@ class Run:
         configuration = self.out / record["configuration"]["raw_file"]
         modsecurity.analyse_config(configuration, record)
         modsecurity.analyse_package_files(record, self.out)
+        if record["mode"] == modsecurity.BLOCKING:
+            canary = record.get("activation_canary")
+            receipt = canary.get("raw_receipt") if isinstance(canary, dict) else None
+            if (
+                not isinstance(receipt, dict)
+                or receipt.get("raw_file") != modsecurity.ACTIVATION_CANARY_RAW_FILE
+            ):
+                raise modsecurity.EvidenceError(
+                    "the blocking web firewall retained no activation canary receipt"
+                )
+            modsecurity.analyse_activation_canary_receipt(
+                self.out / modsecurity.ACTIVATION_CANARY_RAW_FILE,
+                canary,
+            )
         modsecurity.analyse_raw(audit, record)
         record["verified"] = True
         record["error"] = None
@@ -3526,6 +3674,9 @@ class Run:
             if not self.phase("after path", after):
                 reason = last_seal_reason(self.manifest.get("path"), failing(after))
                 return code
+            # Validation traffic begins only after the path, ordinary activity and final live seal close.
+            # It is retained separately and never enters path, cost, alert-surface or score claims.
+            self.verify_web_firewall_activation()
             if self.spec.wazuh:
                 self.snapshot_ssh_response()
                 self.end()

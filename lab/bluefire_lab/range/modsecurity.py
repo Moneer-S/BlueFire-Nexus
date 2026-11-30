@@ -67,6 +67,7 @@ ACTIVATION_CANARY_HOST = "web"
 ACTIVATION_CANARY_USER_AGENT = "python-requests/2.31.0"
 ACTIVATION_CANARY_ACCEPT = "*/*"
 ACTIVATION_CANARY_STATUS_MARKER = "BLUEFIRE_HTTP_STATUS"
+ACTIVATION_CANARY_RAW_FILE = "raw/response/web-firewall/activation-canary.json"
 ACTIVATION_CANARY_RULE = "913101"
 ACTIVATION_CANARY_TAG = "paranoia-level/2"
 ACTIVATION_CANARY_COMPONENT = "OWASP_CRS/3.3.5"
@@ -661,13 +662,21 @@ def summary(transaction: dict) -> dict:
         message_text = message.get("message")
         if message_text is not None:
             message_text = _text(message_text, f"message {number}")
-        message_summaries.append(
-            {
-                "rule_id": rule_id,
-                "tags": [_text(tag, f"message {number} tag", maximum=200) for tag in tags],
-                "message": message_text,
-            }
-        )
+        severity = details.get("severity")
+        if isinstance(severity, int) and not isinstance(severity, bool):
+            severity = str(severity)
+        if severity is not None and (
+            not isinstance(severity, str) or not severity.isdigit() or len(severity) > 3
+        ):
+            raise EvidenceError(f"ModSecurity transaction message {number} has invalid severity")
+        message_summary = {
+            "rule_id": rule_id,
+            "tags": [_text(tag, f"message {number} tag", maximum=200) for tag in tags],
+            "message": message_text,
+        }
+        if severity is not None:
+            message_summary["severity"] = severity
+        message_summaries.append(message_summary)
 
     uri = _text(request.get("uri"), "request.uri")
     components = producer.get("components")
@@ -682,7 +691,9 @@ def summary(transaction: dict) -> dict:
         "source_ip": source_ip,
         "method": _text(request.get("method"), "request.method", maximum=20),
         "uri": uri,
+        "host": _header(request.get("headers"), "Host"),
         "user_agent": _header(request.get("headers"), "User-Agent"),
+        "accept": _header(request.get("headers"), "Accept"),
         "status": _status(response.get("http_code")),
         "engine": _text(producer.get("secrules_engine"), "producer.secrules_engine", maximum=40),
         "modsecurity": _text(producer.get("modsecurity"), "producer.modsecurity", maximum=200),
@@ -792,6 +803,121 @@ def evidence(
     }
 
 
+def activation_canary_evidence(
+    text: str,
+    *,
+    start: int,
+    end: int,
+    source_ip: str,
+    request_id: str,
+    paranoia_level: int,
+) -> dict | None:
+    """Prove the PL2-only stock rule fired, or the PL1 negative control stayed unaudited."""
+
+    if paranoia_level not in PARANOIA_LEVELS:
+        raise EvidenceError("the web firewall activation canary has an unknown paranoia level")
+    if not isinstance(start, int) or not isinstance(end, int) or start < 0 or end < start:
+        raise EvidenceError("the web firewall activation canary cursor is invalid")
+    if end - start > MAX_AUDIT_WINDOW or len(text.encode()) != end - start:
+        raise EvidenceError("the web firewall activation canary window does not match its cursor")
+    try:
+        source_ip = str(ipaddress.ip_address(source_ip))
+    except ValueError as error:
+        raise EvidenceError("the web firewall activation canary source is not an IP address") from error
+    if not isinstance(request_id, str) or ACTIVATION_CANARY_REQUEST_ID.fullmatch(request_id) is None:
+        raise EvidenceError("the web firewall activation canary request id is invalid")
+
+    candidates = []
+    for raw in parse_window(text):
+        found = summary(raw)
+        if found["transaction_id"] == request_id:
+            candidates.append(found)
+    if paranoia_level == 1:
+        if candidates:
+            raise EvidenceError("the stock PL1 activation canary unexpectedly has an audit transaction")
+        return None
+    if len(candidates) != 1:
+        raise EvidenceError("the stock PL2 activation canary has no single audit transaction")
+
+    found = candidates[0]
+    if (
+        found["source_ip"] != source_ip
+        or found["method"] != ACTIVATION_CANARY_METHOD
+        or found["uri"] != ACTIVATION_CANARY_URI
+        or found["host"] != ACTIVATION_CANARY_HOST
+        or found["user_agent"] != ACTIVATION_CANARY_USER_AGENT
+        or found["accept"] != ACTIVATION_CANARY_ACCEPT
+        or found["status"] != 403
+        or found["engine"] != OBSERVED_ENGINE[BLOCKING]
+        or ACTIVATION_CANARY_COMPONENT not in found["components"]
+    ):
+        raise EvidenceError("the stock PL2 activation canary transaction is contradictory")
+    scanner = [item for item in found["messages"] if item["rule_id"] == ACTIVATION_CANARY_RULE]
+    threshold = [item for item in found["messages"] if item["rule_id"] == INBOUND_BLOCK_RULE]
+    if (
+        len(scanner) != 1
+        or scanner[0].get("severity") != "2"
+        or ACTIVATION_CANARY_TAG not in scanner[0]["tags"]
+        or len(threshold) != 1
+        or ACTIVATION_CANARY_SCORE not in (threshold[0].get("message") or "")
+    ):
+        raise EvidenceError("the stock PL2 activation canary lacks its exact CRS rule proof")
+    return found
+
+
+def analyse_activation_canary_receipt(path: Path, canary: dict) -> None:
+    """Re-hash and re-parse the retained single-request process receipt."""
+
+    receipt = canary.get("raw_receipt") if isinstance(canary, dict) else None
+    if not isinstance(receipt, dict):
+        raise EvidenceError("the web firewall activation canary raw receipt is missing")
+    data = path.read_bytes()
+    if (
+        len(data) > MAX_PROBE_RECEIPT
+        or receipt.get("raw_file") != ACTIVATION_CANARY_RAW_FILE
+        or receipt.get("bytes") != len(data)
+        or receipt.get("sha256") != hashlib.sha256(data).hexdigest()
+        or receipt.get("bounds")
+        != {
+            "stdout_bytes": MAX_ACTIVATION_CANARY_OUTPUT,
+            "stderr_bytes": MAX_PROBE_STDERR,
+            "receipt_bytes": MAX_PROBE_RECEIPT,
+        }
+    ):
+        raise EvidenceError("the web firewall activation canary raw receipt differs from its manifest")
+    try:
+        raw = json.loads(data)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise EvidenceError("the web firewall activation canary raw receipt is malformed") from error
+    request = activation_canary_request()
+    if (
+        not isinstance(raw, dict)
+        or set(raw)
+        != {
+            "argv",
+            "command",
+            "host",
+            "label",
+            "request",
+            "returncode",
+            "source_ip",
+            "stderr",
+            "stdout",
+        }
+        or raw.get("label") != ACTIVATION_CANARY_LABEL
+        or raw.get("host") != canary.get("host")
+        or raw.get("source_ip") != canary.get("source_ip")
+        or raw.get("request") != request
+        or raw.get("argv") != activation_canary_argv()
+        or raw.get("command") != activation_canary_probe()
+        or raw.get("returncode") != 0
+        or raw.get("stderr") != ""
+        or canary.get("request") != request
+        or parse_activation_canary_response(raw.get("stdout")) != canary.get("response")
+    ):
+        raise EvidenceError("the web firewall activation canary raw receipt is contradictory")
+
+
 def analyse_raw(path: Path, record: dict) -> None:
     """Fill a manifest firewall record from its retained raw audit file."""
 
@@ -828,6 +954,49 @@ def analyse_raw(path: Path, record: dict) -> None:
         if live is not None and live != proof:
             raise EvidenceError("the retained ModSecurity audit proof differs from the live path proof")
         window["evidence"] = proof
+    canary = record.get("activation_canary")
+    if record.get("mode") == BLOCKING:
+        if not isinstance(canary, dict):
+            raise EvidenceError("the blocking web firewall retained no activation canary")
+        request = canary.get("request")
+        response = canary.get("response")
+        window = canary.get("audit_window")
+        expected_status = 200 if record.get("paranoia_level") == 1 else 403
+        if (
+            canary.get("label") != ACTIVATION_CANARY_LABEL
+            or canary.get("host") != "client"
+            or not isinstance(canary.get("source_ip"), str)
+            or request != activation_canary_request()
+            or not isinstance(response, dict)
+            or response.get("status") != expected_status
+            or not isinstance(response.get("request_id"), str)
+            or not isinstance(window, dict)
+            or window.get("raw_file") != record["audit"]["raw_file"]
+            or window.get("line_aligned") is not True
+            or window.get("error") is not None
+        ):
+            raise EvidenceError("the web firewall activation canary manifest is contradictory")
+        start, end = window.get("start"), window.get("end")
+        if not isinstance(start, int) or not isinstance(end, int):
+            raise EvidenceError("the web firewall activation canary window was not closed")
+        text = audit_window(data, start, end)
+        if window.get("bytes") != end - start:
+            raise EvidenceError("the web firewall activation canary window byte count is contradictory")
+        proof = activation_canary_evidence(
+            text,
+            start=start,
+            end=end,
+            source_ip=canary["source_ip"],
+            request_id=response["request_id"],
+            paranoia_level=record["paranoia_level"],
+        )
+        if canary.get("transaction") != proof:
+            raise EvidenceError(
+                "the retained web firewall activation canary differs from its live transaction"
+            )
+        canary["transaction"] = proof
+    elif canary is not None:
+        raise EvidenceError("detection mode unexpectedly retained a web firewall activation canary")
 
 
 def analyse_config(path: Path, record: dict) -> None:

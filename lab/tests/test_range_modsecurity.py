@@ -65,6 +65,86 @@ def audit_line(mode: str, **changes) -> str:
     return json.dumps({"transaction": transaction(mode, **changes)}, separators=(",", ":")) + "\n"
 
 
+def activation_audit_line(request_id: str = "a" * 32, **changes) -> str:
+    made = {
+        "client_ip": "172.18.0.4",
+        "unique_id": request_id,
+        "request": {
+            "method": modsecurity.ACTIVATION_CANARY_METHOD,
+            "uri": modsecurity.ACTIVATION_CANARY_URI,
+            "hostname": modsecurity.ACTIVATION_CANARY_HOST,
+            "headers": {
+                "Host": modsecurity.ACTIVATION_CANARY_HOST,
+                "User-Agent": modsecurity.ACTIVATION_CANARY_USER_AGENT,
+                "Accept": modsecurity.ACTIVATION_CANARY_ACCEPT,
+            },
+        },
+        "response": {"http_code": 403},
+        "messages": [
+            {
+                "message": "Request Indicates a Security Scanner Scanned the Site",
+                "details": {
+                    "ruleId": modsecurity.ACTIVATION_CANARY_RULE,
+                    "severity": "2",
+                    "tags": [modsecurity.ACTIVATION_CANARY_TAG],
+                },
+            },
+            {
+                "message": "Inbound Anomaly Score Exceeded (Total Score: 5)",
+                "details": {
+                    "ruleId": modsecurity.INBOUND_BLOCK_RULE,
+                    "severity": "2",
+                    "tags": ["paranoia-level/1"],
+                },
+            },
+        ],
+    }
+    made.update(changes)
+    return audit_line(modsecurity.BLOCKING, **made)
+
+
+def activation_response(status: int, request_id: str = "a" * 32) -> str:
+    reason = "Forbidden" if status == 403 else "OK"
+    return (
+        f"HTTP/1.1 {status} {reason}\r\n"
+        "Server: nginx\r\n"
+        f"X-Request-ID: {request_id}\r\n"
+        "\r\n"
+        f"\n{modsecurity.ACTIVATION_CANARY_STATUS_MARKER}\t{status}\n"
+    )
+
+
+def activation_record(paranoia_level: int, start: int, text: str) -> dict:
+    request_id = "a" * 32
+    end = start + len(text.encode())
+    transaction = modsecurity.activation_canary_evidence(
+        text,
+        start=start,
+        end=end,
+        source_ip="172.18.0.4",
+        request_id=request_id,
+        paranoia_level=paranoia_level,
+    )
+    return {
+        "label": modsecurity.ACTIVATION_CANARY_LABEL,
+        "host": "client",
+        "source_ip": "172.18.0.4",
+        "request": modsecurity.activation_canary_request(),
+        "response": {"status": 200 if paranoia_level == 1 else 403, "request_id": request_id},
+        "audit_window": {
+            "raw_file": f"raw/hosts/web{modsecurity.AUDIT_LOG}",
+            "start": start,
+            "end": end,
+            "bytes": end - start,
+            "line_aligned": True,
+            "error": None,
+        },
+        "transaction": transaction,
+        "raw_receipt": None,
+        "error": None,
+    }
+
+
 def test_range_one_enables_only_the_existing_web_host_from_the_pinned_snapshot() -> None:
     spec = loaded()
     web = spec.hosts["web"]
@@ -338,7 +418,9 @@ def test_raw_audit_analysis_uses_only_the_line_aligned_fresh_cursor(tmp_path: Pa
     }
     audit = tmp_path / "audit.json"
     config = tmp_path / "selected.conf"
-    audit.write_bytes(before + fresh)
+    retained = before + fresh
+    record["activation_canary"] = activation_record(1, len(retained), "")
+    audit.write_bytes(retained)
     config.write_text(modsecurity.config(modsecurity.BLOCKING))
 
     modsecurity.analyse_config(config, record)
@@ -368,12 +450,14 @@ def test_raw_audit_analysis_accepts_a_success_with_no_relevant_transaction(tmp_p
         "error": None,
     }
     audit = tmp_path / "audit.json"
-    audit.write_bytes(b"")
+    canary_text = activation_audit_line()
+    record["activation_canary"] = activation_record(2, 0, canary_text)
+    audit.write_text(canary_text, encoding="utf-8")
 
     modsecurity.analyse_raw(audit, record)
 
-    assert record["audit"]["bytes"] == 0
-    assert record["audit"]["transactions"] == 0
+    assert record["audit"]["bytes"] == len(canary_text.encode())
+    assert record["audit"]["transactions"] == 1
     assert record["path_window"]["evidence"] is None
 
 
@@ -467,6 +551,107 @@ def test_activation_canary_response_requires_one_raw_status_and_request_id() -> 
         modsecurity.parse_activation_canary_response(raw.replace("\t403\n", "\t200\n"))
     with pytest.raises(modsecurity.EvidenceError, match="framing"):
         modsecurity.parse_activation_canary_response(raw + raw)
+
+
+def test_activation_canary_evidence_distinguishes_stock_pl1_and_pl2() -> None:
+    request_id = "a" * 32
+    line = activation_audit_line(request_id)
+    proof = modsecurity.activation_canary_evidence(
+        line,
+        start=0,
+        end=len(line.encode()),
+        source_ip="172.18.0.4",
+        request_id=request_id,
+        paranoia_level=2,
+    )
+
+    assert proof is not None
+    assert proof["transaction_id"] == request_id
+    assert proof["status"] == 403
+    assert proof["engine"] == "Enabled"
+    assert proof["components"] == ["OWASP_CRS/3.3.5"]
+    assert proof["rule_ids"] == ["913101", "949110"]
+
+    assert (
+        modsecurity.activation_canary_evidence(
+            "",
+            start=0,
+            end=0,
+            source_ip="172.18.0.4",
+            request_id=request_id,
+            paranoia_level=1,
+        )
+        is None
+    )
+    unrelated = activation_audit_line("b" * 32)
+    assert (
+        modsecurity.activation_canary_evidence(
+            unrelated,
+            start=0,
+            end=len(unrelated.encode()),
+            source_ip="172.18.0.4",
+            request_id=request_id,
+            paranoia_level=1,
+        )
+        is None
+    )
+    with pytest.raises(modsecurity.EvidenceError, match="PL1"):
+        modsecurity.activation_canary_evidence(
+            line,
+            start=0,
+            end=len(line.encode()),
+            source_ip="172.18.0.4",
+            request_id=request_id,
+            paranoia_level=1,
+        )
+
+
+def test_activation_canary_evidence_rejects_duplicate_or_weak_pl2_transactions() -> None:
+    request_id = "a" * 32
+    line = activation_audit_line(request_id)
+
+    with pytest.raises(modsecurity.EvidenceError, match="single audit transaction"):
+        modsecurity.activation_canary_evidence(
+            line + line,
+            start=0,
+            end=len((line + line).encode()),
+            source_ip="172.18.0.4",
+            request_id=request_id,
+            paranoia_level=2,
+        )
+
+    weak = line.replace('"severity":"2"', '"severity":"4"', 1)
+    with pytest.raises(modsecurity.EvidenceError, match="exact CRS rule proof"):
+        modsecurity.activation_canary_evidence(
+            weak,
+            start=0,
+            end=len(weak.encode()),
+            source_ip="172.18.0.4",
+            request_id=request_id,
+            paranoia_level=2,
+        )
+
+    weak = line.replace("paranoia-level/2", "paranoia-level/1")
+    with pytest.raises(modsecurity.EvidenceError, match="exact CRS rule proof"):
+        modsecurity.activation_canary_evidence(
+            weak,
+            start=0,
+            end=len(weak.encode()),
+            source_ip="172.18.0.4",
+            request_id=request_id,
+            paranoia_level=2,
+        )
+
+    weak = line.replace("Total Score: 5", "Total Score: 4")
+    with pytest.raises(modsecurity.EvidenceError, match="exact CRS rule proof"):
+        modsecurity.activation_canary_evidence(
+            weak,
+            start=0,
+            end=len(weak.encode()),
+            source_ip="172.18.0.4",
+            request_id=request_id,
+            paranoia_level=2,
+        )
 
 
 def test_ordinary_request_cost_has_exact_rows_statuses_and_milliseconds() -> None:
@@ -659,6 +844,179 @@ def test_path_adapter_retains_but_does_not_turn_a_non_intervention_into_a_block(
 
     assert proof is None
     assert run.manifest["web_firewall"]["path_window"]["evidence"]["interrupted"] is False
+
+
+def test_activation_adapter_runs_one_pl2_request_and_binds_final_raw_evidence(
+    tmp_path: Path,
+) -> None:
+    run = engine.Run(
+        loaded(),
+        "range-one.yaml",
+        tmp_path,
+        None,
+        0,
+        web_firewall_mode=modsecurity.BLOCKING,
+        web_firewall_paranoia_level=2,
+    )
+    run.containers = {"web": "web-id", "client": "client-id"}
+    run.manifest["containers"] = {
+        "web": {"addresses": {"edge": "172.18.0.3"}},
+        "client": {"addresses": {"edge": "172.18.0.4"}},
+    }
+    run.write = lambda: None
+    fresh = activation_audit_line().encode()
+    cursors = iter((0, len(fresh)))
+    calls = []
+
+    def execute(identifier: str, script: str, _timeout: float, tag: str):
+        calls.append((identifier, tag))
+        if tag == "engine:web-firewall-cursor":
+            return subprocess.CompletedProcess([], 0, f"{next(cursors)}\n", "")
+        if tag == "engine:web-firewall-activation-canary":
+            assert (identifier, script) == ("client-id", modsecurity.activation_canary_probe())
+            return subprocess.CompletedProcess([], 0, activation_response(403), "")
+        assert (identifier, tag) == ("web-id", "engine:web-firewall-activation-proof")
+        return subprocess.CompletedProcess([], 0, base64.b64encode(fresh).decode() + "\n", "")
+
+    run.execute = execute
+    run.verify_web_firewall_activation()
+
+    assert calls == [
+        ("web-id", "engine:web-firewall-cursor"),
+        ("client-id", "engine:web-firewall-activation-canary"),
+        ("web-id", "engine:web-firewall-cursor"),
+        ("web-id", "engine:web-firewall-activation-proof"),
+    ]
+    canary = run.manifest["web_firewall"]["activation_canary"]
+    assert canary["label"] == modsecurity.ACTIVATION_CANARY_LABEL
+    assert canary["host"] == "client"
+    assert canary["source_ip"] == "172.18.0.4"
+    assert canary["response"] == {"status": 403, "request_id": "a" * 32}
+    assert canary["audit_window"] == {
+        "raw_file": f"raw/hosts/web{modsecurity.AUDIT_LOG}",
+        "start": 0,
+        "end": len(fresh),
+        "bytes": len(fresh),
+        "line_aligned": True,
+        "error": None,
+    }
+    assert canary["transaction"]["transaction_id"] == "a" * 32
+    receipt_path = tmp_path / modsecurity.ACTIVATION_CANARY_RAW_FILE
+    raw = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert set(raw) == {
+        "argv",
+        "command",
+        "host",
+        "label",
+        "request",
+        "returncode",
+        "source_ip",
+        "stderr",
+        "stdout",
+    }
+    assert raw["argv"] == modsecurity.activation_canary_argv()
+    assert raw["command"] == modsecurity.activation_canary_probe()
+    assert raw["stdout"] == activation_response(403)
+    modsecurity.analyse_activation_canary_receipt(receipt_path, canary)
+
+    audit = tmp_path / "audit.json"
+    audit.write_bytes(fresh)
+    modsecurity.analyse_raw(audit, run.manifest["web_firewall"])
+    receipt_path.write_bytes(receipt_path.read_bytes() + b"x")
+    with pytest.raises(modsecurity.EvidenceError, match="differs from its manifest"):
+        modsecurity.analyse_activation_canary_receipt(receipt_path, canary)
+
+
+def test_activation_adapter_accepts_pl1_only_without_a_same_id_audit_transaction(
+    tmp_path: Path,
+) -> None:
+    run = engine.Run(
+        loaded(),
+        "range-one.yaml",
+        tmp_path,
+        None,
+        0,
+        web_firewall_mode=modsecurity.BLOCKING,
+        web_firewall_paranoia_level=1,
+    )
+    run.containers = {"web": "web-id", "client": "client-id"}
+    run.manifest["containers"] = {
+        "web": {"addresses": {"edge": "172.18.0.3"}},
+        "client": {"addresses": {"edge": "172.18.0.4"}},
+    }
+    run.write = lambda: None
+    cursors = iter((0, 0))
+    canary_calls = 0
+
+    def execute(_identifier: str, _script: str, _timeout: float, tag: str):
+        nonlocal canary_calls
+        if tag == "engine:web-firewall-cursor":
+            return subprocess.CompletedProcess([], 0, f"{next(cursors)}\n", "")
+        if tag == "engine:web-firewall-activation-canary":
+            canary_calls += 1
+            return subprocess.CompletedProcess([], 0, activation_response(200), "")
+        assert tag == "engine:web-firewall-activation-proof"
+        return subprocess.CompletedProcess([], 0, "\n", "")
+
+    run.execute = execute
+    run.verify_web_firewall_activation()
+
+    canary = run.manifest["web_firewall"]["activation_canary"]
+    assert canary_calls == 1
+    assert canary["response"]["status"] == 200
+    assert canary["audit_window"]["bytes"] == 0
+    assert canary["transaction"] is None
+
+
+def test_activation_adapter_skips_detection_and_fails_closed_on_wrong_pl2_status(
+    tmp_path: Path,
+) -> None:
+    detection = engine.Run(loaded(), "range-one.yaml", tmp_path / "detection", None, 0)
+    detection.execute = lambda *_args: pytest.fail("detection mode must not run the activation canary")
+    detection.verify_web_firewall_activation()
+    assert detection.manifest["web_firewall"]["activation_canary"] is None
+
+    blocking = engine.Run(
+        loaded(),
+        "range-one.yaml",
+        tmp_path / "blocking",
+        None,
+        0,
+        web_firewall_mode=modsecurity.BLOCKING,
+        web_firewall_paranoia_level=2,
+    )
+    blocking.containers = {"web": "web-id", "client": "client-id"}
+    blocking.manifest["containers"] = {
+        "web": {"addresses": {"edge": "172.18.0.3"}},
+        "client": {"addresses": {"edge": "172.18.0.4"}},
+    }
+    blocking.write = lambda: None
+    cursors = iter((0, 0))
+    attempts = 0
+
+    def execute(_identifier: str, _script: str, _timeout: float, tag: str):
+        nonlocal attempts
+        if tag == "engine:web-firewall-cursor":
+            return subprocess.CompletedProcess([], 0, f"{next(cursors)}\n", "")
+        attempts += 1
+        assert tag == "engine:web-firewall-activation-canary"
+        return subprocess.CompletedProcess([], 0, activation_response(200), "")
+
+    blocking.execute = execute
+    with pytest.raises(engine.EngineError, match="stock PL expectation"):
+        blocking.verify_web_firewall_activation()
+
+    assert attempts == 1
+    assert blocking.manifest["web_firewall"]["activation_canary"]["error"]
+
+
+def test_blocking_raw_analysis_fails_without_the_activation_canary(tmp_path: Path) -> None:
+    record = modsecurity.manifest("web", modsecurity.BLOCKING)
+    audit = tmp_path / "audit.json"
+    audit.write_bytes(b"")
+
+    with pytest.raises(modsecurity.EvidenceError, match="retained no activation canary"):
+        modsecurity.analyse_raw(audit, record)
 
 
 def test_cli_defaults_to_detection_pl1_and_accepts_blocking_pl2(monkeypatch, tmp_path: Path) -> None:
