@@ -930,7 +930,7 @@ def _defense_hosts(hosts: dict[str, Host], wazuh: Wazuh | None, watch: Watch) ->
 
 
 def _ssh_response_host(hosts: dict[str, Host], wazuh: Wazuh | None, watch: Watch) -> None:
-    """Validate the one host that can apply and retain the declared SSH response."""
+    """Validate the proved guard and raw response retention on every agent."""
 
     if wazuh is None or wazuh.ssh_response is None:
         return
@@ -944,14 +944,18 @@ def _ssh_response_host(hosts: dict[str, Host], wazuh: Wazuh | None, watch: Watch
             f"defense.wazuh.ssh_response.account {account} belongs to host {owner.name}, which must "
             "run sshd with a Wazuh agent"
         )
-    response_log = next(
-        (log for log in watch.merged(owner.watch).logs if log.path == ACTIVE_RESPONSE_LOG), None
-    )
-    if response_log is None or response_log.format != "syslog":
-        raise SpecError(
-            f"the SSH response needs {ACTIVE_RESPONSE_LOG} in the guarded host's watched logs "
-            "with format syslog, so its raw actions and delivery are retained"
+    for host in hosts.values():
+        if not host.agent:
+            continue
+        response_log = next(
+            (log for log in watch.merged(host.watch).logs if log.path == ACTIVE_RESPONSE_LOG), None
         )
+        if response_log is None or response_log.format != "syslog":
+            raise SpecError(
+                f"the SSH response needs {ACTIVE_RESPONSE_LOG} in every response-capable agent's "
+                f"watched logs with format syslog; agent {host.name} is missing it, so its raw "
+                "actions and delivery cannot be retained"
+            )
 
 
 def _host(name: str, settings: object, networks: dict, base: Base | None, wazuh: Wazuh | None) -> Host:

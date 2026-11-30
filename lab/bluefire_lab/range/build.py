@@ -832,7 +832,7 @@ def dockerfile(spec: Spec, ssh_response_mode: str = active_response.OFF) -> str:
     for host in built:
         parts += ["", f"FROM base AS host-{host.name}", "ARG DEBIAN_FRONTEND=noninteractive"]
         packages = list(host.packages)
-        if response is not None and host.name == spec.ssh_response_host and "python3-minimal" not in packages:
+        if response is not None and host.agent and "python3-minimal" not in packages:
             packages.append("python3-minimal")
         if packages:
             parts.append(_run(APT_INSTALL + " ".join(packages), APT_CLEAN))
@@ -843,7 +843,7 @@ def dockerfile(spec: Spec, ssh_response_mode: str = active_response.OFF) -> str:
             ]
         parts += plant_lines(spec, host)
         parts += activity.dockerfile_lines(spec.activity, host.name)
-        if response is not None and host.name == spec.ssh_response_host:
+        if response is not None and host.agent:
             parts.append(
                 "COPY --chown=root:wazuh --chmod=0750 files/end-account-sessions.py "
                 "/var/ossec/active-response/bin/end-account-sessions"

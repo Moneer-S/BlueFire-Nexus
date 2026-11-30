@@ -538,7 +538,14 @@ class Run:
             "containers": {},
             "ready": {},
             "defense": None,
-            "response": {"ssh": active_response.initial(response, spec.ssh_response_host, ssh_response_mode)},
+            "response": {
+                "ssh": active_response.initial(
+                    response,
+                    spec.ssh_response_host,
+                    ssh_response_mode,
+                    spec.agents,
+                )
+            },
             "web_firewall": None,
             "atomic_red_team": None,
             # The public rule sets of the spec's defenses, as fetched into rules/ of the run's folder.
@@ -1779,17 +1786,217 @@ class Run:
             )
         return done.stdout
 
-    def _record_ssh_response_observations(
+    def _bounded_response_log(self, host: str, path: str, limit: int) -> tuple[str, dict]:
+        """Read one required agent log with an exact byte/line receipt and a hard size bound."""
+
+        quoted = shlex.quote(path)
+        script = (
+            f"[ -f {quoted} ] || exit 71; bytes=$(wc -c < {quoted}); "
+            f'[ "$bytes" -le {limit} ] || exit 70; '
+            f"lines=$(wc -l < {quoted}); "
+            'printf "bytes\\t%s\\nlines\\t%s\\nlog\\n" "$bytes" "$lines"; '
+            f"cat {quoted}"
+        )
+        done = self.execute(self.containers[host], script, 30, "engine:response")
+        if done.returncode != 0:
+            raise EngineError(
+                f"reading bounded response evidence {path} on {host} failed: "
+                f"{done.stderr.strip()[:300] or f'exit {done.returncode}'}"
+            )
+        headers, marker, content = done.stdout.partition("log\n")
+        if marker != "log\n":
+            raise EngineError(f"the response evidence probe for {path} on {host} omitted its raw log")
+        values = dict(line.split("\t", 1) for line in headers.splitlines() if "\t" in line)
+        try:
+            byte_count = int(values["bytes"])
+            line_count = int(values["lines"])
+        except (KeyError, ValueError) as error:
+            raise EngineError(f"the response evidence probe for {path} on {host} was malformed") from error
+        if byte_count != len(content.encode()) or line_count != content.count("\n"):
+            raise EngineError(f"the response evidence receipt for {path} on {host} does not match its log")
+        return content, {"host": host, "path": path, "bytes": byte_count, "lines": line_count}
+
+    def _response_agent_observation(self, host: str, rule_id: int) -> dict:
+        action_text, action_log = self._bounded_response_log(
+            host,
+            active_response.ACTIVE_RESPONSE_LOG,
+            active_response.ACTION_LOG_LIMIT,
+        )
+        actions = active_response.inventory(action_text, host, rule_id)
+        accounts = sorted({action["account"] for action in actions})
+        unknown = [account for account in accounts if account not in self.spec.hosts[host].account_names]
+        if unknown:
+            raise EngineError(f"response actions on {host} name undeclared accounts: {', '.join(unknown)}")
+
+        statuses = []
+        if accounts:
+            listed = " ".join(shlex.quote(account) for account in accounts)
+            status_script = (
+                'printf "observed\\t%s\\n" "$EPOCHREALTIME"; '
+                f"for account in {listed}; do "
+                'set -- $(passwd -S "$account" 2>/dev/null || :); '
+                'printf "status\\t%s\\t%s\\n" "$account" "${2:-}"; done'
+            )
+            state = self.execute(self.containers[host], status_script, 30, "engine:response")
+            if state.returncode != 0:
+                raise EngineError(
+                    f"reading response account states on {host} failed: "
+                    f"{state.stderr.strip()[:300] or f'exit {state.returncode}'}"
+                )
+            lines = [line.split("\t") for line in state.stdout.splitlines()]
+            observed = next((parts[1] for parts in lines if parts[:1] == ["observed"]), None)
+            try:
+                observed_at = (
+                    datetime.fromtimestamp(float(observed), timezone.utc).isoformat().replace("+00:00", "Z")
+                )
+            except (TypeError, ValueError) as error:
+                raise EngineError("the response account-state probe returned malformed time") from error
+            statuses = [
+                {
+                    "host": host,
+                    "account": parts[1],
+                    "status": parts[2],
+                    "observed_at": observed_at,
+                    "command": f"passwd -S {parts[1]}",
+                }
+                for parts in lines
+                if len(parts) == 3 and parts[0] == "status" and parts[2]
+            ]
+            if {item["account"] for item in statuses} != set(accounts):
+                raise EngineError(f"response account states on {host} do not cover every affected account")
+
+        auth_text, auth_log = self._bounded_response_log(
+            host,
+            "/var/log/auth.log",
+            active_response.AUTH_LOG_LIMIT,
+        )
+        return {
+            "actions": actions,
+            "account_status": statuses,
+            "auth_text": auth_text,
+            "action_log": action_log,
+            "auth_log": auth_log,
+        }
+
+    def _retained_response_log(
         self,
-        records: list[dict],
-        account_status: list[dict],
-        auth_text: str,
-    ) -> None:
-        """Record rule-global actions and measured ordinary-job disruption."""
+        raw: Path,
+        collected: dict,
+        host: str,
+        path: str,
+        limit: int,
+    ) -> tuple[str, dict]:
+        receipt = (collected.get(host) or {}).get(path)
+        if not isinstance(receipt, dict) or receipt.get("copied") is not True:
+            raise EngineError(f"retained response evidence {path} on {host} was not copied")
+        if receipt.get("refused"):
+            raise EngineError(f"retained response evidence {path} on {host} was refused")
+        file = raw / host / path.lstrip("/")
+        if not file.is_file():
+            raise EngineError(f"retained response evidence {path} on {host} is missing")
+        content = file.read_bytes()
+        if len(content) > limit:
+            raise EngineError(f"retained response evidence {path} on {host} exceeds its bound")
+        return content.decode(encoding="utf-8", errors="replace"), {
+            "host": host,
+            "path": path,
+            "bytes": len(content),
+            "lines": content.count(b"\n"),
+        }
+
+    def _record_ssh_response_observations(self, agents: dict[str, dict]) -> None:
+        """Record manager-rule actions and measured ordinary cost across every agent."""
 
         response = (self.manifest.get("response") or {}).get("ssh")
         if not isinstance(response, dict):
             return
+        expected_hosts = list(self.spec.agents)
+        if list(agents) != expected_hosts:
+            raise EngineError("response evidence does not cover every enrolled agent exactly once")
+
+        records = []
+        account_status = []
+        agent_evidence = {}
+        denied = []
+        for host in expected_hosts:
+            evidence = agents[host]
+            host_actions = evidence.get("actions")
+            statuses = evidence.get("account_status")
+            auth_text = evidence.get("auth_text")
+            if (
+                not isinstance(host_actions, list)
+                or not isinstance(statuses, list)
+                or not isinstance(auth_text, str)
+            ):
+                raise EngineError(f"response evidence for {host} is incomplete")
+            if any(action.get("host") != host for action in host_actions):
+                raise EngineError(f"response action inventory for {host} names another host")
+            if any(status.get("host") != host for status in statuses):
+                raise EngineError(f"response account-state inventory for {host} names another host")
+            for key, path in (
+                ("action_log", active_response.ACTIVE_RESPONSE_LOG),
+                ("auth_log", "/var/log/auth.log"),
+            ):
+                log = evidence.get(key)
+                if (
+                    not isinstance(log, dict)
+                    or log.get("host") != host
+                    or log.get("path") != path
+                    or not isinstance(log.get("bytes"), int)
+                    or isinstance(log.get("bytes"), bool)
+                    or log.get("bytes") < 0
+                    or not isinstance(log.get("lines"), int)
+                    or isinstance(log.get("lines"), bool)
+                    or log.get("lines") < 0
+                ):
+                    raise EngineError(f"response {key} receipt for {host} is incomplete")
+            records.extend(host_actions)
+            account_status.extend(statuses)
+            denied.extend(active_response.auth_denials(auth_text, host, host_actions))
+            agent_evidence[host] = {
+                "action_log": evidence.get("action_log"),
+                "auth_log": evidence.get("auth_log"),
+                "action_count": len(host_actions),
+                "account_status": statuses,
+            }
+
+        grouped = {}
+        for item in records:
+            raw = item.get("raw")
+            if (
+                not isinstance(raw, dict)
+                or raw.get("host") != item.get("host")
+                or raw.get("path") != active_response.ACTIVE_RESPONSE_LOG
+            ):
+                raise EngineError("a response action does not reference its physical agent log")
+            key = (
+                item.get("host"),
+                item.get("alert_id"),
+                item.get("rule_id"),
+                item.get("account"),
+                item.get("source_ip"),
+            )
+            grouped.setdefault(key, []).append(item)
+        for key, actions in grouped.items():
+            if len(actions) != len(active_response.PROGRAMS) or {
+                action.get("program") for action in actions
+            } != set(active_response.PROGRAMS):
+                raise EngineError(f"response actions are incomplete or duplicated for {key}")
+            session = next(action for action in actions if action.get("program") == "end-account-sessions")
+            result_raw = session.get("result_raw")
+            if (
+                not isinstance(session.get("result"), dict)
+                or not isinstance(result_raw, dict)
+                or result_raw.get("host") != session.get("host")
+                or result_raw.get("path") != active_response.ACTIVE_RESPONSE_LOG
+            ):
+                raise EngineError(f"the session response receipt is missing for {key}")
+
+        affected = {(item.get("host"), item.get("account")) for item in records}
+        stated = {(item.get("host"), item.get("account")) for item in account_status}
+        if affected != stated:
+            raise EngineError("response account states do not cover every affected host and account")
+
         address_hosts = {
             address: host
             for host, container in self.manifest.get("containers", {}).items()
@@ -1817,9 +2024,8 @@ class Run:
                 item["ordinary_job"] = ordinary.name
             enriched.append(item)
 
-        denied = active_response.auth_denials(auth_text, response["host"], enriched)
         job_for = {
-            (item.get("account"), item.get("source_ip")): item["ordinary_job"]
+            (item.get("host"), item.get("account"), item.get("source_ip")): item["ordinary_job"]
             for item in enriched
             if "ordinary_job" in item
         }
@@ -1827,30 +2033,38 @@ class Run:
             source_host = address_hosts.get(item.get("source_ip"))
             if source_host:
                 item["source_host"] = source_host
-            ordinary_job = job_for.get((item.get("account"), item.get("source_ip")))
+            ordinary_job = job_for.get((item.get("host"), item.get("account"), item.get("source_ip")))
             if ordinary_job:
                 item["ordinary_job"] = ordinary_job
 
         ordinary_actions = [item for item in enriched if "ordinary_job" in item]
-        ordinary_accounts = {item["account"] for item in ordinary_actions}
+        ordinary_accounts = {(item["host"], item["account"]) for item in ordinary_actions}
         locked = [
             status
             for status in account_status
-            if status.get("account") in ordinary_accounts and status.get("status") == "L"
+            if (status.get("host"), status.get("account")) in ordinary_accounts
+            and status.get("status") == "L"
         ]
         ordinary_denied = [item for item in denied if "ordinary_job" in item]
         observed = response["observed"]
         observed.update(
             {
+                "agents": agent_evidence,
                 "actions": enriched,
                 "action_count": len(enriched),
+                "by_host": active_response.action_counts(enriched, "host"),
                 "by_account": active_response.action_counts(enriched, "account"),
                 "by_source": active_response.action_counts(enriched, "source_ip"),
+                "by_host_account_source": active_response.action_group_counts(enriched),
                 "account_status": account_status,
                 "failed_ssh_after_action": denied,
                 "ordinary": {
                     "jobs": sorted({item["ordinary_job"] for item in ordinary_actions}),
                     "action_count": len(ordinary_actions),
+                    "by_host": active_response.action_counts(ordinary_actions, "host"),
+                    "by_account": active_response.action_counts(ordinary_actions, "account"),
+                    "by_source": active_response.action_counts(ordinary_actions, "source_ip"),
+                    "by_host_account_source": active_response.action_group_counts(ordinary_actions),
                     "locked_accounts": locked,
                     "failed_ssh_after_action": ordinary_denied,
                     "disrupted": bool(locked or ordinary_denied),
@@ -1859,68 +2073,16 @@ class Run:
         )
 
     def snapshot_ssh_response(self) -> None:
-        """Observe all response actions and current affected-account states before the end nonce."""
+        """Observe bounded response logs and affected-account states on every enrolled agent."""
 
         if self.ssh_response_mode != active_response.ACCOUNT:
             return
         response = self.spec.wazuh.ssh_response if self.spec.wazuh else None
         record = (self.manifest.get("response") or {}).get("ssh")
-        host = self.spec.ssh_response_host
-        if response is None or not isinstance(record, dict) or host is None:
-            raise EngineError("the enabled SSH response has no validated response host")
-        path = shlex.quote(active_response.ACTIVE_RESPONSE_LOG)
-        script = (
-            f"if [ -e {path} ]; then bytes=$(wc -c < {path}); "
-            f'[ "$bytes" -le 1048576 ] || exit 70; cat {path}; fi'
-        )
-        done = self.execute(self.containers[host], script, 30, "engine:response")
-        if done.returncode != 0:
-            raise EngineError(
-                f"reading bounded response actions on {host} failed: "
-                f"{done.stderr.strip()[:300] or f'exit {done.returncode}'}"
-            )
-        actions = active_response.inventory(done.stdout, host, response.rule_id)
-        accounts = sorted(
-            {
-                action["account"]
-                for action in actions
-                if action.get("account") in self.spec.hosts[host].account_names
-            }
-        )
-        statuses = []
-        if accounts:
-            listed = " ".join(shlex.quote(account) for account in accounts)
-            status_script = (
-                'printf "observed\\t%s\\n" "$EPOCHREALTIME"; '
-                f"for account in {listed}; do "
-                'set -- $(passwd -S "$account" 2>/dev/null || :); '
-                'printf "status\\t%s\\t%s\\n" "$account" "${2:-}"; done'
-            )
-            state = self.execute(self.containers[host], status_script, 30, "engine:response")
-            if state.returncode != 0:
-                raise EngineError(
-                    f"reading response account states on {host} failed: "
-                    f"{state.stderr.strip()[:300] or f'exit {state.returncode}'}"
-                )
-            lines = [line.split("\t") for line in state.stdout.splitlines()]
-            observed = next((parts[1] for parts in lines if parts[:1] == ["observed"]), None)
-            try:
-                observed_at = (
-                    datetime.fromtimestamp(float(observed), timezone.utc).isoformat().replace("+00:00", "Z")
-                )
-            except (TypeError, ValueError) as error:
-                raise EngineError("the response account-state probe returned malformed time") from error
-            statuses = [
-                {
-                    "account": parts[1],
-                    "status": parts[2],
-                    "observed_at": observed_at,
-                    "command": f"passwd -S {parts[1]}",
-                }
-                for parts in lines
-                if len(parts) == 3 and parts[0] == "status" and parts[2]
-            ]
-        self._record_ssh_response_observations(actions, statuses, "")
+        if response is None or not isinstance(record, dict):
+            raise EngineError("the enabled SSH response has no validated declaration")
+        agents = {host: self._response_agent_observation(host, response.rule_id) for host in self.spec.agents}
+        self._record_ssh_response_observations(agents)
         self.write()
 
     def wait_archived(self, text: str, host: str, location: str, deadline: float) -> dict | None:
@@ -2249,21 +2411,43 @@ class Run:
             }
 
         response = (self.manifest.get("response") or {}).get("ssh")
-        if self.ssh_response_mode == active_response.ACCOUNT and isinstance(response, dict):
-            host = self.spec.ssh_response_host
+        if isinstance(response, dict):
             declared = self.spec.wazuh.ssh_response if self.spec.wazuh else None
-            if host is not None and declared is not None:
-                actions = active_response.inventory(
-                    text(host, active_response.ACTIVE_RESPONSE_LOG) or "",
-                    host,
-                    declared.rule_id,
-                )
-                statuses = list((response.get("observed") or {}).get("account_status") or [])
-                self._record_ssh_response_observations(
-                    actions,
-                    statuses,
-                    text(host, "/var/log/auth.log") or "",
-                )
+            if declared is None:
+                response["evidence_error"] = "the manifest has a response without its declaration"
+                raise EngineError(response["evidence_error"])
+            previous = (response.get("observed") or {}).get("agents") or {}
+            agents = {}
+            try:
+                for host in self.spec.agents:
+                    action_text, action_log = self._retained_response_log(
+                        raw,
+                        defense.get("collected") or {},
+                        host,
+                        active_response.ACTIVE_RESPONSE_LOG,
+                        active_response.ACTION_LOG_LIMIT,
+                    )
+                    auth_text, auth_log = self._retained_response_log(
+                        raw,
+                        defense.get("collected") or {},
+                        host,
+                        "/var/log/auth.log",
+                        active_response.AUTH_LOG_LIMIT,
+                    )
+                    prior = previous.get(host) if isinstance(previous, dict) else None
+                    statuses = list((prior or {}).get("account_status") or [])
+                    agents[host] = {
+                        "actions": active_response.inventory(action_text, host, declared.rule_id),
+                        "account_status": statuses,
+                        "auth_text": auth_text,
+                        "action_log": action_log,
+                        "auth_log": auth_log,
+                    }
+                self._record_ssh_response_observations(agents)
+            except (EngineError, OSError) as error:
+                response["evidence_error"] = str(error)
+                raise
+            response["evidence_error"] = None
 
         archive = raw / self.spec.manager / "var" / "ossec" / "logs" / "archives"
         found = wazuh.events(wazuh.daily_files(archive)) if archive.exists() else []
@@ -2874,7 +3058,11 @@ class Run:
                         self.collect()
                         self.analyse()
                     except Exception as error:  # noqa: BLE001 - every exit path writes its outputs
-                        self.manifest["defense"]["collect_error"] = f"{type(error).__name__}: {error}"[:500]
+                        detail = f"{type(error).__name__}: {error}"[:500]
+                        self.manifest["defense"]["collect_error"] = detail
+                        response = (self.manifest.get("response") or {}).get("ssh")
+                        if isinstance(response, dict):
+                            response["evidence_error"] = response.get("evidence_error") or detail
                 if self.created:
                     try:
                         complete = self.teardown()
@@ -2921,6 +3109,7 @@ class Run:
                             else None
                         )
                     ),
+                    ((self.manifest.get("response") or {}).get("ssh") or {}).get("evidence_error"),
                 )
                 self.manifest.update({"result": result, "reason": reason, "exit_code": code})
                 self.manifest["engine_clock"]["ended"] = now()
@@ -3111,6 +3300,7 @@ def outcome(
     planted: dict | None,
     conversion_error: str | None = None,
     evidence_error: str | None = None,
+    response_evidence_error: str | None = None,
 ) -> tuple[int, str, str | None]:
     """A run's exit code, result and reason once its teardown is over.
 
@@ -3119,8 +3309,8 @@ def outcome(
     failed seal, so that "not ready" never hides one. Otherwise only a run that
     ended sealed changes here: a teardown that left objects behind makes it an
     engine error, a failed event watch during the teardown or a failed
-    conversion of the archive and alerts to ECS or incomplete firewall evidence
-    makes it invalid, and only then
+    conversion of the archive and alerts to ECS, incomplete firewall evidence,
+    or incomplete Wazuh response evidence makes it invalid, and only then
     failed plant checks make it "plants not in place", so that this softer
     result never hides one of the others.
     """
@@ -3139,6 +3329,8 @@ def outcome(
         return EXIT_INVALID, "invalid", f"the conversion to ECS failed: {conversion_error}"
     if evidence_error:
         return EXIT_INVALID, "invalid", f"the web firewall evidence failed: {evidence_error}"
+    if response_evidence_error:
+        return EXIT_INVALID, "invalid", f"the SSH response evidence failed: {response_evidence_error}"
     if planted and not planted.get("passed"):
         # The range was sealed, and not the range its spec describes: the path could not run in it.
         failed = [

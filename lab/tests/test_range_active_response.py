@@ -44,6 +44,36 @@ def test_cli_forwards_the_explicit_account_response_mode(monkeypatch, tmp_path: 
     assert received["ssh_response_mode"] == "account"
 
 
+def test_manifest_keeps_the_proved_guard_separate_from_manager_wide_agent_scope(
+    tmp_path: Path,
+) -> None:
+    run = engine.Run(range_spec.load(RANGE_ONE), RANGE_ONE.name, tmp_path, None, 0)
+
+    response = run.manifest["response"]["ssh"]
+    assert response["host"] == "web" and response["account"] == "webadmin"
+    assert response["applies_to"] == {
+        "hosts": ["web", "db", "build"],
+        "rule_id": 40112,
+        "account_filter": None,
+    }
+
+
+def test_missing_response_evidence_invalidates_an_otherwise_sealed_run() -> None:
+    assert engine.outcome(
+        (engine.EXIT_OK, "sealed", None),
+        True,
+        True,
+        {"passed": True},
+        None,
+        None,
+        "db action log was not copied",
+    ) == (
+        engine.EXIT_INVALID,
+        "invalid",
+        "the SSH response evidence failed: db action log was not copied",
+    )
+
+
 def alert(
     identifier: str = "1700000000.1",
     moment: str = "2026-11-29T20:00:00.000Z",
@@ -78,6 +108,32 @@ def add_message(
             },
         },
         separators=(",", ":"),
+    )
+
+
+def result_message(
+    identifier: str = "1700000000.1",
+    *,
+    account: str = "webadmin",
+    status: str = "no-processes",
+) -> str:
+    return json.dumps(
+        {
+            "version": 1,
+            "origin": {"name": "end-account-sessions", "module": "active-response"},
+            "command": "result",
+            "parameters": {
+                "program": "active-response/bin/end-account-sessions",
+                "bluefire_result": {
+                    "account": account,
+                    "alert_id": identifier,
+                    "return_code": 1,
+                    "status": status,
+                },
+            },
+        },
+        separators=(",", ":"),
+        sort_keys=True,
     )
 
 
@@ -198,12 +254,13 @@ def test_inventory_counts_every_account_and_does_not_cross_bind_interleaved_resu
             {
                 "command": "result",
                 "parameters": {
+                    "program": "active-response/bin/end-account-sessions",
                     "bluefire_result": {
                         "account": account,
                         "alert_id": identifier,
                         "return_code": 1,
                         "status": "no-processes",
-                    }
+                    },
                 },
             },
             separators=(",", ":"),
@@ -221,7 +278,7 @@ def test_inventory_counts_every_account_and_does_not_cross_bind_interleaved_resu
             f"2026/11/29 20:00:04 active-response/bin/end-account-sessions: "
             f"{add_message('end-account-sessions', newer)}",
             # The older result is interleaved after the newer action and must not satisfy it.
-            f"2026/11/29 20:00:05 active-response/bin/end-account-sessions: {result(older, 'siteadmin')}",
+            f"2026/11/29 20:00:05 active-response/bin/end-account-sessions: {result(older, 'unrelated')}",
             f"2026/11/29 20:00:06 active-response/bin/end-account-sessions: {result(newer, 'webadmin')}",
         ]
     )
@@ -244,6 +301,7 @@ def test_inventory_counts_every_account_and_does_not_cross_bind_interleaved_resu
 def test_only_post_action_password_denials_are_counted_as_response_cost() -> None:
     records = [
         {
+            "host": "web",
             "account": "siteadmin",
             "source_ip": "10.20.0.3",
             "logged_at": "2026-11-29T20:00:02Z",
@@ -262,6 +320,7 @@ def test_only_post_action_password_denials_are_counted_as_response_cost() -> Non
 
     assert active_response.auth_denials(auth, "web", records) == [
         {
+            "host": "web",
             "account": "siteadmin",
             "source_ip": "10.20.0.3",
             "time": "2026-11-29T20:01:02+00:00",
@@ -289,11 +348,14 @@ def test_manifest_exposes_real_rule_global_cost_to_the_ordinary_ssh_job(tmp_path
             f"{add_message('disable-account', account='siteadmin', source_ip='10.20.0.3')}",
             f"2026/11/29 20:00:02 active-response/bin/end-account-sessions: "
             f"{add_message('end-account-sessions', account='siteadmin', source_ip='10.20.0.3')}",
+            f"2026/11/29 20:00:03 active-response/bin/end-account-sessions: "
+            f"{result_message(account='siteadmin')}",
         ]
     )
     actions = active_response.inventory(raw, "web", 40112)
     statuses = [
         {
+            "host": "web",
             "account": "siteadmin",
             "status": "L",
             "observed_at": "2026-11-29T20:01:00Z",
@@ -305,19 +367,55 @@ def test_manifest_exposes_real_rule_global_cost_to_the_ordinary_ssh_job(tmp_path
         "Failed password for siteadmin from 10.20.0.3 port 41000 ssh2\n"
     )
 
-    run._record_ssh_response_observations(actions, statuses, auth)
+    empty = {
+        "actions": [],
+        "account_status": [],
+        "auth_text": "",
+        "action_log": None,
+        "auth_log": None,
+    }
+
+    def evidence(host: str, found: list[dict], states: list[dict], auth_text: str) -> dict:
+        return {
+            "actions": found,
+            "account_status": states,
+            "auth_text": auth_text,
+            "action_log": {
+                "host": host,
+                "path": active_response.ACTIVE_RESPONSE_LOG,
+                "bytes": 0,
+                "lines": 0,
+            },
+            "auth_log": {"host": host, "path": "/var/log/auth.log", "bytes": 0, "lines": 0},
+        }
+
+    run._record_ssh_response_observations(
+        {
+            "web": evidence("web", actions, statuses, auth),
+            "db": evidence("db", empty["actions"], empty["account_status"], empty["auth_text"]),
+            "build": evidence("build", empty["actions"], empty["account_status"], empty["auth_text"]),
+        }
+    )
 
     observed = run.manifest["response"]["ssh"]["observed"]
     assert observed["action_count"] == 2
+    assert observed["by_host"] == [{"host": "web", "actions": 2}]
     assert observed["by_account"] == [{"account": "siteadmin", "actions": 2}]
     assert observed["by_source"] == [{"source_ip": "10.20.0.3", "actions": 2}]
     assert {item["ordinary_job"] for item in observed["actions"]} == {"mistyped-admin"}
     assert observed["ordinary"] == {
         "jobs": ["mistyped-admin"],
         "action_count": 2,
+        "by_host": [{"host": "web", "actions": 2}],
+        "by_account": [{"account": "siteadmin", "actions": 2}],
+        "by_source": [{"source_ip": "10.20.0.3", "actions": 2}],
+        "by_host_account_source": [
+            {"host": "web", "account": "siteadmin", "source_ip": "10.20.0.3", "actions": 2}
+        ],
         "locked_accounts": statuses,
         "failed_ssh_after_action": [
             {
+                "host": "web",
                 "account": "siteadmin",
                 "source_ip": "10.20.0.3",
                 "time": "2026-11-29T20:01:02+00:00",
@@ -348,12 +446,13 @@ def test_readiness_binds_the_live_lock_and_both_actions_to_the_chosen_alert(
         {
             "command": "result",
             "parameters": {
+                "program": "active-response/bin/end-account-sessions",
                 "bluefire_result": {
                     "account": "webadmin",
                     "alert_id": "1700000000.1",
                     "return_code": 0,
                     "status": "processes-ended",
-                }
+                },
             },
         },
         separators=(",", ":"),

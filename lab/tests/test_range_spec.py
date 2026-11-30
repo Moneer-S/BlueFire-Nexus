@@ -639,7 +639,8 @@ def test_range_one_loads_with_seven_hosts_on_three_networks() -> None:
     assert "netcat-openbsd" in spec.hosts["build"].packages
     assert spec.wazuh.ssh_response == range_spec.SshResponse("ssh-account", 40112, "webadmin")
     assert spec.ssh_response_host == "web"
-    assert range_spec.ACTIVE_RESPONSE_LOG in {log.path for log in spec.watch_for("web").logs}
+    for host in spec.agents:
+        assert range_spec.ACTIVE_RESPONSE_LOG in {log.path for log in spec.watch_for(host).logs}
     for account in ("staff1", "staff2", "staff3"):
         holder, key = spec.key(f"{account}-login")
         assert holder == "client"
@@ -656,7 +657,7 @@ def test_range_one_loads_with_seven_hosts_on_three_networks() -> None:
         (lambda response, document: response.update(account="missing"), "must belong to exactly one host"),
         (
             lambda response, document: document["defense"]["watch"]["logs"].pop(),
-            "active-responses.log in the guarded host's watched logs",
+            "active-responses.log in every response-capable agent's watched logs",
         ),
     ],
 )
@@ -666,6 +667,15 @@ def test_the_ssh_response_declaration_is_bounded_and_retains_its_raw_log(change,
     change(response, document)
 
     with pytest.raises(range_spec.SpecError, match=message):
+        range_spec.parse(document, folder=RANGE_ONE.parent)
+
+
+def test_the_ssh_response_log_cannot_be_retained_only_on_the_guarded_host() -> None:
+    document = range_spec.read(RANGE_ONE.read_text(encoding="utf-8"))
+    response_log = document["defense"]["watch"]["logs"].pop()
+    document["hosts"]["web"]["watch"]["logs"].append(response_log)
+
+    with pytest.raises(range_spec.SpecError, match="agent db is missing it"):
         range_spec.parse(document, folder=RANGE_ONE.parent)
 
 

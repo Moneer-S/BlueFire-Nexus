@@ -93,7 +93,12 @@ def test_the_account_response_changes_the_build_and_ships_only_inside_agent_host
         "COPY --chown=root:wazuh --chmod=0750 files/end-account-sessions.py "
         "/var/ossec/active-response/bin/end-account-sessions"
     ) in web
-    assert "end-account-sessions" not in stage(dockerfile, "host-db")
+    db = stage(dockerfile, "host-db")
+    assert "python3-minimal" in db
+    assert (
+        "COPY --chown=root:wazuh --chmod=0750 files/end-account-sessions.py "
+        "/var/ossec/active-response/bin/end-account-sessions"
+    ) in db
     assert "end-account-sessions" not in stage(dockerfile, "host-inet")
     assert build.context_hash(off) != build.context_hash(guarded)
 

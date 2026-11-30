@@ -14,6 +14,8 @@ ACCOUNT = "account"
 MODES = (OFF, ACCOUNT)
 PROGRAMS = ("disable-account", "end-account-sessions")
 WAIT_SECONDS = 45
+ACTION_LOG_LIMIT = 1024 * 1024
+AUTH_LOG_LIMIT = 8 * 1024 * 1024
 _LOG = re.compile(
     r"^(?P<time>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) "
     r"active-response/bin/(?P<program>[A-Za-z0-9_-]+): (?P<message>.*)$"
@@ -33,7 +35,12 @@ def settings(response: SshResponse | None, mode: str) -> dict | None:
     return {"id": response.id, "rule_id": response.rule_id, "account": response.account}
 
 
-def initial(response: SshResponse | None, host: str | None, mode: str) -> dict | None:
+def initial(
+    response: SshResponse | None,
+    host: str | None,
+    mode: str,
+    response_hosts: Iterable[str] = (),
+) -> dict | None:
     """The manifest record before any response can have fired."""
 
     configured = settings(response, mode)
@@ -48,8 +55,12 @@ def initial(response: SshResponse | None, host: str | None, mode: str) -> dict |
         "configured": configured is not None,
         # ``account`` is the path account whose effect is proved.  Wazuh's
         # manager response is selected only by rule and therefore applies to
-        # every account for which this rule fires on the host.
-        "applies_to": {"host": host, "rule_id": response.rule_id, "account_filter": None},
+        # every account for which this rule fires on any enrolled agent.
+        "applies_to": {
+            "hosts": list(response_hosts) or ([host] if host is not None else []),
+            "rule_id": response.rule_id,
+            "account_filter": None,
+        },
         "trigger": None,
         "actions": [],
         "lock": None,
@@ -57,16 +68,24 @@ def initial(response: SshResponse | None, host: str | None, mode: str) -> dict |
         "effect": None,
         "effective_at": None,
         "effective": None,
+        "evidence_error": None,
         "observed": {
+            "agents": {},
             "actions": [],
             "action_count": 0,
+            "by_host": [],
             "by_account": [],
             "by_source": [],
+            "by_host_account_source": [],
             "account_status": [],
             "failed_ssh_after_action": [],
             "ordinary": {
                 "jobs": [],
                 "action_count": 0,
+                "by_host": [],
+                "by_account": [],
+                "by_source": [],
+                "by_host_account_source": [],
                 "locked_accounts": [],
                 "failed_ssh_after_action": [],
                 "disrupted": False,
@@ -117,48 +136,61 @@ def inventory(text: str, host: str, rule_id: int) -> list[dict]:
         matched = _LOG.fullmatch(line)
         if not matched:
             continue
+        program = matched.group("program")
+        if program not in PROGRAMS:
+            continue
         try:
             message = json.loads(matched.group("message"))
-        except ValueError:
-            continue
+        except ValueError as error:
+            raise ValueError(f"malformed {program} response JSON on {host} line {number}") from error
         if not isinstance(message, dict):
-            continue
+            raise ValueError(f"malformed {program} response object on {host} line {number}")
         parameters = message.get("parameters")
         if not isinstance(parameters, dict):
-            continue
-        program = matched.group("program")
+            raise ValueError(f"malformed {program} response parameters on {host} line {number}")
+        expected_program = f"active-response/bin/{program}"
+        if parameters.get("program") != expected_program:
+            raise ValueError(f"{program} response names another program on {host} line {number}")
         if message.get("command") == "result" and program == "end-account-sessions":
             result = parameters.get("bluefire_result")
-            if isinstance(result, dict) and isinstance(result.get("alert_id"), str):
-                results.append(
-                    {
-                        "line": number,
-                        "logged_at": _time(matched.group("time")),
-                        "result": result,
-                    }
-                )
+            if (
+                not isinstance(result, dict)
+                or not isinstance(result.get("alert_id"), str)
+                or not isinstance(result.get("account"), str)
+                or not isinstance(result.get("status"), str)
+            ):
+                raise ValueError(f"malformed session response receipt on {host} line {number}")
+            results.append(
+                {
+                    "line": number,
+                    "logged_at": _time(matched.group("time")),
+                    "result": result,
+                }
+            )
             continue
         alert = parameters.get("alert")
         data = alert.get("data") if isinstance(alert, dict) else None
         rule = alert.get("rule") if isinstance(alert, dict) else None
+        agent = alert.get("agent") if isinstance(alert, dict) else None
         if (
             message.get("command") != "add"
-            or program not in PROGRAMS
             or not isinstance(alert, dict)
             or not isinstance(alert.get("id"), str)
+            or not isinstance(agent, dict)
+            or agent.get("name") != host
             or not isinstance(data, dict)
             or not isinstance(data.get("dstuser"), str)
+            or not isinstance(data.get("srcip"), str)
             or not isinstance(rule, dict)
             or str(rule.get("id")) != str(rule_id)
         ):
-            continue
-        source_ip = data.get("srcip")
+            raise ValueError(f"malformed or mismatched {program} action on {host} line {number}")
         found.append(
             {
                 "alert_id": alert["id"],
                 "rule_id": rule_id,
                 "host": host,
-                "source_ip": source_ip if isinstance(source_ip, str) else None,
+                "source_ip": data["srcip"],
                 "account": data["dstuser"],
                 "program": program,
                 "command": "add",
@@ -169,17 +201,17 @@ def inventory(text: str, host: str, rule_id: int) -> list[dict]:
     for action in found:
         if action["program"] != "end-account-sessions":
             continue
-        completed = next(
-            (
-                item
-                for item in results
-                if item["line"] > action["raw"]["line"]
-                and item["result"].get("alert_id") == action["alert_id"]
-                and item["result"].get("account") == action["account"]
-            ),
-            None,
-        )
-        if completed is not None:
+        matches = [
+            item
+            for item in results
+            if item["line"] > action["raw"]["line"]
+            and item["result"].get("alert_id") == action["alert_id"]
+            and item["result"].get("account") == action["account"]
+        ]
+        if len(matches) > 1:
+            raise ValueError(f"duplicate session response receipts on {host} for {action['alert_id']}")
+        if matches:
+            completed = matches[0]
             action["result"] = completed["result"]
             action["result_logged_at"] = completed["logged_at"]
             action["result_raw"] = {
@@ -209,6 +241,22 @@ def action_counts(records: Iterable[Mapping[str, object]], field: str) -> list[d
         if isinstance(value, str):
             counted[value] = counted.get(value, 0) + 1
     return [{field: value, "actions": counted[value]} for value in sorted(counted)]
+
+
+def action_group_counts(records: Iterable[Mapping[str, object]]) -> list[dict]:
+    """Stable action totals by the physical host, account and source together."""
+
+    counted: dict[tuple[str, str, str], int] = {}
+    for record in records:
+        host, account, source_ip = record.get("host"), record.get("account"), record.get("source_ip")
+        if isinstance(host, str) and isinstance(account, str) and isinstance(source_ip, str):
+            key = (host, account, source_ip)
+            counted[key] = counted.get(key, 0) + 1
+    return [
+        {"host": host, "account": account, "source_ip": source_ip, "actions": counted[key]}
+        for key in sorted(counted)
+        for host, account, source_ip in [key]
+    ]
 
 
 def auth_denials(text: str, host: str, records: Iterable[Mapping[str, object]]) -> list[dict]:
@@ -253,6 +301,7 @@ def auth_denials(text: str, host: str, records: Iterable[Mapping[str, object]]) 
             continue
         denied.append(
             {
+                "host": host,
                 "account": key[0],
                 "source_ip": key[1],
                 "time": matched.group("time"),
