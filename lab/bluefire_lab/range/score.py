@@ -1307,7 +1307,8 @@ def response_clock_lines(
         number = ref.get("line") if isinstance(ref, dict) else None
         if (
             effect.get("source") != "attacker"
-            or effect.get("exit_code") != 5
+            or (record.get("id"), account, effect.get("exit_code"))
+            not in (("s02", "webadmin", 5), ("t03", "release-manager", 255))
             or not isinstance(target, str)
             or HOST_TOKEN.fullmatch(target) is None
             or not isinstance(account, str)

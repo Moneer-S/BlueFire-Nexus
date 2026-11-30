@@ -2075,19 +2075,21 @@ def test_a_step_with_more_events_than_the_recording_keeps_keeps_the_first_of_eac
     assert kept("s03", "web") == times("s03", "web")[:260]
 
 
-def test_a_stopped_ssh_step_uses_its_exact_retained_denial_as_a_clock_anchor(tmp_path: Path) -> None:
+def stopped_ssh_denial(
+    tmp_path: Path, step: str, account: str, exit_code: int
+) -> tuple[dict, Path, dict, score.Stretch]:
     moment = T0 + 0.2
     denial = line(
         "web",
         moment,
         "/var/log/auth.log",
-        "sshd[77]: Failed password for webadmin from 10.9.0.2 port 4002 ssh2",
+        f"sshd[77]: Failed password for {account} from 10.9.0.2 port 4002 ssh2",
     )
     raw = tmp_path / "raw" / "hosts" / "web" / "var" / "log" / "auth.log"
     raw.parent.mkdir(parents=True)
     raw.write_text(denial["full_log"] + "\n", encoding="utf-8")
     stopped = {
-        "id": "s02",
+        "id": step,
         "started": iso(T0),
         "time_source": "daemon",
         "happened": "blocked",
@@ -2097,12 +2099,12 @@ def test_a_stopped_ssh_step_uses_its_exact_retained_denial_as_a_clock_anchor(tmp
             "evidence": [
                 {
                     "kind": "ssh-password-denied",
-                    "step": "s02",
+                    "step": step,
                     "source": "attacker",
                     "target": "web",
-                    "account": "webadmin",
+                    "account": account,
                     "source_ip": "10.9.0.2",
-                    "exit_code": 5,
+                    "exit_code": exit_code,
                     "auth": {
                         "time": iso(moment),
                         "raw": {"host": "web", "path": "/var/log/auth.log", "line": 1},
@@ -2111,7 +2113,17 @@ def test_a_stopped_ssh_step_uses_its_exact_retained_denial_as_a_clock_anchor(tmp
             ],
         },
     }
-    window = score.Stretch("s02", "attacker", ("web",), T0, T0 + 0.5)
+    return denial, raw, stopped, score.Stretch(step, "attacker", ("web",), T0, T0 + 0.5)
+
+
+@pytest.mark.parametrize(
+    ("step", "account", "exit_code"),
+    [("s02", "webadmin", 5), ("t03", "release-manager", 255)],
+)
+def test_a_stopped_ssh_step_uses_its_exact_retained_denial_as_a_clock_anchor(
+    tmp_path: Path, step: str, account: str, exit_code: int
+) -> None:
+    denial, raw, stopped, window = stopped_ssh_denial(tmp_path, step, account, exit_code)
     found = [(None, None, None, None)]
 
     checked = score.clock([window], [denial], found, [stopped], tmp_path)
@@ -2124,12 +2136,33 @@ def test_a_stopped_ssh_step_uses_its_exact_retained_denial_as_a_clock_anchor(tmp
     late = score.clock([window], [denial], found, [stopped], tmp_path)
     assert late["agree"] is False
     assert late["response auth lines without exact raw and archive match"] == 1
-    denial["predecoder"]["timestamp"] = iso(moment)
+    denial["predecoder"]["timestamp"] = iso(T0 + 0.2)
 
-    raw.write_text(denial["full_log"].replace("webadmin", "somebody") + "\n", encoding="utf-8")
+    raw.write_text(denial["full_log"].replace(account, "somebody") + "\n", encoding="utf-8")
     changed = score.clock([window], [denial], found, [stopped], tmp_path)
     assert changed["agree"] is False
     assert changed["response auth lines without exact raw and archive match"] == 1
 
     no_proof = score.clock([window], [denial], found, [{**stopped, "block": {}}], tmp_path)
     assert no_proof["agree"] is False
+
+
+@pytest.mark.parametrize(
+    ("step", "account", "exit_code"),
+    [
+        ("s02", "webadmin", 255),
+        ("s02", "release-manager", 255),
+        ("t03", "release-manager", 5),
+        ("t03", "webadmin", 5),
+    ],
+)
+def test_other_stopped_ssh_step_account_and_exit_combinations_are_not_clock_anchors(
+    tmp_path: Path, step: str, account: str, exit_code: int
+) -> None:
+    denial, _, stopped, window = stopped_ssh_denial(tmp_path, step, account, exit_code)
+
+    checked = score.clock([window], [denial], [(None, None, None, None)], [stopped], tmp_path)
+
+    assert checked["agree"] is False
+    assert checked["response auth lines checked"] == 0
+    assert checked["response auth lines without exact raw and archive match"] == 1
