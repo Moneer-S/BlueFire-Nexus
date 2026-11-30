@@ -155,6 +155,11 @@ def main(arguments: list[str] | None = None) -> int:
         help="run a configured ModSecurity/OWASP CRS host in detection or blocking mode (default: detection)",
     )
     bringing.add_argument(
+        "--build-context",
+        type=Path,
+        help="an exact context previously written by range render and baked for these guard modes",
+    )
+    bringing.add_argument(
         "--plant",
         choices=range_engine.PLANTS,
         help="plant one break, to show that the seal catches it; the run then fails",
@@ -181,6 +186,24 @@ def main(arguments: list[str] | None = None) -> int:
     )
     rendering.add_argument("spec", type=Path, help="the range's spec file")
     rendering.add_argument("--out", type=Path, required=True, help="folder for the build context")
+    rendering.add_argument(
+        "--ssh-response-mode",
+        choices=active_response.MODES,
+        default=active_response.OFF,
+        help="render the declared Wazuh account response into the images; default: off",
+    )
+    rendering.add_argument(
+        "--fail2ban-mode",
+        choices=range_fail2ban.MODES,
+        default=range_fail2ban.OFF,
+        help="render the stock fail2ban sshd jail into its declared host; default: off",
+    )
+    rendering.add_argument(
+        "--web-firewall-mode",
+        choices=range_modsecurity.MODES,
+        default=range_modsecurity.DETECTION,
+        help="bind this context to detection or blocking mode (default: detection)",
+    )
     locking = actions.add_parser(
         "lock",
         help="fetch the published files the spec's hosts carry and the files of its public rule sets, each at "
@@ -283,7 +306,13 @@ def main(arguments: list[str] | None = None) -> int:
                 suricata_image=options.suricata_image,
             )
         if options.action == "render":
-            return range_engine.render(options.spec, options.out)
+            return range_engine.render(
+                options.spec,
+                options.out,
+                ssh_response_mode=options.ssh_response_mode,
+                fail2ban_mode=options.fail2ban_mode,
+                web_firewall_mode=options.web_firewall_mode,
+            )
         if options.action == "lock":
             return range_engine.lock(options.spec)
         if options.action == "rules":
@@ -293,6 +322,8 @@ def main(arguments: list[str] | None = None) -> int:
             response_options["ssh_response_mode"] = options.ssh_response_mode
         if options.fail2ban_mode != range_fail2ban.OFF:
             response_options["fail2ban_mode"] = options.fail2ban_mode
+        if options.build_context is not None:
+            response_options["build_context"] = options.build_context
         return range_engine.run(
             options.spec,
             options.out,

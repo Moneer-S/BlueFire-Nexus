@@ -193,9 +193,10 @@ def test_range_one_declares_each_real_ssh_block_candidate_and_alternate_route_ed
     assert by_id["s02"].blocked_by == ("ssh-account", "fail2ban-sshd")
     assert all(by_id[step_id].blocked_by == "fail2ban-sshd" for step_id in ssh_ids[2:])
     assert by_id["t01"].blocked_by == "web-firewall"
+    assert by_id["t03"].blocked_by == ("ssh-account", "fail2ban-sshd")
     assert all(
         by_id[f"t{suffix}"].blocked_by == "fail2ban-sshd"
-        for suffix in ("02", "03", "04", "05a", "05b", "06", "07", "08", "09", "10")
+        for suffix in ("02", "04", "05a", "05b", "06", "07", "08", "09", "10")
     )
 
 
@@ -207,8 +208,13 @@ def test_blocked_by_rejects_an_unknown_response_and_the_wrong_door() -> None:
 
     wrong_ssh_step = range_one_document()
     range_one_step(wrong_ssh_step, "s03")["blocked_by"] = "ssh-account"
-    with pytest.raises(range_spec.SpecError, match="only the s02 attacker-to-web SSH step"):
+    with pytest.raises(range_spec.SpecError, match="only s02's declared webadmin password-list hop"):
         range_spec.parse(wrong_ssh_step)
+
+    wrong_t03_credential = range_one_document()
+    range_one_step(wrong_t03_credential, "t03")["transport"]["credential"]["from_step"] = "t02"
+    with pytest.raises(range_spec.SpecError, match="t03's declared release-manager password hop"):
+        range_spec.parse(wrong_t03_credential)
 
     wrong_web_response = range_one_document()
     range_one_step(wrong_web_response, "t01")["blocked_by"] = "ssh-account"

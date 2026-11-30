@@ -160,11 +160,17 @@ def test_guarded_build_receives_fail2ban_mode(monkeypatch, tmp_path: Path) -> No
 
     with pytest.raises(StopHere):
         run.prepare_images()
-    assert received["args"] == (run.spec, tmp_path / "build")
+    assert received["args"][0] is run.spec
+    temporary = received["args"][1]
+    assert temporary.is_dir()
+    assert temporary.name.startswith("bluefire-range-build-")
     assert received["kwargs"] == {
         "ssh_response_mode": "off",
+        "web_firewall_mode": "detection",
         "fail2ban_mode": fail2ban.SSHD,
     }
+    run.discard_temporary_build()
+    assert not temporary.exists()
 
 
 def test_guarded_static_seal_receives_fail2ban_mode(monkeypatch, tmp_path: Path) -> None:

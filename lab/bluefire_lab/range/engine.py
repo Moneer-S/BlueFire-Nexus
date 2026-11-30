@@ -58,6 +58,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 from collections.abc import Mapping
@@ -101,6 +102,9 @@ READY_SECONDS = 30
 DEFENSE_READY_SECONDS = 180
 MARK_SECONDS = 60
 POLL_SECONDS = 1.0
+# A cron-started monitor may still be doing its first scheduled scan when a short path ends.
+# Keep its existing schedule and command, but bound how long the engine waits for that real run.
+ACTIVITY_FINISH_SECONDS = 600
 # Exact payloads used by the real-time FIM delivery mark. Retained evidence
 # recomputes their integrity fingerprints from the same production constants.
 FIM_MARK_CREATED = b"file created\n"
@@ -476,6 +480,7 @@ class Run:
         fail2ban_mode: str = fail2ban.OFF,
         ssh_response_mode: str = active_response.OFF,
         web_firewall_mode: str = modsecurity.DETECTION,
+        build_context: build.Rendered | None = None,
     ):
         self.spec = spec
         response = spec.wazuh.ssh_response if spec.wazuh else None
@@ -499,6 +504,9 @@ class Run:
         self._fail2ban_attempts: dict[int, dict] = {}
         self.web_firewall_mode = web_firewall_mode
         self.web_firewall_host = modsecurity.host_for(spec, web_firewall_mode)
+        # A validated context rendered before a hosted Bake, or a private temporary one for a direct run.
+        self.build_context = build_context
+        self._temporary_build = None
         self._web_firewall_token: object | None = None
         self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
         self.networks: dict[str, str] = {}
@@ -758,6 +766,13 @@ class Run:
             self.manifest["rule_sets"][rule_set.name] = rulesets.fetch(self.spec, rule_set, self.out)
         self.write()
 
+    def discard_temporary_build(self) -> None:
+        """Remove a direct run's key-bearing context as soon as its images exist, and on every error."""
+
+        if self._temporary_build is not None:
+            self._temporary_build.cleanup()
+            self._temporary_build = None
+
     def prepare_images(self) -> None:
         """Pull the pinned images, and build the others from the rendered spec unless all their tags exist.
 
@@ -776,11 +791,18 @@ class Run:
             image = inspect("image", "inspect", reference)[0]
             self.images[host.name] = {"reference": reference, "id": image["Id"], "digest": host.digest}
         if any(host.built for host in self.spec.hosts.values()):
-            render_options = {"ssh_response_mode": self.ssh_response_mode}
-            if self.fail2ban_host is not None:
-                render_options["fail2ban_mode"] = self.fail2ban_mode
-            rendered = build.render(self.spec, self.out / "build", **render_options)
+            rendered = self.build_context
+            if rendered is None:
+                self._temporary_build = tempfile.TemporaryDirectory(prefix="bluefire-range-build-")
+                rendered = build.render(
+                    self.spec,
+                    Path(self._temporary_build.name),
+                    ssh_response_mode=self.ssh_response_mode,
+                    web_firewall_mode=self.web_firewall_mode,
+                    fail2ban_mode=self.fail2ban_mode,
+                )
             self.plan = range_path.plan(self.spec, rendered.folder, self.route)
+            build.retain(rendered, self.spec, self.out / "build")
             if self.spec.atomics and self.spec.atomics.lock:
                 locked = atomics.read_lock(
                     atomics.lock_path(self.spec).read_text(encoding="utf-8"), self.spec
@@ -831,7 +853,8 @@ class Run:
                 "built_now": bool(missing),
                 "seconds": round(time.monotonic() - started, 1),
                 "note": "an image found under the tag of this build context, built on the pinned image, is not "
-                "built again: the lab trusts that the local image under that tag was built from the context",
+                "built again: the lab trusts that the local image under that tag was built from the context; "
+                "the retained folder omits ephemeral private key bytes and keeps their receipt",
             }
             for host, tag in rendered.tags.items():
                 image = inspect("image", "inspect", tag)[0]
@@ -849,6 +872,7 @@ class Run:
                     )
         self.manifest["images"] = self.images
         self.write()
+        self.discard_temporary_build()
 
     def registry_layers(self, image: str) -> list[str]:
         """The layers of a pinned image for the daemon's platform, read from its registry without pulling it."""
@@ -2328,8 +2352,15 @@ class Run:
                 continue
         return found
 
-    def wait_ssh_account_response(self, source: str, target: str, source_ip: str) -> dict:
-        """Wait for and retain the real rule, two actions and account lock before a guarded SSH attempt."""
+    def wait_ssh_account_response(
+        self,
+        source: str,
+        target: str,
+        source_ip: str,
+        account_name: str,
+        step_id: str,
+    ) -> dict:
+        """Retain the real rule, stock action and account lock before a guarded SSH attempt."""
 
         response = self.spec.wazuh.ssh_response if self.spec.wazuh else None
         record = (self.manifest.get("response") or {}).get("ssh")
@@ -2346,31 +2377,20 @@ class Run:
         trigger = None
         while trigger is None and time.monotonic() < deadline:
             trigger = active_response.trigger(
-                self.grep_alerts(str(response.rule_id)), response, host, source_ip
+                self.grep_alerts(str(response.rule_id)), response, host, source_ip, account_name
             )
             if trigger is None:
                 time.sleep(POLL_SECONDS)
         if trigger is None:
             raise EngineError(
-                f"stock Wazuh rule {response.rule_id} did not alert for {response.account} from {source_ip}"
+                f"stock Wazuh rule {response.rule_id} did not alert for {account_name} from {source_ip}"
             )
 
-        account = shlex.quote(response.account)
+        account = shlex.quote(account_name)
         response_log = shlex.quote(active_response.ACTIVE_RESPONSE_LOG)
         auth_log = shlex.quote("/var/log/auth.log")
-        alert_id = shlex.quote(trigger["alert_id"])
-        wait = int(active_response.WAIT_SECONDS)
         script = (
-            f"end=$((SECONDS + {wait})); status=; "
-            'while [ "$SECONDS" -lt "$end" ]; do '
             f"set -- $(passwd -S {account} 2>/dev/null || :); status=${{2:-}}; "
-            f'if [ "$status" = L ] '
-            f"&& grep -F 'active-response/bin/disable-account:' {response_log} | grep -Fq -- {alert_id} "
-            f"&& grep -F 'active-response/bin/end-account-sessions:' {response_log} | grep -Fq -- {alert_id} "
-            f'&& grep -F \'"command":"result"\' {response_log} | grep -Fq -- {alert_id}; '
-            "then break; fi; "
-            "sleep 0.2; done; "
-            '[ "$status" = L ] || exit 1; '
             f'bytes=$(wc -c < {response_log}); [ "$bytes" -le 1048576 ] || exit 70; '
             'printf "lock\\t%s\\n" "$status"; '
             f"printf 'auth_line\\t%s\\n' \"$(wc -l < {auth_log})\"; "
@@ -2378,53 +2398,66 @@ class Run:
             "printf 'log\\n'; "
             f"cat {response_log}"
         )
-        done = self.execute(
-            self.containers[host],
-            script,
-            active_response.WAIT_SECONDS + 10,
-            "engine:response",
-        )
-        if done.returncode != 0:
-            raise EngineError(
-                f"the SSH account response did not lock {response.account} and finish both actions: "
-                f"{done.stderr.strip()[:300] or f'exit {done.returncode}'}"
-            )
-        headers, marker, log_text = done.stdout.partition("log\n")
-        values = dict(line.split("\t", 1) for line in headers.splitlines() if "\t" in line)
-        try:
-            auth_line = int(values["auth_line"])
-            observed_at = (
-                datetime.fromtimestamp(float(values["observed"]), timezone.utc)
-                .isoformat()
-                .replace("+00:00", "Z")
-            )
-        except (KeyError, ValueError) as error:
-            raise EngineError("the SSH response readiness probe returned malformed evidence") from error
-        if marker != "log\n":
-            raise EngineError("the SSH response readiness probe omitted its raw active-response log")
-        actions = active_response.actions(log_text, response, host, trigger["alert_id"])
-        if not active_response.applied(actions, values.get("lock", "")):
-            raise EngineError("the SSH response log, session action and real account lock do not agree")
-        record.update(
-            {
-                "trigger": trigger,
-                "actions": actions,
-                "lock": {
-                    "status": values["lock"],
-                    "observed_at": observed_at,
-                    "command": f"passwd -S {response.account}",
-                },
-                "applied_at": observed_at,
-            }
-        )
+        readiness_deadline = time.monotonic() + active_response.WAIT_SECONDS
+        while True:
+            done = self.execute(self.containers[host], script, 10, "engine:response")
+            if done.returncode != 0:
+                raise EngineError(
+                    f"the stock SSH account response probe failed for {account_name}: "
+                    f"{done.stderr.strip()[:300] or f'exit {done.returncode}'}"
+                )
+            headers, marker, log_text = done.stdout.partition("log\n")
+            values = dict(line.split("\t", 1) for line in headers.splitlines() if "\t" in line)
+            try:
+                auth_line = int(values["auth_line"])
+                observed_at = (
+                    datetime.fromtimestamp(float(values["observed"]), timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z")
+                )
+            except (KeyError, ValueError) as error:
+                raise EngineError("the SSH response readiness probe returned malformed evidence") from error
+            if marker != "log\n":
+                raise EngineError("the SSH response readiness probe omitted its raw active-response log")
+            actions = active_response.actions(log_text, response, host, trigger)
+            correlation = active_response.correlation(trigger, actions)
+            if active_response.applied(actions, values.get("lock", "")) and correlation is not None:
+                break
+            if time.monotonic() >= readiness_deadline:
+                raise EngineError(
+                    f"the stock SSH response event did not correlate with a real {account_name} lock"
+                )
+            time.sleep(POLL_SECONDS)
+        step_record = {
+            "trigger": trigger,
+            "actions": actions,
+            "correlation": correlation,
+            "lock": {
+                "status": values["lock"],
+                "observed_at": observed_at,
+                "command": f"passwd -S {account_name}",
+            },
+            "auth_line": auth_line,
+            "applied_at": observed_at,
+            "effect": None,
+            "effective_at": None,
+            "effective": None,
+        }
+        if step_id == "s02":
+            record.update(step_record)
+        else:
+            record["by_step"][step_id] = step_record
         self.write()
         return {
             "response_id": response.id,
+            "step_id": step_id,
             "trigger_alert_id": trigger["alert_id"],
+            "stock_action_alert_id": correlation["stock_action_alert_id"],
+            "alert_ids_match": correlation["alert_ids_match"],
             "source": source,
             "source_ip": source_ip,
             "target": target,
-            "account": response.account,
+            "account": account_name,
             "auth_line": auth_line,
             "applied_at": observed_at,
         }
@@ -3268,6 +3301,7 @@ class Run:
 
         record = self.manifest["activity"]
         self.pause(self.spec.activity.tail_seconds)
+        self.wait_for_activity()
         for host in self.spec.activity.hosts:
             done = self.execute(
                 self.containers[host],
@@ -3283,6 +3317,49 @@ class Run:
         # A job's window runs to GRACE seconds after its stop: what the engine does next (the seal's
         # probes) starts after every window has closed, so that none of it can be sorted to a job.
         self.pause(activity.GRACE)
+
+    def wait_for_activity(self) -> None:
+        """Wait boundedly for scheduled monitors to finish their first real run.
+
+        A monitor is started by cron, not by the engine. Its own output proves that both declared
+        targets were scanned through port 65535. Short guarded paths can end while that scan is
+        still in flight, so leave the go in place and inspect only that existing output. A timeout
+        makes the run invalid instead of recording an ordinary run that did not complete.
+        """
+
+        pending = {job.name: job for job in self.spec.activity.jobs if job.do == "monitor"}
+        if not pending:
+            return
+        record = self.manifest["activity"]
+        deadline = time.monotonic() + ACTIVITY_FINISH_SECONDS
+        while pending:
+            for name, job in list(pending.items()):
+                host, path = activity.counted_from(job)
+                done = self.execute(
+                    self.containers[host],
+                    f"cat -- {shlex.quote(path)}",
+                    30,
+                    "engine:activity-finish",
+                )
+                start = record["go"].get(job.host)
+                if (
+                    done.returncode == 0
+                    and start is not None
+                    and activity.runs(job, wazuh.lines_of(done.stdout), [], start, time.time()) >= 1
+                ):
+                    del pending[name]
+            if not pending:
+                return
+            with self.watch.lock:
+                if self.watch.findings:
+                    return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                names = ", ".join(sorted(pending))
+                raise EngineError(
+                    f"ordinary activity did not finish within {ACTIVITY_FINISH_SECONDS} s: {names}"
+                )
+            self.pause(min(POLL_SECONDS, remaining))
 
     def count_activity(self) -> None:
         """Each job's runs and its events in the archive, from the files copied out of the range."""
@@ -3505,6 +3582,7 @@ class Run:
             # A second Ctrl-C, or a SIGTERM after a SIGINT, must not cut the teardown or the last write short.
             held = hold_signals()
             try:
+                self.discard_temporary_build()
                 complete = True
                 capture = self.manifest["packet_capture"]
                 if capture is not None:
@@ -3916,12 +3994,14 @@ def run(
     fail2ban_mode: str = fail2ban.OFF,
     ssh_response_mode: str = active_response.OFF,
     web_firewall_mode: str = modsecurity.DETECTION,
+    build_context: Path | None = None,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
         print("bluefire-lab range: the Suricata image must have a tag and immutable sha256 digest")
         return EXIT_REFUSED
     fail2ban_host = None
     firewall_host = None
+    rendered_context = None
     try:
         spec = load(spec_path)
         # Validate selection before creating an output folder or looking at Docker.
@@ -3929,6 +4009,22 @@ def run(
         active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
         fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
         firewall_host = modsecurity.host_for(spec, web_firewall_mode)
+        if build_context is not None:
+            context_path = Path(build_context).resolve()
+            out_path = Path(out).resolve()
+            if (
+                context_path == out_path
+                or context_path.is_relative_to(out_path)
+                or out_path.is_relative_to(context_path)
+            ):
+                raise SpecError("the build context and run output must be separate folders")
+            rendered_context = build.load_rendered(
+                spec,
+                context_path,
+                ssh_response_mode=ssh_response_mode,
+                web_firewall_mode=web_firewall_mode,
+                fail2ban_mode=fail2ban_mode,
+            )
     except (OSError, SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
@@ -3963,6 +4059,8 @@ def run(
                 run_options["route"] = route
             if ssh_response_mode != active_response.OFF:
                 run_options["ssh_response_mode"] = ssh_response_mode
+            if rendered_context is not None:
+                run_options["build_context"] = rendered_context
             engine = Run(
                 spec,
                 Path(spec_path).name,
@@ -3986,7 +4084,14 @@ def run(
     return code
 
 
-def render(spec_path: Path, out: Path) -> int:
+def render(
+    spec_path: Path,
+    out: Path,
+    *,
+    ssh_response_mode: str = active_response.OFF,
+    web_firewall_mode: str = modsecurity.DETECTION,
+    fail2ban_mode: str = fail2ban.OFF,
+) -> int:
     """Write the build context of the range's images, and print the tags they will carry."""
 
     try:
@@ -4000,8 +4105,14 @@ def render(spec_path: Path, out: Path) -> int:
         )
         return EXIT_OK
     try:
-        rendered = build.render(spec, Path(out))
-    except SpecError as error:
+        rendered = build.render(
+            spec,
+            Path(out),
+            ssh_response_mode=ssh_response_mode,
+            web_firewall_mode=web_firewall_mode,
+            fail2ban_mode=fail2ban_mode,
+        )
+    except (SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
     for host, tag in rendered.tags.items():

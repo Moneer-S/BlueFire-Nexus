@@ -403,7 +403,7 @@ path:
            expect: [554]}
         - {id: t03, technique: T1082, guid: cccb070c-df86-4216-a5bc-9fb60c74e27c,
            name: List OS Information, host: web, account: release-manager, workdir: /tmp, transport: {kind: ssh, source: attacker, target: web, account: release-manager, credential: {kind: password, path: /run/bluefire/release-manager.password, from_step: t01}},
-           blocked_by: fail2ban-sshd,
+           blocked_by: [ssh-account, fail2ban-sshd],
            plain: "Writes what web's system, kernel and release are into a file in /tmp.",
            args: {output_file: /tmp/T1082.txt}, cleanup: after_check,
            check: {host: web, run: "grep -q Linux /tmp/T1082.txt"}, expect: [554]}
