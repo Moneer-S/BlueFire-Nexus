@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { countsForScore, defensesOf, firstView, judgedBy, MAX_DEFENSES, MAX_DETECTORS, MAX_DETECTORS_WITH_DEFENSES, readRecording, RecordingError } from "../src/live/recording";
-import type { Alert, Defense, Detector, Recording, Step, StepVerdict } from "../src/live/recording";
+import type { Alert, Defense, Detector, Recording, Sensor, Step, StepVerdict } from "../src/live/recording";
 
 // One run judged by several defenses. Each recording here is built from the first
 // defense's plain view of the path through range one that the app ships. The
@@ -76,6 +76,23 @@ function withPacketCapture(value: Judged, place: number): Judged {
   value.events.push({ ...last, id: "capture-1", sensor: "packet-capture", kind: "packet" });
   defense.sensors.push("packet-capture");
   verdict.visibility = { ...verdict.visibility, events: (verdict.visibility.events ?? 0) + 1 };
+  return value;
+}
+
+/** Move one existing sensor and its references to the additive external-observer shape. */
+function withExternalObserver(value: Judged): Judged {
+  const sensor = value.network.sensors[0];
+  if (!sensor) throw new Error("fixture");
+  const oldId = sensor.id;
+  Object.assign(sensor, {
+    id: "falco-kernel-hosted-runner",
+    name: "Falco stock rules sensor",
+    host: "falco-kernel-hosted-runner",
+    records: "stock-rule alerts from the hosted runner kernel",
+    observer: { kind: "external", hosts: value.network.hosts.map((host) => host.id) },
+  } satisfies Sensor);
+  for (const event of value.events) if (event.sensor === oldId) event.sensor = sensor.id;
+  for (const defense of value.defenses) defense.sensors = defense.sensors.map((item) => item === oldId ? sensor.id : item);
   return value;
 }
 
@@ -216,6 +233,19 @@ describe("a recording of one run judged by several defenses", () => {
     expect(whole.network.detectors).toHaveLength(MAX_DETECTORS_WITH_DEFENSES);
     expect(judgedBy(whole, "agents-alone").network.detectors.map((detector) => detector.id)).toEqual(more.slice(0, MAX_DETECTORS));
   });
+
+  it("keeps an external observer outside the network and bounds its events to named network hosts", () => {
+    const whole = readRecording(copy(withExternalObserver(judgedTwice())));
+    const sensor = whole.network.sensors[0];
+    expect(sensor).toEqual({
+      id: "falco-kernel-hosted-runner",
+      name: "Falco stock rules sensor",
+      host: "falco-kernel-hosted-runner",
+      records: "stock-rule alerts from the hosted runner kernel",
+      observer: { kind: "external", hosts: whole.network.hosts.map((host) => host.id) },
+    });
+    expect(whole.network.hosts.map((host) => host.id)).not.toContain(sensor?.host);
+  });
 });
 
 type Refusal = [string, (value: Judged, second: Defense) => void, string];
@@ -242,7 +272,43 @@ describe("refusing a recording with defenses, with the defense and the key named
       },
       `The defense "agents-alone" has 5 detectors; the map draws at most ${MAX_DETECTORS}.`,
     ],
-    ["with nine rule sets in its network", (value) => { value.network.detectors.push(...Array.from({ length: MAX_DETECTORS_WITH_DEFENSES }, (_, index) => ruleSet(`set-${index}`))); }, `The network has 9 detectors; a recording with defenses holds at most ${MAX_DETECTORS_WITH_DEFENSES}.`],
+    [`with ${MAX_DETECTORS_WITH_DEFENSES + 1} rule sets in its network`, (value) => { value.network.detectors.push(...Array.from({ length: MAX_DETECTORS_WITH_DEFENSES }, (_, index) => ruleSet(`set-${index}`))); }, `The network has ${MAX_DETECTORS_WITH_DEFENSES + 1} detectors; a recording with defenses holds at most ${MAX_DETECTORS_WITH_DEFENSES}.`],
+    [
+      "whose external observer is assigned to a network host",
+      (value) => {
+        const sensor = withExternalObserver(value).network.sensors[0];
+        if (sensor) sensor.host = "web";
+      },
+      'The location of sensor "falco-kernel-hosted-runner" must be outside the network\'s hosts for an external observer.',
+    ],
+    [
+      "whose external observer names no observed host",
+      (value) => {
+        const sensor = withExternalObserver(value).network.sensors[0];
+        if (sensor?.observer) sensor.observer.hosts = [];
+      },
+      'The hosts observed by sensor "falco-kernel-hosted-runner" are empty; an external observer names every network host it observes.',
+    ],
+    [
+      "whose external observer receives an event from outside its scope",
+      (value) => {
+        const event = value.events[0];
+        if (!event) throw new Error("fixture");
+        const other = value.network.hosts.find((host) => host.id !== event.host);
+        if (!other) throw new Error("fixture");
+        const sensor: Sensor = {
+          id: "falco-kernel-hosted-runner",
+          name: "Falco stock rules sensor",
+          host: "falco-kernel-hosted-runner",
+          records: "stock-rule alerts from the hosted runner kernel",
+          observer: { kind: "external", hosts: [other.id] },
+        };
+        value.network.sensors.push(sensor);
+        event.sensor = sensor.id;
+        for (const defense of value.defenses) defense.sensors.push(sensor.id);
+      },
+      'The host of Event "s01-2" is not a network host its external observer sensor records.',
+    ],
     ["whose defense leaves a step out", (_value, second) => { delete second.steps.s03; }, 'The defense "agents-alone" has no verdict on Step "s03"; a defense judges every step.'],
     ["whose defense judges a step the run lacks", (_value, second) => { if (second.steps.s10) second.steps.s99 = second.steps.s10; }, 'The defense "agents-alone" names the step "s99", which is not in the recording.'],
     ["whose defense gives a step an outcome the format does not have", (_value, second) => { Object.assign(second.steps.s01 ?? {}, { outcome: "missed" }); }, 'The outcome of Step "s01" for the defense "agents-alone" is "missed", which is not one of: stopped, no effect, alerted, seen, unseen, inconclusive.'],

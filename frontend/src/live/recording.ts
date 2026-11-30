@@ -21,7 +21,7 @@ export const MAX_DETECTORS = 4;
  * network holds those of all.
  */
 export const MAX_DEFENSES = 8;
-export const MAX_DETECTORS_WITH_DEFENSES = 8;
+export const MAX_DETECTORS_WITH_DEFENSES = 9;
 
 /** An ISO 8601 time in UTC, such as `2026-11-17T17:07:23.834Z`. */
 export type Time = string;
@@ -75,11 +75,20 @@ export interface Link {
   label: string;
 }
 
+export interface ExternalObserver {
+  kind: "external";
+  /** Network hosts whose events this sensor can attribute from outside the network. */
+  hosts: string[];
+}
+
 export interface Sensor {
   id: string;
   name: string;
+  /** A network host id, or the outside location id when `observer` is present. */
   host: string;
   records: string;
+  /** Present only when the sensor runs outside `network.hosts`. */
+  observer?: ExternalObserver;
   /** On auditd: what its rules watch under each audit key, as the run loaded them. */
   audit_watches?: Record<string, string[]>;
 }
@@ -307,6 +316,8 @@ const OUTCOMES: readonly Outcome[] = ["stopped", "no effect", "alerted", "seen",
 const TIES: readonly TiedBy[] = ["session", "launcher", "account", "systemd", "address", "content", "window"];
 const LEVELS: readonly RuleLevel[] = ["informational", "low", "medium", "high", "critical"];
 const ORIGINS: readonly RuleOrigin[] = ["pinned", "lab"];
+const OBSERVER_KINDS: readonly ExternalObserver["kind"][] = ["external"];
+const EXTERNAL_LOCATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 type Fields = Record<string, unknown>;
 
@@ -485,15 +496,34 @@ export function readRecording(value: unknown, options: { running?: boolean } = {
   const onHost = new Map<unknown, number>();
   sensors.forEach((sensor, index) => {
     text(sensor.name, `The name of sensor ${index + 1}`);
-    known(hostIds, sensor.host, `Sensor ${JSON.stringify(sensor.id)}`, "host");
+    if (sensor.observer === undefined) {
+      known(hostIds, sensor.host, `Sensor ${JSON.stringify(sensor.id)}`, "host");
+    } else {
+      const location = text(sensor.host, `The location of sensor ${JSON.stringify(sensor.id)}`);
+      if (!EXTERNAL_LOCATION_ID.test(location)) fail(`The location of sensor ${JSON.stringify(sensor.id)} is not 1 to 64 letters, digits, "-" or "_" for an external observer.`);
+      if (hostIds.has(location)) fail(`The location of sensor ${JSON.stringify(sensor.id)} must be outside the network's hosts for an external observer.`);
+      const observer = object(sensor.observer, `The observer of sensor ${JSON.stringify(sensor.id)}`);
+      oneOf(observer.kind, OBSERVER_KINDS, `The kind of observer of sensor ${JSON.stringify(sensor.id)}`);
+      const observed = array(observer.hosts, `The hosts observed by sensor ${JSON.stringify(sensor.id)}`);
+      if (observed.length === 0) fail(`The hosts observed by sensor ${JSON.stringify(sensor.id)} are empty; an external observer names every network host it observes.`);
+      const seen = new Set<string>();
+      observed.forEach((host) => {
+        known(hostIds, host, `Sensor ${JSON.stringify(sensor.id)}`, "observed host");
+        if (seen.has(host as string)) fail(`Sensor ${JSON.stringify(sensor.id)} repeats the observed host ${JSON.stringify(host)}.`);
+        seen.add(host as string);
+      });
+    }
     text(sensor.records, `What sensor ${index + 1} records`);
     if (sensor.audit_watches !== undefined) {
       for (const [key, rules] of Object.entries(object(sensor.audit_watches, `What sensor ${index + 1} watches`))) textList(rules, `What sensor ${index + 1} watches under the key ${JSON.stringify(key)}`);
     }
-    const count = (onHost.get(sensor.host) ?? 0) + 1;
-    if (count > MAX_SENSORS_ON_A_HOST) fail(`The host ${JSON.stringify(sensor.host)} has more than ${MAX_SENSORS_ON_A_HOST} sensors; the map draws at most ${MAX_SENSORS_ON_A_HOST} on one host.`);
-    onHost.set(sensor.host, count);
+    if (sensor.observer === undefined) {
+      const count = (onHost.get(sensor.host) ?? 0) + 1;
+      if (count > MAX_SENSORS_ON_A_HOST) fail(`The host ${JSON.stringify(sensor.host)} has more than ${MAX_SENSORS_ON_A_HOST} sensors; the map draws at most ${MAX_SENSORS_ON_A_HOST} on one host.`);
+      onHost.set(sensor.host, count);
+    }
   });
+  const sensorsById = new Map(sensors.map((sensor) => [sensor.id, sensor]));
   // Without defenses the map draws every detector at once; with them it draws one defense's, and each defense has its own limit.
   const allDetectors = array(network.detectors, "The network's detectors");
   if (top.defenses !== undefined && allDetectors.length > MAX_DETECTORS_WITH_DEFENSES) fail(`The network has ${allDetectors.length} detectors; a recording with defenses holds at most ${MAX_DETECTORS_WITH_DEFENSES}.`);
@@ -580,6 +610,13 @@ export function readRecording(value: unknown, options: { running?: boolean } = {
     time(event.time, `The time of ${name}`);
     known(hostIds, event.host, name, "host");
     known(sensorIds, event.sensor, name, "sensor");
+    const sensor = typeof event.sensor === "string" ? sensorsById.get(event.sensor) : undefined;
+    if (sensor?.observer !== undefined) {
+      const observed = object(sensor.observer, `The observer of sensor ${JSON.stringify(sensor.id)}`).hosts;
+      if (Array.isArray(observed) && !observed.includes(event.host)) fail(`The host of ${name} is not a network host its external observer sensor records.`);
+    } else if (sensor !== undefined && event.host !== sensor.host) {
+      fail(`The host of ${name} is not the host its sensor runs on.`);
+    }
     text(event.kind, `The kind of ${name}`);
     text(event.text, `The text of ${name}`);
     known(stepIds, event.step, name, "step");

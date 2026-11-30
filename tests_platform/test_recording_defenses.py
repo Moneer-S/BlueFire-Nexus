@@ -135,6 +135,32 @@ def with_packet_capture(value: dict[str, Any], place: int = 1) -> dict[str, Any]
     return value
 
 
+def with_external_observer(value: dict[str, Any]) -> dict[str, Any]:
+    """Move one existing sensor, its events and defense references to the additive
+    external-observer shape without changing what any defense saw or scored."""
+
+    sensor = value["network"]["sensors"][0]
+    old_id = sensor["id"]
+    sensor.update(
+        id="falco-kernel-hosted-runner",
+        name="Falco stock rules sensor",
+        host="falco-kernel-hosted-runner",
+        records="stock-rule alerts from the hosted runner kernel",
+        observer={
+            "kind": "external",
+            "hosts": [host["id"] for host in value["network"]["hosts"]],
+        },
+    )
+    for event in value["events"]:
+        if event["sensor"] == old_id:
+            event["sensor"] = sensor["id"]
+    for defense in value["defenses"]:
+        defense["sensors"] = [
+            sensor["id"] if item == old_id else item for item in defense["sensors"]
+        ]
+    return value
+
+
 def on_the_capture(value: dict[str, Any]) -> dict[str, Any]:
     """A match of the stock rules, below alert level, on the event the packet capture recorded."""
 
@@ -216,13 +242,31 @@ def test_an_alert_is_judged_by_the_defense_that_has_its_rule_set_and_recorded_it
     assert recordings.validate_recording(recording) is recording
 
 
-def test_a_recording_with_defenses_holds_eight_rule_sets_and_a_defense_four_of_them() -> None:
+def test_a_recording_with_defenses_holds_the_aggregate_cap_and_a_defense_four_of_them() -> None:
     recording = judged_twice()
     more = [f"set-{number}" for number in range(recordings.MAX_DETECTORS_WITH_DEFENSES - 1)]
     recording["network"]["detectors"] += [rule_set(detector_id) for detector_id in more]
     recording["defenses"][1]["detectors"] = more[: recordings.MAX_DETECTORS]
 
     assert recordings.validate_recording(recording) is recording
+
+
+def test_an_external_observer_names_its_outside_location_and_every_observed_host() -> None:
+    recording = with_external_observer(judged_twice())
+    sensor = recording["network"]["sensors"][0]
+
+    assert recordings.validate_recording(recording) is recording
+    assert sensor == {
+        "id": "falco-kernel-hosted-runner",
+        "name": "Falco stock rules sensor",
+        "host": "falco-kernel-hosted-runner",
+        "records": "stock-rule alerts from the hosted runner kernel",
+        "observer": {
+            "kind": "external",
+            "hosts": [host["id"] for host in recording["network"]["hosts"]],
+        },
+    }
+    assert sensor["host"] not in {host["id"] for host in recording["network"]["hosts"]}
 
 
 def _no_defense(value: dict[str, Any]) -> list[str]:
@@ -390,6 +434,41 @@ def _an_event_on_another_host_than_its_sensor(value: dict[str, Any]) -> list[str
     return [f"events[{index}].host is not the host its sensor runs on."]
 
 
+def _an_external_observer_assigned_to_a_network_host(value: dict[str, Any]) -> list[str]:
+    with_external_observer(value)
+    value["network"]["sensors"][0]["host"] = "web"
+    return [
+        "network.sensors[0].host must identify a location outside network.hosts for an external "
+        "observer."
+    ]
+
+
+def _an_external_observer_without_an_observed_host(value: dict[str, Any]) -> list[str]:
+    with_external_observer(value)
+    value["network"]["sensors"][0]["observer"]["hosts"] = []
+    return [
+        "network.sensors[0].observer.hosts is empty; an external observer names every network "
+        "host it observes."
+    ]
+
+
+def _an_event_outside_its_external_observers_scope(value: dict[str, Any]) -> list[str]:
+    event = value["events"][0]
+    other = next(host["id"] for host in value["network"]["hosts"] if host["id"] != event["host"])
+    sensor = {
+        "id": "falco-kernel-hosted-runner",
+        "name": "Falco stock rules sensor",
+        "host": "falco-kernel-hosted-runner",
+        "records": "stock-rule alerts from the hosted runner kernel",
+        "observer": {"kind": "external", "hosts": [other]},
+    }
+    value["network"]["sensors"].append(sensor)
+    event["sensor"] = sensor["id"]
+    for defense in value["defenses"]:
+        defense["sensors"].append(sensor["id"])
+    return ["events[0].host is not a network host its external observer sensor records."]
+
+
 def _events_out_of_time_order_that_no_view_holds_together(value: dict[str, Any]) -> list[str]:
     # A third defense records with a packet capture alone, which recorded one event of the last
     # step. That event comes first in the recording's list, before the agents' earlier events:
@@ -454,6 +533,9 @@ def _events_out_of_time_order_that_no_view_holds_together(value: dict[str, Any])
         _a_first_alert_only_another_defense_raised,
         _false_alerts_without_ordinary_activity,
         _an_event_on_another_host_than_its_sensor,
+        _an_external_observer_assigned_to_a_network_host,
+        _an_external_observer_without_an_observed_host,
+        _an_event_outside_its_external_observers_scope,
         _events_out_of_time_order_that_no_view_holds_together,
     ],
     ids=lambda change: change.__name__.strip("_").replace("_", " "),
@@ -476,7 +558,8 @@ def test_more_rule_sets_than_a_recording_with_defenses_holds_are_refused() -> No
     ]
 
     assert problems_of(recording)[0] == (
-        "network.detectors has 9 entries; at most 8 are allowed in a recording with defenses."
+        f"network.detectors has {recordings.MAX_DETECTORS_WITH_DEFENSES + 1} entries; at most "
+        f"{recordings.MAX_DETECTORS_WITH_DEFENSES} are allowed in a recording with defenses."
     )
 
 

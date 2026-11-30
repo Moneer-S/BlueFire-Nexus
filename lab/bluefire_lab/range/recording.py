@@ -310,6 +310,25 @@ def detectors(folder: Path, manifest: dict, judged: list[dict]) -> list[dict]:
     return found
 
 
+def detector_alerts_file(detector: dict) -> str:
+    """The safe ECS stream for one detector.
+
+    The original live Wazuh detector keeps its historical unqualified file. Every
+    other detector, live or after-run, has an id-qualified stream, so a second live
+    detector can never be read from Wazuh's alerts by virtue of also being live.
+    """
+
+    identifier = detector.get("id")
+    when = detector.get("when")
+    if not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", identifier):
+        raise ValueError("a recording detector has no safe id for its alert stream")
+    if when not in (score.LIVE, score.AFTER):
+        raise ValueError(f"recording detector {identifier} has no known evaluation time")
+    if identifier == score.PINNED and when == score.LIVE:
+        return score.ALERTS_FILE
+    return score.MATCHES_FILE.format(identifier)
+
+
 def network(manifest: dict, spec: dict, rules: list[dict]) -> dict:
     hosts = []
     for name, settings in spec["hosts"].items():
@@ -796,12 +815,7 @@ def build(folder: Path) -> dict:
         event_ids[event_id] = labels["step_id"]
         of_step[labels["step_id"]].append(document)
     # Each detector's alert lines, in the order: the manager's, then each rule set's matches.
-    alerts = {
-        entry["id"]: lines(
-            folder / (score.ALERTS_FILE if entry["id"] in live else score.MATCHES_FILE.format(entry["id"]))
-        )
-        for entry in found
-    }
+    alerts = {entry["id"]: lines(folder / detector_alerts_file(entry)) for entry in found}
     on_step: dict[str, list[tuple[str, dict]]] = defaultdict(list)
     for detector, documents in alerts.items():
         for document in documents:

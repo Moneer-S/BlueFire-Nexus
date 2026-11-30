@@ -134,6 +134,28 @@ def write_lines(path: Path, documents: list[dict]) -> None:
     ecs.write(path, documents)
 
 
+def test_live_detectors_read_only_their_id_specific_alert_stream(tmp_path: Path) -> None:
+    wazuh = {"id": score.PINNED, "when": score.LIVE}
+    falco = {"id": "falco-stock", "when": score.LIVE}
+    after_run = {"id": "et-open", "when": score.AFTER}
+
+    assert recording.detector_alerts_file(wazuh) == score.ALERTS_FILE
+    assert recording.detector_alerts_file(falco) == "alerts.falco-stock.ecs.ndjson"
+    assert recording.detector_alerts_file(after_run) == "alerts.et-open.ecs.ndjson"
+
+    write_lines(tmp_path / recording.detector_alerts_file(wazuh), [{"stream": "wazuh"}])
+    write_lines(tmp_path / recording.detector_alerts_file(falco), [{"stream": "falco"}])
+    streams = {
+        detector["id"]: recording.lines(tmp_path / recording.detector_alerts_file(detector))
+        for detector in (wazuh, falco)
+    }
+
+    assert streams == {
+        score.PINNED: [{"stream": "wazuh"}],
+        "falco-stock": [{"stream": "falco"}],
+    }
+
+
 def test_lines_reads_lossless_gzip_and_refuses_corruption(tmp_path: Path) -> None:
     path = tmp_path / recording.NETWORK_EVENTS_FILE
     documents = [packet_event(1), packet_event(2)]

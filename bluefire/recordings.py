@@ -78,7 +78,7 @@ MAX_DETECTORS = 4
 # A recording with defenses holds one run judged by each of them. A defense has at most
 # MAX_DETECTORS rule sets, which the map draws at once, and the network holds those of all.
 MAX_DEFENSES = 8
-MAX_DETECTORS_WITH_DEFENSES = 8
+MAX_DETECTORS_WITH_DEFENSES = 9
 _MAP_DRAWS = "are allowed, the most the live view's map draws"
 MAX_LISTED = 200
 # The files kept for one id: the first, and the other evaluations of the same run.
@@ -576,12 +576,42 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
     sensors = check.items(network.get("sensors"), "network.sensors", MAX_SENSORS, why=_MAP_DRAWS)
     sensor_ids = check.unique_ids(sensors, "network.sensors")
     for index, sensor in enumerate(sensors):
-        check.text(sensor, "name", f"network.sensors[{index}]")
-        check.ref(sensor.get("host"), host_ids, f"network.sensors[{index}].host", "host")
-        check.text(sensor, "records", f"network.sensors[{index}]", limit=_MAX_LINE)
+        where = f"network.sensors[{index}]"
+        check.text(sensor, "name", where)
+        observer = check.part(sensor, "observer", where)
+        if observer is None:
+            check.ref(sensor.get("host"), host_ids, f"{where}.host", "host")
+        else:
+            location = check.text(sensor, "host", where)
+            if location is not None and not _ID.fullmatch(location):
+                check.fail(
+                    f"{where}.host",
+                    "must be 1 to 64 letters, digits, '-' or '_' for an external observer.",
+                )
+            elif location in host_ids:
+                check.fail(
+                    f"{where}.host",
+                    "must identify a location outside network.hosts for an external observer.",
+                )
+            check.text(observer, "kind", f"{where}.observer", choices=("external",))
+            observed = check.refs(observer, "hosts", f"{where}.observer", host_ids, "host")
+            if observed is not None:
+                if not observed:
+                    check.fail(
+                        f"{where}.observer.hosts",
+                        "is empty; an external observer names every network host it observes.",
+                    )
+                seen_hosts: set[str] = set()
+                for host in observed:
+                    if not isinstance(host, str) or host not in host_ids:
+                        continue
+                    if host in seen_hosts:
+                        check.fail(f"{where}.observer.hosts", f"repeats the host {host!r}.")
+                    seen_hosts.add(host)
+        check.text(sensor, "records", where, limit=_MAX_LINE)
     on_host: dict[str, int] = {}
     for sensor in sensors:
-        if isinstance(sensor.get("host"), str):
+        if "observer" not in sensor and isinstance(sensor.get("host"), str):
             on_host[sensor["host"]] = on_host.get(sensor["host"], 0) + 1
     for host_id, count in sorted(on_host.items()):
         if count > MAX_SENSORS_ON_A_HOST:
@@ -927,7 +957,7 @@ def _check_agreement(
     recording agree: of a recording without defenses, or of what one of its defenses judged."""
 
     steps, events, alerts = view.steps, view.events, view.alerts
-    sensor_hosts = {sensor["id"]: sensor["host"] for sensor in value["network"]["sensors"]}
+    sensors = {sensor["id"]: sensor for sensor in value["network"]["sensors"]}
     detector_when = {item["id"]: item["when"] for item in value["network"]["detectors"]}
     step_positions = {step["id"]: position for position, step in enumerate(steps)}
     event_steps = {event["id"]: event["step"] for _, event in events}
@@ -967,7 +997,14 @@ def _check_agreement(
     for index, event in events:
         inside(f"events[{index}].time", event["time"])
         earliest(first_event, event["step"], event["time"])
-        if event["host"] != sensor_hosts[event["sensor"]]:
+        sensor = sensors[event["sensor"]]
+        observer = sensor.get("observer")
+        if isinstance(observer, Mapping) and event["host"] not in observer["hosts"]:
+            check.fail(
+                f"events[{index}].host",
+                "is not a network host its external observer sensor records.",
+            )
+        elif not isinstance(observer, Mapping) and event["host"] != sensor["host"]:
             check.fail(f"events[{index}].host", "is not the host its sensor runs on.")
     for index, alert in alerts:
         where = f"alerts[{index}]"
