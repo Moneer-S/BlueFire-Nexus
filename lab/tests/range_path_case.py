@@ -54,6 +54,25 @@ def proved_fail2ban_block(step: dict) -> None:
     proved_block(copy, "fail2ban-sshd")
 
 
+def ssh_fail2ban_s02_prerequisite_turn(case: str, path: dict, steps: list[dict]) -> bool:
+    """Recognize the one truthful no-effect SSH entry before a proved turn."""
+
+    return (
+        case == "ssh-fail2ban"
+        and len(steps) >= 3
+        and steps[0].get("id") == "s01"
+        and steps[0].get("happened") == "attempted without effect"
+        and steps[1].get("id") == "s02"
+        and steps[1].get("happened") == "blocked"
+        and steps[1].get("prereq_passed") is False
+        and steps[1].get("turn") == {"outcome": "blocked", "to_step": "t01"}
+        and path.get("turns") == [TURN]
+        and steps[2].get("id") == "t01"
+        and steps[2].get("happened") == "took effect"
+        and steps[2].get("tool") == "sqlmap"
+    )
+
+
 def terminal_goal(goal: dict, step_id: str, after: str) -> None:
     need(
         goal.get("passed") is None and goal.get("after") == after,
@@ -134,7 +153,11 @@ def validate_fail2ban(case: str, path: dict, steps: list[dict], goal: dict) -> N
         "the executed path is not the resolved SSH-to-shop prefix",
     )
     if ssh_index:
-        need(steps[0].get("happened") == "took effect", "s01 did not enter before the later stop")
+        need(
+            steps[0].get("happened") == "took effect"
+            or ssh_fail2ban_s02_prerequisite_turn(case, path, steps),
+            "s01 did not enter before the later stop",
+        )
     shop_entry = steps[ssh_index + 1]
     need(
         shop_entry.get("id") == "t01"
@@ -311,14 +334,18 @@ def transports(case: str, manifest: dict) -> None:
     steps = path["steps"]
     need(bool(steps), "the path has no steps")
     first = "t01" if case in {"shop-open", "shop-fail2ban"} else "s01"
+    no_effect_s01_turn = ssh_fail2ban_s02_prerequisite_turn(case, path, steps)
     need(
         steps[0].get("id") == first
         and (
             steps[0].get("happened") == "took effect"
             or (case == "ssh-fail2ban" and steps[0].get("happened") == "blocked")
+            or no_effect_s01_turn
         ),
         "the entry door did not take effect",
     )
+    if no_effect_s01_turn:
+        proved_fail2ban_block(steps[1])
     for step in steps:
         name = step.get("id")
         if name in {"s01", "t01"}:

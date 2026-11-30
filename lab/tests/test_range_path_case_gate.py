@@ -41,6 +41,34 @@ def blocked(identifier: str, *, prerequisite_passed: bool, turn: bool = False) -
     return found
 
 
+def transported(record: dict) -> dict:
+    identifier = record["id"]
+    account = "webadmin" if identifier[0] == "s" else "release-manager"
+    if identifier[0] == "s":
+        credential = {
+            "kind": "password-list",
+            "path": "/tmp/credstuffuserpass.txt",
+            "from_step": "s01",
+        }
+    else:
+        credential = {
+            "kind": "password",
+            "path": "/run/bluefire/release-manager.password",
+            "from_step": "t01",
+        }
+    record.update(
+        {
+            "host": "web",
+            "transport": {
+                "kind": "ssh",
+                "hops": [{"source": "attacker", "target": "web", "account": account}],
+                "credential": credential,
+            },
+        }
+    )
+    return record
+
+
 def fail2ban_manifest(
     route: str,
     planned: list[str],
@@ -59,6 +87,34 @@ def fail2ban_manifest(
             "goal": goal,
         },
     }
+
+
+def ssh_fail2ban_turn_manifest(first_stop: str = "s02") -> dict:
+    stop_index = gate.SSH.index(first_stop)
+    entry = step("s01", "attempted without effect")
+    entry.update({"exit_code": 5, "check": {"result": "fail"}})
+    steps = [entry]
+    for identifier in gate.SSH[1:stop_index]:
+        prior = step(identifier, "attempted without effect")
+        prior.update({"prereq_passed": False, "exit_code": 255, "check": {"result": "fail"}})
+        steps.append(transported(prior))
+    steps.append(transported(blocked(first_stop, prerequisite_passed=False, turn=True)))
+    steps.append(step("t01"))
+    steps.extend(transported(step(identifier)) for identifier in gate.SHOP[1:])
+    turn = {
+        "from_step": first_stop,
+        "outcome": "blocked",
+        "to_step": "t01",
+        "from_route": "ssh",
+        "to_route": "shop",
+    }
+    return fail2ban_manifest(
+        "ssh",
+        list(gate.SSH[: stop_index + 1] + gate.SHOP),
+        steps,
+        [turn],
+        {"passed": True, "after": "t10"},
+    )
 
 
 def proved_step(identifier: str, account: str, exit_code: int) -> dict:
@@ -163,6 +219,35 @@ def test_truthful_full_route_no_ban_is_accepted() -> None:
     )
 
     gate.validate("shop-fail2ban", document)
+
+
+def test_ssh_prerequisite_ban_can_turn_after_a_truthful_no_effect_entry() -> None:
+    document = ssh_fail2ban_turn_manifest()
+
+    gate.validate("ssh-fail2ban", document)
+    gate.transports("ssh-fail2ban", document)
+
+    assert "block" not in document["path"]["steps"][0]
+    assert document["path"]["steps"][1]["prereq_passed"] is False
+
+
+def test_no_effect_entry_still_requires_real_s02_block_evidence() -> None:
+    document = ssh_fail2ban_turn_manifest()
+    document["path"]["steps"][1]["block"]["evidence"] = []
+
+    with pytest.raises(ValueError, match="no response evidence"):
+        gate.validate("ssh-fail2ban", document)
+    with pytest.raises(ValueError, match="no response evidence"):
+        gate.transports("ssh-fail2ban", document)
+
+
+def test_no_effect_entry_does_not_relax_a_later_ssh_stop() -> None:
+    document = ssh_fail2ban_turn_manifest("s03")
+
+    with pytest.raises(ValueError, match="s01 did not enter before the later stop"):
+        gate.validate("ssh-fail2ban", document)
+    with pytest.raises(ValueError, match="the entry door did not take effect"):
+        gate.transports("ssh-fail2ban", document)
 
 
 def test_no_ban_route_rejects_an_inconclusive_step() -> None:
