@@ -17,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import shlex
 
+from . import fail2ban
 from .spec import Spec, matrix
 
 LABEL_RUN = "bluefire.lab.run"
@@ -227,6 +228,7 @@ def container(
     image_id: str,
     networks: dict[str, str],
     started: bool,
+    fail2ban_mode: str = fail2ban.OFF,
 ) -> list[dict]:
     """Check c for one container, from `docker inspect`."""
 
@@ -237,6 +239,9 @@ def container(
     joined = settings.get("Networks") or {}
     wanted = {spec.network_name(network): networks.get(network) for network in spec.hosts[host].networks}
     security = config.get("SecurityOpt") or []
+    response_host = fail2ban.host_for(spec, fail2ban_mode)
+    expected_capabilities = [fail2ban.CAPABILITY] if host == response_host else []
+    added_capabilities = config.get("CapAdd") or []
     namespaces = {
         key: config.get(key) or "" for key in ("PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode")
     }
@@ -296,7 +301,14 @@ def container(
             False,
             config.get("Privileged") is False,
         ),
-        empty("container: added capabilities", "CapAdd"),
+        check(
+            "container: added capabilities",
+            subject,
+            command,
+            config.get("CapAdd"),
+            expected_capabilities if expected_capabilities else "empty",
+            added_capabilities == expected_capabilities,
+        ),
         empty("container: port bindings", "PortBindings"),
         check(
             "container: publish all ports",

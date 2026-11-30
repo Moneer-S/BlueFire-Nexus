@@ -5,6 +5,7 @@ to the fields the seal reads, and the output of the probe script in each
 container: of a passing run, and of runs with a planted break.
 """
 
+import copy
 import json
 import os
 import shutil
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from bluefire_lab.range import engine, seal
+from bluefire_lab.range import engine, fail2ban, seal
 from bluefire_lab.range import spec as range_spec
 
 FIXTURES = Path(__file__).parent / "fixtures" / "range"
@@ -83,6 +84,91 @@ def test_the_static_seal_refuses_a_privileged_container_with_an_added_capability
         "container: security options",
         "container: network mode",
     }
+
+
+def fail2ban_container(data: dict, host: str = fail2ban.HOST, mode: str = fail2ban.SSHD) -> list[dict]:
+    return seal.container(
+        range_spec.load(FIXTURES / "small" / "small.yaml"),
+        host,
+        data["Id"],
+        data,
+        data["Image"],
+        {},
+        False,
+        fail2ban_mode=mode,
+    )
+
+
+def capability_check(
+    capabilities: list[str] | None,
+    host: str = fail2ban.HOST,
+    mode: str = fail2ban.SSHD,
+) -> dict:
+    data = copy.deepcopy(fixture("seal-check-created.json")["containers"]["left"])
+    data["HostConfig"]["CapAdd"] = capabilities
+    return next(
+        item
+        for item in fail2ban_container(data, host, mode)
+        if item["check"] == "container: added capabilities"
+    )
+
+
+def test_the_guarded_web_host_allows_exactly_one_net_admin_capability() -> None:
+    allowed = capability_check([fail2ban.CAPABILITY])
+
+    assert allowed["pass"] is True
+    assert allowed["observed"] == ["NET_ADMIN"]
+    assert allowed["expected"] == ["NET_ADMIN"]
+
+
+def test_the_fail2ban_allowance_catches_a_planted_extra_capability() -> None:
+    planted = capability_check([fail2ban.CAPABILITY, "SYS_ADMIN"])
+
+    assert planted["pass"] is False
+    assert planted["observed"] == ["NET_ADMIN", "SYS_ADMIN"]
+    assert planted["expected"] == ["NET_ADMIN"]
+
+
+@pytest.mark.parametrize(
+    ("host", "mode", "capabilities", "passes"),
+    [
+        ("web", fail2ban.SSHD, None, False),
+        ("web", fail2ban.SSHD, ["SYS_ADMIN"], False),
+        ("db", fail2ban.SSHD, [fail2ban.CAPABILITY], False),
+        ("web", fail2ban.OFF, [fail2ban.CAPABILITY], False),
+        ("db", fail2ban.SSHD, None, True),
+    ],
+)
+def test_no_other_host_mode_or_capability_shape_is_allowed(
+    host: str, mode: str, capabilities: list[str] | None, passes: bool
+) -> None:
+    assert capability_check(capabilities, host, mode)["pass"] is passes
+
+
+def test_the_net_admin_allowance_does_not_weaken_the_rest_of_the_seal() -> None:
+    data = copy.deepcopy(fixture("seal-check-created.json")["containers"]["left"])
+    config = data["HostConfig"]
+    config.update(
+        Privileged=True,
+        CapAdd=[fail2ban.CAPABILITY],
+        PidMode="host",
+        NetworkMode="host",
+        SecurityOpt=["seccomp=unconfined"],
+        Binds=["/host:/container:ro"],
+    )
+    data["Mounts"] = [{"Type": "bind", "Source": "/host", "Destination": "/container"}]
+    verdicts = {item["check"]: item["pass"] for item in fail2ban_container(data)}
+
+    assert verdicts["container: added capabilities"] is True
+    for name in (
+        "container: privileged",
+        "container: namespaces",
+        "container: network mode",
+        "container: security options",
+        "container: binds",
+        "container: mounts",
+    ):
+        assert verdicts[name] is False
 
 
 def test_the_objects_check_fails_on_another_object_named_with_the_prefix() -> None:
