@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import statistics
 from datetime import datetime, timezone
 from pathlib import Path
@@ -96,7 +97,11 @@ def fixture(tmp_path: Path, monkeypatch, level: int) -> tuple[dict, Path]:
         "verified": True,
         "error": None,
     }
-    manifest = {"result": "sealed", "web_firewall": record}
+    manifest = {
+        "result": "sealed",
+        "tools": [dict(gate.SQLMAP_TOOL_RECORD)],
+        "web_firewall": record,
+    }
     return manifest, run
 
 
@@ -182,6 +187,17 @@ def add_shop_path(
     first = {
         "id": "t01",
         "tool": "sqlmap",
+        "host": "attacker",
+        "to": ["web"],
+        "account": "root",
+        "workdir": "/tmp",
+        "args": {"url": "http://web/search.php?q=Blue%20mug", "table": "staff"},
+        "timeout": 1200,
+        "cleanup": "none",
+        "expect": [],
+        "argv": list(gate.SQLMAP_PUBLISHED_ARGV),
+        "launch_argv": list(gate.SQLMAP_LAUNCH_ARGV),
+        "launcher": {"host": "attacker", "account": "root"},
         "happened": "blocked" if stopped else "took effect",
         "prereq_passed": True,
         "stopped_by_timeout": False,
@@ -196,7 +212,8 @@ def add_shop_path(
             "evidence": [evidence],
         }
     steps = [first] if stopped else [first, *[step(identifier) for identifier in gate.SHOP[1:]]]
-    manifest["containers"] = {"attacker": {"addresses": {"edge": "172.18.0.2"}}}
+    container_id = "a" * 64
+    manifest["containers"] = {"attacker": {"id": container_id, "addresses": {"edge": "172.18.0.2"}}}
     manifest["path"] = {
         "route": "shop",
         "planned": list(gate.SHOP),
@@ -211,7 +228,25 @@ def add_shop_path(
     }
     check = (json.dumps(first["check"], indent=2) + "\n").encode()
     write(run, "raw/steps/t01/check.txt", check)
-    write(run, "raw/steps/t01/command", b"docker exec attacker sqlmap --url http://web/search.php\n")
+    command = (
+        "docker",
+        "exec",
+        "--user",
+        "root",
+        "--workdir",
+        "/tmp",
+        "--env",
+        "HOME=/root",
+        "--env",
+        "USER=root",
+        "--env",
+        "LOGNAME=root",
+        "--env",
+        "BLUEFIRE_TAG=step:t01",
+        container_id,
+        *gate.SQLMAP_LAUNCH_ARGV,
+    )
+    write(run, "raw/steps/t01/command", (shlex.join(command) + "\n").encode())
     write(run, "raw/steps/t01/stdout", b"sqlmap output\n")
     write(run, "raw/steps/t01/stderr", b"")
 
@@ -302,10 +337,17 @@ def add_ordinary(manifest: dict, run: Path, *, level: int) -> None:
         write(run, f"raw/hosts/{host}/run/bluefire/job-{name}/state", b"1 999999999\n")
     write(run, "raw/hosts/build/run/bluefire/job-monitor/state", b"1 999999999\n")
 
-    nginx_time = "30/Nov/2026:14:00:01 +0000"
+    browse_time = "30/Nov/2026:14:00:01 +0000"
+    probe_time = "30/Nov/2026:13:59:58 +0000"
+    readiness_time = "30/Nov/2026:13:59:59 +0000"
     access = (
-        f'172.18.0.4 - - [{nginx_time}] "GET / HTTP/1.1" 200 12 "-" "curl/8"\n'
-        f'172.18.0.4 - - [{nginx_time}] "GET /?item=1 HTTP/1.1" 403 12 "-" "curl/8"\n'
+        f'172.18.0.4 - - [{readiness_time}] "GET / HTTP/1.1" 200 12 "-" "curl/8.5.0"\n'
+        f'172.18.0.4 - - [{browse_time}] "GET / HTTP/1.1" 200 12 "-" "curl/8.5.0"\n'
+        f'172.18.0.4 - - [{browse_time}] "GET /?item=1 HTTP/1.1" 403 12 "-" "curl/8.5.0"\n'
+        + "".join(
+            f'172.18.0.4 - - [{probe_time}] "GET / HTTP/1.1" 200 12 "-" "{gate.ORDINARY_PROBE_USER_AGENT}"\n'
+            for _number in range(gate.ORDINARY_REQUESTS)
+        )
     )
     write(run, "raw/hosts/web/var/log/nginx/access.log", access.encode())
 
@@ -389,7 +431,7 @@ def add_ordinary(manifest: dict, run: Path, *, level: int) -> None:
         "request": {
             "method": "GET",
             "uri": "/?item=1",
-            "headers": {"User-Agent": "curl/8"},
+            "headers": {"User-Agent": "curl/8.5.0"},
         },
         "response": {"http_code": 403},
         "producer": {"secrules_engine": "Enabled"},
@@ -626,6 +668,31 @@ def test_t01_window_must_end_on_a_transaction_boundary(tmp_path: Path, monkeypat
         gate.path_result("shop-waf-pl1", manifest, manifest["web_firewall"], audit, run)
 
 
+def test_t01_rejects_forged_manifest_sqlmap_argv(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = fixture(tmp_path, monkeypatch, 1)
+    add_shop_path(manifest, run, stopped=False)
+    manifest["path"]["steps"][0]["argv"] = ["curl", "http://web/search.php?q=Blue%20mug"]
+    audit, _transactions = gate.retained_audit(manifest["web_firewall"], run)
+
+    with pytest.raises(ValueError, match="closed sqlmap contract"):
+        gate.path_result("shop-waf-pl1", manifest, manifest["web_firewall"], audit, run)
+
+
+def test_t01_rejects_a_raw_curl_command_with_sqlmap_identity(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = fixture(tmp_path, monkeypatch, 2)
+    add_shop_path(manifest, run, stopped=True)
+    command = run / "raw/steps/t01/command"
+    command.write_text(
+        "docker exec attacker curl -A 'sqlmap/1.8.4#stable (https://sqlmap.org)' "
+        "'http://web/search.php?q=Blue%20mug'\n",
+        encoding="utf-8",
+    )
+    audit, _transactions = gate.retained_audit(manifest["web_firewall"], run)
+
+    with pytest.raises(ValueError, match="raw t01 command differs"):
+        gate.path_result("shop-waf-pl2", manifest, manifest["web_firewall"], audit, run)
+
+
 @pytest.mark.parametrize(
     ("case", "level", "stopped"),
     [
@@ -665,7 +732,9 @@ def test_complete_gate_reports_raw_path_and_ordinary_costs(
         "latency": {"measured": False, "reason": "nginx access log has no request time"},
         "raw_launches": "raw/hosts/client/run/bluefire/job-browse/runs",
         "raw_responses": "raw/hosts/web/var/log/nginx/access.log",
+        "identity": "client source + curl User-Agent + fixed path sequence",
     }
+    assert ordinary["window"]["independent_temporal_proof"] is False
     assert ordinary["ssh"]["admin"]["accepted"] == 1
     assert ordinary["ssh"]["admin"]["refused"] == 0
     assert ordinary["ssh"]["mistyped-admin"]["intentional_password_failures"] == 2
@@ -691,6 +760,61 @@ def test_gate_rejects_an_unexplained_browse_launch_gap(tmp_path: Path, monkeypat
     write(run, "raw/hosts/client/run/bluefire/job-browse/runs", b"3\n")
 
     with pytest.raises(ValueError, match="absence is not a refusal receipt"):
+        gate.validate("ssh-waf-pl2", manifest, run)
+
+
+def test_browse_identity_accepts_the_real_format_window_fixture(tmp_path: Path) -> None:
+    fixture_root = Path(gate.__file__).parent / "fixtures" / "range" / "activity"
+    window = json.loads((fixture_root / "window.json").read_text(encoding="utf-8"))
+    run = tmp_path / "run"
+    write(
+        run,
+        "raw/hosts/web/var/log/nginx/access.log",
+        (fixture_root / "web-nginx-access.txt").read_bytes(),
+    )
+    write(run, "raw/hosts/client/run/bluefire/job-browse/runs", b"7\n")
+    activity = {"jobs": {"browse": {"runs": 7}}}
+
+    result, _responses, probe = gate.browse_cost(
+        run,
+        activity,
+        "172.22.0.3",
+        (window["go"]["client"], window["stop"]["client"]),
+    )
+
+    assert result["responses"] == result["launches"] == 7
+    assert result["statuses"] == {"200": 5, "404": 2}
+    assert probe == {}
+
+
+def test_fixed_probe_user_agent_cannot_substitute_for_browse(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = complete_fixture(tmp_path, monkeypatch)
+    path = run / "raw/hosts/web/var/log/nginx/access.log"
+    text = path.read_text(encoding="utf-8").replace("GET /?item=1 HTTP", "GET / HTTP", 1)
+    text = text.replace('"curl/8.5.0"', f'"{gate.ORDINARY_PROBE_USER_AGENT}"')
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="no independently proved response"):
+        gate.validate("ssh-waf-pl2", manifest, run)
+
+
+def test_shifted_manifest_window_cannot_count_fixed_probe_as_browse(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = complete_fixture(tmp_path, monkeypatch)
+    started = manifest["activity"]["go"]["client"]
+    manifest["activity"]["go"]["client"] = started - 3
+    manifest["activity"]["stop"]["client"] = started - 0.5
+
+    with pytest.raises(ValueError, match="absence is not a refusal receipt"):
+        gate.validate("ssh-waf-pl2", manifest, run)
+
+
+def test_browse_responses_must_follow_the_fixed_path_sequence(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = complete_fixture(tmp_path, monkeypatch)
+    path = run / "raw/hosts/web/var/log/nginx/access.log"
+    text = path.read_text(encoding="utf-8").replace("GET /?item=1 HTTP", "GET / HTTP", 1)
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="fixed raw path sequence"):
         gate.validate("ssh-waf-pl2", manifest, run)
 
 

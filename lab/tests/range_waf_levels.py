@@ -7,6 +7,7 @@ import ipaddress
 import json
 import math
 import re
+import shlex
 import statistics
 import sys
 from collections import Counter
@@ -59,6 +60,34 @@ PROBE_URI = "/search.php?q=Blue%20mug"
 PROBE_USER_AGENT = "sqlmap/1.8.4#stable (https://sqlmap.org)"
 SCANNER_RULE = "913100"
 BLOCK_RULE = "949110"
+SQLMAP_PUBLISHED_ARGV = (
+    "sqlmap",
+    "-u",
+    "http://web/search.php?q=Blue%20mug",
+    "--batch",
+    "--non-interactive",
+    "--ignore-stdin",
+    "--ignore-proxy",
+    "--output-dir",
+    "/run/bluefire/sqlmap",
+    "--dump",
+    "-T",
+    "staff",
+)
+SQLMAP_LAUNCH_ARGV = (
+    "sh",
+    "-c",
+    'exec "$@" >/dev/null 2>&1',
+    "bluefire-sqlmap",
+    *SQLMAP_PUBLISHED_ARGV,
+)
+SQLMAP_TOOL_RECORD = {
+    "package": "sqlmap",
+    "host": "attacker",
+    "declared_version": "1.8.4-1",
+    "observed_version": "1.8.4-1",
+    "snapshot": SNAPSHOT,
+}
 SPEC_SHA256 = "2f2a9916e706d561ba97ad5d07eb37203e11a565a473764c415c21af0b57df3e"  # pragma: allowlist secret
 SPEC_FILE = "lab/range/range-one.yaml"
 ORDINARY_PROBE_FILE = Path("raw/response/web-firewall/ordinary-request-probe.json")
@@ -108,8 +137,9 @@ COUNTED_FROM = {
 ACCESS = re.compile(
     r"^(?P<source>\S+) - - \[(?P<when>[^\]]+)\] "
     r'"(?P<method>[A-Z]+) (?P<uri>\S+) HTTP/[0-9.]+" '
-    r"(?P<status>[0-9]{3}) "
+    r'(?P<status>[0-9]{3}) \S+ "[^"]*" "(?P<user_agent>[^"]*)"$'
 )
+BROWSE_USER_AGENT = re.compile(r"curl/[A-Za-z0-9][A-Za-z0-9._+~-]{0,79}$")
 SNOOPY = re.compile(r"^(?P<when>\S+) \S+ snoopy\[[0-9]+\]: \[.* tag:(?P<tag>\S*)\]: (?P<command>.*)$")
 INET = re.compile(
     r"^(?P<source>\S+) (?P<method>GET|POST) (?P<path>\S+) "
@@ -463,9 +493,37 @@ def retained_audit(record: dict, run: Path) -> tuple[bytes, list[dict]]:
     return data, transactions
 
 
-def step_receipt(run: Path, step: dict) -> dict:
+def verify_published_tool(manifest: dict) -> None:
+    need(
+        manifest.get("tools") == [SQLMAP_TOOL_RECORD],
+        "the observed published sqlmap package differs from the pinned tool",
+    )
+
+
+def step_receipt(manifest: dict, run: Path, step: dict) -> dict:
     identifier = step.get("id")
     need(identifier == "t01", "the WAF request is not t01")
+    need(
+        step.get("tool") == "sqlmap"
+        and step.get("host") == "attacker"
+        and step.get("to") == ["web"]
+        and step.get("account") == "root"
+        and step.get("workdir") == "/tmp"
+        and step.get("args") == {"url": "http://web/search.php?q=Blue%20mug", "table": "staff"}
+        and step.get("timeout") == 1200
+        and step.get("cleanup") == "none"
+        and step.get("expect") == []
+        and step.get("argv") == list(SQLMAP_PUBLISHED_ARGV)
+        and step.get("launch_argv") == list(SQLMAP_LAUNCH_ARGV)
+        and step.get("launcher") == {"host": "attacker", "account": "root"},
+        "the retained t01 declaration differs from the closed sqlmap contract",
+    )
+    attacker = (manifest.get("containers") or {}).get("attacker") or {}
+    container_id = attacker.get("id")
+    need(
+        isinstance(container_id, str) and re.fullmatch(r"[0-9a-f]{64}", container_id) is not None,
+        "the t01 launcher has no observed container id",
+    )
     folder = Path("raw/steps/t01")
     check_data = raw_bytes(run, (folder / "check.txt").as_posix(), folder / "check.txt", 256 * 1024)
     try:
@@ -475,13 +533,44 @@ def step_receipt(run: Path, step: dict) -> dict:
         raise ValueError("the raw t01 effect check is not UTF-8 JSON") from error
     need(check_text == json.dumps(check, indent=2) + "\n", "the raw t01 effect check is not canonical")
     need(check == step.get("check"), "the path t01 effect differs from its raw check")
+    expected_command = (
+        "docker",
+        "exec",
+        "--user",
+        "root",
+        "--workdir",
+        "/tmp",
+        "--env",
+        "HOME=/root",
+        "--env",
+        "USER=root",
+        "--env",
+        "LOGNAME=root",
+        "--env",
+        "BLUEFIRE_TAG=step:t01",
+        container_id,
+        *SQLMAP_LAUNCH_ARGV,
+    )
+    command_data = raw_bytes(run, (folder / "command").as_posix(), folder / "command", MAX_STEP_FILE)
+    try:
+        command_text = command_data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError("the raw t01 command is not UTF-8") from error
+    need(
+        command_text == shlex.join(expected_command) + "\n",
+        "the raw t01 command differs from the closed sqlmap launch",
+    )
     files = {}
     for name in ("command", "stdout", "stderr"):
         relative = folder / name
         data = raw_bytes(run, relative.as_posix(), relative, MAX_STEP_FILE)
         files[name] = {"bytes": len(data), "sha256": sha256(data)}
-    need(files["command"]["bytes"] > 0, "the raw t01 command is empty")
-    return {"raw": folder.as_posix(), "files": files}
+    return {
+        "raw": folder.as_posix(),
+        "argv": list(SQLMAP_PUBLISHED_ARGV),
+        "launch_argv": list(SQLMAP_LAUNCH_ARGV),
+        "files": files,
+    }
 
 
 def window_transactions(data: bytes, window: dict) -> list[dict]:
@@ -577,7 +666,7 @@ def exact_t01(
             "messages": observed["messages"],
             "absence_is_zero_matches": False,
         }
-    observation["step_receipt"] = step_receipt(run, step)
+    observation["step_receipt"] = step_receipt(manifest, run, step)
     return observation
 
 
@@ -806,13 +895,15 @@ def browse_cost(
     activity: dict,
     client_ip: str,
     window: tuple[float, float],
-) -> tuple[dict, Counter]:
+) -> tuple[dict, Counter, Counter]:
     launches, counter = launch_count(run, "client", "browse", cron=False)
     relative = Path("raw/hosts/web/var/log/nginx/access.log")
     text = raw_text(run, relative, MAX_ACTIVITY_LOG)
-    start, end = window
     statuses: Counter[str] = Counter()
-    observed: Counter[tuple[str, str, int]] = Counter()
+    observed: Counter[tuple[str, str, int, str]] = Counter()
+    probe_statuses: Counter[str] = Counter()
+    paths = []
+    start, end = window
     for number, line in enumerate(text.splitlines(), start=1):
         if not line.startswith(client_ip + " "):
             continue
@@ -821,22 +912,35 @@ def browse_cost(
         uri = found.group("uri")
         if uri not in BROWSE_PATHS:
             continue
-        need(found.group("method") == "GET", f"ordinary browse line {number} did not use GET")
+        method = found.group("method")
+        user_agent = found.group("user_agent")
+        status = int(found.group("status"))
+        need(100 <= status <= 599, f"client nginx access line {number} has an invalid status")
         try:
             when = datetime.strptime(found.group("when"), "%d/%b/%Y:%H:%M:%S %z").timestamp()
         except ValueError as error:
-            raise ValueError(f"ordinary browse line {number} has an invalid time") from error
+            raise ValueError(f"client nginx access line {number} has an invalid time") from error
+        if user_agent == ORDINARY_PROBE_USER_AGENT:
+            need(method == "GET" and uri == "/", "the fixed supplemental probe changed its nginx identity")
+            probe_statuses[str(status)] += 1
+            continue
+        if BROWSE_USER_AGENT.fullmatch(user_agent) is None:
+            continue
+        need(method == "GET", f"ordinary browse line {number} did not use GET")
         if not math.floor(start) <= when <= end:
             continue
-        status = int(found.group("status"))
-        need(100 <= status <= 599, f"ordinary browse line {number} has an invalid status")
         statuses[str(status)] += 1
-        observed[("GET", uri, status)] += 1
+        observed[("GET", uri, status, user_agent)] += 1
+        paths.append(uri)
     responses = sum(statuses.values())
     need(responses >= 1, "ordinary browse has no independently proved response")
     need(
         responses == launches,
         "ordinary browse has an unexplained raw launch gap; absence is not a refusal receipt",
+    )
+    need(
+        paths == [BROWSE_PATHS[index % len(BROWSE_PATHS)] for index in range(launches)],
+        "ordinary browse responses differ from the fixed raw path sequence",
     )
     manifest_runs(activity, "browse", responses)
     return (
@@ -850,8 +954,10 @@ def browse_cost(
             "latency": {"measured": False, "reason": "nginx access log has no request time"},
             "raw_launches": counter,
             "raw_responses": relative.as_posix(),
+            "identity": "client source + curl User-Agent + fixed path sequence",
         },
         observed,
+        probe_statuses,
     )
 
 
@@ -1166,14 +1272,22 @@ def ordinary_waf_surface(
 ) -> dict:
     browse_available = browse_rows.copy()
     probe_available = Counter(
-        {("GET", "/", int(status)): count for status, count in probe["statuses"].items()}
+        {
+            ("GET", "/", int(status), ORDINARY_PROBE_USER_AGENT): count
+            for status, count in probe["statuses"].items()
+        }
     )
     kinds: Counter[str] = Counter()
     messages: Counter[tuple[str, tuple[str, ...]]] = Counter()
     for transaction in transactions:
         if transaction["source_ip"] != client_ip:
             continue
-        identity = (transaction["method"], transaction["uri"], transaction["status"])
+        identity = (
+            transaction["method"],
+            transaction["uri"],
+            transaction["status"],
+            transaction["user_agent"],
+        )
         if transaction["user_agent"] == ORDINARY_PROBE_USER_AGENT:
             need(
                 probe_available[identity] > 0,
@@ -1220,18 +1334,27 @@ def ordinary_cost(
         ((containers.get("web") or {}).get("addresses") or {}).get("edge"),
         "the web edge address is absent",
     )
-    browse, browse_rows = browse_cost(run, activity, client_ip, windows["client"])
+    browse, browse_rows, probe_nginx = browse_cost(run, activity, client_ip, windows["client"])
     ssh = ssh_costs(run, activity, client_ip, windows["client"])
     monitor = monitor_cost(run, activity, windows["build"])
     launch_only = launch_only_costs(run, activity, declared, windows)
     offsite = offsite_cost(run, activity, declared, web_ip, windows["web"])
     probe = supplemental_probe(run, record, client_ip)
+    need(
+        probe_nginx == probe["statuses"],
+        "the fixed supplemental probe raw rows differ from its nginx responses",
+    )
     surface = ordinary_waf_surface(transactions, client_ip, browse_rows, probe)
     return {
         "spec_sha256": SPEC_SHA256,
         "shared_address": client_ip,
         "window": {
             "source": "manifest container clocks; go files are not retained",
+            "independent_temporal_proof": False,
+            "bound": (
+                "browse uses the manifest window plus raw client/curl identity and fixed path sequence; "
+                "the fixed supplemental-probe User-Agent is independently excluded"
+            ),
             "hosts": {host: {"go": start, "stop": end} for host, (start, end) in windows.items()},
         },
         "browse": browse,
@@ -1248,6 +1371,7 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
     need(case in CASES, "unknown hosted WAF comparison case")
     route, level = CASES[case]
     need(manifest.get("result") == "sealed", "the range did not finish sealed")
+    verify_published_tool(manifest)
     supply = verify_supply(manifest, run, level)
     audit_data, transactions = retained_audit(manifest["web_firewall"], run)
     path = path_result(case, manifest, manifest["web_firewall"], audit_data, run)
