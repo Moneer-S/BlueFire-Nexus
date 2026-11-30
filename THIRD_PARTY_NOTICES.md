@@ -42,6 +42,44 @@ Holdings, Inc., Felipe Zimmerle and Andrei Belov. Ubuntu's copyright record for
 License 2.0, copyright Trustwave Holdings, Inc.; the Debian packaging is GPL-2.
 The complete common license texts remain in the Ubuntu package environment.
 
+## Range SSH fail2ban response
+
+The guarded range web host installs Ubuntu package `fail2ban` version
+`1.0.2-3ubuntu0.1` from the pinned Ubuntu snapshot
+`20261120T000000Z`. The exact package file has SHA-256
+`f0f1047f6787d3cbf2552bdbcadd5752e50d618b7b9bb3eafdb9ec50f44ee469`.
+The package is installed only in the disposable range image; its source and
+executable files are not copied into this repository.
+
+The package copyright names Cyril Jaquier (2004-2009) and many later
+contributors for fail2ban, and Yaroslav Halchenko (2006-2018) for the Debian
+packaging. Both the main program and Debian packaging are GPL-2.0-or-later.
+The bundled `fail2ban/compat/asynchat.py` has separate Sam Rushing terms,
+reproduced here in full:
+
+```text
+Copyright 1996 by Sam Rushing
+
+                        All Rights Reserved
+
+Permission to use, copy, modify, and distribute this software and
+its documentation for any purpose and without fee is hereby
+granted, provided that the above copyright notice appear in all
+copies and that both that copyright notice and this permission
+notice appear in supporting documentation, and that the name of Sam
+Rushing not be used in advertising or publicity pertaining to
+distribution of the software without specific, written prior
+permission.
+
+SAM RUSHING DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN
+NO EVENT SHALL SAM RUSHING BE LIABLE FOR ANY SPECIAL, INDIRECT OR
+CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
 ## Inter web font
 
 The packaged interface includes `InterVariable.woff2` from Inter 4.1, released by
