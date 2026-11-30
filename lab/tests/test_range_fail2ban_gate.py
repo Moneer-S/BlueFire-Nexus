@@ -690,6 +690,65 @@ def test_unproved_live_ban_cannot_be_reported_as_a_block(tmp_path: Path) -> None
         gate.validate("ssh-fail2ban", manifest, run)
 
 
+def test_ban_expiring_after_state_snapshot_remains_unproved(tmp_path: Path) -> None:
+    manifest, run = make_run(tmp_path, banned=True)
+    entry = manifest["fail2ban"]["raw"]["steps"]["t02"]
+    effect = observed_effect(banned=True, failed=1, denial=None)
+    effect.update(proved=False, reason="attacker-tcp22-not-denied")
+    effect["effect"]["attacker_tcp22"] = "connected"
+    write_json(run, entry["files"]["attacker_tcp"], tcp_receipt(True))
+    write_json(run, entry["files"]["effect"], effect)
+    entry.update(proved=False, reason="attacker-tcp22-not-denied")
+
+    step = manifest["path"]["steps"][1]
+    step["happened"] = "attempted without effect"
+    step["block"] = {
+        "response": gate.RESPONSE_ID,
+        "result": "fail",
+        "basis": "no fresh stock fail2ban sshd ban matched this attacker-origin SSH attempt",
+        "evidence": [],
+    }
+    manifest["fail2ban"]["effects"] = []
+
+    result = gate.validate("shop-fail2ban", manifest, run)
+
+    assert result["proved_stops"] == 0
+    assert entry["reason"] == "attacker-tcp22-not-denied"
+    assert step["block"]["result"] == "fail"
+
+
+def test_nft_membership_expiring_after_status_snapshot_remains_unproved(tmp_path: Path) -> None:
+    manifest, run = make_run(tmp_path, banned=True)
+    entry = manifest["fail2ban"]["raw"]["steps"]["t02"]
+    effect = observed_effect(banned=True, failed=1, denial=None)
+    effect.update(proved=False, reason="nft-source-membership-absent", nftables=None)
+    effect["effect"]["attacker_tcp22"] = "connected"
+    write(
+        run,
+        entry["files"]["finish"],
+        finish(jail_status(ATTACKER), nft_ruleset(), failed=1, banned=True),
+    )
+    write_json(run, entry["files"]["attacker_tcp"], tcp_receipt(True))
+    write_json(run, entry["files"]["effect"], effect)
+    entry.update(proved=False, reason="nft-source-membership-absent")
+
+    step = manifest["path"]["steps"][1]
+    step["happened"] = "attempted without effect"
+    step["block"] = {
+        "response": gate.RESPONSE_ID,
+        "result": "fail",
+        "basis": "no fresh stock fail2ban sshd ban matched this attacker-origin SSH attempt",
+        "evidence": [],
+    }
+    manifest["fail2ban"]["effects"] = []
+
+    result = gate.validate("shop-fail2ban", manifest, run)
+
+    assert result["proved_stops"] == 0
+    assert entry["reason"] == "nft-source-membership-absent"
+    assert step["block"]["result"] == "fail"
+
+
 def test_one_fresh_failure_can_prove_the_first_real_ban_and_cost(tmp_path: Path) -> None:
     manifest, run = make_run(tmp_path, banned=True, ordinary_banned=True)
 
@@ -858,7 +917,7 @@ def test_set_reference_outside_the_source_match_cannot_prove_enforcement(tmp_pat
     )
     finish_path.write_text(text, encoding="utf-8")
 
-    with pytest.raises(ValueError, match="post-attempt ticket and nft state disagree"):
+    with pytest.raises(ValueError, match="has no independently observed live ban"):
         gate.validate("shop-fail2ban", manifest, run)
 
 
@@ -886,7 +945,7 @@ def test_negative_nft_matches_cannot_prove_enforcement(tmp_path: Path, needle: s
     assert needle in text
     finish.write_text(text.replace(needle, replacement), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="post-attempt ticket and nft state disagree"):
+    with pytest.raises(ValueError, match="has no independently observed live ban"):
         gate.validate("shop-fail2ban", manifest, run)
 
 

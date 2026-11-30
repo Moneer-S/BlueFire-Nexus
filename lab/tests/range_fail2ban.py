@@ -601,7 +601,6 @@ def attempt(
     control = tcp(control_receipt)
 
     need(before_status["banned"] is (before_nft is not None), "pre-attempt ticket and nft state disagree")
-    need(after_status["banned"] is (after_nft is not None), "post-attempt ticket and nft state disagree")
     need(
         not control_status["banned"] and control_nft is None and control["outcome"] == "connected",
         "the clean control source was banned or could not reach the SSH listener",
@@ -609,19 +608,25 @@ def attempt(
 
     proved = False
     denial = None
-    if after_status["banned"]:
-        need(after_nft is not None, "the proved ban has no live nft source membership")
-        need(attacker["outcome"] == "denied", "the proved source still reached TCP/22")
-        if not before_status["banned"]:
-            need(daemon_record["ban_records"] >= 1, "the first ban has no fresh source-specific Ban record")
-            need(
-                journal_record["failed_records"] >= 1,
-                "the first ban has no fresh source-specific SSH failure",
-            )
-        reason = "published-step-denial-absent"
-    else:
+    if not after_status["banned"]:
         need(attacker["outcome"] == "connected", "an unbanned source did not reach the live SSH listener")
         reason = "source-not-banned"
+    elif after_nft is None:
+        reason = "nft-source-membership-absent"
+    else:
+        if attacker["outcome"] == "connected":
+            reason = "attacker-tcp22-not-denied"
+        else:
+            need(attacker["outcome"] == "denied", "the proved source still reached TCP/22")
+            if not before_status["banned"]:
+                need(
+                    daemon_record["ban_records"] >= 1, "the first ban has no fresh source-specific Ban record"
+                )
+                need(
+                    journal_record["failed_records"] >= 1,
+                    "the first ban has no fresh source-specific SSH failure",
+                )
+            reason = "published-step-denial-absent"
 
     result = {
         "schema": SCHEMA,
