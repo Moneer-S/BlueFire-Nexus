@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layoutNetwork, pointOn, roleParts } from "../src/live/networkLayout";
+import { curvePath, layoutNetwork, leastHeights, pointOn, roleParts, travelPath } from "../src/live/networkLayout";
 import type { Curve, NetworkLayout } from "../src/live/networkLayout";
 import type { Host, HostKind, Link, Network } from "../src/live/recording";
 
@@ -65,6 +65,23 @@ const seven: Network = {
     { from: "build", to: "manager", label: "Wazuh agent" },
   ],
   sensors: [agent("web"), agent("db"), agent("build"), managerLog],
+  detectors: wazuh,
+};
+
+const falco = {
+  id: "falco-kernel-hosted-runner",
+  name: "Falco stock rules sensor",
+  host: "falco-kernel-hosted-runner",
+  records: "stock-rule alerts from the hosted runner kernel",
+  observer: { kind: "external" as const, hosts: seven.hosts.map((item) => item.id) },
+};
+
+const sevenWithExternal: Network = { ...seven, sensors: [...seven.sensors, falco] };
+
+const oneWithExternalDefense: Network = {
+  hosts: [host("runner", "host", "Linux host under test"), host("manager", "defense", "Wazuh manager")],
+  links: [{ from: "runner", to: "manager", label: "events" }],
+  sensors: [{ ...falco, observer: { kind: "external", hosts: ["runner"] } }],
   detectors: wazuh,
 };
 
@@ -213,6 +230,18 @@ describe("the network map's layout of one host", () => {
     expect([layout.centerY, layout.fieldHeadX, layout.detectorsHeadX, layout.silence.x, layout.silence.y]).toEqual([175, 216, 972, 631.5, 175]);
     expect(layout.sensorToJunction.get("sysmon")).toEqual([layout.sensors[0], { x: 622.5, y: 89 }, { x: 622.5, y: 175 }, layout.junction]);
   });
+
+  it("keeps an external observer's light out of the defense host", () => {
+    const layout = layoutNetwork(oneWithExternalDefense, 1440, 382);
+    const sensorToJunction = layout.sensorToJunction.get(falco.id);
+    const junctionToDetector = layout.junctionToDetector.get("wazuh");
+    const path = travelPath(layout, falco.id, "wazuh");
+    expect(layout.single).toBe(true);
+    expect(sensorToJunction).toBeDefined();
+    expect(junctionToDetector).toBeDefined();
+    if (!sensorToJunction || !junctionToDetector) throw new Error("external observer should reach the rule engine");
+    expect(path).toBe(`${curvePath(sensorToJunction)} ${curvePath(junctionToDetector)}`);
+  });
 });
 
 describe("the network map's layout of several hosts", () => {
@@ -272,6 +301,43 @@ describe("the network map's layout of several hosts", () => {
     expect(x("web")).toBeLessThan(x("db"));
     expect(x("db")).toBeLessThan(x("manager"));
     expect(layout.detectors[0]?.x ?? 0).toBeGreaterThan(x("manager"));
+  });
+
+  it("keeps the seven-host map's host-bound sensor paths", () => {
+    const layout = layoutNetwork(seven, 1440, 325);
+    expect(layout.height).toBe(325);
+    expect(layout.sensors).toHaveLength(seven.sensors.length);
+    for (const sensor of seven.sensors) {
+      expect(layout.hostToSensor.has(sensor.id), sensor.id).toBe(true);
+      expect(layout.sensorToJunction.has(sensor.id), sensor.id).toBe(true);
+      expect(travelPath(layout, sensor.id, "wazuh"), sensor.id).not.toBeNull();
+    }
+  });
+
+  it("places an external observer below the seven hosts and gives its events a path to the rule engine", () => {
+    const legacy = layoutNetwork(seven, 1440, 325);
+    const layout = layoutNetwork(sevenWithExternal, 1440, 377);
+    const node = layout.sensors.find((item) => item.sensor.id === falco.id);
+    expect(node).toBeDefined();
+    if (!node) throw new Error("external observer should be laid out");
+
+    expect(layout.hosts.map(({ host: item, x, y, r }) => [item.id, x, y, r])).toEqual(legacy.hosts.map(({ host: item, x, y, r }) => [item.id, x, y, r]));
+    expect(layout.sensors.filter((item) => item.sensor.observer === undefined).map(({ sensor, x, y, r }) => [sensor.id, x, y, r])).toEqual(legacy.sensors.map(({ sensor, x, y, r }) => [sensor.id, x, y, r]));
+    expect(node.y).toBeGreaterThan(Math.max(...layout.hosts.map((item) => item.y + item.r)));
+    expect(node.y + 27).toBeLessThanOrEqual(layout.height);
+    expect(layout.hostToSensor.has(falco.id)).toBe(false);
+    const toJunction = layout.sensorToJunction.get(falco.id);
+    const toEngine = layout.junctionToDetector.get("wazuh");
+    expect(toJunction).toBeDefined();
+    expect(toEngine).toBeDefined();
+    const path = travelPath(layout, falco.id, "wazuh");
+    expect(path).not.toBeNull();
+    if (toJunction) expect(path).toContain(curvePath(toJunction));
+    if (toEngine) expect(path).toContain(curvePath(toEngine));
+
+    const legacyHeights = leastHeights(seven, 1440);
+    const externalHeights = leastHeights(sevenWithExternal, 1440);
+    expect([externalHeights.least - legacyHeights.least, externalHeights.roomy - legacyHeights.roomy]).toEqual([52, 52]);
   });
 
   it("draws one line for the two links of a pair, with both labels, and leaves a host's link to the defense to its sensor's line", () => {

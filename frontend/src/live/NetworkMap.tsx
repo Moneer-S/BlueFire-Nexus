@@ -69,6 +69,11 @@ const KIND_RGB: Record<MatchKind, string> = { alert: "255,112,69", lab: "168,146
 /** The most lights in flight at once; a burst of events is thinned evenly, and every matched event keeps its light. */
 const MAX_LIGHTS = 12;
 
+/** True when a sensor runs on a host or observes it from outside the network. */
+function observesHost(sensor: Sensor, hostId: string | null): boolean {
+  return hostId !== null && (sensor.host === hostId || sensor.observer?.hosts.includes(hostId) === true);
+}
+
 function stars(width: number, height: number): Point[] {
   let seed = 7;
   const next = () => {
@@ -611,7 +616,7 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
         {layout.sensors.map((node) => {
           const rgb = colours.get(node.sensor.id) ?? "123,202,255";
           const off = isOff(node.sensor.id);
-          const crossed = unseen && node.sensor.host === currentHost && !off;
+          const crossed = unseen && observesHost(node.sensor, currentHost) && !off;
           return (
             <g key={node.sensor.id} className={`lv-sensor${crossed ? " is-crossed" : ""}${off ? " is-off" : ""}`} style={{ "--rgb": rgb } as StyleVars}>
               <circle className="lv-sensor-body" cx={node.x} cy={node.y} r={node.r} fill="url(#lv-node-fill)" />
@@ -721,8 +726,8 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
         ))}
         {layout.sensors.map((node) => {
           const own = perSensor.get(node.sensor.id);
-          const onStep = moment !== null && moment.running && (node.sensor.host === currentHost || recordedStep.has(node.sensor.id));
-          const crossed = unseen && node.sensor.host === currentHost;
+          const onStep = moment !== null && moment.running && (observesHost(node.sensor, currentHost) || recordedStep.has(node.sensor.id));
+          const crossed = unseen && observesHost(node.sensor, currentHost);
           // A small sensor's name stands level with it; above its host, its count of events goes above the name.
           const level = node.above ? { bottom: layout.height - (node.y + 9) } : { top: node.y - 9 };
           const place: StyleVars = node.small

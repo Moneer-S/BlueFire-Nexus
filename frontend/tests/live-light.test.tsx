@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LiveView } from "../src/live/LiveView";
 import { buildTimeline, PLAYBACK_RULE } from "../src/live/playback";
 import type { Timeline } from "../src/live/playback";
-import type { Recording } from "../src/live/recording";
+import type { Recording, Sensor } from "../src/live/recording";
 import { alert, at, event, recording, step } from "./live-fixture";
 
 const PLAIN = "123,202,255";
@@ -39,6 +39,20 @@ const run = (raised: number | null) =>
     alerts: [alert("a", "1", 10.2, ["1-1"], raised === null ? {} : { raised: at(raised) })],
   });
 
+function withExternalObserver(value: Recording): Recording {
+  const sensor = value.network.sensors[0];
+  if (!sensor) throw new Error("fixture has no sensor");
+  Object.assign(sensor, {
+    id: "falco-kernel-hosted-runner",
+    name: "Falco stock rules sensor",
+    host: "falco-kernel-hosted-runner",
+    records: "stock-rule alerts from the hosted runner kernel",
+    observer: { kind: "external", hosts: ["target"] },
+  } satisfies Sensor);
+  for (const item of value.events) item.sensor = sensor.id;
+  return value;
+}
+
 describe("the light of a recorded event", () => {
   it("travels plain until a live detector raises its match, and takes the match's colour from then", () => {
     // Raised 0.7 s after the event: it fires while the event's light is still on its way.
@@ -62,5 +76,31 @@ describe("the light of a recorded event", () => {
     const arrives = timeline.arrival.get("1-1") ?? Number.NaN;
     expect(timeline.fire.get("a")).toBe(arrives);
     expect(lightColours(value, arrives + 0.05)).toEqual([ALERT, MATCHED_ELSEWHERE]);
+  });
+
+  it("travels from an external observer to the rule engines", () => {
+    const value = withExternalObserver(run(null));
+    const timeline = buildTimeline(value);
+    const arrives = timeline.arrival.get("1-1") ?? Number.NaN;
+    expect(lightColours(value, arrives + 0.05)).toEqual([ALERT, MATCHED_ELSEWHERE]);
+  });
+
+  it("marks an external observer that watched an unseen step and shows its zero events", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1440);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(420);
+    const value = withExternalObserver(
+      recording({
+        steps: [step("1", 10, 20, { outcome: "unseen", visibility: { answer: "no telemetry", basis: "none", events: 0 } })],
+      }),
+    );
+    const timeline = buildTimeline(value);
+    const segment = timeline.segments[0];
+    if (!segment) throw new Error("fixture has no segment");
+    const { container, unmount } = render(<LiveView recording={value} initial={{ step: "1", at: position(timeline, "1", segment.end - 0.05), paused: true }} />);
+
+    expect(container.querySelector(".lv-sensor.is-crossed")).not.toBeNull();
+    expect([...container.querySelectorAll(".lv-sensor-count")].map((node) => node.textContent)).toContain("0 events");
+    unmount();
+    vi.restoreAllMocks();
   });
 });

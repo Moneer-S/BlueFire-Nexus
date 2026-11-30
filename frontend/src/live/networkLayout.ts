@@ -351,14 +351,17 @@ export function chainPath(curves: readonly Curve[]): string {
   return `M${pair(first[0])}${curves.map((curve) => ` C${pair(curve[1])} ${pair(curve[2])} ${pair(curve[3])}`).join("")}`;
 }
 
-/** The path a recorded event travels: from its host to the sensor, to where the lines join, to one rule engine. */
+/** The path a recorded event travels: from an on-host sensor, or an external observer, to one rule engine. */
 export function travelPath(layout: NetworkLayout, sensorId: string, detectorId: string): string | null {
   const hs = layout.hostToSensor.get(sensorId);
   const sj = layout.sensorToJunction.get(sensorId);
   const jd = layout.junctionToDetector.get(detectorId);
-  if (!hs || !sj || !jd) return null;
+  const external = layout.sensors.find((node) => node.sensor.id === sensorId)?.sensor.observer?.kind === "external";
+  if (!sj || !jd || (!hs && !external)) return null;
+  const toJunction = hs ? [hs, sj] : [sj];
   // Where the lines join at a defense host, a light ends at its ring and leaves again from its other side: it never crosses the host.
-  return layout.single || layout.junction.hostId === null ? chainPath([hs, sj, jd]) : `${chainPath([hs, sj])} ${curvePath(jd)}`;
+  if (!hs && layout.junction.hostId !== null) return `${curvePath(sj)} ${curvePath(jd)}`;
+  return layout.single || layout.junction.hostId === null ? chainPath([...toJunction, jd]) : `${chainPath(toJunction)} ${curvePath(jd)}`;
 }
 
 /** The drawn link between two hosts, either way round, with its curve running from `from` to `to`. Null when none is drawn. */
@@ -571,6 +574,51 @@ function smallWords(node: SensorNode): Box {
  */
 const SINGLE_LABEL = 102;
 
+/** A plain row below the network for each sensor that runs outside its hosts. */
+const EXTERNAL_OBSERVER_PITCH = 44;
+const EXTERNAL_OBSERVER_EDGE = 52;
+
+function externalObserverRoom(network: Network): number {
+  const count = network.sensors.filter((sensor) => sensor.observer?.kind === "external").length;
+  return count === 0 ? 0 : EXTERNAL_OBSERVER_EDGE + (count - 1) * EXTERNAL_OBSERVER_PITCH;
+}
+
+/** Adds out-of-network sensors after the ordinary host layout, so legacy layouts do not move. */
+function placeExternalObservers(network: Network, layout: NetworkLayout, room: number): NetworkLayout {
+  const external = network.sensors.filter((sensor) => sensor.observer?.kind === "external");
+  if (external.length === 0) return layout;
+
+  const sensors = [...layout.sensors];
+  const sensorToJunction = new Map(layout.sensorToJunction);
+  const x = Math.round(clamp(layout.width * 0.18, 190, Math.max(190, layout.junction.x - 220)));
+  external.forEach((sensor, index) => {
+    const node: SensorNode = {
+      sensor,
+      x,
+      y: layout.height + 24 + index * EXTERNAL_OBSERVER_PITCH,
+      r: 7,
+      small: true,
+      side: -1,
+      above: false,
+      inline: false,
+      cut: SENSOR_NAME_MOST,
+      named: true,
+    };
+    sensors.push(node);
+
+    const junction = layout.junction.hostId === null ? layout.junction : edgeToward(layout.junction, node, 0);
+    sensorToJunction.set(sensor.id, bend(node, junction, 0.5));
+  });
+
+  return {
+    ...layout,
+    height: layout.height + room,
+    least: layout.least + room,
+    sensors,
+    sensorToJunction,
+  };
+}
+
 /**
  * Lays out `network` in a box of `width` by `height` pixels.
  * Nothing but the network decides where things go, so any number of hosts uses the same code.
@@ -580,6 +628,12 @@ const SINGLE_LABEL = 102;
  * view asks for it when its room is short.
  */
 export function layoutNetwork(network: Network, width: number, height: number, squeeze = false): NetworkLayout {
+  const room = externalObserverRoom(network);
+  const layout = layoutNetworkBase(network, width, Math.max(0, height - room), squeeze);
+  return room === 0 ? layout : placeExternalObservers(network, layout, room);
+}
+
+function layoutNetworkBase(network: Network, width: number, height: number, squeeze = false): NetworkLayout {
   const field = network.hosts.filter((host) => host.kind !== "defense");
   // A network is laid out at widths in steps of `WIDTH_STEP`, so dragging a window's edge lays it out once a step; the map stands in the middle of its box.
   if (field.length > 1) return layoutMany(network, Math.max(LEAST_MAP_WIDTH, Math.floor(width / WIDTH_STEP) * WIDTH_STEP), height, squeeze);
@@ -1486,7 +1540,7 @@ export function leastHeights(network: Network, width: number): { least: number; 
   const at = Math.max(LEAST_MAP_WIDTH, Math.floor(width / WIDTH_STEP) * WIDTH_STEP);
   const kept = keptOf(network);
   const tight = kept.tight.get(at);
-  const roomy = tight && tight.extra <= 0 ? tight.least : fitOf(network, at, 0, kept).least;
+  const roomy = (tight && tight.extra <= 0 ? tight.least : fitOf(network, at, 0, kept).least) + externalObserverRoom(network);
   return { least: Math.min(least, roomy), roomy: Math.max(least, roomy) };
 }
 
