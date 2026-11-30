@@ -635,6 +635,63 @@ def test_the_go_starts_a_new_second_so_that_nothing_the_engine_did_before_it_sha
     assert min(go.values()) - before < 1.5
 
 
+def test_the_tail_waits_for_the_scheduled_monitor_to_finish_before_stopping(tmp_path: Path) -> None:
+    run = engine.Run(loaded(), "range-one.yaml", tmp_path, None, 0)
+    run.containers = {host: host[0] * 64 for host in run.spec.hosts}
+    run.manifest["activity"]["go"] = {host: 100.0 for host in run.spec.activity.hosts}
+    complete = "\n".join(monitor_scan_proof("200", "200")) + "\n"
+    outputs = iter(["", complete])
+    calls = []
+
+    def execute(identifier: str, script: str, timeout: float, tag: str = "") -> subprocess.CompletedProcess:
+        calls.append((identifier, script, timeout, tag))
+        if tag == "engine:activity-finish":
+            output = next(outputs)
+            return subprocess.CompletedProcess([], 0 if output else 1, output, "")
+        assert tag == "engine:stop"
+        return subprocess.CompletedProcess([], 0, "700.0", "")
+
+    pauses = []
+    run.execute = execute
+    run.pause = pauses.append
+
+    run.activity_tail()
+
+    finish = [call for call in calls if call[3] == "engine:activity-finish"]
+    stops = [call for call in calls if call[3] == "engine:stop"]
+    assert len(finish) == 2
+    assert all(call[1] == "cat -- /run/bluefire/job-monitor/output" for call in finish)
+    assert len(stops) == len(run.spec.activity.hosts)
+    assert calls.index(stops[0]) > calls.index(finish[-1])
+    assert pauses == [run.spec.activity.tail_seconds, engine.POLL_SECONDS, activity.GRACE]
+    assert run.manifest["activity"]["stop"] == {host: 700.0 for host in run.spec.activity.hosts}
+
+
+def test_the_tail_fails_instead_of_claiming_an_unfinished_monitor_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = engine.Run(loaded(), "range-one.yaml", tmp_path, None, 0)
+    run.containers = {host: host[0] * 64 for host in run.spec.hosts}
+    run.manifest["activity"]["go"] = {host: 100.0 for host in run.spec.activity.hosts}
+    calls = []
+
+    def execute(identifier: str, script: str, timeout: float, tag: str = "") -> subprocess.CompletedProcess:
+        calls.append((identifier, script, timeout, tag))
+        assert tag == "engine:activity-finish"
+        return subprocess.CompletedProcess([], 1, "", "not complete")
+
+    monkeypatch.setattr(engine, "ACTIVITY_FINISH_SECONDS", 0)
+    run.execute = execute
+    run.pause = lambda _seconds: None
+
+    with pytest.raises(engine.EngineError, match="ordinary activity did not finish within 0 s: monitor"):
+        run.activity_tail()
+
+    assert calls
+    assert all(call[3] != "engine:stop" for call in calls)
+    assert run.manifest["activity"]["stop"] == {}
+
+
 def test_a_job_on_a_host_where_the_go_was_never_written_is_not_counted() -> None:
     spec = loaded().activity
 

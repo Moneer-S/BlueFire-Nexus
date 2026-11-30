@@ -100,6 +100,9 @@ READY_SECONDS = 30
 DEFENSE_READY_SECONDS = 180
 MARK_SECONDS = 60
 POLL_SECONDS = 1.0
+# A cron-started monitor may still be doing its first scheduled scan when a short path ends.
+# Keep its existing schedule and command, but bound how long the engine waits for that real run.
+ACTIVITY_FINISH_SECONDS = 600
 # Exact payloads used by the real-time FIM delivery mark. Retained evidence
 # recomputes their integrity fingerprints from the same production constants.
 FIM_MARK_CREATED = b"file created\n"
@@ -2615,6 +2618,7 @@ class Run:
 
         record = self.manifest["activity"]
         self.pause(self.spec.activity.tail_seconds)
+        self.wait_for_activity()
         for host in self.spec.activity.hosts:
             done = self.execute(
                 self.containers[host],
@@ -2630,6 +2634,49 @@ class Run:
         # A job's window runs to GRACE seconds after its stop: what the engine does next (the seal's
         # probes) starts after every window has closed, so that none of it can be sorted to a job.
         self.pause(activity.GRACE)
+
+    def wait_for_activity(self) -> None:
+        """Wait boundedly for scheduled monitors to finish their first real run.
+
+        A monitor is started by cron, not by the engine. Its own output proves that both declared
+        targets were scanned through port 65535. Short guarded paths can end while that scan is
+        still in flight, so leave the go in place and inspect only that existing output. A timeout
+        makes the run invalid instead of recording an ordinary run that did not complete.
+        """
+
+        pending = {job.name: job for job in self.spec.activity.jobs if job.do == "monitor"}
+        if not pending:
+            return
+        record = self.manifest["activity"]
+        deadline = time.monotonic() + ACTIVITY_FINISH_SECONDS
+        while pending:
+            for name, job in list(pending.items()):
+                host, path = activity.counted_from(job)
+                done = self.execute(
+                    self.containers[host],
+                    f"cat -- {shlex.quote(path)}",
+                    30,
+                    "engine:activity-finish",
+                )
+                start = record["go"].get(job.host)
+                if (
+                    done.returncode == 0
+                    and start is not None
+                    and activity.runs(job, wazuh.lines_of(done.stdout), [], start, time.time()) >= 1
+                ):
+                    del pending[name]
+            if not pending:
+                return
+            with self.watch.lock:
+                if self.watch.findings:
+                    return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                names = ", ".join(sorted(pending))
+                raise EngineError(
+                    f"ordinary activity did not finish within {ACTIVITY_FINISH_SECONDS} s: {names}"
+                )
+            self.pause(min(POLL_SECONDS, remaining))
 
     def count_activity(self) -> None:
         """Each job's runs and its events in the archive, from the files copied out of the range."""
