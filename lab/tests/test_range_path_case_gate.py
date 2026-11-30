@@ -89,16 +89,24 @@ def fail2ban_manifest(
     }
 
 
-def ssh_fail2ban_turn_manifest(first_stop: str = "s02") -> dict:
+def ssh_fail2ban_step_turn_manifest(first_stop: str = "s02") -> dict:
     stop_index = gate.SSH.index(first_stop)
     entry = step("s01", "attempted without effect")
     entry.update({"exit_code": 5, "check": {"result": "fail"}})
     steps = [entry]
     for identifier in gate.SSH[1:stop_index]:
         prior = step(identifier, "attempted without effect")
-        prior.update({"prereq_passed": False, "exit_code": 255, "check": {"result": "fail"}})
+        prior.update({"prereq_passed": True, "exit_code": 255, "check": {"result": "fail"}})
         steps.append(transported(prior))
-    steps.append(transported(blocked(first_stop, prerequisite_passed=False, turn=True)))
+    stop = blocked(first_stop, prerequisite_passed=True, turn=True)
+    stop["block"]["evidence"][0]["ssh_denial"] = {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+    steps.append(transported(stop))
     steps.append(step("t01"))
     steps.extend(transported(step(identifier)) for identifier in gate.SHOP[1:])
     turn = {
@@ -221,18 +229,19 @@ def test_truthful_full_route_no_ban_is_accepted() -> None:
     gate.validate("shop-fail2ban", document)
 
 
-def test_ssh_prerequisite_ban_can_turn_after_a_truthful_no_effect_entry() -> None:
-    document = ssh_fail2ban_turn_manifest()
+def test_ssh_step_ban_can_turn_after_a_truthful_no_effect_entry() -> None:
+    document = ssh_fail2ban_step_turn_manifest()
 
     gate.validate("ssh-fail2ban", document)
     gate.transports("ssh-fail2ban", document)
 
     assert "block" not in document["path"]["steps"][0]
-    assert document["path"]["steps"][1]["prereq_passed"] is False
+    assert document["path"]["steps"][1]["prereq_passed"] is True
+    assert document["path"]["steps"][1]["block"]["evidence"][0]["ssh_denial"]["phase"] == "step"
 
 
 def test_no_effect_entry_still_requires_real_s02_block_evidence() -> None:
-    document = ssh_fail2ban_turn_manifest()
+    document = ssh_fail2ban_step_turn_manifest()
     document["path"]["steps"][1]["block"]["evidence"] = []
 
     with pytest.raises(ValueError, match="no response evidence"):
@@ -241,8 +250,18 @@ def test_no_effect_entry_still_requires_real_s02_block_evidence() -> None:
         gate.transports("ssh-fail2ban", document)
 
 
+def test_no_effect_entry_requires_s02_main_step_denial_evidence() -> None:
+    document = ssh_fail2ban_step_turn_manifest()
+    document["path"]["steps"][1]["block"]["evidence"][0]["ssh_denial"]["phase"] = "prerequisite"
+
+    with pytest.raises(ValueError, match="no exact main-step SSH denial evidence"):
+        gate.validate("ssh-fail2ban", document)
+    with pytest.raises(ValueError, match="no exact main-step SSH denial evidence"):
+        gate.transports("ssh-fail2ban", document)
+
+
 def test_no_effect_entry_does_not_relax_a_later_ssh_stop() -> None:
-    document = ssh_fail2ban_turn_manifest("s03")
+    document = ssh_fail2ban_step_turn_manifest("s03")
 
     with pytest.raises(ValueError, match="s01 did not enter before the later stop"):
         gate.validate("ssh-fail2ban", document)
