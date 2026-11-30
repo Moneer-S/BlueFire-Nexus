@@ -55,6 +55,8 @@ FORMAT_LEVEL = min(low for low, _, word in WORDS if word in COUNTING)
 RULES_LOADED = re.compile(r"Total rules enabled: '([0-9]+)'")
 KINDS = {"creation": "file created", "change": "file changed", "deletion": "file deleted"}
 DATABASE_LINE = "database error log line"
+# Only these response components may positively prove that an executed step was blocked.
+BLOCK_RESPONSE_IDS = frozenset({"ssh-account", "web-firewall", "fail2ban-sshd"})
 
 
 def level_word(level: object) -> str:
@@ -701,6 +703,27 @@ def basis(entry: dict, alert_level: int, live: bool = True) -> str:
     return said
 
 
+def blocked_response_candidates(step: dict) -> tuple[str, ...]:
+    """The exact closed response ids declared for one step, or no valid declaration."""
+
+    declared = step.get("blocked_by")
+    if isinstance(declared, str):
+        candidates = (declared,)
+    elif isinstance(declared, (list, tuple)):
+        candidates = tuple(declared)
+    else:
+        return ()
+    if (
+        not candidates
+        or any(
+            not isinstance(candidate, str) or candidate not in BLOCK_RESPONSE_IDS for candidate in candidates
+        )
+        or len(candidates) != len(set(candidates))
+    ):
+        return ()
+    return candidates
+
+
 def selected_path_steps(spec: dict, path: dict) -> list[dict]:
     """The resolved declared traversal, tied to its proved turns and executed prefix."""
 
@@ -754,7 +777,7 @@ def selected_path_steps(spec: dict, path: dict) -> list[dict]:
             raise ValueError("the recorded spec has a path edge with an unknown target step")
         from_route = by_step[source][0]
         to_route, target_position, _ = by_step[target]
-        if by_step[source][2].get("blocked_by") not in ("ssh-account", "web-firewall"):
+        if not blocked_response_candidates(by_step[source][2]):
             raise ValueError("the recorded spec has a blocked path edge without a closed response source")
         if from_route == to_route or target_position != 0:
             raise ValueError("the recorded spec has a path edge that is not a cross-route first-step turn")
@@ -777,7 +800,7 @@ def selected_path_steps(spec: dict, path: dict) -> list[dict]:
             continue
         step_id = record.get("id")
         declared_step = by_step.get(step_id, (None, None, {}))[2]
-        response_id = declared_step.get("blocked_by")
+        response_ids = blocked_response_candidates(declared_step)
         proof = record.get("block")
         if not isinstance(proof, dict) or set(proof) != {"response", "result", "basis", "evidence"}:
             raise ValueError(f"manifest blocked step {step_id!r} has no closed positive proof")
@@ -792,8 +815,8 @@ def selected_path_steps(spec: dict, path: dict) -> list[dict]:
         except (TypeError, ValueError):
             evidence_bytes = block_proof.MAX_EVIDENCE_BYTES + 1
         if (
-            response_id not in ("ssh-account", "web-firewall")
-            or proof.get("response") != response_id
+            not response_ids
+            or proof.get("response") not in response_ids
             or proof.get("result") != "pass"
             or proof.get("basis") != record.get("why")
             or not valid_evidence
