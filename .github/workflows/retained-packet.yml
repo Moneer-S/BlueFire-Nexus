@@ -133,19 +133,34 @@ jobs:
             | ([
                 $capture.hosts | to_entries[] | .key as $host
                 | .value.files | to_entries[]
-                | select((.value.tcpdump."dropped by kernel" // 0) > 0)
+                | .key as $name
+                | .value.tcpdump as $tcpdump
                 | {
                     host: $host,
-                    interface: (.key | sub("[.]pcap$"; "")),
-                    count: .value.tcpdump."dropped by kernel"
+                    interface: ($name | sub("[.]pcap$"; "")),
+                    captured: $tcpdump.captured,
+                    "received by filter": $tcpdump."received by filter",
+                    "dropped by kernel": $tcpdump."dropped by kernel",
+                    unaccounted: ($tcpdump."received by filter" - $tcpdump.captured
+                      - $tcpdump."dropped by kernel")
                   }
-              ] | sort_by(.host, .interface)) as $packet_drops
-            | [$packet_drops[] |
-                "\(.host): \(.interface).pcap: \(.count) packets dropped by the kernel"] as $drop_findings
+              ]) as $packet_records
+            | ($packet_records
+              | map(select(."dropped by kernel" > 0 or .unaccounted > 0))
+              | sort_by(.host, .interface)) as $packet_delivery_gaps
+            | ([
+                $packet_records[]
+                | (if .unaccounted > 0 then
+                    "\(.host): \(.interface).pcap: tcpdump received \(."received by filter") packets by the filter, captured \(.captured) and dropped \(."dropped by kernel")"
+                  else empty end),
+                  (if ."dropped by kernel" > 0 then
+                    "\(.host): \(.interface).pcap: \(."dropped by kernel") packets dropped by the kernel"
+                  else empty end)
+              ]) as $gap_findings
             | $capture != null
               and $capture.analysed == true
-              and $capture.delivery_gap == (($packet_drops | length) > 0)
-              and (($capture.delivery_findings | sort) == ($drop_findings | sort))
+              and $capture.delivery_gap == (($packet_delivery_gaps | length) > 0)
+              and $capture.delivery_findings == $gap_findings
               and ($capture | has("collect_error") | not)
               and $capture.home_hosts == ["web"]
               and ($capture.home_net | type == "array" and length > 0)
@@ -173,7 +188,7 @@ jobs:
                   and (.tcpdump."dropped by kernel" | type == "number" and . >= 0)
                   and .tcpdump.captured == .packets
                   and .tcpdump."received by filter"
-                    == (.tcpdump.captured + .tcpdump."dropped by kernel")
+                    >= (.tcpdump.captured + .tcpdump."dropped by kernel")
                   and ((.tcpdump."dropped by interface" // 0) == 0)
                 ))
               ))

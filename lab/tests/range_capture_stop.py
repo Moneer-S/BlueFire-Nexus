@@ -195,24 +195,32 @@ def exercise(image: str, out: Path) -> dict:
         record = entry["files"].get(f"{interface}.pcap") or {}
         counts = record.get("tcpdump") or {}
         pcap_path = out / record.get("file", "missing")
+        captured = counts.get("captured")
+        received = counts.get("received by filter")
         dropped = counts.get("dropped by kernel")
-        drop_findings = (
-            [f"web: {interface}.pcap: {dropped} packets dropped by the kernel"]
-            if isinstance(dropped, int) and dropped > 0
-            else []
+        counters_are_counts = all(
+            type(value) is int and value >= 0 for value in (captured, received, dropped)
         )
+        unaccounted = received - captured - dropped if counters_are_counts else -1
+        gap_findings = []
+        if unaccounted > 0:
+            gap_findings.append(
+                f"web: {interface}.pcap: tcpdump received {received} packets by the filter, "
+                f"captured {captured} and dropped {dropped}"
+            )
+        if counters_are_counts and dropped > 0:
+            gap_findings.append(f"web: {interface}.pcap: {dropped} packets dropped by the kernel")
         assertions = {
             "stopped cleanly": entry["stopped"].get("cleanly") is True,
             "copied": entry["collected"].get("copied") is True,
             "analysed": capture["analysed"] is True,
-            "delivery gap matches drops": capture["delivery_gap"] is bool(drop_findings),
-            "delivery findings match drops": capture["delivery_findings"] == drop_findings,
+            "delivery gap matches counters": capture["delivery_gap"] is bool(gap_findings),
+            "delivery findings match counters": capture["delivery_findings"] == gap_findings,
             "burst tail retained": burst_tail_seen and packets.contains(pcap_path, burst_token),
             "burst packet floor": record.get("packets", 0) >= BURST_PACKETS,
             "tail token retained": pcap_path.is_file() and packets.contains(pcap_path, token),
-            "PCAP equals captured": record.get("packets") == counts.get("captured"),
-            "received equals captured plus dropped": counts.get("received by filter")
-            == counts.get("captured", -1) + counts.get("dropped by kernel", -1),
+            "PCAP equals captured": record.get("packets") == captured,
+            "received covers captured plus dropped": counters_are_counts and unaccounted >= 0,
         }
         failed = [name for name, passed in assertions.items() if not passed]
         if failed:
@@ -228,8 +236,10 @@ def exercise(image: str, out: Path) -> dict:
             "interface": interface,
             "packets": record["packets"],
             "burst packets sent": BURST_PACKETS,
-            "received by filter": counts["received by filter"],
-            "dropped by kernel": counts["dropped by kernel"],
+            "received by filter": received,
+            "captured": captured,
+            "dropped by kernel": dropped,
+            "unaccounted": unaccounted,
         }
     finally:
         for container in reversed(created):

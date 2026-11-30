@@ -286,7 +286,20 @@ def manifest() -> dict:
         "weaknesses": [],
         "defense": {"wazuh_version": "4.14.10", "agents": ["web"], "manager": "manager"},
         "packet_capture": {
-            "hosts": {"web": {"files": {"eth0.pcap": {"packets": 320}}}},
+            "hosts": {
+                "web": {
+                    "files": {
+                        "eth0.pcap": {
+                            "packets": 320,
+                            "tcpdump": {
+                                "captured": 320,
+                                "received by filter": 320,
+                                "dropped by kernel": 0,
+                            },
+                        }
+                    }
+                }
+            },
             "delivery_gap": False,
             "delivery_findings": [],
         },
@@ -358,12 +371,24 @@ def manifest() -> dict:
     }
 
 
-def test_packet_drops_keep_the_host_defense_and_name_the_packet_defense_incomplete() -> None:
+def test_packet_delivery_gap_keeps_the_host_defense_and_names_the_packet_defense_incomplete() -> None:
     made_up = manifest()
-    drops = [{"host": "web", "interface": "eth0", "count": 2}]
+    gaps = [
+        {
+            "host": "web",
+            "interface": "eth0",
+            "received by filter": 321,
+            "captured": 320,
+            "dropped by kernel": 0,
+            "unaccounted": 1,
+        }
+    ]
     capture = made_up["packet_capture"]
+    capture["hosts"]["web"]["files"]["eth0.pcap"]["tcpdump"]["received by filter"] = 321
     capture["delivery_gap"] = True
-    capture["delivery_findings"] = ["web: eth0.pcap: 2 packets dropped by the kernel"]
+    capture["delivery_findings"] = [
+        "web: eth0.pcap: tcpdump received 321 packets by the filter, captured 320 and dropped 0"
+    ]
     complete = made_up["score"]["defenses"][1]
     made_up["score"]["defenses"][1] = {
         "id": complete["id"],
@@ -373,16 +398,17 @@ def test_packet_drops_keep_the_host_defense_and_name_the_packet_defense_incomple
         "detectors": complete["detectors"],
         "judged": False,
         "not judged": (
-            "its sensor packet-capture was incomplete: packet capture dropped 2 packets (web/eth0: 2)"
+            "its sensor packet-capture was incomplete: packet capture has 1 delivery gap "
+            "(web/eth0: 321 received by filter, 320 captured, 0 dropped by kernel, 1 unaccounted)"
         ),
-        "incomplete": {"packet drops": drops},
+        "incomplete": {"packet delivery gaps": gaps},
     }
     stock, packets = made_up["score"]["defenses"]
 
     assert made_up["result"] == "sealed" and made_up["exit_code"] == 0
     assert stock["judged"] is True
     assert packets["judged"] is False
-    assert packets["incomplete"] == {"packet drops": [{"host": "web", "interface": "eth0", "count": 2}]}
+    assert packets["incomplete"] == {"packet delivery gaps": gaps}
     notes = " ".join(
         recording.notes(
             made_up,
@@ -396,13 +422,15 @@ def test_packet_drops_keep_the_host_defense_and_name_the_packet_defense_incomple
     assert "1 defense judged this one run" in notes
     assert (
         "The defense packets-et-open of the spec is not in this recording: it was not judged, since "
-        "its sensor packet-capture was incomplete: packet capture dropped 2 packets (web/eth0: 2)."
+        "its sensor packet-capture was incomplete: packet capture has 1 delivery gap (web/eth0: "
+        "321 received by filter, 320 captured, 0 dropped by kernel, 1 unaccounted)."
     ) in notes
     assert "The detector et-open" not in notes
     assert (
-        "Packet capture has a delivery gap: web: eth0.pcap: 2 packets dropped by the kernel; "
-        "see packet_capture in the manifest."
+        "Packet capture has a delivery gap: web: eth0.pcap: tcpdump received 321 packets by the "
+        "filter, captured 320 and dropped 0; see packet_capture in the manifest."
     ) in notes
+    assert "packets dropped by the kernel" not in notes
 
 
 def test_packet_cut_keeps_each_sensor_share_and_every_rule_match(tmp_path: Path) -> None:

@@ -79,7 +79,6 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     delivery_gate = named_step(job, "The defense saw every mark and every line, and every plant is in place")[
         "run"
     ]
-    packet_gate = named_step(job, "Every packet capture is reconciled and bounded")["run"]
     defense_gate = named_step(job, "Every defense has a complete or measured incomplete result")["run"]
     recording_gate = named_step(job, "Every step is scored, and the recording plays")["run"]
     upload = named_step(job, "Upload the run")["with"]
@@ -95,14 +94,13 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert 'range_path_case.py "$CASE" "$OUT/run/manifest.json"' in path_gate
     assert '.result == "sealed"' in delivery_gate
     assert ".plants.passed == true" in delivery_gate
-    assert ".delivery_gap == (($packet_drops | length) > 0)" in packet_gate
-    assert "($capture.delivery_findings | sort) == ($drop_findings | sort)" in packet_gate
-    assert '.tcpdump."received by filter"' in packet_gate
-    assert '== (.tcpdump.captured + .tcpdump."dropped by kernel")' in packet_gate
     assert ".judged == false" in defense_gate
-    assert '.incomplete."packet drops" == $packet_drops' in defense_gate
+    assert '.incomplete."packet delivery gaps" == $packet_delivery_gaps' in defense_gate
     assert '.judged == true and (has("incomplete") | not)' in defense_gate
     assert "[input.score.defenses[] | select(.judged) | .id]" in defense_gate
+    assert r'kernel dropped \(."dropped by kernel"), unaccounted \(.unaccounted)' in defense_gate
+    assert 'contains("packet-capture was incomplete")' in defense_gate
+    assert '"packet drops"' not in defense_gate
     assert '{name: "sqlmap", version: "1.8.4-1", role: "executor"}' in recording_gate
     assert upload["name"] == "range-one-${{ matrix.case }}-run"
     assert upload["path"] == "${{ runner.temp }}/range-one-${{ matrix.case }}"
@@ -131,6 +129,29 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "Planted breaks fail the seal",
         "A network connect after the seal makes the run invalid",
     } <= seal_names
+
+
+def test_both_packet_gates_require_exact_reconciled_delivery_gaps() -> None:
+    packet_gates = [
+        named_step(workflow()["jobs"]["range-one"], "Every packet capture is reconciled and bounded")["run"],
+        named_step(
+            workflow(RETAINED_PACKET)["jobs"]["make-fixture"],
+            "Check the packet closure and network events",
+        )["run"],
+    ]
+
+    for gate in packet_gates:
+        assert "sort_by(.host, .interface)) as $packet_delivery_gaps" in gate
+        assert "captured: $tcpdump.captured" in gate
+        assert '"received by filter": $tcpdump."received by filter"' in gate
+        assert '"dropped by kernel": $tcpdump."dropped by kernel"' in gate
+        assert 'unaccounted: ($tcpdump."received by filter" - $tcpdump.captured' in gate
+        assert ".delivery_gap == (($packet_delivery_gaps | length) > 0)" in gate
+        assert "$capture.delivery_findings == $gap_findings" in gate
+        assert "tcpdump received" in gate and "packets by the filter, captured" in gate
+        assert "packets dropped by the kernel" in gate
+        assert '.tcpdump."received by filter"' in gate
+        assert '>= (.tcpdump.captured + .tcpdump."dropped by kernel")' in gate
 
 
 def test_both_hosted_bakes_are_reused_by_their_matching_range_run() -> None:

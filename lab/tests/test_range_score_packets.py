@@ -848,8 +848,20 @@ def test_record_dispatches_each_rule_kind_and_removes_stale_network_output(tmp_p
             "hosts": {
                 "web": {
                     "files": {
-                        "eth0.pcap": {"tcpdump": {"dropped by kernel": 2}},
-                        "eth1.pcap": {"tcpdump": {"dropped by kernel": 1}},
+                        "eth0.pcap": {
+                            "tcpdump": {
+                                "captured": 10,
+                                "received by filter": 12,
+                                "dropped by kernel": 2,
+                            }
+                        },
+                        "eth1.pcap": {
+                            "tcpdump": {
+                                "captured": 10,
+                                "received by filter": 11,
+                                "dropped by kernel": 0,
+                            }
+                        },
                     }
                 }
             }
@@ -865,16 +877,41 @@ def test_record_dispatches_each_rule_kind_and_removes_stale_network_output(tmp_p
     wazuh, sigma_defense, packets, mixed = result["defenses"]
     assert wazuh["judged"] is True and "incomplete" not in wazuh
     assert sigma_defense["judged"] is True and "incomplete" not in sigma_defense
-    expected_drops = [
-        {"host": "web", "interface": "eth0", "count": 2},
-        {"host": "web", "interface": "eth1", "count": 1},
+    expected_gaps = [
+        {
+            "host": "web",
+            "interface": "eth0",
+            "received by filter": 12,
+            "captured": 10,
+            "dropped by kernel": 2,
+            "unaccounted": 0,
+        },
+        {
+            "host": "web",
+            "interface": "eth1",
+            "received by filter": 11,
+            "captured": 10,
+            "dropped by kernel": 0,
+            "unaccounted": 1,
+        },
     ]
     for incomplete in (packets, mixed):
         assert incomplete["judged"] is False
-        assert incomplete["incomplete"] == {"packet drops": expected_drops}
-        assert "packet capture dropped 3 packets (web/eth0: 2, web/eth1: 1)" in incomplete["not judged"]
+        assert incomplete["incomplete"] == {"packet delivery gaps": expected_gaps}
+        assert (
+            "packet capture has 2 delivery gaps (web/eth0: 12 received by filter, 10 captured, "
+            "2 dropped by kernel, 0 unaccounted; web/eth1: 11 received by filter, 10 captured, "
+            "0 dropped by kernel, 1 unaccounted)"
+        ) in incomplete["not judged"]
     summary = "\n".join(score.defenses_table({"score": result, "defense": {}}))
-    assert summary.count("INCOMPLETE: packet capture dropped 3 packets (web/eth0: 2, web/eth1: 1)") == 2
+    assert (
+        summary.count(
+            "INCOMPLETE: packet capture has 2 delivery gaps (web/eth0: 12 received by filter, "
+            "10 captured, 2 dropped by kernel, 0 unaccounted; web/eth1: 11 received by filter, "
+            "10 captured, 0 dropped by kernel, 1 unaccounted)"
+        )
+        == 2
+    )
     assert not stale_network.exists()
     assert not stale_plain_network.exists()
     assert not (tmp_path / "alerts.old.ecs.ndjson").exists()

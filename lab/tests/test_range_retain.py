@@ -441,7 +441,20 @@ def test_exports_identity_bytes_with_derived_hosted_provenance_and_actual_verifi
     assert source_hashes(run) == before
 
 
-def test_reconciled_packet_drops_keep_the_run_sealed_and_are_retained(tmp_path):
+@pytest.mark.parametrize(
+    ("received", "dropped", "finding"),
+    [
+        (3, 2, "{host}: eth0.pcap: 2 packets dropped by the kernel"),
+        (
+            2,
+            0,
+            "{host}: eth0.pcap: tcpdump received 2 packets by the filter, captured 1 and dropped 0",
+        ),
+    ],
+)
+def test_reconciled_packet_delivery_gaps_keep_the_run_sealed_and_are_retained(
+    tmp_path, received, dropped, finding
+):
     environment, spec_path, run, out = source_run(tmp_path)
     record = manifest(run)
     capture = record["packet_capture"]
@@ -449,16 +462,16 @@ def test_reconciled_packet_drops_keep_the_run_sealed_and_are_retained(tmp_path):
     packet = capture["hosts"][host]["files"]["eth0.pcap"]
     packet["tcpdump"] = {
         "captured": 1,
-        "received by filter": 3,
-        "dropped by kernel": 2,
+        "received by filter": received,
+        "dropped by kernel": dropped,
     }
     counter = run / f"raw/hosts/{host}/var/log/bluefire/packets/eth0.log"
     counter.write_text(
-        "1 packet captured\n3 packets received by filter\n2 packets dropped by kernel\n",
+        f"1 packet captured\n{received} packets received by filter\n{dropped} packets dropped by kernel\n",
         encoding="utf-8",
     )
     capture["delivery_gap"] = True
-    capture["delivery_findings"] = [f"{host}: eth0.pcap: 2 packets dropped by the kernel"]
+    capture["delivery_findings"] = [finding.format(host=host)]
     write_json(run / "manifest.json", record)
 
     retain.export(run, spec_path, out, environment)
@@ -467,9 +480,7 @@ def test_reconciled_packet_drops_keep_the_run_sealed_and_are_retained(tmp_path):
     assert projected["result"] == "sealed"
     assert projected["exit_code"] == 0
     assert projected["packet_capture"]["delivery_gap"] is True
-    assert projected["packet_capture"]["delivery_findings"] == [
-        f"{host}: eth0.pcap: 2 packets dropped by the kernel"
-    ]
+    assert projected["packet_capture"]["delivery_findings"] == [finding.format(host=host)]
     assert projected["packet_capture"]["hosts"][host]["files"]["eth0.pcap"]["tcpdump"] == packet["tcpdump"]
 
 
@@ -587,6 +598,7 @@ def test_git_replacement_refs_cannot_substitute_the_declared_head_spec(tmp_path)
     [
         ("packet digest", "another sha256"),
         ("packet counters", "other counters"),
+        ("packet impossible counters", "inconsistent counters"),
         ("packet home net", "home_net differs"),
         ("packet extra", "missing or undeclared"),
         ("packet delivery", "delivery findings do not exactly match"),
@@ -604,6 +616,14 @@ def test_refuses_an_incomplete_or_inconsistent_sensor_closure(tmp_path, problem,
         packet["sha256"] = "0" * 64
     elif problem == "packet counters":
         packet["tcpdump"]["received by filter"] = 2
+    elif problem == "packet impossible counters":
+        packet["tcpdump"] = {
+            "captured": 1,
+            "received by filter": 1,
+            "dropped by kernel": 1,
+        }
+        counter = run / f"raw/hosts/{host}/var/log/bluefire/packets/eth0.log"
+        counter.write_text("1 packet captured\n1 packet received by filter\n1 packet dropped by kernel\n")
     elif problem == "packet home net":
         capture["home_net"] = []
     elif problem == "packet extra":

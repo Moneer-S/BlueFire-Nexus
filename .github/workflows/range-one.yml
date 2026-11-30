@@ -489,7 +489,7 @@ jobs:
           fi
 
       # Every ready interface has a retained, non-empty capture with tcpdump's final counters.
-      # Reconciled kernel drops make packet-backed defenses incomplete, but do not discard the run.
+      # Reconciled packet delivery gaps make packet-backed defenses incomplete, but do not discard the run.
       # Packet traffic is the run artifact's only newly unbounded part: keep it under 128 MiB.
       - name: Every packet capture is reconciled and bounded
         run: |
@@ -499,19 +499,34 @@ jobs:
             | ([
                 $capture.hosts | to_entries[] | .key as $host
                 | .value.files | to_entries[]
-                | select((.value.tcpdump."dropped by kernel" // 0) > 0)
+                | .key as $name
+                | .value.tcpdump as $tcpdump
                 | {
                     host: $host,
-                    interface: (.key | sub("[.]pcap$"; "")),
-                    count: .value.tcpdump."dropped by kernel"
+                    interface: ($name | sub("[.]pcap$"; "")),
+                    captured: $tcpdump.captured,
+                    "received by filter": $tcpdump."received by filter",
+                    "dropped by kernel": $tcpdump."dropped by kernel",
+                    unaccounted: ($tcpdump."received by filter" - $tcpdump.captured
+                      - $tcpdump."dropped by kernel")
                   }
-              ] | sort_by(.host, .interface)) as $packet_drops
-            | [$packet_drops[] |
-                "\(.host): \(.interface).pcap: \(.count) packets dropped by the kernel"] as $drop_findings
+              ]) as $packet_records
+            | ($packet_records
+              | map(select(."dropped by kernel" > 0 or .unaccounted > 0))
+              | sort_by(.host, .interface)) as $packet_delivery_gaps
+            | ([
+                $packet_records[]
+                | (if .unaccounted > 0 then
+                    "\(.host): \(.interface).pcap: tcpdump received \(."received by filter") packets by the filter, captured \(.captured) and dropped \(."dropped by kernel")"
+                  else empty end),
+                  (if ."dropped by kernel" > 0 then
+                    "\(.host): \(.interface).pcap: \(."dropped by kernel") packets dropped by the kernel"
+                  else empty end)
+              ]) as $gap_findings
             | $capture != null
               and $capture.analysed == true
-              and $capture.delivery_gap == (($packet_drops | length) > 0)
-              and (($capture.delivery_findings | sort) == ($drop_findings | sort))
+              and $capture.delivery_gap == (($packet_delivery_gaps | length) > 0)
+              and $capture.delivery_findings == $gap_findings
               and ($capture | has("collect_error") | not)
               and ($capture.hosts | type == "object" and length > 0)
               and ($capture.hosts | all(
@@ -535,7 +550,7 @@ jobs:
                   and (.tcpdump."dropped by kernel" | type == "number" and . >= 0)
                   and .tcpdump.captured == .packets
                   and .tcpdump."received by filter"
-                    == (.tcpdump.captured + .tcpdump."dropped by kernel")
+                    >= (.tcpdump.captured + .tcpdump."dropped by kernel")
                 ))
               ))
           ' "$manifest" > /dev/null; then
@@ -720,8 +735,8 @@ jobs:
           "$LAB" replay "$OUT/run/recording.json" --template bluefire/ui/replay.html \
             --out "$OUT/run/replay.html"
 
-      # Every defense either judged the run completely or names the exact packet drops that made
-      # its packet sensor incomplete. Each rule set was still read from the run's own locked folder
+      # Every defense either judged the run completely or names the exact packet delivery gaps that
+      # made its packet sensor incomplete. Each rule set was still read from the run's own locked folder
       # and evaluated; an unrelated unavailable defense still fails the job.
       - name: Every defense has a complete or measured incomplete result
         run: |
@@ -729,18 +744,24 @@ jobs:
             ([
               .packet_capture.hosts | to_entries[] | .key as $host
               | .value.files | to_entries[]
-              | select((.value.tcpdump."dropped by kernel" // 0) > 0)
+              | .key as $name
+              | .value.tcpdump as $tcpdump
               | {
                   host: $host,
-                  interface: (.key | sub("[.]pcap$"; "")),
-                  count: .value.tcpdump."dropped by kernel"
+                  interface: ($name | sub("[.]pcap$"; "")),
+                  captured: $tcpdump.captured,
+                  "received by filter": $tcpdump."received by filter",
+                  "dropped by kernel": $tcpdump."dropped by kernel",
+                  unaccounted: ($tcpdump."received by filter" - $tcpdump.captured
+                    - $tcpdump."dropped by kernel")
                 }
-            ] | sort_by(.host, .interface)) as $packet_drops
+              | select(."dropped by kernel" > 0 or .unaccounted > 0)
+            ] | sort_by(.host, .interface)) as $packet_delivery_gaps
             | (.score.defenses | length > 0 and all(
                 (any(.sensors[]?; startswith("packet-capture-"))) as $packet_backed
-                | if $packet_backed and (($packet_drops | length) > 0) then
+                | if $packet_backed and (($packet_delivery_gaps | length) > 0) then
                     .judged == false
-                    and .incomplete."packet drops" == $packet_drops
+                    and .incomplete."packet delivery gaps" == $packet_delivery_gaps
                     and (."not judged" | contains("was incomplete"))
                   else
                     .judged == true and (has("incomplete") | not)
@@ -774,14 +795,17 @@ jobs:
           jq -r '.score.defenses[] | if .judged then
               "\(.id): \(.outcomes.alerted) alerted, \(.outcomes.seen) seen, \(.outcomes.unseen) unseen"
             else
-              "\(.id): INCOMPLETE, \([.incomplete."packet drops"[].count] | add) packet drops"
+              "\(.id): INCOMPLETE, "
+              + (.incomplete."packet delivery gaps"
+                | map("\(.host)/\(.interface): received \(."received by filter"), captured \(.captured), kernel dropped \(."dropped by kernel"), unaccounted \(.unaccounted)")
+                | join("; "))
             end' \
             "$OUT/run/manifest.json"
           jq -e '[.defenses[].id] == [input.score.defenses[] | select(.judged) | .id]' \
             "$OUT/run/recording.json" "$OUT/run/manifest.json" > /dev/null
           jq -e --slurpfile manifest "$OUT/run/manifest.json" '
             ($manifest[0].score.defenses | any(
-              .id == "packets-et-open" and ((.incomplete."packet drops" // []) | length > 0)
+              .id == "packets-et-open" and ((.incomplete."packet delivery gaps" // []) | length > 0)
             )) as $packets_incomplete
             |
             any(.network.detectors[];
@@ -791,7 +815,7 @@ jobs:
               all(.network.detectors[]; .id != "et-open")
               and any(.notes[];
                 startswith("The defense packets-et-open of the spec is not in this recording")
-                and contains("packet capture dropped"))
+                and contains("packet-capture was incomplete"))
             else
               any(.network.detectors[];
                 .id == "et-open"

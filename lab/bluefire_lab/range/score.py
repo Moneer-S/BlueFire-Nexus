@@ -151,8 +151,8 @@ def sensor_id(kind: str, host: str) -> str:
     return f"{kind}-{host}"
 
 
-def packet_drops(capture: dict | None) -> list[dict]:
-    """Exact positive tcpdump drop counts, by capture host and interface."""
+def packet_delivery_gaps(capture: dict | None) -> list[dict]:
+    """Exact structurally valid tcpdump delivery gaps, by capture host and interface."""
 
     if not isinstance(capture, dict):
         return []
@@ -168,24 +168,40 @@ def packet_drops(capture: dict | None) -> list[dict]:
         for name in sorted(files):
             record = files[name]
             counters = record.get("tcpdump") if isinstance(record, dict) else None
-            dropped = counters.get("dropped by kernel") if isinstance(counters, dict) else None
-            if type(dropped) is int and dropped > 0:
+            if not isinstance(counters, dict):
+                continue
+            captured = counters.get("captured")
+            received = counters.get("received by filter")
+            dropped = counters.get("dropped by kernel")
+            if not all(type(value) is int and value >= 0 for value in (captured, received, dropped)):
+                continue
+            unaccounted = received - captured - dropped
+            if unaccounted < 0:
+                continue
+            if dropped or unaccounted:
                 found.append(
                     {
                         "host": host,
                         "interface": name.removesuffix(".pcap"),
-                        "count": dropped,
+                        "received by filter": received,
+                        "captured": captured,
+                        "dropped by kernel": dropped,
+                        "unaccounted": unaccounted,
                     }
                 )
     return found
 
 
-def packet_drop_reason(drops: list[dict]) -> str:
+def packet_gap_reason(gaps: list[dict]) -> str:
     """A short exact reason that a packet-backed defense is incomplete."""
 
-    total = sum(drop["count"] for drop in drops)
-    detail = ", ".join(f"{drop['host']}/{drop['interface']}: {drop['count']}" for drop in drops)
-    return f"packet capture dropped {count(total, 'packet')} ({detail})"
+    detail = "; ".join(
+        f"{gap['host']}/{gap['interface']}: {gap['received by filter']} received by filter, "
+        f"{gap['captured']} captured, {gap['dropped by kernel']} dropped by kernel, "
+        f"{gap['unaccounted']} unaccounted"
+        for gap in gaps
+    )
+    return f"packet capture has {count(len(gaps), 'delivery gap')} ({detail})"
 
 
 def detector_id(rules: str) -> str:
@@ -2401,8 +2417,8 @@ def record(
             PACKET_CAPTURE: packet_hosts,
         }
         sensor_errors = {PACKET_CAPTURE: network_error} if network_error else {}
-        drops = packet_drops(packet_capture)
-        sensor_incomplete = {PACKET_CAPTURE: packet_drop_reason(drops)} if drops else {}
+        gaps = packet_delivery_gaps(packet_capture)
+        sensor_incomplete = {PACKET_CAPTURE: packet_gap_reason(gaps)} if gaps else {}
         agree = result["path"]["clock"]["agree"] if "path" in result else True
         all_events = [*events, *network_documents]
         all_ties = [*found, *network_ties]
@@ -2439,8 +2455,8 @@ def record(
                     unavailable,
                     sensor_incomplete,
                 )
-                if drops and PACKET_CAPTURE in defense.sensors:
-                    defense_result["incomplete"] = {"packet drops": drops}
+                if gaps and PACKET_CAPTURE in defense.sensors:
+                    defense_result["incomplete"] = {"packet delivery gaps": gaps}
             judged.append(defense_result)
         result["defenses"] = judged
         # A spec that names no defense has the one above, and its recording is written as before.
@@ -2634,12 +2650,12 @@ def _rule(match: dict) -> str:
 
 
 def _defense_result(defense: dict) -> str:
-    """A complete, unavailable or packet-incomplete defense result in table words."""
+    """A complete, unavailable or packet-delivery-incomplete defense result in table words."""
 
     incomplete = defense.get("incomplete") or {}
-    drops = incomplete.get("packet drops") or []
-    if drops:
-        return "INCOMPLETE: " + packet_drop_reason(drops)
+    gaps = incomplete.get("packet delivery gaps") or []
+    if gaps:
+        return "INCOMPLETE: " + packet_gap_reason(gaps)
     return "complete" if defense.get("judged") else "not judged"
 
 
