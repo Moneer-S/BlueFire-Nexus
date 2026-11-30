@@ -209,6 +209,41 @@ def test_guarded_static_seal_receives_fail2ban_mode(monkeypatch, tmp_path: Path)
     assert received[0][1] == {"fail2ban_mode": fail2ban.SSHD}
 
 
+def test_stock_nftables_getter_escaped_braces_pass_action_readiness() -> None:
+    actionstart = (
+        "nft add table inet f2b-table; "
+        "nft -- add chain inet f2b-table f2b-chain "
+        "{ type filter hook input priority -1; }; "
+        "nft add set inet f2b-table <addr_set> "
+        "{ type ipv4_addr; flags interval; }; "
+        "nft add rule inet f2b-table f2b-chain tcp dport { <port> } "
+        "ip saddr @<addr_set> reject"
+    )
+    actionban = r"nft add element inet f2b-table <addr_set> \{ <ip> \}"
+    actionunban = r"nft delete element inet f2b-table <addr_set> \{ <ip> \}"
+    sections = {
+        "actionstart": actionstart,
+        "actionban": actionban,
+        "actionunban": actionunban,
+        "port": "ssh",
+        "protocol": "tcp",
+        "chain_hook": "input",
+        "blocktype": "reject type icmp port-unreachable",
+    }
+    getter = "".join(
+        f"__BLUEFIRE_FAIL2BAN__{name}\n{value}\n__BLUEFIRE_FAIL2BAN__end\n"
+        for name, value in sections.items()
+    )
+
+    assert fail2ban.parse_action(getter, "nftables") == {
+        "name": "nftables",
+        "actionstart": actionstart,
+        "actionban": actionban,
+        "actionunban": actionunban,
+        "port": 22,
+    }
+
+
 def test_runtime_verification_retains_raw_stock_config_action_and_clean_control(
     monkeypatch, tmp_path: Path
 ) -> None:
