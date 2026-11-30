@@ -174,7 +174,8 @@ def runtime_probe() -> str:
             "grep -F "
             "-e \"Jail 'sshd' uses systemd {}\" "
             "-e \"Initiated 'systemd' backend\" "
-            '-e "Added journal match" /var/log/fail2ban.log',
+            '-e "Added journal match" '
+            '-e "Jail is in operation now" /var/log/fail2ban.log',
         ),
         _section("maxretry", "fail2ban-client get sshd maxretry"),
         _section("findtime", "fail2ban-client get sshd findtime"),
@@ -261,6 +262,7 @@ def parse_runtime(text: str) -> dict:
         "Jail 'sshd' uses systemd {}",
         "Initiated 'systemd' backend",
         "Added journal match",
+        "Jail is in operation now",
     )
     if not all(marker in sections["backend"] for marker in backend_markers):
         raise ValueError("the fail2ban sshd jail backend is not systemd")

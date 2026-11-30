@@ -26,7 +26,8 @@ def runtime_text(**changes: str) -> str:
             "fail2ban.server [1]: INFO Jail 'sshd' uses systemd {}\n"
             "fail2ban.filter [1]: INFO Initiated 'systemd' backend\n"
             "fail2ban.filtersystemd [1]: INFO [sshd] Added journal match for: "
-            "'_SYSTEMD_UNIT=sshd.service + _COMM=sshd'"
+            "'_SYSTEMD_UNIT=sshd.service + _COMM=sshd'\n"
+            "fail2ban.jail [1]: INFO Jail is in operation now"
         ),
         "maxretry": "5",
         "findtime": "600",
@@ -140,6 +141,18 @@ def test_runtime_parser_allows_only_base_image_doc_and_man_omissions() -> None:
 
     with pytest.raises(ValueError, match="changed file"):
         fail2ban.parse_runtime(runtime_text(dpkg_verify="missing   /etc/fail2ban/jail.conf"))
+
+
+def test_runtime_parser_requires_the_running_jail_marker() -> None:
+    assert '-e "Jail is in operation now"' in fail2ban.runtime_probe()
+    backend = (
+        "fail2ban.server [1]: INFO Jail 'sshd' uses systemd {}\n"
+        "fail2ban.filter [1]: INFO Initiated 'systemd' backend\n"
+        "fail2ban.filtersystemd [1]: INFO [sshd] Added journal match for: "
+        "'_SYSTEMD_UNIT=sshd.service + _COMM=sshd'"
+    )
+    with pytest.raises(ValueError, match="backend"):
+        fail2ban.parse_runtime(runtime_text(backend=backend))
 
 
 def test_action_parser_requires_nft_source_set_mutation_and_effective_ssh_port() -> None:
