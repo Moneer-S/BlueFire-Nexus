@@ -425,6 +425,50 @@ def test_collection_copies_the_selected_config_audit_and_every_package_file(tmp_
     assert all(item["copy"]["copied"] is True for item in run.manifest["web_firewall"]["package_files"])
 
 
+def test_activation_canary_has_one_exact_stock_request_and_no_retry() -> None:
+    request = modsecurity.activation_canary_request()
+    argv = modsecurity.activation_canary_argv()
+
+    assert request == {
+        "method": "GET",
+        "uri": "/",
+        "host": "web",
+        "user_agent": "python-requests/2.31.0",
+        "accept": "*/*",
+        "attempts": 1,
+    }
+    assert argv.count("curl") == 1
+    assert argv[argv.index("--retry") + 1] == "0"
+    assert argv[-1] == "http://web/"
+    assert modsecurity.activation_canary_probe().count("http://web/") == 1
+    assert modsecurity.manifest("web", modsecurity.BLOCKING)["activation_canary"] is None
+
+
+def test_activation_canary_response_requires_one_raw_status_and_request_id() -> None:
+    request_id = "a" * 32
+    raw = (
+        "HTTP/1.1 403 Forbidden\r\n"
+        "Server: nginx\r\n"
+        f"X-Request-ID: {request_id}\r\n"
+        "\r\n"
+        f"\n{modsecurity.ACTIVATION_CANARY_STATUS_MARKER}\t403\n"
+    )
+
+    assert modsecurity.parse_activation_canary_response(raw) == {
+        "status": 403,
+        "request_id": request_id,
+    }
+
+    with pytest.raises(modsecurity.EvidenceError, match="single valid X-Request-ID"):
+        modsecurity.parse_activation_canary_response(
+            raw.replace("\r\n\r\n", f"\r\nX-Request-ID: {'b' * 32}\r\n\r\n")
+        )
+    with pytest.raises(modsecurity.EvidenceError, match="contradictory"):
+        modsecurity.parse_activation_canary_response(raw.replace("\t403\n", "\t200\n"))
+    with pytest.raises(modsecurity.EvidenceError, match="framing"):
+        modsecurity.parse_activation_canary_response(raw + raw)
+
+
 def test_ordinary_request_cost_has_exact_rows_statuses_and_milliseconds() -> None:
     rows = "".join(f"200\t0.{number:06d}\n" for number in range(1, 21))
 

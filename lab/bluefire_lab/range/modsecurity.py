@@ -14,6 +14,8 @@ import hashlib
 import ipaddress
 import json
 import math
+import re
+import shlex
 import statistics
 from pathlib import Path, PurePosixPath
 
@@ -58,6 +60,17 @@ PROBE_USER_AGENT = "sqlmap/1.8.4#stable (https://sqlmap.org)"
 ORDINARY_URI = "/"
 ORDINARY_USER_AGENT = "bluefire-ordinary-firewall-probe/1"
 ORDINARY_REQUESTS = 20
+ACTIVATION_CANARY_LABEL = "stock-crs-pl2-activation"
+ACTIVATION_CANARY_METHOD = "GET"
+ACTIVATION_CANARY_URI = "/"
+ACTIVATION_CANARY_HOST = "web"
+ACTIVATION_CANARY_USER_AGENT = "python-requests/2.31.0"
+ACTIVATION_CANARY_ACCEPT = "*/*"
+ACTIVATION_CANARY_STATUS_MARKER = "BLUEFIRE_HTTP_STATUS"
+ACTIVATION_CANARY_RULE = "913101"
+ACTIVATION_CANARY_TAG = "paranoia-level/2"
+ACTIVATION_CANARY_COMPONENT = "OWASP_CRS/3.3.5"
+ACTIVATION_CANARY_SCORE = "Total Score: 5"
 SCANNER_RULE = "913100"
 INBOUND_BLOCK_RULE = "949110"
 REQUIRED_RULES = frozenset((SCANNER_RULE, INBOUND_BLOCK_RULE))
@@ -71,6 +84,8 @@ MAX_RUNTIME_OUTPUT = 16 * 1024
 MAX_ORDINARY_OUTPUT = 32 * 1024
 MAX_PROBE_STDERR = 4 * 1024
 MAX_PROBE_RECEIPT = 64 * 1024
+MAX_ACTIVATION_CANARY_OUTPUT = 16 * 1024
+ACTIVATION_CANARY_REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class ConfigurationError(ValueError):
@@ -212,6 +227,7 @@ def manifest(host: str, mode: str, paranoia_level: int = DEFAULT_PARANOIA_LEVEL)
         ],
         "runtime_receipt": None,
         "ordinary_request_probe": None,
+        "activation_canary": None,
         "path_window": None,
         "audit": {
             "file": AUDIT_LOG,
@@ -445,6 +461,93 @@ def parse_ordinary(text: str, requests: int = ORDINARY_REQUESTS) -> dict:
         "median_ms": round(statistics.median(durations) * 1000, 3),
         "max_ms": round(max(durations) * 1000, 3),
     }
+
+
+def activation_canary_request() -> dict:
+    """The one fixed request used only to prove the selected stock CRS level is live."""
+
+    return {
+        "method": ACTIVATION_CANARY_METHOD,
+        "uri": ACTIVATION_CANARY_URI,
+        "host": ACTIVATION_CANARY_HOST,
+        "user_agent": ACTIVATION_CANARY_USER_AGENT,
+        "accept": ACTIVATION_CANARY_ACCEPT,
+        "attempts": 1,
+    }
+
+
+def activation_canary_argv() -> list[str]:
+    """Exact argv for the single validation request; curl's retry count is explicitly zero."""
+
+    return [
+        "curl",
+        "--silent",
+        "--show-error",
+        "--http1.1",
+        "--request",
+        ACTIVATION_CANARY_METHOD,
+        "--header",
+        f"Host: {ACTIVATION_CANARY_HOST}",
+        "--header",
+        f"Accept: {ACTIVATION_CANARY_ACCEPT}",
+        "--user-agent",
+        ACTIVATION_CANARY_USER_AGENT,
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "15",
+        "--retry",
+        "0",
+        "--output",
+        "/dev/null",
+        "--dump-header",
+        "-",
+        "--write-out",
+        f"\\n{ACTIVATION_CANARY_STATUS_MARKER}\\t%{{http_code}}\\n",
+        f"http://{ACTIVATION_CANARY_HOST}{ACTIVATION_CANARY_URI}",
+    ]
+
+
+def activation_canary_probe() -> str:
+    """Shell form of :func:`activation_canary_argv` executed once inside the client."""
+
+    return shlex.join(activation_canary_argv())
+
+
+def parse_activation_canary_response(text: str) -> dict:
+    """Parse one raw HTTP/1.1 header block and curl's separately framed status."""
+
+    if not isinstance(text, str) or len(text.encode()) > MAX_ACTIVATION_CANARY_OUTPUT:
+        raise EvidenceError("the web firewall activation canary response exceeded its byte bound")
+    marker = f"\n{ACTIVATION_CANARY_STATUS_MARKER}\t"
+    if text.count(marker) != 1 or not text.endswith("\n"):
+        raise EvidenceError("the web firewall activation canary response framing is invalid")
+    header_block, status_row = text.split(marker, 1)
+    status_text = status_row[:-1]
+    if len(status_text) != 3 or not status_text.isdigit() or not 100 <= int(status_text) <= 599:
+        raise EvidenceError("the web firewall activation canary status is invalid")
+    if not header_block.endswith("\r\n\r\n"):
+        raise EvidenceError("the web firewall activation canary headers are not a raw HTTP block")
+    lines = header_block[:-4].split("\r\n")
+    status_match = re.fullmatch(r"HTTP/1\.1 ([1-5][0-9]{2}) [^\r\n]+", lines[0] if lines else "")
+    if status_match is None or int(status_match.group(1)) != int(status_text):
+        raise EvidenceError("the web firewall activation canary response status is contradictory")
+    request_ids: list[str] = []
+    for line in lines[1:]:
+        name, separator, value = line.partition(":")
+        if (
+            not separator
+            or not name
+            or name.strip() != name
+            or not value.startswith(" ")
+            or any(ord(character) < 32 for character in value)
+        ):
+            raise EvidenceError("the web firewall activation canary response header is malformed")
+        if name.lower() == REQUEST_ID_HEADER.lower():
+            request_ids.append(value.strip())
+    if len(request_ids) != 1 or ACTIVATION_CANARY_REQUEST_ID.fullmatch(request_ids[0]) is None:
+        raise EvidenceError("the web firewall activation canary has no single valid X-Request-ID")
+    return {"status": int(status_text), "request_id": request_ids[0]}
 
 
 def parse_window(text: str) -> list[dict]:
