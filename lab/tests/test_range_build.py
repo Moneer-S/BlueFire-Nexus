@@ -123,6 +123,7 @@ def test_fail2ban_sshd_mode_changes_only_the_guarded_web_image() -> None:
         assert package not in rendered
         assert fail2ban.NFTABLES_PACKAGE not in rendered
     assert guarded["files/web/rsyslog.conf"] == fail2ban.RSYSLOG_CONF.encode()
+    assert guarded["files/web/rsyslog.conf"].startswith(b"# This host gives sshd's real syslog records")
     assert 'module(load="imjournal"' in fail2ban.RSYSLOG_CONF
     assert "imuxsock" not in fail2ban.RSYSLOG_CONF
     assert "/etc/fail2ban" not in dockerfile
