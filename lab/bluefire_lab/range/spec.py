@@ -1888,21 +1888,44 @@ def _atomic_steps(
             blocked_by = _blocked_by(step, label)
             if blocked_by is not None:
                 transport = step.get("transport")
-                compatible = (
+                credential = transport.get("credential") if isinstance(transport, dict) else None
+                common_ssh = (
                     blocked_by == "ssh-account"
-                    and step_id == "s02"
                     and step.get("host") == "web"
-                    and step.get("account") == "webadmin"
                     and isinstance(transport, dict)
                     and transport.get("kind") == "ssh"
                     and transport.get("source") == "attacker"
                     and transport.get("target") == "web"
-                    and transport.get("account") == "webadmin"
+                    and isinstance(credential, dict)
+                )
+                compatible = common_ssh and (
+                    (
+                        step_id == "s02"
+                        and step.get("account") == "webadmin"
+                        and transport.get("account") == "webadmin"
+                        and credential
+                        == {
+                            "kind": "password-list",
+                            "path": "/tmp/credstuffuserpass.txt",
+                            "from_step": "s01",
+                        }
+                    )
+                    or (
+                        step_id == "t03"
+                        and step.get("account") == "release-manager"
+                        and transport.get("account") == "release-manager"
+                        and credential
+                        == {
+                            "kind": "password",
+                            "path": "/run/bluefire/release-manager.password",
+                            "from_step": "t01",
+                        }
+                    )
                 )
                 if not compatible:
                     raise SpecError(
-                        f"{label}: only the s02 attacker-to-web SSH step as webadmin can be "
-                        "blocked_by ssh-account"
+                        f"{label}: only s02's declared webadmin password-list hop or t03's declared "
+                        "release-manager password hop can be blocked_by ssh-account"
                     )
             route_steps.append(
                 AtomicRouteStep(

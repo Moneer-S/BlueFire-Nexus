@@ -23,6 +23,30 @@ EVENT_FIELDS = (
     "account",
     "location",
 )
+GUARDED_SSH_STEPS = {
+    "s02": {
+        "source": "attacker",
+        "target": "web",
+        "account": "webadmin",
+        "credential": {
+            "kind": "password-list",
+            "path": "/tmp/credstuffuserpass.txt",
+            "from_step": "s01",
+        },
+        "exit_code": 5,
+    },
+    "t03": {
+        "source": "attacker",
+        "target": "web",
+        "account": "release-manager",
+        "credential": {
+            "kind": "password",
+            "path": "/run/bluefire/release-manager.password",
+            "from_step": "t01",
+        },
+        "exit_code": 255,
+    },
+}
 WAIT_SECONDS = 45
 _LOG = re.compile(
     r"^(?P<time>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) "
@@ -64,7 +88,9 @@ def initial(response: SshResponse | None, host: str | None, mode: str) -> dict |
         "actions": [],
         "correlation": None,
         "lock": None,
+        "auth_line": None,
         "applied_at": None,
+        "by_step": {},
         "effect": None,
         "effective_at": None,
         "effective": None,
@@ -107,7 +133,9 @@ def event_identity(alert: object) -> dict | None:
     return event if all(isinstance(event[field], str) for field in EVENT_FIELDS) else None
 
 
-def trigger(alerts: Iterable[dict], response: SshResponse, host: str, source_ip: str) -> dict | None:
+def trigger(
+    alerts: Iterable[dict], response: SshResponse, host: str, source_ip: str, account: str
+) -> dict | None:
     """The newest exact stock-rule alert for the guarded account and source."""
 
     matches = []
@@ -118,7 +146,7 @@ def trigger(alerts: Iterable[dict], response: SshResponse, host: str, source_ip:
             and event["rule_id"] == str(response.rule_id)
             and event["host"] == host
             and event["source_ip"] == source_ip
-            and event["account"] == response.account
+            and event["account"] == account
             and isinstance(alert.get("id"), str)
         ):
             matches.append((alert, event))
@@ -131,7 +159,7 @@ def trigger(alerts: Iterable[dict], response: SshResponse, host: str, source_ip:
         "host": host,
         "rule_id": response.rule_id,
         "source_ip": source_ip,
-        "account": response.account,
+        "account": account,
         "event": event,
     }
 
@@ -232,7 +260,7 @@ def actions(
         return []
     found: dict[str, dict] = {}
     for action in inventory(text, host, response.rule_id):
-        if action["event"] == selected_event and action["account"] == response.account:
+        if action["event"] == selected_event and action["account"] == selected_trigger.get("account"):
             found.setdefault(action["program"], action)
     return [found[name] for name in PROGRAMS if name in found]
 
@@ -346,6 +374,8 @@ def ssh_effect(
 ) -> tuple[str, str, tuple[dict, ...], str | None]:
     """Bind a fresh target auth denial to the already-applied account response."""
 
+    step_id = cursor.get("step_id")
+    expected = GUARDED_SSH_STEPS.get(step_id) if isinstance(step_id, str) else None
     source = cursor.get("source")
     target = cursor.get("target")
     account = cursor.get("account")
@@ -354,22 +384,32 @@ def ssh_effect(
     transport = step.get("transport")
     hops = transport.get("hops") if isinstance(transport, Mapping) else None
     hop = hops[0] if isinstance(hops, list) and len(hops) == 1 else None
+    credential = transport.get("credential") if isinstance(transport, Mapping) else None
     if (
-        not isinstance(source, str)
+        expected is None
+        or step.get("id") != step_id
+        or not isinstance(source, str)
         or not isinstance(target, str)
         or not isinstance(account, str)
         or not isinstance(start_line, int)
         or launcher != {"host": source, "account": "root"}
         or not isinstance(hop, Mapping)
-        or hop.get("source") != source
-        or hop.get("target") != target
-        or hop.get("account") != account
+        or source != expected["source"]
+        or target != expected["target"]
+        or account != expected["account"]
+        or hop
+        != {
+            "source": expected["source"],
+            "target": expected["target"],
+            "account": expected["account"],
+        }
+        or credential != expected["credential"]
     ):
         return "error", "the SSH step does not match the response cursor's launcher and hop", (), None
-    if step.get("exit_code") != 5:
+    if step.get("exit_code") != expected["exit_code"]:
         return (
             "fail",
-            "the password-list SSH attempt did not end by exhausting exact authentication denials",
+            "the guarded SSH attempt did not end with its exact authentication-refusal exit",
             (),
             None,
         )
@@ -415,7 +455,7 @@ def ssh_effect(
         "exit_code": step.get("exit_code"),
         "auth": denied[0],
     }
-    basis = "the attacker-origin SSH attempt reached web after the account lock and web denied webadmin"
+    basis = f"the attacker-origin SSH attempt reached web after the account lock and web denied {account}"
     return "pass", basis, (effect,), denied[0]["time"]
 
 
@@ -434,17 +474,24 @@ class BlockProofProvider:
         if not isinstance(hop, Mapping):
             raise ValueError("ssh-account block proof needs one recorded SSH hop")
         source, target, account = hop.get("source"), hop.get("target"), hop.get("account")
+        step_id = step.get("id")
+        expected = GUARDED_SSH_STEPS.get(step_id) if isinstance(step_id, str) else None
+        credential = transport.get("credential") if isinstance(transport, Mapping) else None
         source_ip = step.get("_source_ip")
         declared = self.run.spec.wazuh.ssh_response if self.run.spec.wazuh else None
         if (
             declared is None
+            or expected is None
             or not isinstance(source, str)
             or not isinstance(target, str)
             or not isinstance(source_ip, str)
-            or account != declared.account
+            or source != expected["source"]
+            or target != expected["target"]
+            or account != expected["account"]
+            or credential != expected["credential"]
         ):
             raise ValueError("the SSH hop does not match the declared ssh-account response")
-        return self.run.wait_ssh_account_response(source, target, source_ip)
+        return self.run.wait_ssh_account_response(source, target, source_ip, account, step_id)
 
     def after(self, requested_id: str, step: Mapping[str, object], cursor: object):
         if not is_response_id(requested_id) or self.run.ssh_response_mode == OFF:
@@ -454,11 +501,16 @@ class BlockProofProvider:
         text = self.run.auth_after_response(dict(cursor))
         result, basis, effect_evidence, effective_at = ssh_effect(step, cursor, text)
         record = self.run.manifest["response"]["ssh"]
+        step_id = cursor.get("step_id")
+        step_record = record if step_id == "s02" else (record.get("by_step") or {}).get(step_id)
+        if not isinstance(step_record, dict):
+            raise ValueError("the SSH response record does not match its prepared step")
         response_evidence = {
             "kind": "wazuh-account-response",
             "id": record["id"],
-            "trigger": record["trigger"],
-            "correlation": record["correlation"],
+            "step": step_id,
+            "trigger": step_record["trigger"],
+            "correlation": step_record["correlation"],
             "actions": [
                 {
                     **{
@@ -487,15 +539,16 @@ class BlockProofProvider:
                         else {}
                     ),
                 }
-                for action in record["actions"]
+                for action in step_record["actions"]
             ],
-            "lock": record["lock"],
-            "applied_at": record["applied_at"],
+            "lock": step_record["lock"],
+            "auth_line": step_record["auth_line"],
+            "applied_at": step_record["applied_at"],
         }
         evidence = (response_evidence, *effect_evidence)
-        record["effect"] = effect_evidence[0] if result == "pass" else {"basis": basis}
-        record["effective_at"] = effective_at
-        record["effective"] = True if result == "pass" else (False if result == "fail" else None)
+        step_record["effect"] = effect_evidence[0] if result == "pass" else {"basis": basis}
+        step_record["effective_at"] = effective_at
+        step_record["effective"] = True if result == "pass" else (False if result == "fail" else None)
         self.run.write()
         # Imported at the call boundary to avoid a cycle: path reaches this
         # provider only through engine.Run.

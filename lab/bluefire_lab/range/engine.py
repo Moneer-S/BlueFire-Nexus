@@ -1678,7 +1678,14 @@ class Run:
                 continue
         return found
 
-    def wait_ssh_account_response(self, source: str, target: str, source_ip: str) -> dict:
+    def wait_ssh_account_response(
+        self,
+        source: str,
+        target: str,
+        source_ip: str,
+        account_name: str,
+        step_id: str,
+    ) -> dict:
         """Retain the real rule, stock action and account lock before a guarded SSH attempt."""
 
         response = self.spec.wazuh.ssh_response if self.spec.wazuh else None
@@ -1696,29 +1703,20 @@ class Run:
         trigger = None
         while trigger is None and time.monotonic() < deadline:
             trigger = active_response.trigger(
-                self.grep_alerts(str(response.rule_id)), response, host, source_ip
+                self.grep_alerts(str(response.rule_id)), response, host, source_ip, account_name
             )
             if trigger is None:
                 time.sleep(POLL_SECONDS)
         if trigger is None:
             raise EngineError(
-                f"stock Wazuh rule {response.rule_id} did not alert for {response.account} from {source_ip}"
+                f"stock Wazuh rule {response.rule_id} did not alert for {account_name} from {source_ip}"
             )
 
-        account = shlex.quote(response.account)
+        account = shlex.quote(account_name)
         response_log = shlex.quote(active_response.ACTIVE_RESPONSE_LOG)
         auth_log = shlex.quote("/var/log/auth.log")
-        wait = int(active_response.WAIT_SECONDS)
         script = (
-            f"end=$((SECONDS + {wait})); status=; ready=; "
-            'while [ "$SECONDS" -lt "$end" ]; do '
             f"set -- $(passwd -S {account} 2>/dev/null || :); status=${{2:-}}; "
-            f'if [ "$status" = L ] '
-            f"&& grep -F 'active-response/bin/disable-account:' {response_log} "
-            '| grep -Fq \'"command":"add"\' '
-            "; then ready=1; break; fi; "
-            "sleep 0.2; done; "
-            '[ "$ready" = 1 ] || exit 1; '
             f'bytes=$(wc -c < {response_log}); [ "$bytes" -le 1048576 ] || exit 70; '
             'printf "lock\\t%s\\n" "$status"; '
             f"printf 'auth_line\\t%s\\n' \"$(wc -l < {auth_log})\"; "
@@ -1726,57 +1724,66 @@ class Run:
             "printf 'log\\n'; "
             f"cat {response_log}"
         )
-        done = self.execute(
-            self.containers[host],
-            script,
-            active_response.WAIT_SECONDS + 10,
-            "engine:response",
-        )
-        if done.returncode != 0:
-            raise EngineError(
-                f"the stock SSH account response did not lock {response.account}: "
-                f"{done.stderr.strip()[:300] or f'exit {done.returncode}'}"
-            )
-        headers, marker, log_text = done.stdout.partition("log\n")
-        values = dict(line.split("\t", 1) for line in headers.splitlines() if "\t" in line)
-        try:
-            auth_line = int(values["auth_line"])
-            observed_at = (
-                datetime.fromtimestamp(float(values["observed"]), timezone.utc)
-                .isoformat()
-                .replace("+00:00", "Z")
-            )
-        except (KeyError, ValueError) as error:
-            raise EngineError("the SSH response readiness probe returned malformed evidence") from error
-        if marker != "log\n":
-            raise EngineError("the SSH response readiness probe omitted its raw active-response log")
-        actions = active_response.actions(log_text, response, host, trigger)
-        correlation = active_response.correlation(trigger, actions)
-        if not active_response.applied(actions, values.get("lock", "")) or correlation is None:
-            raise EngineError("the stock SSH response event and real account lock do not agree")
-        record.update(
-            {
-                "trigger": trigger,
-                "actions": actions,
-                "correlation": correlation,
-                "lock": {
-                    "status": values["lock"],
-                    "observed_at": observed_at,
-                    "command": f"passwd -S {response.account}",
-                },
-                "applied_at": observed_at,
-            }
-        )
+        readiness_deadline = time.monotonic() + active_response.WAIT_SECONDS
+        while True:
+            done = self.execute(self.containers[host], script, 10, "engine:response")
+            if done.returncode != 0:
+                raise EngineError(
+                    f"the stock SSH account response probe failed for {account_name}: "
+                    f"{done.stderr.strip()[:300] or f'exit {done.returncode}'}"
+                )
+            headers, marker, log_text = done.stdout.partition("log\n")
+            values = dict(line.split("\t", 1) for line in headers.splitlines() if "\t" in line)
+            try:
+                auth_line = int(values["auth_line"])
+                observed_at = (
+                    datetime.fromtimestamp(float(values["observed"]), timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z")
+                )
+            except (KeyError, ValueError) as error:
+                raise EngineError("the SSH response readiness probe returned malformed evidence") from error
+            if marker != "log\n":
+                raise EngineError("the SSH response readiness probe omitted its raw active-response log")
+            actions = active_response.actions(log_text, response, host, trigger)
+            correlation = active_response.correlation(trigger, actions)
+            if active_response.applied(actions, values.get("lock", "")) and correlation is not None:
+                break
+            if time.monotonic() >= readiness_deadline:
+                raise EngineError(
+                    f"the stock SSH response event did not correlate with a real {account_name} lock"
+                )
+            time.sleep(POLL_SECONDS)
+        step_record = {
+            "trigger": trigger,
+            "actions": actions,
+            "correlation": correlation,
+            "lock": {
+                "status": values["lock"],
+                "observed_at": observed_at,
+                "command": f"passwd -S {account_name}",
+            },
+            "auth_line": auth_line,
+            "applied_at": observed_at,
+            "effect": None,
+            "effective_at": None,
+            "effective": None,
+        }
+        if step_id == "s02":
+            record.update(step_record)
+        else:
+            record["by_step"][step_id] = step_record
         self.write()
         return {
             "response_id": response.id,
+            "step_id": step_id,
             "trigger_alert_id": trigger["alert_id"],
             "stock_action_alert_id": correlation["stock_action_alert_id"],
             "alert_ids_match": correlation["alert_ids_match"],
             "source": source,
             "source_ip": source_ip,
             "target": target,
-            "account": response.account,
+            "account": account_name,
             "auth_line": auth_line,
             "applied_at": observed_at,
         }

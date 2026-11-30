@@ -181,14 +181,17 @@ def range_one_step(document: dict, step_id: str) -> dict:
     )
 
 
-def test_range_one_declares_only_the_two_closed_response_doors_and_one_blocked_turn() -> None:
+def test_range_one_declares_only_the_three_closed_response_steps_and_one_blocked_turn() -> None:
     spec = range_spec.load(RANGE_ONE)
 
     assert spec.path_edges == (range_spec.PathEdge("s02", "blocked", "t01", "ssh", "shop"),)
     by_id = {step.id: step for route in spec.routes for step in route.steps}
     assert by_id["s02"].blocked_by == "ssh-account"
     assert by_id["t01"].blocked_by == "web-firewall"
-    assert all(step.blocked_by is None for step_id, step in by_id.items() if step_id not in ("s02", "t01"))
+    assert by_id["t03"].blocked_by == "ssh-account"
+    assert all(
+        step.blocked_by is None for step_id, step in by_id.items() if step_id not in ("s02", "t01", "t03")
+    )
 
 
 def test_blocked_by_rejects_an_unknown_response_and_the_wrong_door() -> None:
@@ -199,8 +202,13 @@ def test_blocked_by_rejects_an_unknown_response_and_the_wrong_door() -> None:
 
     wrong_ssh_step = range_one_document()
     range_one_step(wrong_ssh_step, "s03")["blocked_by"] = "ssh-account"
-    with pytest.raises(range_spec.SpecError, match="only the s02 attacker-to-web SSH step"):
+    with pytest.raises(range_spec.SpecError, match="only s02's declared webadmin password-list hop"):
         range_spec.parse(wrong_ssh_step)
+
+    wrong_t03_credential = range_one_document()
+    range_one_step(wrong_t03_credential, "t03")["transport"]["credential"]["from_step"] = "t02"
+    with pytest.raises(range_spec.SpecError, match="t03's declared release-manager password hop"):
+        range_spec.parse(wrong_t03_credential)
 
     wrong_web_response = range_one_document()
     range_one_step(wrong_web_response, "t01")["blocked_by"] = "ssh-account"

@@ -84,6 +84,188 @@ def event_identity(alert: object) -> dict | None:
     return event if all(isinstance(event[field], str) for field in EVENT_FIELDS) else None
 
 
+def validate_step_response(
+    record: object,
+    step: dict,
+    account: str,
+    expected_exit: int,
+    source_ip: str,
+    alerts: list[dict],
+    action_lines: list[str],
+    auth_lines: list[str],
+    observed_actions: list[dict],
+    *,
+    require_refusal: bool = True,
+) -> dict:
+    name = step.get("id")
+    need(isinstance(record, dict), f"{name} has no SSH response record")
+    trigger = record.get("trigger")
+    need(isinstance(trigger, dict), f"{name} has no Wazuh trigger")
+    need(
+        trigger.get("host") == "web"
+        and trigger.get("rule_id") == 40112
+        and trigger.get("account") == account
+        and trigger.get("source_ip") == source_ip,
+        f"{name} trigger has another target",
+    )
+    manager_alert_id = trigger.get("alert_id")
+    need(isinstance(manager_alert_id, str) and bool(manager_alert_id), f"{name} trigger alert id is absent")
+    trigger_event = trigger.get("event")
+    need(isinstance(trigger_event, dict), f"{name} trigger event identity is absent")
+    retained_alert = next((alert for alert in alerts if alert.get("id") == manager_alert_id), None)
+    need(retained_alert is not None, f"{name} trigger is absent from retained Wazuh alerts")
+    need(event_identity(retained_alert) == trigger_event, f"{name} retained trigger event identity differs")
+    need(
+        trigger.get("time") == trigger_event.get("timestamp")
+        and trigger_event.get("rule_id") == "40112"
+        and trigger_event.get("host") == "web"
+        and trigger_event.get("account") == account
+        and trigger_event.get("source_ip") == source_ip,
+        f"{name} trigger event identity has another target",
+    )
+
+    selected = record.get("actions")
+    need(isinstance(selected, list), f"{name} has no selected response actions")
+    by_program = {}
+    session_result_observed = False
+    for action in selected:
+        need(isinstance(action, dict), f"{name} selected response action is not an object")
+        program = action.get("program")
+        need(program in PROGRAMS, f"{name} selected response programs differ")
+        need(program not in by_program, f"{name} repeats a selected response program")
+        by_program[program] = action
+        action_alert_id = action.get("alert_id")
+        need(isinstance(action_alert_id, str) and bool(action_alert_id), f"{name} action alert id is absent")
+        need(
+            action.get("rule_id") == 40112
+            and action.get("host") == "web"
+            and action.get("account") == account
+            and action.get("source_ip") == source_ip,
+            f"{name} selected action has another target",
+        )
+        need(action.get("command") == "add", f"{name} selected action was not applied")
+        need(action.get("event") == trigger_event, f"{name} selected action belongs to another event")
+        payload = action_payload(
+            raw_line(action_lines, action.get("raw"), "/var/ossec/logs/active-responses.log"), program
+        )
+        embedded = (payload.get("parameters") or {}).get("alert") or {}
+        need(
+            payload.get("command") == "add" and embedded.get("id") == action_alert_id,
+            f"{name} raw action does not match its selected alert",
+        )
+        need(event_identity(embedded) == trigger_event, f"{name} raw action belongs to another event")
+        need(
+            any(
+                isinstance(item, dict)
+                and item.get("program") == program
+                and item.get("alert_id") == action_alert_id
+                and item.get("raw") == action.get("raw")
+                for item in observed_actions
+            ),
+            f"{name} selected action is absent from the final action inventory",
+        )
+        if program == SESSION_PROGRAM and "result" in action:
+            result = action.get("result")
+            need(
+                isinstance(result, dict) and result.get("alert_id") == action_alert_id,
+                f"{name} session result has another alert",
+            )
+            need(
+                result.get("status") in {"processes-ended", "no-processes"},
+                f"{name} session action did not complete",
+            )
+            receipt = action_payload(
+                raw_line(
+                    action_lines,
+                    action.get("result_raw"),
+                    "/var/ossec/logs/active-responses.log",
+                ),
+                program,
+            )
+            need(
+                ((receipt.get("parameters") or {}).get("bluefire_result")) == result,
+                f"{name} raw session receipt differs",
+            )
+            session_result_observed = True
+    need(STOCK_PROGRAM in by_program, f"{name} lacks the selected stock disable-account action")
+    stock_action = by_program[STOCK_PROGRAM]
+    correlation = {
+        "fields": list(EVENT_FIELDS),
+        "manager_alert_id": manager_alert_id,
+        "stock_action_alert_id": stock_action["alert_id"],
+        "alert_ids_match": manager_alert_id == stock_action["alert_id"],
+    }
+    need(record.get("correlation") == correlation, f"{name} response event correlation differs")
+
+    lock = record.get("lock")
+    need(
+        isinstance(lock, dict)
+        and lock.get("status") == "L"
+        and lock.get("command") == f"passwd -S {account}"
+        and lock.get("observed_at") == record.get("applied_at"),
+        f"{name} account was not observed locked",
+    )
+    need(
+        instant(trigger.get("time")) <= instant(record.get("applied_at")) <= instant(step.get("started")),
+        f"{name} response was not applied before its attempt",
+    )
+    cursor_line = record.get("auth_line")
+    need(
+        isinstance(cursor_line, int) and not isinstance(cursor_line, bool) and cursor_line >= 0,
+        f"{name} has no pre-attempt auth cursor",
+    )
+    summary = {
+        "selected_programs": sorted(by_program),
+        "unobserved_programs": sorted(PROGRAMS - set(by_program)),
+        "session_action_observed": SESSION_PROGRAM in by_program,
+        "session_result_observed": session_result_observed,
+        **correlation,
+    }
+    if not require_refusal:
+        need(record.get("effective") is not True, f"{name} continued despite an effective SSH response")
+        return summary
+
+    need(record.get("effective") is True, f"{name} response was not effective")
+    effect = record.get("effect")
+    need(
+        isinstance(effect, dict)
+        and effect.get("kind") == "ssh-password-denied"
+        and effect.get("step") == name
+        and effect.get("source_ip") == source_ip
+        and effect.get("account") == account
+        and effect.get("exit_code") == expected_exit,
+        f"{name} has no exact observed SSH refusal effect",
+    )
+    auth = effect.get("auth") or {}
+    reference = auth.get("raw")
+    denied_line = raw_line(auth_lines, reference, "/var/log/auth.log")
+    line_number = reference.get("line") if isinstance(reference, dict) else None
+    need(isinstance(line_number, int) and line_number > cursor_line, f"{name} denial is not after its cursor")
+    denied = re.fullmatch(
+        rf"(?P<time>\S+) web sshd\[\d+\]: Failed password for {re.escape(account)} "
+        rf"from {re.escape(source_ip)} port \d+ ssh2",
+        denied_line,
+    )
+    need(denied is not None, f"{name} retained auth line is not its denied account")
+    denied_at = denied.group("time")
+    need(
+        auth.get("time") == denied_at and record.get("effective_at") == denied_at,
+        f"{name} refusal time differs from its retained auth line",
+    )
+    accepted = re.compile(
+        rf"Accepted password for {re.escape(account)} from {re.escape(source_ip)} port \d+ ssh2$"
+    )
+    need(
+        not any(accepted.search(line) for line in auth_lines[cursor_line:]),
+        f"{name} accepted the guarded password after its cursor",
+    )
+    need(
+        instant(record.get("applied_at")) <= instant(denied_at),
+        f"{name} refusal preceded response application",
+    )
+    return summary
+
+
 def validate(case: str, manifest: dict, run: Path) -> dict:
     need(case in {"ssh-open", "shop-open", "ssh-account", "both-guards"}, "unknown hosted case")
     record = (manifest.get("response") or {}).get("ssh")
@@ -133,6 +315,7 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
             record.get("lock") is None and record.get("effect") is None and record.get("effective") is None,
             "an open case claims a response effect",
         )
+        need(record.get("by_step") == {}, "an open case has per-step response evidence")
         need(actions == [] and ordinary["action_count"] == 0, "an open case has response action inventory")
         return {
             "mode": "off",
@@ -149,130 +332,77 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
     attacker = ((manifest.get("containers") or {}).get("attacker") or {}).get("addresses") or {}
     source_ip = attacker.get("edge")
     need(isinstance(source_ip, str) and bool(source_ip), "attacker edge address is absent")
-    trigger = record.get("trigger")
-    need(isinstance(trigger, dict), "the guarded run has no Wazuh trigger")
-    need(
-        trigger.get("host") == "web" and trigger.get("rule_id") == 40112,
-        "the trigger is not web's stock rule",
-    )
-    need(
-        trigger.get("account") == "webadmin" and trigger.get("source_ip") == source_ip,
-        "the trigger has the wrong account or source",
-    )
-    alert_id = trigger.get("alert_id")
-    need(isinstance(alert_id, str) and bool(alert_id), "the trigger alert id is absent")
-    trigger_event = trigger.get("event")
-    need(isinstance(trigger_event, dict), "the trigger event identity is absent")
     alerts = json_lines(run / ALERTS)
-    retained_alert = next((alert for alert in alerts if alert.get("id") == alert_id), None)
-    need(retained_alert is not None, "the selected trigger is absent from retained Wazuh alerts")
-    need(event_identity(retained_alert) == trigger_event, "the retained trigger event identity differs")
-    need(
-        trigger.get("time") == trigger_event.get("timestamp")
-        and trigger_event.get("rule_id") == "40112"
-        and trigger_event.get("host") == "web"
-        and trigger_event.get("account") == "webadmin"
-        and trigger_event.get("source_ip") == source_ip,
-        "the trigger event identity has another target",
-    )
-    selected = record.get("actions")
-    need(isinstance(selected, list), "the guarded run has no selected response actions")
-    by_program = {}
-    for action in selected:
-        need(isinstance(action, dict), "a selected response action is not an object")
-        program = action.get("program")
-        need(program in PROGRAMS, "the selected response programs differ")
-        need(program not in by_program, "the guarded run repeats a selected response program")
-        by_program[program] = action
-    need(STOCK_PROGRAM in by_program, "the guarded run lacks the selected stock disable-account action")
-    selected_programs = sorted(by_program)
-    unobserved_programs = sorted(PROGRAMS - set(by_program))
-    lines = (run / ACTION_LOG).read_text(encoding="utf-8").splitlines()
-    session_result_observed = False
-    for action in selected:
-        action_alert_id = action.get("alert_id")
-        need(isinstance(action_alert_id, str) and bool(action_alert_id), "selected action alert id is absent")
-        need(
-            action.get("rule_id") == 40112 and action.get("host") == "web",
-            "selected action has another rule or host",
-        )
-        need(
-            action.get("account") == "webadmin" and action.get("source_ip") == source_ip,
-            "selected action has another target",
-        )
-        need(action.get("command") == "add", "selected action was not applied")
-        need(action.get("event") == trigger_event, "selected action belongs to another event")
-        program = action["program"]
-        payload = action_payload(
-            raw_line(lines, action.get("raw"), "/var/ossec/logs/active-responses.log"), program
-        )
-        alert = (payload.get("parameters") or {}).get("alert") or {}
-        need(
-            payload.get("command") == "add" and alert.get("id") == action_alert_id,
-            "raw action does not match selected alert",
-        )
-        need(event_identity(alert) == trigger_event, "raw action belongs to another event")
-        if program == SESSION_PROGRAM and "result" in action:
-            result = action.get("result")
-            need(
-                isinstance(result, dict) and result.get("alert_id") == action_alert_id,
-                "session result has another alert",
-            )
-            need(
-                result.get("status") in {"processes-ended", "no-processes"}, "session action did not complete"
-            )
-            receipt = action_payload(
-                raw_line(lines, action.get("result_raw"), "/var/ossec/logs/active-responses.log"), program
-            )
-            need(
-                ((receipt.get("parameters") or {}).get("bluefire_result")) == result,
-                "raw session receipt differs",
-            )
-            session_result_observed = True
-    stock_action = by_program[STOCK_PROGRAM]
-    expected_correlation = {
-        "fields": list(EVENT_FIELDS),
-        "manager_alert_id": alert_id,
-        "stock_action_alert_id": stock_action["alert_id"],
-        "alert_ids_match": alert_id == stock_action["alert_id"],
-    }
-    need(record.get("correlation") == expected_correlation, "response event correlation differs")
-    lock = record.get("lock")
-    need(isinstance(lock, dict) and lock.get("status") == "L", "guarded account was not observed locked")
     steps = (manifest.get("path") or {}).get("steps") or []
     need(len(steps) >= 2 and steps[1].get("id") == "s02", "the guarded SSH step is absent")
-    need(
-        instant(trigger.get("time")) <= instant(record.get("applied_at")) <= instant(steps[1].get("started")),
-        "response was not applied before s02",
-    )
-    need(record.get("effective") is True, "guarded response was not effective")
-    effect = record.get("effect")
-    need(
-        isinstance(effect, dict) and effect.get("kind") == "ssh-password-denied",
-        "no observed SSH refusal effect",
-    )
-    need(
-        effect.get("step") == "s02"
-        and effect.get("source_ip") == source_ip
-        and effect.get("account") == "webadmin",
-        "SSH refusal belongs to another step/source",
-    )
-    need(effect.get("exit_code") == 5, "SSH refusal did not exhaust exact password denials")
-    auth_line = raw_line(
-        (run / AUTH_LOG).read_text(encoding="utf-8").splitlines(),
-        (effect.get("auth") or {}).get("raw"),
-        "/var/log/auth.log",
-    )
-    need(
-        re.search(rf"Failed password for webadmin from {re.escape(source_ip)} port \d+ ssh2$", auth_line)
-        is not None,
-        "retained auth line is not the denied guarded account",
-    )
-    need(
-        instant(record.get("applied_at")) <= instant(record.get("effective_at")),
-        "SSH refusal preceded response application",
+    action_lines = (run / ACTION_LOG).read_text(encoding="utf-8").splitlines()
+    auth_lines = (run / AUTH_LOG).read_text(encoding="utf-8").splitlines()
+    by_step = record.get("by_step")
+    need(isinstance(by_step, dict), "SSH response per-step evidence is malformed")
+    need(set(by_step) <= {"t03"}, "SSH response has evidence for an undeclared guarded step")
+    if case != "ssh-account":
+        need(by_step == {}, "a case that did not run t03 has t03 response evidence")
+    s02 = validate_step_response(
+        record,
+        steps[1],
+        "webadmin",
+        5,
+        source_ip,
+        alerts,
+        action_lines,
+        auth_lines,
+        actions,
     )
     need(ordinary.get("action_count", 0) <= observed["action_count"], "ordinary actions exceed total actions")
+    t03_result = {"outcome": "not-run"}
+    if case == "ssh-account":
+        t03 = next((step for step in steps if step.get("id") == "t03"), None)
+        need(isinstance(t03, dict), "ssh-account has no measured t03 step")
+        t03_record = by_step.get("t03")
+        if t03.get("happened") == "blocked":
+            t03_proof = validate_step_response(
+                t03_record,
+                t03,
+                "release-manager",
+                255,
+                source_ip,
+                alerts,
+                action_lines,
+                auth_lines,
+                actions,
+            )
+            statuses = observed.get("account_status")
+            need(
+                isinstance(statuses, list)
+                and any(
+                    isinstance(status, dict)
+                    and status.get("account") == "release-manager"
+                    and status.get("status") == "L"
+                    for status in statuses
+                ),
+                "the final account inventory does not retain the t03 lock",
+            )
+            t03_result = {"outcome": "blocked", **t03_proof}
+        else:
+            need(
+                t03.get("happened") in {"took effect", "attempted without effect"},
+                "t03 has no exact measured continuation outcome",
+            )
+            t03_proof = None
+            if isinstance(t03_record, dict):
+                t03_proof = validate_step_response(
+                    t03_record,
+                    t03,
+                    "release-manager",
+                    255,
+                    source_ip,
+                    alerts,
+                    action_lines,
+                    auth_lines,
+                    actions,
+                    require_refusal=False,
+                )
+            t03_result = {"outcome": "continued", **(t03_proof or {})}
     return {
         "mode": "account",
         "actions": observed["action_count"],
@@ -281,16 +411,17 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
         "ordinary_locked_accounts": len(locked),
         "ordinary_denials": len(denied),
         "configured_programs": sorted(PROGRAMS),
-        "selected_programs": selected_programs,
-        "unobserved_programs": unobserved_programs,
+        "selected_programs": s02["selected_programs"],
+        "unobserved_programs": s02["unobserved_programs"],
         "stock_action_observed": True,
         "account_lock_observed": True,
         "fresh_refusal_observed": True,
-        "session_action_observed": SESSION_PROGRAM in by_program,
-        "session_result_observed": session_result_observed,
-        "manager_alert_id": alert_id,
-        "stock_action_alert_id": stock_action["alert_id"],
-        "alert_ids_match": expected_correlation["alert_ids_match"],
+        "session_action_observed": s02["session_action_observed"],
+        "session_result_observed": s02["session_result_observed"],
+        "manager_alert_id": s02["manager_alert_id"],
+        "stock_action_alert_id": s02["stock_action_alert_id"],
+        "alert_ids_match": s02["alert_ids_match"],
+        "t03": t03_result,
     }
 
 
@@ -318,6 +449,8 @@ def main(argv: list[str]) -> int:
             f"; session action observed: {session_action}; session result observed: {session_result}; "
             f"alert IDs match: {ids_match}"
         )
+        if result.get("t03", {}).get("outcome") != "not-run":
+            summary += f"; t03 outcome: {result['t03']['outcome']}"
     print(summary)
     return 0
 

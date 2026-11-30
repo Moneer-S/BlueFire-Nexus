@@ -211,7 +211,7 @@ def test_trigger_and_actions_bind_one_event_while_retaining_split_alert_ids() ->
     older = alert("1700000000.1", "2026-11-29T20:00:00.000Z")
     newer = alert("1700000001.1", "2026-11-29T20:00:01.000Z")
     action_id = "1700000001.9"
-    chosen = active_response.trigger([older, newer], RESPONSE, "web", "10.20.0.2")
+    chosen = active_response.trigger([older, newer], RESPONSE, "web", "10.20.0.2", "webadmin")
     result = json.dumps(
         {
             "version": 1,
@@ -301,7 +301,7 @@ def test_trigger_and_actions_bind_one_event_while_retaining_split_alert_ids() ->
 )
 def test_actions_reject_an_unrelated_event_with_the_same_rule_account_and_source(changed) -> None:
     manager_alert = alert()
-    selected = active_response.trigger([manager_alert], RESPONSE, "web", "10.20.0.2")
+    selected = active_response.trigger([manager_alert], RESPONSE, "web", "10.20.0.2", "webadmin")
     raw = "2026/11/29 20:00:02 active-response/bin/disable-account: " + add_message(
         "disable-account", "1700000000.9", **changed
     )
@@ -450,7 +450,7 @@ def test_manifest_exposes_real_rule_global_cost_to_the_ordinary_ssh_job(tmp_path
     }
 
 
-def test_readiness_binds_the_live_lock_and_stock_action_to_the_chosen_alert(
+def test_readiness_binds_each_live_lock_and_stock_action_without_overwriting_s02(
     tmp_path: Path,
 ) -> None:
     run = engine.Run(
@@ -462,48 +462,89 @@ def test_readiness_binds_the_live_lock_and_stock_action_to_the_chosen_alert(
         ssh_response_mode=active_response.ACCOUNT,
     )
     run.containers = {"manager": "manager-id", "web": "web-id"}
-    run.grep_alerts = lambda text: [alert()]
+    s02_alert = alert()
+    t03_alert = alert(
+        "1700000010.1",
+        "2026-11-29T20:00:10.000Z",
+        account="release-manager",
+        source_port="42000",
+    )
+    run.grep_alerts = lambda text: [s02_alert, t03_alert]
     run.write = lambda: None
-    action_id = "1700000000.9"
-    raw = (
+    s02_action_id = "1700000000.9"
+    t03_action_id = "1700000010.9"
+    s02_raw = (
         f"2026/11/29 20:00:02 active-response/bin/disable-account: "
-        f"{add_message('disable-account', action_id)}"
+        f"{add_message('disable-account', s02_action_id)}"
+    )
+    t03_raw = (
+        f"2026/11/29 20:00:12 active-response/bin/disable-account: "
+        f"{add_message('disable-account', t03_action_id, account='release-manager', source_port='42000', moment=t03_alert['timestamp'], full_log=t03_alert['full_log'])}"
     )
     scripts = []
 
     def execute(identifier, script, timeout, tag):
         scripts.append((identifier, script, timeout, tag))
+        if len(scripts) == 2:
+            # The old s02 action and release-manager L are not enough: retry
+            # until the exact t03 event/action is retained, then take its cursor.
+            return subprocess.CompletedProcess(
+                [],
+                0,
+                "lock\tL\nauth_line\t2379\nobserved\t1795982413.0\nlog\n" + s02_raw,
+                "",
+            )
+        if len(scripts) == 3:
+            return subprocess.CompletedProcess(
+                [],
+                0,
+                "lock\tL\nauth_line\t2381\nobserved\t1795982414.0\nlog\n" + s02_raw + "\n" + t03_raw,
+                "",
+            )
         return subprocess.CompletedProcess(
             [],
             0,
-            "lock\tL\nauth_line\t40\nobserved\t1795982404.0\nlog\n" + raw,
+            "lock\tL\nauth_line\t40\nobserved\t1795982404.0\nlog\n" + s02_raw,
             "",
         )
 
     run.execute = execute
 
-    cursor = run.wait_ssh_account_response("attacker", "web", "10.20.0.2")
+    cursor = run.wait_ssh_account_response("attacker", "web", "10.20.0.2", "webadmin", "s02")
 
     assert cursor["trigger_alert_id"] == "1700000000.1"
-    assert cursor["stock_action_alert_id"] == action_id
+    assert cursor["stock_action_alert_id"] == s02_action_id
     assert cursor["alert_ids_match"] is False
     assert cursor["auth_line"] == 40
     assert scripts[0][0] == "web-id"
     assert "1700000000.1" not in scripts[0][1]
-    assert action_id not in scripts[0][1]
-    assert '"command":"add"' in scripts[0][1]
+    assert s02_action_id not in scripts[0][1]
     assert "end-account-sessions" not in scripts[0][1]
-    assert '"command":"result"' not in scripts[0][1]
     assert scripts[0][3] == "engine:response"
     response = run.manifest["response"]["ssh"]
     assert response["lock"]["status"] == "L"
     assert [item["program"] for item in response["actions"]] == ["disable-account"]
     assert response["correlation"]["manager_alert_id"] == "1700000000.1"
-    assert response["correlation"]["stock_action_alert_id"] == action_id
+    assert response["correlation"]["stock_action_alert_id"] == s02_action_id
     assert response["correlation"]["alert_ids_match"] is False
 
+    t03_cursor = run.wait_ssh_account_response("attacker", "web", "10.20.0.2", "release-manager", "t03")
 
-def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path: Path) -> None:
+    assert t03_cursor["trigger_alert_id"] == t03_alert["id"]
+    assert t03_cursor["stock_action_alert_id"] == t03_action_id
+    assert t03_cursor["auth_line"] == 2381
+    assert len(scripts) == 3
+    assert response["trigger"]["account"] == "webadmin"
+    assert response["actions"][0]["alert_id"] == s02_action_id
+    assert response["auth_line"] == 40
+    assert set(response["by_step"]) == {"t03"}
+    assert response["by_step"]["t03"]["trigger"]["account"] == "release-manager"
+    assert response["by_step"]["t03"]["actions"][0]["alert_id"] == t03_action_id
+    assert response["by_step"]["t03"]["lock"]["command"] == "passwd -S release-manager"
+    assert response["by_step"]["t03"]["auth_line"] == 2381
+
+
+def test_hosted_gate_requires_raw_t03_stock_lock_and_post_cursor_refusal(tmp_path: Path) -> None:
     run = tmp_path / "run"
     action_log = run / response_gate.ACTION_LOG
     auth_log = run / response_gate.AUTH_LOG
@@ -511,53 +552,72 @@ def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path
     action_log.parent.mkdir(parents=True)
     auth_log.parent.mkdir(parents=True)
     alerts_log.parent.mkdir(parents=True)
-    trigger_alert = alert(moment="2026-11-29T20:00:00.000Z")
-    action_id = "1700000000.9"
+    s02_alert = alert(moment="2026-11-29T20:00:00.000Z")
+    t03_alert = alert(
+        "1700000012.1",
+        "2026-11-29T20:00:12.000Z",
+        account="release-manager",
+        source_port="42000",
+    )
+    s02_action_id = "1700000000.9"
+    t03_action_id = "1700000012.9"
     action_log.write_text(
         f"2026/11/29 20:00:02 active-response/bin/disable-account: "
-        f"{add_message('disable-account', action_id)}\n",
+        f"{add_message('disable-account', s02_action_id)}\n"
+        f"2026/11/29 20:00:14 active-response/bin/disable-account: "
+        f"{add_message('disable-account', t03_action_id, account='release-manager', source_port='42000', moment=t03_alert['timestamp'], full_log=t03_alert['full_log'])}\n",
         encoding="utf-8",
     )
-    auth_log.write_text(
+    retained_auth = (
         "2026-11-29T20:00:06+00:00 web sshd[91]: "
-        "Failed password for webadmin from 10.20.0.2 port 41000 ssh2\n",
-        encoding="utf-8",
+        "Failed password for webadmin from 10.20.0.2 port 41000 ssh2\n"
+        # This t02 cleanup denial is before the t03 cursor and cannot prove t03.
+        "2026-11-29T20:00:16+00:00 web sshd[92]: "
+        "Failed password for release-manager from 10.20.0.2 port 42001 ssh2\n"
+        "2026-11-29T20:00:20+00:00 web sshd[93]: "
+        "Failed password for release-manager from 10.20.0.2 port 42002 ssh2\n"
     )
-    alerts_log.write_text(json.dumps(trigger_alert) + "\n", encoding="utf-8")
-    stock_action = {
-        "alert_id": action_id,
-        "rule_id": 40112,
-        "host": "web",
-        "source_ip": "10.20.0.2",
-        "source_port": "41000",
-        "account": "webadmin",
-        "program": "disable-account",
-        "command": "add",
-        "logged_at": "2026-11-29T20:00:02Z",
-        "event": active_response.event_identity(trigger_alert),
-        "raw": {
+    auth_log.write_text(retained_auth, encoding="utf-8")
+    alerts_log.write_text(json.dumps(s02_alert) + "\n" + json.dumps(t03_alert) + "\n", encoding="utf-8")
+
+    def stock_action(trigger_alert: dict, action_id: str, line: int, logged_at: str) -> dict:
+        return {
+            "alert_id": action_id,
+            "rule_id": 40112,
             "host": "web",
-            "path": str(response_gate.ACTION_LOG).removeprefix("raw/hosts/web"),
-            "line": 1,
-        },
-    }
+            "source_ip": "10.20.0.2",
+            "source_port": trigger_alert["data"]["srcport"],
+            "account": trigger_alert["data"]["dstuser"],
+            "program": "disable-account",
+            "command": "add",
+            "logged_at": logged_at,
+            "event": active_response.event_identity(trigger_alert),
+            "raw": {
+                "host": "web",
+                "path": str(response_gate.ACTION_LOG).removeprefix("raw/hosts/web"),
+                "line": line,
+            },
+        }
+
+    s02_action = stock_action(s02_alert, s02_action_id, 1, "2026-11-29T20:00:02Z")
+    t03_action = stock_action(t03_alert, t03_action_id, 2, "2026-11-29T20:00:14Z")
     response = active_response.initial(RESPONSE, "web", active_response.ACCOUNT)
     response.update(
         {
             "trigger": {
-                "alert_id": trigger_alert["id"],
-                "time": trigger_alert["timestamp"],
+                "alert_id": s02_alert["id"],
+                "time": s02_alert["timestamp"],
                 "host": "web",
                 "rule_id": 40112,
                 "source_ip": "10.20.0.2",
                 "account": "webadmin",
-                "event": active_response.event_identity(trigger_alert),
+                "event": active_response.event_identity(s02_alert),
             },
-            "actions": [stock_action],
+            "actions": [s02_action],
             "correlation": {
                 "fields": list(active_response.EVENT_FIELDS),
-                "manager_alert_id": trigger_alert["id"],
-                "stock_action_alert_id": action_id,
+                "manager_alert_id": s02_alert["id"],
+                "stock_action_alert_id": s02_action_id,
                 "alert_ids_match": False,
             },
             "lock": {
@@ -565,6 +625,7 @@ def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path
                 "observed_at": "2026-11-29T20:00:04Z",
                 "command": "passwd -S webadmin",
             },
+            "auth_line": 0,
             "applied_at": "2026-11-29T20:00:04Z",
             "effect": {
                 "kind": "ssh-password-denied",
@@ -581,10 +642,66 @@ def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path
             "effective": True,
         }
     )
-    response["observed"].update({"actions": [stock_action], "action_count": 1})
+    t03_record = {
+        "trigger": {
+            "alert_id": t03_alert["id"],
+            "time": t03_alert["timestamp"],
+            "host": "web",
+            "rule_id": 40112,
+            "source_ip": "10.20.0.2",
+            "account": "release-manager",
+            "event": active_response.event_identity(t03_alert),
+        },
+        "actions": [t03_action],
+        "correlation": {
+            "fields": list(active_response.EVENT_FIELDS),
+            "manager_alert_id": t03_alert["id"],
+            "stock_action_alert_id": t03_action_id,
+            "alert_ids_match": False,
+        },
+        "lock": {
+            "status": "L",
+            "observed_at": "2026-11-29T20:00:18Z",
+            "command": "passwd -S release-manager",
+        },
+        "auth_line": 2,
+        "applied_at": "2026-11-29T20:00:18Z",
+        "effect": {
+            "kind": "ssh-password-denied",
+            "step": "t03",
+            "source_ip": "10.20.0.2",
+            "account": "release-manager",
+            "exit_code": 255,
+            "auth": {
+                "time": "2026-11-29T20:00:20+00:00",
+                "raw": {"host": "web", "path": "/var/log/auth.log", "line": 3},
+            },
+        },
+        "effective_at": "2026-11-29T20:00:20+00:00",
+        "effective": True,
+    }
+    response["by_step"]["t03"] = t03_record
+    response["observed"].update(
+        {
+            "actions": [s02_action, t03_action],
+            "action_count": 2,
+            "account_status": [
+                {"account": "webadmin", "status": "L"},
+                {"account": "release-manager", "status": "L"},
+            ],
+        }
+    )
     manifest = {
         "containers": {"attacker": {"addresses": {"edge": "10.20.0.2"}}},
-        "path": {"steps": [{"id": "s01"}, {"id": "s02", "started": "2026-11-29T20:00:05Z"}]},
+        "path": {
+            "steps": [
+                {"id": "s01"},
+                {"id": "s02", "started": "2026-11-29T20:00:05Z", "happened": "blocked"},
+                {"id": "t01"},
+                {"id": "t02"},
+                {"id": "t03", "started": "2026-11-29T20:00:19Z", "happened": "blocked"},
+            ]
+        },
         "response": {"ssh": response},
     }
 
@@ -596,16 +713,52 @@ def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path
     assert result["session_action_observed"] is False
     assert result["session_result_observed"] is False
     assert result["unobserved_programs"] == ["end-account-sessions"]
-    assert result["manager_alert_id"] == trigger_alert["id"]
-    assert result["stock_action_alert_id"] == action_id
+    assert result["manager_alert_id"] == s02_alert["id"]
+    assert result["stock_action_alert_id"] == s02_action_id
     assert result["alert_ids_match"] is False
-    response["lock"]["status"] = "P"
+    assert result["t03"]["outcome"] == "blocked"
+    assert result["t03"]["manager_alert_id"] == t03_alert["id"]
+    assert result["t03"]["stock_action_alert_id"] == t03_action_id
+
+    saved_actions = t03_record["actions"]
+    t03_record["actions"] = []
+    with pytest.raises(ValueError, match="lacks the selected stock"):
+        response_gate.validate("ssh-account", manifest, run)
+    t03_record["actions"] = saved_actions
+
+    t03_record["lock"]["status"] = "P"
     with pytest.raises(ValueError, match="not observed locked"):
         response_gate.validate("ssh-account", manifest, run)
-    response["lock"]["status"] = "L"
-    auth_log.write_text("", encoding="utf-8")
-    with pytest.raises(ValueError, match="raw line is outside"):
+    t03_record["lock"]["status"] = "L"
+
+    t03_record["lock"]["command"] = "passwd -S webadmin"
+    with pytest.raises(ValueError, match="not observed locked"):
         response_gate.validate("ssh-account", manifest, run)
+    t03_record["lock"]["command"] = "passwd -S release-manager"
+
+    t03_record["effect"]["auth"]["raw"]["line"] = 2
+    with pytest.raises(ValueError, match="denial is not after its cursor"):
+        response_gate.validate("ssh-account", manifest, run)
+    t03_record["effect"]["auth"]["raw"]["line"] = 3
+
+    auth_log.write_text(
+        retained_auth + "2026-11-29T20:00:21+00:00 web sshd[94]: "
+        "Accepted password for release-manager from 10.20.0.2 port 42003 ssh2\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="accepted the guarded password"):
+        response_gate.validate("ssh-account", manifest, run)
+
+    auth_log.write_text(retained_auth, encoding="utf-8")
+    manifest["path"]["steps"][4]["happened"] = "attempted without effect"
+    t03_record["effect"] = {"basis": "the exact guarded attempt had no fresh refusal"}
+    t03_record["effective_at"] = None
+    t03_record["effective"] = False
+
+    continued = response_gate.validate("ssh-account", manifest, run)
+
+    assert continued["t03"]["outcome"] == "continued"
+    assert continued["t03"]["stock_action_alert_id"] == t03_action_id
 
 
 def test_block_proof_retains_split_ids_and_fresh_effect_evidence(monkeypatch) -> None:
@@ -698,6 +851,11 @@ def guarded_step() -> dict:
         "transport": {
             "kind": "ssh",
             "hops": [{"source": "attacker", "target": "web", "account": "webadmin"}],
+            "credential": {
+                "kind": "password-list",
+                "path": "/tmp/credstuffuserpass.txt",
+                "from_step": "s01",
+            },
         },
         "exit_code": 5,
     }
@@ -705,11 +863,40 @@ def guarded_step() -> dict:
 
 def response_cursor() -> dict:
     return {
+        "step_id": "s02",
         "source": "attacker",
         "source_ip": "10.20.0.2",
         "target": "web",
         "account": "webadmin",
         "auth_line": 40,
+    }
+
+
+def guarded_t03_step() -> dict:
+    return {
+        "id": "t03",
+        "launcher": {"host": "attacker", "account": "root"},
+        "transport": {
+            "kind": "ssh",
+            "hops": [{"source": "attacker", "target": "web", "account": "release-manager"}],
+            "credential": {
+                "kind": "password",
+                "path": "/run/bluefire/release-manager.password",
+                "from_step": "t01",
+            },
+        },
+        "exit_code": 255,
+    }
+
+
+def t03_response_cursor() -> dict:
+    return {
+        "step_id": "t03",
+        "source": "attacker",
+        "source_ip": "10.20.0.2",
+        "target": "web",
+        "account": "release-manager",
+        "auth_line": 2379,
     }
 
 
@@ -727,6 +914,137 @@ def test_only_a_fresh_attacker_origin_auth_denial_makes_the_response_effective()
     assert "attacker-origin SSH attempt reached web" in basis
     assert evidence[0]["auth"]["raw"]["line"] == 41
     assert effective_at == "2026-11-29T20:00:05.123456+00:00"
+
+
+def test_t03_rejects_the_pre_cursor_cleanup_denial_and_binds_its_later_refusal() -> None:
+    after_cursor = "\n".join(
+        [
+            "2026-11-29T20:38:19.600000+00:00 web sshd[100]: "
+            "Failed password for another-account from 10.20.0.2 port 49125 ssh2",
+            "2026-11-29T20:38:19.700000+00:00 web sshd[101]: "
+            "Connection closed by authenticating user release-manager 10.20.0.2 port 49126 [preauth]",
+            "2026-11-29T20:38:19.761000+00:00 web sshd[102]: "
+            "Failed password for release-manager from 10.20.0.2 port 49127 ssh2",
+        ]
+    )
+
+    result, basis, evidence, effective_at = active_response.ssh_effect(
+        guarded_t03_step(), t03_response_cursor(), after_cursor
+    )
+
+    assert result == "pass"
+    assert "release-manager" in basis
+    assert evidence[0]["auth"]["raw"]["line"] == 2382
+    assert effective_at == "2026-11-29T20:38:19.761000+00:00"
+
+
+def test_t03_exit_alone_cannot_replace_its_exact_credential_and_fresh_denial() -> None:
+    denial = (
+        "2026-11-29T20:38:19.761000+00:00 web sshd[102]: "
+        "Failed password for release-manager from 10.20.0.2 port 49127 ssh2\n"
+    )
+    wrong_credential = guarded_t03_step()
+    wrong_credential["transport"]["credential"]["from_step"] = "t02"
+    assert active_response.ssh_effect(wrong_credential, t03_response_cursor(), denial)[0] == "error"
+
+    accepted = denial + (
+        "2026-11-29T20:38:19.800000+00:00 web sshd[103]: "
+        "Accepted password for release-manager from 10.20.0.2 port 49128 ssh2\n"
+    )
+    assert active_response.ssh_effect(guarded_t03_step(), t03_response_cursor(), accepted)[0] == "fail"
+    assert active_response.ssh_effect(guarded_t03_step(), t03_response_cursor(), "")[0] == "fail"
+
+
+def test_t03_proof_updates_only_its_by_step_record() -> None:
+    response = active_response.initial(RESPONSE, "web", active_response.ACCOUNT)
+    response.update(
+        {
+            "effect": {"kind": "ssh-password-denied", "step": "s02"},
+            "effective_at": "2026-11-29T20:00:05+00:00",
+            "effective": True,
+        }
+    )
+    manager_alert = alert(
+        "1700000010.1",
+        "2026-11-29T20:38:14.000Z",
+        account="release-manager",
+        source_port="49124",
+    )
+    event = active_response.event_identity(manager_alert)
+    action_id = "1700000010.9"
+    response["by_step"]["t03"] = {
+        "trigger": {
+            "alert_id": manager_alert["id"],
+            "time": manager_alert["timestamp"],
+            "host": "web",
+            "rule_id": 40112,
+            "source_ip": "10.20.0.2",
+            "account": "release-manager",
+            "event": event,
+        },
+        "actions": [
+            {
+                "alert_id": action_id,
+                "rule_id": 40112,
+                "host": "web",
+                "source_ip": "10.20.0.2",
+                "source_port": "49124",
+                "account": "release-manager",
+                "program": "disable-account",
+                "command": "add",
+                "logged_at": "2026-11-29T20:38:14Z",
+                "event": event,
+                "raw": {
+                    "host": "web",
+                    "path": "/var/ossec/logs/active-responses.log",
+                    "line": 9,
+                },
+            }
+        ],
+        "correlation": {
+            "fields": list(active_response.EVENT_FIELDS),
+            "manager_alert_id": manager_alert["id"],
+            "stock_action_alert_id": action_id,
+            "alert_ids_match": False,
+        },
+        "lock": {
+            "status": "L",
+            "observed_at": "2026-11-29T20:38:19Z",
+            "command": "passwd -S release-manager",
+        },
+        "auth_line": 2379,
+        "applied_at": "2026-11-29T20:38:19Z",
+        "effect": None,
+        "effective_at": None,
+        "effective": None,
+    }
+    written = []
+    fake_run = SimpleNamespace(
+        ssh_response_mode=active_response.ACCOUNT,
+        manifest={"response": {"ssh": response}},
+        auth_after_response=lambda cursor: "\n".join(
+            [
+                "2026-11-29T20:38:19.600000+00:00 web sshd[100]: unrelated",
+                "2026-11-29T20:38:19.700000+00:00 web sshd[101]: unrelated",
+                "2026-11-29T20:38:19.761000+00:00 web sshd[102]: "
+                "Failed password for release-manager from 10.20.0.2 port 49127 ssh2",
+            ]
+        ),
+        write=lambda: written.append(True),
+    )
+
+    proof = active_response.BlockProofProvider(fake_run).after(
+        "ssh-account", guarded_t03_step(), t03_response_cursor()
+    )
+
+    assert proof.result == "pass"
+    assert proof.evidence[0]["step"] == "t03"
+    assert proof.evidence[1]["auth"]["raw"]["line"] == 2382
+    assert response["effect"]["step"] == "s02"
+    assert response["effective"] is True
+    assert response["by_step"]["t03"]["effect"]["step"] == "t03"
+    assert response["by_step"]["t03"]["effective"] is True
+    assert written == [True]
 
 
 @pytest.mark.parametrize(
