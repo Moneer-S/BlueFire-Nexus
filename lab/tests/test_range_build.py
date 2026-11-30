@@ -369,11 +369,13 @@ def test_keys_are_made_in_the_keys_stage_and_copied_with_their_owner_and_mode() 
 
 
 def test_every_bake_target_refreshes_the_shared_random_keys_stage(tmp_path: Path) -> None:
-    rendered = build.render(loaded(), tmp_path / "range", fake_get)
+    spec = loaded()
+    rendered = build.render(spec, tmp_path / "range", fake_get)
     plan = json.loads((rendered.folder / build.BAKE).read_text())
 
     assert set(plan["target"]) == {"manager", "web", "db", "inet"}
     assert all(target["no-cache-filter"] == ["keys"] for target in plan["target"].values())
+    assert (rendered.folder / "files" / "keys.sh").read_text() == build.keys_script(spec)
 
 
 def test_the_ssh_server_takes_the_spec_settings_and_pam_unix_loses_its_delay() -> None:

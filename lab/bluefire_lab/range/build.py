@@ -904,7 +904,7 @@ def files(
     if built:
         found["files/rsyslog.conf"] = RSYSLOG_CONF.encode()
         found["files/snoopy.ini"] = SNOOPY_INI.encode()
-    if "FROM ubuntu AS keys" in found[DOCKERFILE].decode():
+    if needs_keys(built):
         found["files/keys.sh"] = keys_script(spec).encode()
     for host in built:
         found.update(host_files(spec, host))
