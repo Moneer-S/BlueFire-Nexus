@@ -54,10 +54,21 @@ def action_payload(line: str, program: str) -> dict:
 
 
 def validate(case: str, manifest: dict, run: Path) -> dict:
-    need(case in {"ssh-open", "shop-open", "ssh-account", "both-guards"}, "unknown hosted case")
+    need(
+        case
+        in {
+            "ssh-open",
+            "shop-open",
+            "ssh-account",
+            "both-guards",
+            "ssh-fail2ban",
+            "shop-fail2ban",
+        },
+        "unknown hosted case",
+    )
     record = (manifest.get("response") or {}).get("ssh")
     need(isinstance(record, dict), "manifest has no declared SSH response")
-    expected_mode = "off" if case in {"ssh-open", "shop-open"} else "account"
+    expected_mode = "account" if case in {"ssh-account", "both-guards"} else "off"
     need(
         record.get("id") == "ssh-account" and record.get("mode") == expected_mode,
         "SSH response mode or id differs",

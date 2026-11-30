@@ -46,7 +46,16 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import active_response, activity, atomics, end_account_sessions, inet_server, modsecurity, ossec
+from . import (
+    active_response,
+    activity,
+    atomics,
+    end_account_sessions,
+    fail2ban,
+    inet_server,
+    modsecurity,
+    ossec,
+)
 from .spec import REPOS, Host, Spec, SpecError, home
 
 DOCKERFILE = "Dockerfile"
@@ -226,19 +235,31 @@ class Rendered:
     tags: dict[str, str]
 
 
-def start_script(spec: Spec, host: str) -> str:
+def start_script(spec: Spec, host: str, fail2ban_mode: str = fail2ban.OFF) -> str:
     """The entrypoint of a host built from base: capture, services, its agent, then sleep."""
 
     settings = spec.hosts[host]
     services = settings.services
-    lines = [
-        "#!/bin/sh",
-        "# Starts this range host without an init system: the syslog daemon first, so",
-        "# that nothing the others log is lost, then the host's services and its agent.",
+    guarded = host == fail2ban.host_for(spec, fail2ban_mode)
+    if guarded:
+        lines = [
+            "#!/bin/sh",
+            "# Starts this guarded range host without an init system: journald first, then",
+            "# syslog, sshd, the stock fail2ban jail, the remaining services and the agent.",
+        ]
+    else:
+        lines = [
+            "#!/bin/sh",
+            "# Starts this range host without an init system: the syslog daemon first, so",
+            "# that nothing the others log is lost, then the host's services and its agent.",
+        ]
+    lines += [
         "set -eu",
         "mkdir -p /run/bluefire",
-        "rsyslogd",
     ]
+    if guarded:
+        lines += fail2ban.journald_start_lines()
+    lines.append("rsyslogd")
     if settings.capture == "packets":
         lines += [
             f"install -d -m 0750 -o tcpdump -g tcpdump {CAPTURE_DIR}",
@@ -317,6 +338,8 @@ def start_script(spec: Spec, host: str) -> str:
             f"[ -e {HOST_KEY} ] || ssh-keygen -A",
             "/usr/sbin/sshd",
         ]
+    if guarded:
+        lines += fail2ban.server_start_lines()
     if "mariadb" in services:
         lines.append("install -d -o mysql -g mysql /run/mysqld")
         # The server itself, not mysqld_safe: Ubuntu's settings for mysqld_safe send the server's log to
@@ -685,11 +708,13 @@ def plant_lines(spec: Spec, host: Host) -> list[str]:
     return lines
 
 
-def host_files(spec: Spec, host: Host) -> dict[str, bytes]:
+def host_files(spec: Spec, host: Host, fail2ban_mode: str = fail2ban.OFF) -> dict[str, bytes]:
     """The files of the build context that one host's stage copies."""
 
     name = host.name
-    found = {f"files/range-start-{name}": start_script(spec, name).encode()}
+    found = {f"files/range-start-{name}": start_script(spec, name, fail2ban_mode).encode()}
+    if name == fail2ban.host_for(spec, fail2ban_mode):
+        found[f"files/{name}/rsyslog.conf"] = fail2ban.RSYSLOG_CONF.encode()
     for account in host.accounts:
         if account.sudo:
             rule = f"{account.name} ALL=(root) NOPASSWD: {', '.join(account.sudo)}\n"
@@ -754,8 +779,15 @@ APT_CLEAN = "rm -rf /var/lib/apt/lists/*"
 APT_RETRIES = 'Acquire::Retries "8";'
 
 
-def dockerfile(spec: Spec, ssh_response_mode: str = active_response.OFF) -> str:
+def dockerfile(
+    spec: Spec,
+    ssh_response_mode: str = active_response.OFF,
+    fail2ban_mode: str = fail2ban.OFF,
+) -> str:
     built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
+    fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
+    if fail2ban_host is not None and fail2ban_host not in {host.name for host in built}:
+        raise SpecError(f"fail2ban mode {fail2ban.SSHD} needs hosts.{fail2ban_host} to use a built image")
     wazuh = spec.wazuh
     response = active_response.settings(wazuh.ssh_response if wazuh else None, ssh_response_mode)
     parts = [
@@ -841,6 +873,9 @@ def dockerfile(spec: Spec, ssh_response_mode: str = active_response.OFF) -> str:
     for host in built:
         parts += ["", f"FROM base AS host-{host.name}", "ARG DEBIAN_FRONTEND=noninteractive"]
         packages = list(host.packages)
+        if host.name == fail2ban_host:
+            packages.append(f"{fail2ban.PACKAGE}={fail2ban.PACKAGE_VERSION}")
+            packages.append(fail2ban.NFTABLES_PACKAGE)
         if response is not None and host.name == spec.ssh_response_host and "python3-minimal" not in packages:
             packages.append("python3-minimal")
         if packages:
@@ -849,6 +884,11 @@ def dockerfile(spec: Spec, ssh_response_mode: str = active_response.OFF) -> str:
                 "# A login must not fail because a container may not set the audit login id.",
                 "RUN sed -i -E 's/^(session[[:space:]]+)required([[:space:]]+pam_loginuid[.]so)/\\1optional\\2/' "
                 "/etc/pam.d/*",
+            ]
+        if host.name == fail2ban_host:
+            parts += [
+                "# The stock distro sshd jail reads the real journal; no jail override is written.",
+                f"COPY files/{host.name}/rsyslog.conf /etc/rsyslog.conf",
             ]
         parts += plant_lines(spec, host)
         parts += activity.dockerfile_lines(spec.activity, host.name)
@@ -891,6 +931,7 @@ def files(
     fetched: dict[str, bytes] | None = None,
     *,
     ssh_response_mode: str = active_response.OFF,
+    fail2ban_mode: str = fail2ban.OFF,
 ) -> dict[str, bytes]:
     """The build context, without bake.json: relative path to content.
 
@@ -899,7 +940,11 @@ def files(
     context at that path.
     """
 
-    found = {DOCKERFILE: dockerfile(spec, ssh_response_mode).encode()}
+    found = {
+        DOCKERFILE: dockerfile(
+            spec, ssh_response_mode=ssh_response_mode, fail2ban_mode=fail2ban_mode
+        ).encode()
+    }
     built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
     if built:
         found["files/rsyslog.conf"] = RSYSLOG_CONF.encode()
@@ -907,7 +952,7 @@ def files(
     if needs_keys(built):
         found["files/keys.sh"] = keys_script(spec).encode()
     for host in built:
-        found.update(host_files(spec, host))
+        found.update(host_files(spec, host, fail2ban_mode))
     needed = atomics.single_files(spec) + atomics.src_folders(spec) if spec.atomics else []
     if needed and fetched is None:
         raise SpecError("the spec's hosts carry published files, and none were fetched")
@@ -958,6 +1003,7 @@ def render(
     get: atomics.Fetch = atomics.http_get,
     *,
     ssh_response_mode: str = active_response.OFF,
+    fail2ban_mode: str = fail2ban.OFF,
 ) -> Rendered:
     """Fetch and check the published files, and write the build context and the bake file into `out`.
 
@@ -971,7 +1017,7 @@ def render(
         if spec.atomics and (atomics.single_files(spec) or atomics.src_folders(spec))
         else {}
     )
-    context = files(spec, fetched, ssh_response_mode=ssh_response_mode)
+    context = files(spec, fetched, ssh_response_mode=ssh_response_mode, fail2ban_mode=fail2ban_mode)
     digest = context_hash(context)
     tagged = tags(spec, digest)
     out.mkdir(parents=True, exist_ok=True)

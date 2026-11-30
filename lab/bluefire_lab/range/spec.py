@@ -154,6 +154,9 @@ WAZUH_RULES = "wazuh"
 # declared response is available to a run, not necessarily enabled for it.
 SSH_ACCOUNT_RESPONSE = "ssh-account"
 SSH_ACCOUNT_RULE = 40112
+FAIL2BAN_RESPONSE = "fail2ban-sshd"
+WEB_FIREWALL_RESPONSE = "web-firewall"
+BLOCK_RESPONSES = (SSH_ACCOUNT_RESPONSE, FAIL2BAN_RESPONSE, WEB_FIREWALL_RESPONSE)
 ACTIVE_RESPONSE_LOG = "/var/ossec/logs/active-responses.log"
 # The kinds of rule set the lab can give a recorded run to, and the kinds of sensor whose records
 # each kind reads. The live rules read what the agents send.
@@ -426,7 +429,7 @@ class AtomicRouteStep:
     id: str
     technique: str
     host: str | None
-    blocked_by: str | None = None
+    blocked_by: str | tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -447,7 +450,7 @@ class ToolRouteStep:
     expect: tuple[int, ...]
     plain: str
     invocation: SqlmapInvocation
-    blocked_by: str | None = None
+    blocked_by: str | tuple[str, ...] | None = None
 
 
 RouteStep = AtomicRouteStep | ToolRouteStep
@@ -1701,15 +1704,40 @@ def _defenses(value: object, rule_sets: tuple[RuleSet, ...], wazuh: Wazuh | None
     return tuple(found)
 
 
-def _blocked_by(step: dict, where: str) -> str | None:
-    """The closed response id that may prove this step blocked, never the proof itself."""
+def block_candidates(value: str | tuple[str, ...] | None) -> tuple[str, ...]:
+    """Normalize a retained scalar-or-list response declaration without choosing one."""
+
+    if value is None:
+        return ()
+    return (value,) if isinstance(value, str) else value
+
+
+def _blocked_by(step: dict, where: str) -> str | tuple[str, ...] | None:
+    """Closed response ids that may prove this step blocked, never proof themselves.
+
+    The established scalar form remains a scalar. A YAML list is retained as a
+    tuple, so execution can prepare every candidate without assigning priority.
+    """
 
     value = step.get("blocked_by")
     if value is None:
         return None
-    if value not in ("ssh-account", "web-firewall"):
-        raise SpecError(f"{where}: blocked_by must be ssh-account or web-firewall")
-    return value
+    if isinstance(value, str):
+        candidates = (value,)
+        retained: str | tuple[str, ...] = value
+    elif isinstance(value, list):
+        if not 2 <= len(value) <= len(BLOCK_RESPONSES):
+            raise SpecError(f"{where}: blocked_by lists two or three response candidates")
+        if not all(isinstance(candidate, str) for candidate in value) or len(set(value)) != len(value):
+            raise SpecError(f"{where}: blocked_by response candidates must be unique strings")
+        candidates = tuple(value)
+        retained = candidates
+    else:
+        raise SpecError(f"{where}: blocked_by must be one response id or a list of response ids")
+    unknown = [candidate for candidate in candidates if candidate not in BLOCK_RESPONSES]
+    if unknown:
+        raise SpecError(f"{where}: blocked_by must use only {', '.join(BLOCK_RESPONSES)}")
+    return retained
 
 
 def _tool_route_step(
@@ -1808,7 +1836,9 @@ def _tool_route_step(
         )
 
     blocked_by = _blocked_by(step, label)
-    if blocked_by is not None and (blocked_by != "web-firewall" or step_id != "t01"):
+    if blocked_by is not None and (
+        block_candidates(blocked_by) != (WEB_FIREWALL_RESPONSE,) or step_id != "t01"
+    ):
         raise SpecError(f"{label}: only the closed t01 sqlmap request can be blocked_by web-firewall")
 
     return ToolRouteStep(
@@ -1888,22 +1918,47 @@ def _atomic_steps(
             blocked_by = _blocked_by(step, label)
             if blocked_by is not None:
                 transport = step.get("transport")
-                compatible = (
-                    blocked_by == "ssh-account"
-                    and step_id == "s02"
-                    and step.get("host") == "web"
-                    and step.get("account") == "webadmin"
-                    and isinstance(transport, dict)
-                    and transport.get("kind") == "ssh"
-                    and transport.get("source") == "attacker"
-                    and transport.get("target") == "web"
-                    and transport.get("account") == "webadmin"
-                )
-                if not compatible:
-                    raise SpecError(
-                        f"{label}: only the s02 attacker-to-web SSH step as webadmin can be "
-                        "blocked_by ssh-account"
+                candidates = block_candidates(blocked_by)
+                if SSH_ACCOUNT_RESPONSE in candidates:
+                    compatible = (
+                        step_id == "s02"
+                        and step.get("host") == "web"
+                        and step.get("account") == "webadmin"
+                        and isinstance(transport, dict)
+                        and transport.get("kind") == "ssh"
+                        and transport.get("source") == "attacker"
+                        and transport.get("target") == "web"
+                        and transport.get("account") == "webadmin"
                     )
+                    if not compatible:
+                        raise SpecError(
+                            f"{label}: only the s02 attacker-to-web SSH step as webadmin can be "
+                            "blocked_by ssh-account"
+                        )
+                if WEB_FIREWALL_RESPONSE in candidates:
+                    raise SpecError(f"{label}: blocked_by web-firewall is only valid on the t01 tool step")
+                if FAIL2BAN_RESPONSE in candidates:
+                    targets = step.get("to")
+                    targets = [targets] if isinstance(targets, str) else targets
+                    first_ssh_attempt = (
+                        step_id == "s01"
+                        and step.get("technique") == "T1110.004"
+                        and step.get("host") == "attacker"
+                        and targets == ["web"]
+                    )
+                    transported_ssh = (
+                        step.get("host") == "web"
+                        and isinstance(transport, dict)
+                        and transport.get("kind") == "ssh"
+                        and transport.get("source") == "attacker"
+                        and transport.get("target") == "web"
+                        and transport.get("account") == step.get("account")
+                    )
+                    if not (first_ssh_attempt or transported_ssh):
+                        raise SpecError(
+                            f"{label}: blocked_by {FAIL2BAN_RESPONSE} needs the s01 credential attempt "
+                            "or an attacker-to-web SSH transport"
+                        )
             route_steps.append(
                 AtomicRouteStep(
                     step_id,
