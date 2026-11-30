@@ -489,15 +489,29 @@ jobs:
           fi
 
       # Every ready interface has a retained, non-empty capture with tcpdump's final counters.
+      # Reconciled kernel drops make packet-backed defenses incomplete, but do not discard the run.
       # Packet traffic is the run artifact's only newly unbounded part: keep it under 128 MiB.
-      - name: Every packet reached a bounded capture artifact
+      - name: Every packet capture is reconciled and bounded
         run: |
           manifest="$OUT/run/manifest.json"
           if ! jq -e '
             .packet_capture as $capture
+            | ([
+                $capture.hosts | to_entries[] | .key as $host
+                | .value.files | to_entries[]
+                | select((.value.tcpdump."dropped by kernel" // 0) > 0)
+                | {
+                    host: $host,
+                    interface: (.key | sub("[.]pcap$"; "")),
+                    count: .value.tcpdump."dropped by kernel"
+                  }
+              ] | sort_by(.host, .interface)) as $packet_drops
+            | [$packet_drops[] |
+                "\(.host): \(.interface).pcap: \(.count) packets dropped by the kernel"] as $drop_findings
             | $capture != null
               and $capture.analysed == true
-              and $capture.delivery_gap == false
+              and $capture.delivery_gap == (($packet_drops | length) > 0)
+              and (($capture.delivery_findings | sort) == ($drop_findings | sort))
               and ($capture | has("collect_error") | not)
               and ($capture.hosts | type == "object" and length > 0)
               and ($capture.hosts | all(
@@ -508,12 +522,20 @@ jobs:
                   and all(.seen == true and (.interface | type == "string" and length > 0)))
                 and (([.ready[].interface + ".pcap"] | unique | sort) == (.files | keys | sort))
                 and (.files | type == "object" and length > 0 and all(
-                  (.file | type == "string"
+                  (has("error") | not)
+                  and (has("counter error") | not)
+                  and (.file | type == "string"
                     and test("^raw/hosts/[a-z0-9-]+/var/log/bluefire/packets/[A-Za-z0-9_.-]+[.]pcap$"))
                   and (.packets | type == "number" and . > 0)
+                  and ."whole packets" == true
                   and (.bytes | type == "number" and . > 0)
                   and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"))
-                  and .tcpdump."dropped by kernel" == 0
+                  and (.tcpdump.captured | type == "number" and . >= 0)
+                  and (.tcpdump."received by filter" | type == "number" and . >= 0)
+                  and (.tcpdump."dropped by kernel" | type == "number" and . >= 0)
+                  and .tcpdump.captured == .packets
+                  and .tcpdump."received by filter"
+                    == (.tcpdump.captured + .tcpdump."dropped by kernel")
                 ))
               ))
           ' "$manifest" > /dev/null; then
@@ -665,8 +687,8 @@ jobs:
             and .score.path.clock.agree == true
             and .recording.error == null
             and .score.scored == true
-            and (.score.defenses | all(.ordinary.scored == true))
-            and ([.score.defenses[] | {
+            and (.score.defenses | map(select(.judged)) | all(.ordinary.scored == true))
+            and ([.score.defenses[] | select(.judged) | {
               id, events: .ordinary.events, false_alerts: .ordinary."false alerts"
             }] == [$recording[0].defenses[] | {
               id, events: .ordinary.events, false_alerts: .score.false_alerts
@@ -698,13 +720,32 @@ jobs:
           "$LAB" replay "$OUT/run/recording.json" --template bluefire/ui/replay.html \
             --out "$OUT/run/replay.html"
 
-      # Every defense the spec names judged the run: each rule set was read from the run's own
-      # folder, where every file had the lock's SHA-256, and the rule engine evaluated it. A
-      # defense that was not judged is not a defense that alerted on nothing, so it fails the job.
-      - name: Every defense of the spec judged the run
+      # Every defense either judged the run completely or names the exact packet drops that made
+      # its packet sensor incomplete. Each rule set was still read from the run's own locked folder
+      # and evaluated; an unrelated unavailable defense still fails the job.
+      - name: Every defense has a complete or measured incomplete result
         run: |
           if ! jq -e --arg image "$SURICATA_IMAGE" '
-            (.score.defenses | length > 0 and all(.judged == true))
+            ([
+              .packet_capture.hosts | to_entries[] | .key as $host
+              | .value.files | to_entries[]
+              | select((.value.tcpdump."dropped by kernel" // 0) > 0)
+              | {
+                  host: $host,
+                  interface: (.key | sub("[.]pcap$"; "")),
+                  count: .value.tcpdump."dropped by kernel"
+                }
+            ] | sort_by(.host, .interface)) as $packet_drops
+            | (.score.defenses | length > 0 and all(
+                (any(.sensors[]?; startswith("packet-capture-"))) as $packet_backed
+                | if $packet_backed and (($packet_drops | length) > 0) then
+                    .judged == false
+                    and .incomplete."packet drops" == $packet_drops
+                    and (."not judged" | contains("was incomplete"))
+                  else
+                    .judged == true and (has("incomplete") | not)
+                  end
+              ))
             and ((.score."rule sets" // {}) | all(.evaluated == true and .loaded > 0))
             and (.score."rule sets"."et-open" |
               ."source type" == "tracked" and ."repository authored" == false)
@@ -722,24 +763,40 @@ jobs:
               and (.loaded | type == "number" and . > 0)
               and .engine.image == $image
               and .file == "alerts.et-open.ecs.ndjson")
-            and (.score.defenses | any(.id == "packets-et-open" and .judged == true))
+            and (.score.defenses | any(.id == "packets-et-open"))
             and (.recording.error == null)
           ' "$OUT/run/manifest.json" > /dev/null; then
-            jq '{defenses: [.score.defenses[]? | {id, judged, "not judged"}],
+            jq '{defenses: [.score.defenses[]? | {id, judged, incomplete, "not judged"}],
               rule_sets: ((.score."rule sets" // {}) | map_values({evaluated, "not evaluated", rules, loaded}))}' \
               "$OUT/run/manifest.json"
             exit 1
           fi
-          jq -r '.score.defenses[] | "\(.id): \(.outcomes.alerted) alerted, \(.outcomes.seen) seen, \(.outcomes.unseen) unseen"' \
+          jq -r '.score.defenses[] | if .judged then
+              "\(.id): \(.outcomes.alerted) alerted, \(.outcomes.seen) seen, \(.outcomes.unseen) unseen"
+            else
+              "\(.id): INCOMPLETE, \([.incomplete."packet drops"[].count] | add) packet drops"
+            end' \
             "$OUT/run/manifest.json"
-          jq -e '[.defenses[].id] == [input.score.defenses[].id]' "$OUT/run/recording.json" "$OUT/run/manifest.json" > /dev/null
-          jq -e '
+          jq -e '[.defenses[].id] == [input.score.defenses[] | select(.judged) | .id]' \
+            "$OUT/run/recording.json" "$OUT/run/manifest.json" > /dev/null
+          jq -e --slurpfile manifest "$OUT/run/manifest.json" '
+            ($manifest[0].score.defenses | any(
+              .id == "packets-et-open" and ((.incomplete."packet drops" // []) | length > 0)
+            )) as $packets_incomplete
+            |
             any(.network.detectors[];
               .id == "ordered-credential"
               and (.name | startswith("Repository-authored Sigma rules (lab/rules/ordered-credential/SHA256SUMS at 1)")))
-            and any(.network.detectors[];
-              .id == "et-open"
-              and (.name | startswith("Published packet rules (lab/rules/et-open/SHA256SUMS at 11342)")))
+            and (if $packets_incomplete then
+              all(.network.detectors[]; .id != "et-open")
+              and any(.notes[];
+                startswith("The defense packets-et-open of the spec is not in this recording")
+                and contains("packet capture dropped"))
+            else
+              any(.network.detectors[];
+                .id == "et-open"
+                and (.name | startswith("Published packet rules (lab/rules/et-open/SHA256SUMS at 11342)")))
+            end)
             and any(.notes[];
               startswith("The detector ordered-credential is the repository-authored rule set lab/rules/ordered-credential/SHA256SUMS at version 1,"))
             and all(.notes[]; contains("The detector ordered-credential is the public rule set") | not)

@@ -441,6 +441,38 @@ def test_exports_identity_bytes_with_derived_hosted_provenance_and_actual_verifi
     assert source_hashes(run) == before
 
 
+def test_reconciled_packet_drops_keep_the_run_sealed_and_are_retained(tmp_path):
+    environment, spec_path, run, out = source_run(tmp_path)
+    record = manifest(run)
+    capture = record["packet_capture"]
+    host = next(iter(capture["hosts"]))
+    packet = capture["hosts"][host]["files"]["eth0.pcap"]
+    packet["tcpdump"] = {
+        "captured": 1,
+        "received by filter": 3,
+        "dropped by kernel": 2,
+    }
+    counter = run / f"raw/hosts/{host}/var/log/bluefire/packets/eth0.log"
+    counter.write_text(
+        "1 packet captured\n3 packets received by filter\n2 packets dropped by kernel\n",
+        encoding="utf-8",
+    )
+    capture["delivery_gap"] = True
+    capture["delivery_findings"] = [f"{host}: eth0.pcap: 2 packets dropped by the kernel"]
+    write_json(run / "manifest.json", record)
+
+    retain.export(run, spec_path, out, environment)
+    projected = json.loads((out / "files/manifest.json").read_text(encoding="utf-8"))
+
+    assert projected["result"] == "sealed"
+    assert projected["exit_code"] == 0
+    assert projected["packet_capture"]["delivery_gap"] is True
+    assert projected["packet_capture"]["delivery_findings"] == [
+        f"{host}: eth0.pcap: 2 packets dropped by the kernel"
+    ]
+    assert projected["packet_capture"]["hosts"][host]["files"]["eth0.pcap"]["tcpdump"] == packet["tcpdump"]
+
+
 def test_exports_the_selected_named_route_with_published_tool_identity(tmp_path):
     environment, spec_path, run, out = source_run(tmp_path, "shop")
 
@@ -557,7 +589,7 @@ def test_git_replacement_refs_cannot_substitute_the_declared_head_spec(tmp_path)
         ("packet counters", "other counters"),
         ("packet home net", "home_net differs"),
         ("packet extra", "missing or undeclared"),
-        ("packet delivery", "incomplete, has a delivery gap"),
+        ("packet delivery", "delivery findings do not exactly match"),
         ("wazuh delivery", "Wazuh delivery has a gap"),
         ("wazuh FIM mark", "FIM delivery mark"),
     ],

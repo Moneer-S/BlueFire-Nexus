@@ -79,6 +79,8 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     delivery_gate = named_step(job, "The defense saw every mark and every line, and every plant is in place")[
         "run"
     ]
+    packet_gate = named_step(job, "Every packet capture is reconciled and bounded")["run"]
+    defense_gate = named_step(job, "Every defense has a complete or measured incomplete result")["run"]
     recording_gate = named_step(job, "Every step is scored, and the recording plays")["run"]
     upload = named_step(job, "Upload the run")["with"]
 
@@ -93,6 +95,14 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert 'range_path_case.py "$CASE" "$OUT/run/manifest.json"' in path_gate
     assert '.result == "sealed"' in delivery_gate
     assert ".plants.passed == true" in delivery_gate
+    assert ".delivery_gap == (($packet_drops | length) > 0)" in packet_gate
+    assert "($capture.delivery_findings | sort) == ($drop_findings | sort)" in packet_gate
+    assert '.tcpdump."received by filter"' in packet_gate
+    assert '== (.tcpdump.captured + .tcpdump."dropped by kernel")' in packet_gate
+    assert ".judged == false" in defense_gate
+    assert '.incomplete."packet drops" == $packet_drops' in defense_gate
+    assert '.judged == true and (has("incomplete") | not)' in defense_gate
+    assert "[input.score.defenses[] | select(.judged) | .id]" in defense_gate
     assert '{name: "sqlmap", version: "1.8.4-1", role: "executor"}' in recording_gate
     assert upload["name"] == "range-one-${{ matrix.case }}-run"
     assert upload["path"] == "${{ runner.temp }}/range-one-${{ matrix.case }}"
@@ -104,14 +114,14 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "Later tests reached web through their opened SSH door",
         "The published tool version is declared and observed",
         "The defense saw every mark and every line, and every plant is in place",
-        "Every packet reached a bounded capture artifact",
+        "Every packet capture is reconciled and bounded",
         "Every job of the ordinary activity ran and reached the archive",
         "The SSH response and ordinary cost were observed",
         "The web firewall and its audit evidence were observed",
         "Ordinary browsing responses and refusals were measured",
         "Every archived event and alert is an ECS line, and the ordinary day is scored",
         "Every step is scored, and the recording plays",
-        "Every defense of the spec judged the run",
+        "Every defense has a complete or measured incomplete result",
         "The complete run artifact stays bounded",
     } <= gate_names
 

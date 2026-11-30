@@ -195,18 +195,24 @@ def exercise(image: str, out: Path) -> dict:
         record = entry["files"].get(f"{interface}.pcap") or {}
         counts = record.get("tcpdump") or {}
         pcap_path = out / record.get("file", "missing")
+        dropped = counts.get("dropped by kernel")
+        drop_findings = (
+            [f"web: {interface}.pcap: {dropped} packets dropped by the kernel"]
+            if isinstance(dropped, int) and dropped > 0
+            else []
+        )
         assertions = {
             "stopped cleanly": entry["stopped"].get("cleanly") is True,
             "copied": entry["collected"].get("copied") is True,
             "analysed": capture["analysed"] is True,
-            "complete delivery": capture["delivery_gap"] is False,
+            "delivery gap matches drops": capture["delivery_gap"] is bool(drop_findings),
+            "delivery findings match drops": capture["delivery_findings"] == drop_findings,
             "burst tail retained": burst_tail_seen and packets.contains(pcap_path, burst_token),
             "burst packet floor": record.get("packets", 0) >= BURST_PACKETS,
             "tail token retained": pcap_path.is_file() and packets.contains(pcap_path, token),
             "PCAP equals captured": record.get("packets") == counts.get("captured"),
             "received equals captured plus dropped": counts.get("received by filter")
             == counts.get("captured", -1) + counts.get("dropped by kernel", -1),
-            "zero kernel drops": counts.get("dropped by kernel") == 0,
         }
         failed = [name for name, passed in assertions.items() if not passed]
         if failed:
