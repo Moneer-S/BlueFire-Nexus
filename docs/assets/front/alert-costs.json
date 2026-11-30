@@ -1,0 +1,2097 @@
+{
+  "schema": "bluefire.alert-cost-result/1",
+  "source": {
+    "repository": "Moneer-S/BlueFire-Nexus",
+    "workflow_run": 46299053334,
+    "workflow_head": "405e12fa6b19392864ceff078733e99e49da6ead",
+    "workflow_conclusion": "success",
+    "artifacts": [
+      {
+        "route": "ssh",
+        "artifact": {
+          "id": 15325283916,
+          "name": "range-one-ssh-run",
+          "api_digest": "sha256:5b62fff8594a15e86d94066fe397e466611f17935e8d01918d037f92763bd932"
+        },
+        "manifest_sha256": "083d891eade0e9555a1a5f9c92f408a465ca319b489512abb3fac0b4d4ac0890",
+        "recording_sha256": "44b1ae0e420bec8b2c7273dcfd89501c5970102f29da35f88f37caf362917e21"
+      },
+      {
+        "route": "shop",
+        "artifact": {
+          "id": 15325982168,
+          "name": "range-one-shop-run",
+          "api_digest": "sha256:368ac95e352acd9d591c34687328cb84a094fb5d7c8e480fa7902fe5ae783de6"
+        },
+        "manifest_sha256": "759e369f420c4f4cb69e07b3e024dcf99345187e7404367dc9921f1f869951e2",
+        "recording_sha256": "93f459d6ab24d4c819ef9bfa33debff94e4bda69cf147667611311a4a258291d"
+      }
+    ]
+  },
+  "routes": [
+    {
+      "route": "ssh",
+      "run_id": "20261129T190923Z-c33d6e",
+      "ordinary": {
+        "minutes": 13.15,
+        "job_runs": 136,
+        "archived_job_runs": 136
+      },
+      "defenses": [
+        {
+          "id": "wazuh-stock",
+          "name": "Wazuh with its stock rules",
+          "alert_cost": {
+            "version": "bluefire.alert-costs/1",
+            "ordinary": {
+              "status": "scored",
+              "not_scored": null,
+              "scales": [
+                {
+                  "id": "wazuh",
+                  "kind": "wazuh",
+                  "native_severity": "level",
+                  "strictness": "higher_is_stricter",
+                  "detectors": [
+                    "pinned"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": 0,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 1,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 2,
+                      "match_occurrences": 1,
+                      "distinct_rules": 1
+                    },
+                    {
+                      "severity": 3,
+                      "match_occurrences": 96,
+                      "distinct_rules": 4
+                    },
+                    {
+                      "severity": 4,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 5,
+                      "match_occurrences": 128,
+                      "distinct_rules": 3
+                    },
+                    {
+                      "severity": 6,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 7,
+                      "match_occurrences": 39,
+                      "distinct_rules": 2
+                    },
+                    {
+                      "severity": 8,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 9,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 10,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 11,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 12,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 13,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 14,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 15,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 16,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ],
+                  "emitted_alerts": {
+                    "floor": 3,
+                    "below_floor": {
+                      "status": "not_emitted",
+                      "severities": [
+                        0,
+                        1,
+                        2
+                      ]
+                    },
+                    "buckets": [
+                      {
+                        "severity": 3,
+                        "match_occurrences": 96,
+                        "distinct_rules": 4
+                      },
+                      {
+                        "severity": 4,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 5,
+                        "match_occurrences": 128,
+                        "distinct_rules": 3
+                      },
+                      {
+                        "severity": 6,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 7,
+                        "match_occurrences": 39,
+                        "distinct_rules": 2
+                      },
+                      {
+                        "severity": 8,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 9,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 10,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 11,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 12,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 13,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 14,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 15,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 16,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            "steps": [
+              {
+                "id": "s01",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 12
+                  }
+                ]
+              },
+              {
+                "id": "s02",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 12
+                  }
+                ]
+              },
+              {
+                "id": "s03",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 12
+                  }
+                ]
+              },
+              {
+                "id": "s04",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 12
+                  }
+                ]
+              },
+              {
+                "id": "s05a",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 12
+                  }
+                ]
+              },
+              {
+                "id": "s05b",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 5
+                  }
+                ]
+              },
+              {
+                "id": "s06",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 5
+                  }
+                ]
+              },
+              {
+                "id": "s07",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 5
+                  }
+                ]
+              },
+              {
+                "id": "s08",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 7
+                  }
+                ]
+              },
+              {
+                "id": "s09",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 7
+                  }
+                ]
+              },
+              {
+                "id": "s10",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 5
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "sigma-public",
+          "name": "Public Sigma rules on host logs",
+          "alert_cost": {
+            "version": "bluefire.alert-costs/1",
+            "ordinary": {
+              "status": "scored",
+              "not_scored": null,
+              "scales": [
+                {
+                  "id": "sigma",
+                  "kind": "sigma",
+                  "native_severity": "category",
+                  "strictness": "higher_is_stricter",
+                  "detectors": [
+                    "sigma"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": "informational",
+                      "match_occurrences": 13,
+                      "distinct_rules": 1
+                    },
+                    {
+                      "severity": "low",
+                      "match_occurrences": 4116,
+                      "distinct_rules": 3
+                    },
+                    {
+                      "severity": "medium",
+                      "match_occurrences": 4,
+                      "distinct_rules": 2
+                    },
+                    {
+                      "severity": "high",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "critical",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            "steps": [
+              {
+                "id": "s01",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "informational"
+                  }
+                ]
+              },
+              {
+                "id": "s02",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "s03",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "s04",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "s05a",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "s05b",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "s06",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "informational"
+                  }
+                ]
+              },
+              {
+                "id": "s07",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "s08",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "s09",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "s10",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "packets-et-open",
+          "name": "Packets on web, judged by Suricata with the ET Open rules",
+          "alert_cost": {
+            "version": "bluefire.alert-costs/1",
+            "ordinary": {
+              "status": "scored",
+              "not_scored": null,
+              "scales": [
+                {
+                  "id": "suricata",
+                  "kind": "suricata",
+                  "native_severity": "priority",
+                  "strictness": "lower_is_stricter",
+                  "detectors": [
+                    "et-open"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": 1,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 2,
+                      "match_occurrences": 3,
+                      "distinct_rules": 1
+                    },
+                    {
+                      "severity": 3,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            "steps": [
+              {
+                "id": "s01",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "matched",
+                    "strictest_native_cutoff": 2
+                  }
+                ]
+              },
+              {
+                "id": "s02",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s03",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s04",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s05a",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s05b",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s06",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s07",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s08",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s09",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s10",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "ai-tool-packs",
+          "name": "AI tool detection packs on host logs and packets",
+          "alert_cost": {
+            "version": "bluefire.alert-costs/1",
+            "ordinary": {
+              "status": "scored",
+              "not_scored": null,
+              "scales": [
+                {
+                  "id": "sigma",
+                  "kind": "sigma",
+                  "native_severity": "category",
+                  "strictness": "higher_is_stricter",
+                  "detectors": [
+                    "aipt-sigma",
+                    "agentic-sigma"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": "informational",
+                      "match_occurrences": 263,
+                      "distinct_rules": 4
+                    },
+                    {
+                      "severity": "low",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "medium",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "high",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "critical",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ]
+                },
+                {
+                  "id": "suricata",
+                  "kind": "suricata",
+                  "native_severity": "priority",
+                  "strictness": "lower_is_stricter",
+                  "detectors": [
+                    "aipt-suricata",
+                    "agentic-suricata"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": 1,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 2,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 3,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            "steps": [
+              {
+                "id": "s01",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s02",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s03",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s04",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s05a",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s05b",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s06",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s07",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s08",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s09",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s10",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "ordered-credential",
+          "name": "Ordered credential activity on host logs",
+          "alert_cost": {
+            "version": "bluefire.alert-costs/1",
+            "ordinary": {
+              "status": "scored",
+              "not_scored": null,
+              "scales": [
+                {
+                  "id": "sigma",
+                  "kind": "sigma",
+                  "native_severity": "category",
+                  "strictness": "higher_is_stricter",
+                  "detectors": [
+                    "ordered-credential"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": "informational",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "low",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "medium",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "high",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "critical",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            "steps": [
+              {
+                "id": "s01",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s02",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s03",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s04",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s05a",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s05b",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s06",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "informational"
+                  }
+                ]
+              },
+              {
+                "id": "s07",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "informational"
+                  }
+                ]
+              },
+              {
+                "id": "s08",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "high"
+                  }
+                ]
+              },
+              {
+                "id": "s09",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "s10",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "route": "shop",
+      "run_id": "20261129T190918Z-95e15d",
+      "ordinary": {
+        "minutes": 12.17,
+        "job_runs": 126,
+        "archived_job_runs": 126
+      },
+      "defenses": [
+        {
+          "id": "wazuh-stock",
+          "name": "Wazuh with its stock rules",
+          "alert_cost": {
+            "version": "bluefire.alert-costs/1",
+            "ordinary": {
+              "status": "scored",
+              "not_scored": null,
+              "scales": [
+                {
+                  "id": "wazuh",
+                  "kind": "wazuh",
+                  "native_severity": "level",
+                  "strictness": "higher_is_stricter",
+                  "detectors": [
+                    "pinned"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": 0,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 1,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 2,
+                      "match_occurrences": 1,
+                      "distinct_rules": 1
+                    },
+                    {
+                      "severity": 3,
+                      "match_occurrences": 90,
+                      "distinct_rules": 4
+                    },
+                    {
+                      "severity": 4,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 5,
+                      "match_occurrences": 114,
+                      "distinct_rules": 3
+                    },
+                    {
+                      "severity": 6,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 7,
+                      "match_occurrences": 35,
+                      "distinct_rules": 2
+                    },
+                    {
+                      "severity": 8,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 9,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 10,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 11,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 12,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 13,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 14,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 15,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 16,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ],
+                  "emitted_alerts": {
+                    "floor": 3,
+                    "below_floor": {
+                      "status": "not_emitted",
+                      "severities": [
+                        0,
+                        1,
+                        2
+                      ]
+                    },
+                    "buckets": [
+                      {
+                        "severity": 3,
+                        "match_occurrences": 90,
+                        "distinct_rules": 4
+                      },
+                      {
+                        "severity": 4,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 5,
+                        "match_occurrences": 114,
+                        "distinct_rules": 3
+                      },
+                      {
+                        "severity": 6,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 7,
+                        "match_occurrences": 35,
+                        "distinct_rules": 2
+                      },
+                      {
+                        "severity": 8,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 9,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 10,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 11,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 12,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 13,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 14,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 15,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      },
+                      {
+                        "severity": 16,
+                        "match_occurrences": 0,
+                        "distinct_rules": 0
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            "steps": [
+              {
+                "id": "t01",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 6
+                  }
+                ]
+              },
+              {
+                "id": "t02",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 5
+                  }
+                ]
+              },
+              {
+                "id": "t03",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 7
+                  }
+                ]
+              },
+              {
+                "id": "t04",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 5
+                  }
+                ]
+              },
+              {
+                "id": "t05a",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 3
+                  }
+                ]
+              },
+              {
+                "id": "t05b",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 3
+                  }
+                ]
+              },
+              {
+                "id": "t06",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 3
+                  }
+                ]
+              },
+              {
+                "id": "t07",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 5
+                  }
+                ]
+              },
+              {
+                "id": "t08",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 7
+                  }
+                ]
+              },
+              {
+                "id": "t09",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 7
+                  }
+                ]
+              },
+              {
+                "id": "t10",
+                "scales": [
+                  {
+                    "id": "wazuh",
+                    "status": "matched",
+                    "strictest_native_cutoff": 3
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "sigma-public",
+          "name": "Public Sigma rules on host logs",
+          "alert_cost": {
+            "version": "bluefire.alert-costs/1",
+            "ordinary": {
+              "status": "scored",
+              "not_scored": null,
+              "scales": [
+                {
+                  "id": "sigma",
+                  "kind": "sigma",
+                  "native_severity": "category",
+                  "strictness": "higher_is_stricter",
+                  "detectors": [
+                    "sigma"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": "informational",
+                      "match_occurrences": 13,
+                      "distinct_rules": 1
+                    },
+                    {
+                      "severity": "low",
+                      "match_occurrences": 4114,
+                      "distinct_rules": 3
+                    },
+                    {
+                      "severity": "medium",
+                      "match_occurrences": 4,
+                      "distinct_rules": 2
+                    },
+                    {
+                      "severity": "high",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "critical",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            "steps": [
+              {
+                "id": "t01",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "high"
+                  }
+                ]
+              },
+              {
+                "id": "t02",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "t03",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "t04",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "t05a",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "t05b",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "t06",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "informational"
+                  }
+                ]
+              },
+              {
+                "id": "t07",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "t08",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "t09",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              },
+              {
+                "id": "t10",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "medium"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "packets-et-open",
+          "name": "Packets on web, judged by Suricata with the ET Open rules",
+          "alert_cost": {
+            "version": "bluefire.alert-costs/1",
+            "ordinary": {
+              "status": "scored",
+              "not_scored": null,
+              "scales": [
+                {
+                  "id": "suricata",
+                  "kind": "suricata",
+                  "native_severity": "priority",
+                  "strictness": "lower_is_stricter",
+                  "detectors": [
+                    "et-open"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": 1,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 2,
+                      "match_occurrences": 2,
+                      "distinct_rules": 1
+                    },
+                    {
+                      "severity": 3,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            "steps": [
+              {
+                "id": "t01",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "matched",
+                    "strictest_native_cutoff": 2
+                  }
+                ]
+              },
+              {
+                "id": "t02",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t03",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t04",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t05a",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t05b",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t06",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t07",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t08",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t09",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t10",
+                "scales": [
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "ai-tool-packs",
+          "name": "AI tool detection packs on host logs and packets",
+          "alert_cost": {
+            "version": "bluefire.alert-costs/1",
+            "ordinary": {
+              "status": "scored",
+              "not_scored": null,
+              "scales": [
+                {
+                  "id": "sigma",
+                  "kind": "sigma",
+                  "native_severity": "category",
+                  "strictness": "higher_is_stricter",
+                  "detectors": [
+                    "aipt-sigma",
+                    "agentic-sigma"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": "informational",
+                      "match_occurrences": 243,
+                      "distinct_rules": 4
+                    },
+                    {
+                      "severity": "low",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "medium",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "high",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "critical",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ]
+                },
+                {
+                  "id": "suricata",
+                  "kind": "suricata",
+                  "native_severity": "priority",
+                  "strictness": "lower_is_stricter",
+                  "detectors": [
+                    "aipt-suricata",
+                    "agentic-suricata"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": 1,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 2,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": 3,
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            "steps": [
+              {
+                "id": "t01",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "low"
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "matched",
+                    "strictest_native_cutoff": 1
+                  }
+                ]
+              },
+              {
+                "id": "t02",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t03",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t04",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t05a",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t05b",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t06",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t07",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t08",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t09",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t10",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  },
+                  {
+                    "id": "suricata",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "ordered-credential",
+          "name": "Ordered credential activity on host logs",
+          "alert_cost": {
+            "version": "bluefire.alert-costs/1",
+            "ordinary": {
+              "status": "scored",
+              "not_scored": null,
+              "scales": [
+                {
+                  "id": "sigma",
+                  "kind": "sigma",
+                  "native_severity": "category",
+                  "strictness": "higher_is_stricter",
+                  "detectors": [
+                    "ordered-credential"
+                  ],
+                  "rule_matches": [
+                    {
+                      "severity": "informational",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "low",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "medium",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "high",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    },
+                    {
+                      "severity": "critical",
+                      "match_occurrences": 0,
+                      "distinct_rules": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            "steps": [
+              {
+                "id": "t01",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t02",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t03",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t04",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t05a",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t05b",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t06",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "informational"
+                  }
+                ]
+              },
+              {
+                "id": "t07",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "informational"
+                  }
+                ]
+              },
+              {
+                "id": "t08",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "matched",
+                    "strictest_native_cutoff": "high"
+                  }
+                ]
+              },
+              {
+                "id": "t09",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              },
+              {
+                "id": "t10",
+                "scales": [
+                  {
+                    "id": "sigma",
+                    "status": "no_match",
+                    "strictest_native_cutoff": null
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
