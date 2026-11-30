@@ -68,6 +68,7 @@ from . import (
     activity,
     atomics,
     build,
+    fail2ban,
     modsecurity,
     ossec,
     packets,
@@ -471,6 +472,7 @@ class Run:
         *,
         route: str | None = None,
         suricata_image: str | None = None,
+        fail2ban_mode: str = fail2ban.OFF,
         ssh_response_mode: str = active_response.OFF,
         web_firewall_mode: str = modsecurity.DETECTION,
     ):
@@ -491,6 +493,8 @@ class Run:
         # The already-present immutable image that evaluates retained PCAPs after teardown. The engine
         # never pulls it; the offline adapter uses Docker's --pull never.
         self.suricata_image = suricata_image
+        self.fail2ban_mode = fail2ban_mode
+        self.fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
         self.web_firewall_mode = web_firewall_mode
         self.web_firewall_host = modsecurity.host_for(spec, web_firewall_mode)
         self._web_firewall_token: object | None = None
@@ -539,6 +543,7 @@ class Run:
             "ready": {},
             "defense": None,
             "response": {"ssh": active_response.initial(response, spec.ssh_response_host, ssh_response_mode)},
+            "fail2ban": fail2ban.initial(spec, fail2ban_mode),
             "web_firewall": None,
             "atomic_red_team": None,
             # The public rule sets of the spec's defenses, as fetched into rules/ of the run's folder.
@@ -769,11 +774,10 @@ class Run:
             image = inspect("image", "inspect", reference)[0]
             self.images[host.name] = {"reference": reference, "id": image["Id"], "digest": host.digest}
         if any(host.built for host in self.spec.hosts.values()):
-            rendered = build.render(
-                self.spec,
-                self.out / "build",
-                ssh_response_mode=self.ssh_response_mode,
-            )
+            render_options = {"ssh_response_mode": self.ssh_response_mode}
+            if self.fail2ban_host is not None:
+                render_options["fail2ban_mode"] = self.fail2ban_mode
+            rendered = build.render(self.spec, self.out / "build", **render_options)
             self.plan = range_path.plan(self.spec, rendered.folder, self.route)
             if self.spec.atomics and self.spec.atomics.lock:
                 locked = atomics.read_lock(
@@ -911,6 +915,7 @@ class Run:
                 if host.name == self.web_firewall_host
                 else []
             )
+            capabilities = ["--cap-add", fail2ban.CAPABILITY] if host.name == self.fail2ban_host else []
             self.watch.expect("container", "create", required=True, name=name)
             self.created = True
             identifier = docker(
@@ -934,6 +939,7 @@ class Run:
                 PIDS_LIMIT,
                 "--memory",
                 MEMORY_DEFENSE if host.kind == "defense" else MEMORY,
+                *capabilities,
                 *environment,
                 *init,
                 *planted,
@@ -2359,7 +2365,19 @@ class Run:
         for host, identifier in self.containers.items():
             inspected = inspect("inspect", identifier)[0]
             image_id = self.images[host]["id"]
-            checks += seal.container(spec, host, identifier, inspected, image_id, self.networks, started)
+            container_options = (
+                {"fail2ban_mode": self.fail2ban_mode} if self.fail2ban_host is not None else {}
+            )
+            checks += seal.container(
+                spec,
+                host,
+                identifier,
+                inspected,
+                image_id,
+                self.networks,
+                started,
+                **container_options,
+            )
         return checks
 
     def record_addresses(self, by_host: dict[str, dict[str, str]]) -> None:
@@ -3213,18 +3231,21 @@ def run(
     *,
     route: str | None = None,
     suricata_image: str | None = None,
+    fail2ban_mode: str = fail2ban.OFF,
     ssh_response_mode: str = active_response.OFF,
     web_firewall_mode: str = modsecurity.DETECTION,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
         print("bluefire-lab range: the Suricata image must have a tag and immutable sha256 digest")
         return EXIT_REFUSED
+    fail2ban_host = None
     firewall_host = None
     try:
         spec = load(spec_path)
         # Validate selection before creating an output folder or looking at Docker.
         range_path.section(spec, route)
         active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
+        fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
         firewall_host = modsecurity.host_for(spec, web_firewall_mode)
     except (OSError, SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
@@ -3252,6 +3273,8 @@ def run(
     try:
         try:
             run_options = {"suricata_image": suricata_image}
+            if fail2ban_host is not None:
+                run_options["fail2ban_mode"] = fail2ban_mode
             if firewall_host is not None:
                 run_options["web_firewall_mode"] = web_firewall_mode
             if route is not None:
