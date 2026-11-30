@@ -1049,6 +1049,8 @@ class Run:
         host = self.fail2ban_host
         assert host is not None
         raw = record["raw"]
+        raw.setdefault("steps", {})
+        raw.setdefault("prerequisites", {})
         root = "raw/response/fail2ban"
         try:
             runtime_done = self.execute(
@@ -1130,10 +1132,12 @@ class Run:
         identity: dict[str, str],
         files: dict[str, str],
         error: Exception,
+        *,
+        folder: str,
+        raw_group: str,
     ) -> dict:
         record = self.manifest["fail2ban"]
         assert record is not None
-        folder = f"raw/response/fail2ban/steps/{identity['step_id']}"
         files["effect"] = f"{folder}/effect.json"
         effect = {
             "schema": fail2ban.EFFECT_SCHEMA,
@@ -1148,7 +1152,7 @@ class Run:
             "files": dict(files),
         }
         self._fail2ban_json(files["effect"], effect)
-        record["raw"].setdefault("steps", {})[identity["step_id"]] = {
+        record["raw"].setdefault(raw_group, {})[identity["step_id"]] = {
             "proved": False,
             "reason": "evidence-error",
             "files": dict(files),
@@ -1156,6 +1160,57 @@ class Run:
         record["error"] = effect["error"]
         self.write()
         return effect
+
+    @staticmethod
+    def _fail2ban_raw_entry(effect: Mapping[str, object], files: Mapping[str, str]) -> dict:
+        return {
+            "proved": effect["proved"],
+            "reason": effect["reason"],
+            "files": dict(files),
+        }
+
+    def _fail2ban_rehome(self, state: dict, phase: str, raw_group: str) -> None:
+        """Move one closed window to its now-known phase without losing raw bytes."""
+
+        if phase not in {"prerequisite", "step"} or raw_group not in {"prerequisites", "steps"}:
+            raise EngineError("the fail2ban evidence window has an invalid phase")
+        identity = state["identity"]
+        step_id = identity["step_id"]
+        old_folder = state["folder"]
+        new_folder = f"raw/response/fail2ban/steps/{step_id}/{phase}"
+        record = self.manifest["fail2ban"]
+        assert record is not None
+        raw = record["raw"]
+        previous_group = state["raw_group"]
+        previous_source = raw.setdefault(previous_group, {})
+        previous = previous_source.get(step_id)
+        destination = raw.setdefault(raw_group, {})
+        if not isinstance(previous, dict):
+            raise EngineError(f"the fail2ban evidence window for {step_id} has no raw record")
+        if raw_group != previous_group and step_id in destination:
+            raise EngineError(f"the fail2ban evidence window for {step_id} has a duplicate {phase}")
+        if old_folder != new_folder:
+            old_path = self.out / old_folder
+            new_path = self.out / new_folder
+            if (
+                not old_path.is_dir()
+                or new_path.exists()
+                or any(not relative.startswith(old_folder + "/") for relative in state["files"].values())
+            ):
+                raise EngineError(f"the fail2ban evidence window for {step_id} could not change phase")
+            new_path.parent.mkdir(parents=True, exist_ok=True)
+            old_path.rename(new_path)
+            state["files"] = {
+                name: new_folder + relative.removeprefix(old_folder)
+                for name, relative in state["files"].items()
+            }
+            state["folder"] = new_folder
+
+        previous_source.pop(step_id)
+        previous["files"] = dict(state["files"])
+        destination[step_id] = previous
+        state["phase"] = phase
+        state["raw_group"] = raw_group
 
     def fail2ban_cursor(
         self,
@@ -1178,11 +1233,27 @@ class Run:
             "target_host": target_host,
             "source_ip": source_ip,
         }
-        if any(
-            state["identity"]["step_id"] == step_id for state in self._fail2ban_attempts.values()
-        ) or step_id in record["raw"].setdefault("steps", {}):
+        raw = record["raw"]
+        steps = raw.setdefault("steps", {})
+        prerequisites = raw.setdefault("prerequisites", {})
+        prior = [
+            state for state in self._fail2ban_attempts.values() if state["identity"]["step_id"] == step_id
+        ]
+        if prior:
+            previous = prior[0]
+            if (
+                len(prior) != 1
+                or not isinstance(previous["record"], dict)
+                or previous["record"].get("reason") == "evidence-error"
+                or previous["raw_group"] != "steps"
+                or step_id in prerequisites
+                or any(effect.get("step") == step_id for effect in record["effects"])
+            ):
+                raise EngineError(f"the fail2ban evidence window for {step_id} was already opened twice")
+            self._fail2ban_rehome(previous, "prerequisite", "prerequisites")
+        elif step_id in steps or step_id in prerequisites:
             raise EngineError(f"the fail2ban evidence window for {step_id} was already opened")
-        folder = f"raw/response/fail2ban/steps/{step_id}"
+        folder = f"raw/response/fail2ban/steps/{step_id}/step"
         files: dict[str, str] = {}
         try:
             host = self.fail2ban_host
@@ -1199,13 +1270,22 @@ class Run:
                 source_ip=source_ip,
             )
         except Exception as error:
-            self._fail2ban_evidence_error(identity, files, error)
+            self._fail2ban_evidence_error(
+                identity,
+                files,
+                error,
+                folder=folder,
+                raw_group="steps",
+            )
             raise EngineError(f"the fail2ban evidence window could not open: {error}") from error
         self._fail2ban_attempts[id(cursor)] = {
             "cursor": cursor,
             "identity": identity,
             "files": files,
             "record": None,
+            "phase": "step",
+            "folder": folder,
+            "raw_group": "steps",
         }
         self.write()
         return cursor
@@ -1220,7 +1300,7 @@ class Run:
             return
         identity = state["identity"]
         files = state["files"]
-        folder = f"raw/response/fail2ban/steps/{identity['step_id']}"
+        folder = state["folder"]
         try:
             host = self.fail2ban_host
             assert host is not None
@@ -1265,15 +1345,18 @@ class Run:
             )
             files["effect"] = f"{folder}/effect.json"
             self._fail2ban_json(files["effect"], effect)
-            self.manifest["fail2ban"]["raw"].setdefault("steps", {})[identity["step_id"]] = {
-                "proved": effect["proved"],
-                "reason": effect["reason"],
-                "files": dict(files),
-            }
+            raw = self.manifest["fail2ban"]["raw"].setdefault(state["raw_group"], {})
+            raw[identity["step_id"]] = self._fail2ban_raw_entry(effect, files)
             state["record"] = effect
             self.write()
         except Exception as error:
-            state["record"] = self._fail2ban_evidence_error(identity, files, error)
+            state["record"] = self._fail2ban_evidence_error(
+                identity,
+                files,
+                error,
+                folder=folder,
+                raw_group=state["raw_group"],
+            )
             raise EngineError(f"the fail2ban evidence window could not close: {error}") from error
 
     def fail2ban_proof(
@@ -1312,6 +1395,19 @@ class Run:
             or ssh_denial["reason"] != "connection-refused"
         ):
             raise EngineError("the fail2ban proof lacks the exact published-step SSH denial receipt")
+        phase = str(ssh_denial["phase"])
+        if state["phase"] != phase:
+            if (
+                phase != "prerequisite"
+                or state["phase"] != "step"
+                or state["raw_group"] != "steps"
+                or any(
+                    other is not state and other["identity"]["step_id"] == step_id
+                    for other in self._fail2ban_attempts.values()
+                )
+            ):
+                raise EngineError("the fail2ban proof phase differs from its SSH attempt window")
+            self._fail2ban_rehome(state, "prerequisite", "steps")
         proof = fail2ban.prove_attempt(
             state["record"],
             step=step_id,
@@ -1324,13 +1420,15 @@ class Run:
             record = self.manifest["fail2ban"]
             files = state["files"]
             self._fail2ban_json(files["effect"], proof)
-            raw = record["raw"]["steps"][step_id]
+            raw = record["raw"][state["raw_group"]][step_id]
             raw["proved"] = True
             raw["reason"] = proof["reason"]
             state["record"] = proof
             effects = record["effects"]
             if not any(item.get("step") == proof["step"] for item in effects):
                 effects.append(proof)
+            self.write()
+        elif state["phase"] == "prerequisite":
             self.write()
         return proof
 
@@ -1512,21 +1610,73 @@ class Run:
                 if not isinstance(relative, str) or not (self.out / relative).is_file():
                     return f"the ordinary fail2ban job {name} retained no raw {kind} evidence"
 
-        steps = raw.get("steps") or {}
-        if not isinstance(steps, Mapping):
-            return "the fail2ban attempts retained no raw evidence map"
-        for step, attempt in steps.items():
+        steps = raw.get("steps")
+        prerequisites = raw.get("prerequisites")
+        if not isinstance(steps, Mapping) or not isinstance(prerequisites, Mapping):
+            return "the fail2ban attempts retained no phase-scoped raw evidence maps"
+
+        def attempt_error(step: object, attempt: object, phase: str) -> str | None:
             if not isinstance(step, str) or not isinstance(attempt, Mapping):
                 return "a fail2ban attempt retained malformed raw evidence"
+            if set(attempt) != {"proved", "reason", "files"}:
+                return f"the fail2ban attempt {step} retained a malformed raw entry"
+            if type(attempt.get("proved")) is not bool or (
+                attempt.get("reason") is not None and not isinstance(attempt.get("reason"), str)
+            ):
+                return f"the fail2ban attempt {step} retained a malformed result"
             if attempt.get("reason") == "evidence-error":
                 return f"the fail2ban attempt {step} has inconclusive evidence"
             files = attempt.get("files")
-            if not isinstance(files, Mapping):
-                return f"the fail2ban attempt {step} retained no raw files"
-            for kind in ("cursor", "finish", "attacker_tcp", "control_tcp", "effect"):
+            required_files = {"cursor", "finish", "attacker_tcp", "control_tcp", "effect"}
+            if not isinstance(files, Mapping) or set(files) != required_files:
+                return f"the fail2ban attempt {step} retained no complete raw files"
+            prefix = f"raw/response/fail2ban/steps/{step}/{phase}/"
+            for kind in required_files:
                 relative = files.get(kind)
-                if not isinstance(relative, str) or not (self.out / relative).is_file():
+                if (
+                    not isinstance(relative, str)
+                    or not relative.startswith(prefix)
+                    or not (self.out / relative).is_file()
+                ):
                     return f"the fail2ban attempt {step} retained no raw {kind} evidence"
+            try:
+                effect = json.loads((self.out / files["effect"]).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return f"the fail2ban attempt {step} retained a malformed effect"
+            if (
+                not isinstance(effect, Mapping)
+                or effect.get("step") != step
+                or effect.get("proved") != attempt.get("proved")
+                or effect.get("reason") != attempt.get("reason")
+            ):
+                return f"the fail2ban attempt {step} raw entry differs from its effect"
+            if phase == "prerequisite" and step in prerequisites:
+                if (
+                    effect.get("proved") is not False
+                    or effect.get("reason") != "source-not-banned"
+                    or effect.get("ssh_denial") is not None
+                ):
+                    return f"the fail2ban prerequisite {step} was not a proved clean pass-through"
+            return None
+
+        for step, attempt in prerequisites.items():
+            if step not in steps:
+                return f"the fail2ban prerequisite {step} has no canonical command attempt"
+            if error := attempt_error(step, attempt, "prerequisite"):
+                return error
+        for step, attempt in steps.items():
+            phase = "step" if step in prerequisites else None
+            if phase is None:
+                files = attempt.get("files") if isinstance(attempt, Mapping) else None
+                effect = files.get("effect") if isinstance(files, Mapping) else None
+                phase = (
+                    "prerequisite"
+                    if isinstance(effect, str)
+                    and effect.startswith(f"raw/response/fail2ban/steps/{step}/prerequisite/")
+                    else "step"
+                )
+            if error := attempt_error(step, attempt, phase):
+                return error
         return None
 
     def verify_web_firewall(self) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -331,7 +332,13 @@ def test_runtime_verification_retains_raw_stock_config_action_and_clean_control(
     assert run.fail2ban_completion_error(True) == "the ordinary fail2ban cost did not measure"
 
 
-def _closed_attempt(monkeypatch, tmp_path: Path, *, reason: str = "published-step-denial-absent"):
+def _closed_attempt(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    reason: str = "published-step-denial-absent",
+    step_id: str = "s02",
+):
     run = engine.Run(
         a_spec(),
         "range.yaml",
@@ -353,7 +360,7 @@ def _closed_attempt(monkeypatch, tmp_path: Path, *, reason: str = "published-ste
     }
     run.write = lambda: None
     cursor = SimpleNamespace(
-        step="s02",
+        step=step_id,
         source_host="attacker",
         target_host="web",
         source_ip="10.0.0.2",
@@ -365,7 +372,7 @@ def _closed_attempt(monkeypatch, tmp_path: Path, *, reason: str = "published-ste
     candidate = {
         "schema": EFFECT_SCHEMA,
         "response_id": fail2ban.RESPONSE_ID,
-        "step": "s02",
+        "step": step_id,
         "source_host": "attacker",
         "target_host": "web",
         "source_ip": "10.0.0.2",
@@ -441,7 +448,7 @@ def _closed_attempt(monkeypatch, tmp_path: Path, *, reason: str = "published-ste
 
     run.execute = execute
     token = run.fail2ban_cursor(
-        step_id="s02",
+        step_id=step_id,
         source_host="attacker",
         target_host="web",
         source_ip="10.0.0.2",
@@ -507,6 +514,153 @@ def test_attempt_stays_unproved_until_exact_published_ssh_denial_rewrites_same_r
     assert step["proved"] is True
     assert step["reason"] is None
     assert run.manifest["fail2ban"]["effects"] == [proof]
+
+
+def test_prerequisite_and_published_command_keep_two_phase_scoped_windows(
+    monkeypatch, tmp_path: Path
+) -> None:
+    run, prerequisite_token, prerequisite = _closed_attempt(
+        monkeypatch,
+        tmp_path,
+        reason="source-not-banned",
+        step_id="s09",
+    )
+    second_cursor = SimpleNamespace(
+        step="s09",
+        source_host="attacker",
+        target_host="web",
+        source_ip="10.0.0.2",
+        journal_cursor="s=42",
+        fail2ban_offset=240,
+        before_status="second before status",
+        before_nft="second before nft",
+    )
+    command = deepcopy(prerequisite)
+    command.update(
+        {
+            "reason": "published-step-denial-absent",
+            "ticket": {
+                "before_banned": False,
+                "after_banned": True,
+                "currently_banned": 1,
+                "total_banned": 1,
+            },
+            "nftables": {
+                "family": "inet",
+                "table": "f2b-table",
+                "chain": "f2b-chain",
+                "set": "addr-set-sshd",
+                "source_ip": "10.0.0.2",
+                "protocol": "tcp",
+                "port": 22,
+                "verdict": "reject",
+            },
+            "effect": {"attacker_tcp22": "denied", "control_tcp22": "connected"},
+            "fail2ban": {"ban_records": 1},
+        }
+    )
+    monkeypatch.setattr(fail2ban, "parse_cursor", lambda *args, **kwargs: second_cursor)
+    monkeypatch.setattr(fail2ban, "finish_probe", lambda cursor: "finish probe")
+    monkeypatch.setattr(fail2ban, "parse_attempt", lambda *args, **kwargs: dict(command))
+
+    command_token = run.fail2ban_cursor(
+        step_id="s09",
+        source_host="attacker",
+        target_host="web",
+        source_ip="10.0.0.2",
+    )
+    run.fail2ban_finish(command_token)
+    denial = {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+    monkeypatch.setattr(
+        fail2ban,
+        "prove_attempt",
+        lambda attempt, **identity: {
+            **attempt,
+            "proved": True,
+            "reason": None,
+            "ssh_denial": dict(identity["ssh_denial"]),
+        },
+    )
+    proof = run.fail2ban_proof(
+        command_token,
+        step_id="s09",
+        source_host="attacker",
+        target_host="web",
+        source_ip="10.0.0.2",
+        ssh_denial=denial,
+    )
+
+    raw = run.manifest["fail2ban"]["raw"]
+    assert set(raw["prerequisites"]) == {"s09"}
+    assert set(raw["steps"]) == {"s09"}
+    prereq_raw = raw["prerequisites"]["s09"]
+    command_raw = raw["steps"]["s09"]
+    assert prereq_raw["proved"] is False
+    assert prereq_raw["reason"] == "source-not-banned"
+    assert all("/steps/s09/prerequisite/" in path for path in prereq_raw["files"].values())
+    assert json.loads((tmp_path / prereq_raw["files"]["effect"]).read_text()) == prerequisite
+    assert command_raw["proved"] is True
+    assert command_raw["reason"] is None
+    assert all("/steps/s09/step/" in path for path in command_raw["files"].values())
+    assert json.loads((tmp_path / command_raw["files"]["effect"]).read_text()) == proof
+    assert run.manifest["fail2ban"]["effects"] == [proof]
+    assert run._fail2ban_attempts[id(prerequisite_token)]["phase"] == "prerequisite"
+    with pytest.raises(engine.EngineError, match="already opened twice"):
+        run.fail2ban_cursor(
+            step_id="s09",
+            source_host="attacker",
+            target_host="web",
+            source_ip="10.0.0.2",
+        )
+
+    complete = _ordinary_run(monkeypatch, tmp_path)
+    complete.manifest["fail2ban"]["raw"]["prerequisites"] = deepcopy(raw["prerequisites"])
+    complete.manifest["fail2ban"]["raw"]["steps"] = deepcopy(raw["steps"])
+    monkeypatch.setattr(fail2ban, "ordinary_record", lambda **values: {"measured": True})
+    complete.measure_fail2ban_ordinary()
+    assert complete.fail2ban_completion_error(True) is None
+
+
+def test_denied_prerequisite_remains_the_canonical_step_attempt(monkeypatch, tmp_path: Path) -> None:
+    run, token, _candidate = _closed_attempt(monkeypatch, tmp_path, step_id="t09")
+    monkeypatch.setattr(
+        fail2ban,
+        "prove_attempt",
+        lambda attempt, **identity: {
+            **attempt,
+            "proved": True,
+            "reason": None,
+            "ssh_denial": dict(identity["ssh_denial"]),
+        },
+    )
+    denial = {
+        "phase": "prerequisite",
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+
+    proof = run.fail2ban_proof(
+        token,
+        step_id="t09",
+        source_host="attacker",
+        target_host="web",
+        source_ip="10.0.0.2",
+        ssh_denial=denial,
+    )
+
+    raw = run.manifest["fail2ban"]["raw"]
+    assert raw["prerequisites"] == {}
+    assert raw["steps"]["t09"]["proved"] is True
+    assert all("/steps/t09/prerequisite/" in path for path in raw["steps"]["t09"]["files"].values())
+    assert proof is not None and proof["ssh_denial"] == denial
 
 
 def test_engine_rejects_malformed_ssh_denial_before_runtime_proof(monkeypatch, tmp_path: Path) -> None:
@@ -575,6 +729,8 @@ def test_no_ban_attempt_keeps_canonical_negative_effect(monkeypatch, tmp_path: P
     )
     step = run.manifest["fail2ban"]["raw"]["steps"]["s02"]
     assert step["reason"] == "source-not-banned"
+    assert run.manifest["fail2ban"]["raw"]["prerequisites"] == {}
+    assert all("/steps/s02/prerequisite/" in path for path in step["files"].values())
     assert json.loads((tmp_path / step["files"]["effect"]).read_text()) == candidate
     assert run.manifest["fail2ban"]["effects"] == []
 
@@ -656,6 +812,8 @@ def _ordinary_run(monkeypatch, tmp_path: Path):
                 "cursor": "raw/response/fail2ban/control/cursor.txt",
                 "tcp": "raw/response/fail2ban/control/tcp.txt",
             },
+            "steps": {},
+            "prerequisites": {},
         }
     )
     auth = tmp_path / "raw/hosts/web/var/log/auth.log"
