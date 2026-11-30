@@ -4,14 +4,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/alert-costs.yml
+      - .github/scripts/build_alert_costs.py
+      - .github/scripts/test_alert_cost_workflow.py
+      - .github/scripts/test_alert_costs.py
+      - .github/scripts/verify_alert_costs.py
       - docs/assets/front/alert-costs.json
-      - lab/bluefire_lab/range/alert_costs.py
-      - lab/bluefire_lab/range/score.py
-      - lab/range/verify_alert_costs.py
-      - lab/tests/test_alert_cost_workflow.py
-      - lab/tests/test_range_alert_costs.py
-      - lab/tests/test_range_score.py
-      - lab/tests/test_range_score_packets.py
   workflow_dispatch:
 
 permissions:
@@ -127,11 +124,17 @@ jobs:
       - name: Install the retained-result reader
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet -e "lab[dev]"
+
+      - name: Test the retained-result reducers
+        run: |
+          "$RUNNER_TEMP/venv/bin/pytest" -q \
+            .github/scripts/test_alert_cost_workflow.py \
+            .github/scripts/test_alert_costs.py
 
       - name: Derive the two-route result
         run: |
-          "$RUNNER_TEMP/venv/bin/python" -m bluefire_lab.range.alert_costs \
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/build_alert_costs.py \
             --source-run "$SOURCE_RUN" \
             --source-head "$SOURCE_HEAD" \
             --ssh "${{ steps.retained.outputs.ssh }}" \
@@ -144,7 +147,7 @@ jobs:
 
       - name: Independently recompute every bucket and threshold
         run: |
-          python3 lab/range/verify_alert_costs.py \
+          python3 .github/scripts/verify_alert_costs.py \
             --result "$RUNNER_TEMP/result/alert-costs.json" \
             --source-run "$SOURCE_RUN" \
             --source-head "$SOURCE_HEAD" \

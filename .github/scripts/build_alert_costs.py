@@ -6,12 +6,13 @@ import argparse
 import hashlib
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import score
-from . import spec as range_spec
-from .spec import PACKET_CAPTURE, WAZUH_AGENT, WAZUH_RULES, Defense
+from bluefire_lab.range import score
+from bluefire_lab.range import spec as range_spec
+from bluefire_lab.range.spec import PACKET_CAPTURE, WAZUH_AGENT, WAZUH_RULES, Defense
 
 SCHEMA = "bluefire.alert-cost-result/1"
 REPOSITORY = "Moneer-S/BlueFire-Nexus"
@@ -36,6 +37,14 @@ STEP_IDS = {
 }
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
+LEVELS = ("informational", "low", "medium", "high", "critical")
+WAZUH_LEVELS = tuple(range(17))
+WAZUH_EMISSION_FLOOR = 3
+SURICATA_PRIORITIES = (1, 2, 3)
+ALERT_COST_VERSION = "bluefire.alert-costs/1"
+ORDINARY = "ordinary"
+STEP = "step"
+COUNTED_TIES = ("session", "account", "address", "content")
 
 
 class AlertCostError(ValueError):
@@ -84,7 +93,9 @@ def _documents(path: Path) -> list[dict]:
     return documents
 
 
-def _native_match(document: dict, detector: str, kind: str, *, allow_no_rule: bool = False) -> dict | None:
+def _native_match(
+    document: dict, detector: str, kind: str, *, allow_no_rule: bool = False
+) -> dict | None:
     rule = document.get("rule") or {}
     if not rule and allow_no_rule:
         return None
@@ -95,12 +106,12 @@ def _native_match(document: dict, detector: str, kind: str, *, allow_no_rule: bo
     if kind == "wazuh":
         level = (document.get("event") or {}).get("severity")
         raw_level = ((document.get("wazuh") or {}).get("rule") or {}).get("level")
-        if type(level) is not int or level != raw_level or level not in score.WAZUH_LEVELS:
+        if type(level) is not int or level != raw_level or level not in WAZUH_LEVELS:
             raise AlertCostError(f"Wazuh rule {rule_id} has inconsistent native level")
         native = {"level": level}
     elif kind == "sigma":
         level = labels.get("level")
-        if level not in score.sigma.LEVELS:
+        if level not in LEVELS:
             raise AlertCostError(f"Sigma rule {rule_id} has no native severity category")
         native = {"level": level}
     elif kind == "suricata":
@@ -175,9 +186,15 @@ def _complete_run(root: Path, route: str, source_run: int) -> tuple[dict, dict]:
     if manifest.get("result") != "sealed" or manifest.get("exit_code") != 0:
         raise AlertCostError(f"the {route} run did not finish sealed with exit code 0")
     teardown = manifest.get("teardown")
-    if manifest.get("teardown_complete") is not True or not isinstance(teardown, list) or not teardown:
+    if (
+        manifest.get("teardown_complete") is not True
+        or not isinstance(teardown, list)
+        or not teardown
+    ):
         raise AlertCostError(f"the {route} run has no complete teardown")
-    if any(entry.get("removed") is not True or entry.get("error") is not None for entry in teardown):
+    if any(
+        entry.get("removed") is not True or entry.get("error") is not None for entry in teardown
+    ):
         raise AlertCostError(f"the {route} run teardown did not remove every range object")
     path = manifest.get("path") or {}
     steps = path.get("steps")
@@ -232,12 +249,197 @@ def _complete_run(root: Path, route: str, source_run: int) -> tuple[dict, dict]:
     return manifest, recording
 
 
+def _native_severity(match: dict, kind: str) -> int | str:
+    if kind == "wazuh":
+        level = match.get("level")
+        if type(level) is not int or level not in WAZUH_LEVELS:
+            raise AlertCostError("a Wazuh rule match has no native level from 0 through 16")
+        return level
+    if kind == "sigma":
+        level = match.get("level")
+        if level not in LEVELS:
+            raise AlertCostError("a Sigma rule match has no native severity category")
+        return str(level)
+    if kind == "suricata":
+        priority = match.get("priority")
+        if type(priority) is not int or priority < 1:
+            raise AlertCostError("a Suricata rule match has no positive native priority")
+        return priority
+    raise AlertCostError(f"unknown rule-set kind {kind!r} in alert-cost metrics")
+
+
+def _match_buckets(matches: list[dict], kind: str, severities: tuple[int | str, ...]) -> list[dict]:
+    occurrences: Counter = Counter()
+    rules: dict[int | str, set[tuple[str, str]]] = {severity: set() for severity in severities}
+    for match in matches:
+        severity = _native_severity(match, kind)
+        if severity not in rules:
+            raise AlertCostError(
+                f"native {kind} severity {severity!r} is outside the declared scale"
+            )
+        occurrences[severity] += 1
+        rules[severity].add((str(match.get("detector")), str(match.get("rule"))))
+    return [
+        {
+            "severity": severity,
+            "match_occurrences": occurrences[severity],
+            "distinct_rules": len(rules[severity]),
+        }
+        for severity in severities
+    ]
+
+
+def _strictest(matches: list[dict], kind: str) -> int | str:
+    values = [_native_severity(match, kind) for match in matches]
+    if kind == "suricata":
+        return min(values)
+    if kind == "sigma":
+        return max(values, key=LEVELS.index)
+    return max(values)
+
+
+def _alert_cost(
+    defense: Defense,
+    matches: list[dict],
+    archive_matches: list[dict],
+    rule_kinds: dict[str, str],
+    path: dict,
+    started: set[str],
+    ordinary: dict,
+) -> dict:
+    grouped: dict[str, list[str]] = {}
+    for rule_set in defense.rules:
+        kind = rule_kinds.get(rule_set)
+        if kind not in ("wazuh", "sigma", "suricata"):
+            raise AlertCostError(
+                f"the judged defense {defense.id} has no native scale for {rule_set}"
+            )
+        detector = score.detector_id(rule_set)
+        grouped.setdefault(kind, [])
+        if detector not in grouped[kind]:
+            grouped[kind].append(detector)
+
+    by_detector: dict[str, list[dict]] = {}
+    for match in matches:
+        by_detector.setdefault(str(match.get("detector")), []).append(match)
+    archive_by_detector: dict[str, list[dict]] = {}
+    for match in archive_matches:
+        archive_by_detector.setdefault(str(match.get("detector")), []).append(match)
+
+    scales = []
+    scale_matches: dict[str, list[dict]] = {}
+    for kind, detectors in grouped.items():
+        selected = [match for detector in detectors for match in by_detector.get(detector, [])]
+        if kind == "wazuh":
+            retained = [
+                match for detector in detectors for match in archive_by_detector.get(detector, [])
+            ]
+            scale = {
+                "id": "wazuh",
+                "kind": kind,
+                "native_severity": "level",
+                "strictness": "higher_is_stricter",
+                "detectors": detectors,
+                "rule_matches": _match_buckets(
+                    [match for match in retained if match.get("origin") == ORDINARY],
+                    kind,
+                    WAZUH_LEVELS,
+                ),
+                "emitted_alerts": {
+                    "floor": WAZUH_EMISSION_FLOOR,
+                    "below_floor": {
+                        "status": "not_emitted",
+                        "severities": list(range(WAZUH_EMISSION_FLOOR)),
+                    },
+                    "buckets": _match_buckets(
+                        [match for match in selected if match.get("origin") == ORDINARY],
+                        kind,
+                        tuple(range(WAZUH_EMISSION_FLOOR, len(WAZUH_LEVELS))),
+                    ),
+                },
+            }
+            scale_matches[kind] = retained
+        elif kind == "sigma":
+            scale = {
+                "id": "sigma",
+                "kind": kind,
+                "native_severity": "category",
+                "strictness": "higher_is_stricter",
+                "detectors": detectors,
+                "rule_matches": _match_buckets(
+                    [match for match in selected if match.get("origin") == ORDINARY],
+                    kind,
+                    LEVELS,
+                ),
+            }
+            scale_matches[kind] = selected
+        else:
+            observed = {_native_severity(match, kind) for match in selected}
+            severities = tuple(sorted(set(SURICATA_PRIORITIES) | observed))
+            scale = {
+                "id": "suricata",
+                "kind": kind,
+                "native_severity": "priority",
+                "strictness": "lower_is_stricter",
+                "detectors": detectors,
+                "rule_matches": _match_buckets(
+                    [match for match in selected if match.get("origin") == ORDINARY],
+                    kind,
+                    severities,
+                ),
+            }
+            scale_matches[kind] = selected
+        scales.append(scale)
+
+    step_costs = []
+    for record in path.get("steps") or []:
+        step_id = record["id"]
+        thresholds = []
+        for scale in scales:
+            kind = scale["kind"]
+            on_step = [
+                match
+                for match in scale_matches[kind]
+                if match.get("origin") == STEP
+                and match.get("step") == step_id
+                and match.get("tied_by") in COUNTED_TIES
+            ]
+            if step_id not in started:
+                status, strictest = "not_started", None
+            elif not on_step:
+                status, strictest = "no_match", None
+            else:
+                status, strictest = "matched", _strictest(on_step, kind)
+            thresholds.append(
+                {
+                    "id": scale["id"],
+                    "status": status,
+                    "strictest_native_cutoff": strictest,
+                }
+            )
+        step_costs.append({"id": step_id, "scales": thresholds})
+
+    scored = ordinary.get("scored") is True
+    return {
+        "version": ALERT_COST_VERSION,
+        "ordinary": {
+            "status": "scored" if scored else "not_scored",
+            "not_scored": None if scored else ordinary.get("not scored"),
+            "scales": scales,
+        },
+        "steps": step_costs,
+    }
+
+
 def _checked_cost(defense: Defense, made: dict, step_ids: tuple[str, ...]) -> dict:
     ordinary = made.get("ordinary") or {}
     scales = ordinary.get("scales")
     if ordinary.get("status") != "scored" or ordinary.get("not_scored") is not None:
         raise AlertCostError(f"the {defense.id} ordinary alert cost is not scored")
-    if not isinstance(scales, list) or tuple(scale.get("id") for scale in scales) != SCALES[defense.id]:
+    if (
+        not isinstance(scales, list)
+        or tuple(scale.get("id") for scale in scales) != SCALES[defense.id]
+    ):
         raise AlertCostError(f"the {defense.id} alert cost is missing a native scale")
     for scale in scales:
         buckets = scale.get("rule_matches")
@@ -252,8 +454,8 @@ def _checked_cost(defense: Defense, made: dict, step_ids: tuple[str, ...]) -> di
             raise AlertCostError(f"the {defense.id} {scale['id']} buckets are incomplete")
         if scale["id"] == "wazuh":
             emitted = scale.get("emitted_alerts") or {}
-            if emitted.get("floor") != score.WAZUH_EMISSION_FLOOR or any(
-                bucket.get("severity", -1) < score.WAZUH_EMISSION_FLOOR
+            if emitted.get("floor") != WAZUH_EMISSION_FLOOR or any(
+                bucket.get("severity", -1) < WAZUH_EMISSION_FLOOR
                 for bucket in emitted.get("buckets") or []
             ):
                 raise AlertCostError("the Wazuh scale does not separate archive-only matches")
@@ -268,7 +470,9 @@ def _checked_cost(defense: Defense, made: dict, step_ids: tuple[str, ...]) -> di
             not isinstance(thresholds, list)
             or tuple(item.get("id") for item in thresholds) != SCALES[defense.id]
         ):
-            raise AlertCostError(f"the {defense.id} {step.get('id')} threshold is missing a native scale")
+            raise AlertCostError(
+                f"the {defense.id} {step.get('id')} threshold is missing a native scale"
+            )
         for threshold in thresholds:
             status, cutoff = threshold.get("status"), threshold.get("strictest_native_cutoff")
             if status not in ("matched", "no_match") or (status == "no_match") != (cutoff is None):
@@ -311,7 +515,9 @@ def route_result(artifact: Artifact, source_run: int) -> dict:
         watched = {
             score.sensor_id(kind, host)
             for kind in defense.sensors
-            for host in (agents if kind == WAZUH_AGENT else capture_hosts if kind == PACKET_CAPTURE else [])
+            for host in (
+                agents if kind == WAZUH_AGENT else capture_hosts if kind == PACKET_CAPTURE else []
+            )
         }
         detectors = {score.detector_id(rule) for rule in defense.rules}
         mine = [
@@ -321,7 +527,7 @@ def route_result(artifact: Artifact, source_run: int) -> dict:
             if match["sensor"] in watched
         ]
         archive_mine = [match for match in archive if match["sensor"] in watched]
-        cost = score.alert_cost(
+        cost = _alert_cost(
             defense,
             mine,
             archive_mine,
@@ -406,7 +612,9 @@ def main(argv: list[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     artifacts = (
         Artifact("ssh", arguments.ssh_artifact_id, arguments.ssh_artifact_digest, arguments.ssh),
-        Artifact("shop", arguments.shop_artifact_id, arguments.shop_artifact_digest, arguments.shop),
+        Artifact(
+            "shop", arguments.shop_artifact_id, arguments.shop_artifact_digest, arguments.shop
+        ),
     )
     try:
         made = result(artifacts, arguments.source_run, arguments.source_head)

@@ -695,7 +695,6 @@ def test_suricata_match_keeps_the_canonical_event_sensor_id_and_tie(tmp_path, mo
     assert result["rule files"] == ["rules/test.rules"]
     assert result["load errors"] == []
     assert matches is not None
-    assert matches[0]["priority"] == 1
     assert {name: matches[0][name] for name in ("sensor", "event_id", "origin", "step", "tied_by")} == {
         "sensor": "packet-capture-web",
         "event_id": "network-web-eth0-000001",

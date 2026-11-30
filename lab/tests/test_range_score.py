@@ -1017,28 +1017,6 @@ LOW = {**HIGH, "id": "00000000-0000-4000-8000-00000000000b", "title": "Made Up -
 PLACE = {name: number for number, name in enumerate(LINES)}
 
 
-def cost_match(
-    detector: str,
-    rule: str,
-    severity: int | str,
-    *,
-    kind: str,
-    origin: str,
-    step: str | None = None,
-) -> dict:
-    found = {
-        "detector": detector,
-        "rule": rule,
-        "level": severity if kind != "suricata" else score.suricata.severity(severity),
-        "origin": origin,
-        "step": step,
-        "tied_by": "session" if step else None,
-    }
-    if kind == "suricata":
-        found["priority"] = severity
-    return found
-
-
 def spec_text(block: str) -> str:
     """Range one's spec with its rule sets and defenses replaced by `block`, which may be empty."""
 
@@ -1299,147 +1277,6 @@ def test_a_correlation_alerts_on_its_terminal_event_and_keeps_every_evidence_eve
     assert alert["events"] == ["s01-2", "s03-1"]
 
 
-def test_alert_cost_splits_mixed_native_scales_and_keeps_explicit_nulls() -> None:
-    defense = range_spec.Defense(
-        "ai-tool-packs",
-        "AI tool packs",
-        (range_spec.WAZUH_AGENT, range_spec.PACKET_CAPTURE),
-        ("aipt-sigma", "aipt-suricata", "agentic-sigma", "agentic-suricata"),
-    )
-    kinds = {
-        "aipt-sigma": "sigma",
-        "aipt-suricata": "suricata",
-        "agentic-sigma": "sigma",
-        "agentic-suricata": "suricata",
-    }
-    matches = [
-        cost_match("aipt-sigma", "sigma-low", "low", kind="sigma", origin=score.ORDINARY),
-        cost_match("aipt-sigma", "sigma-low", "low", kind="sigma", origin=score.ORDINARY),
-        cost_match("agentic-sigma", "sigma-info", "informational", kind="sigma", origin=score.ORDINARY),
-        cost_match("aipt-suricata", "1:20", 2, kind="suricata", origin=score.ORDINARY),
-        cost_match("aipt-suricata", "1:20", 2, kind="suricata", origin=score.ORDINARY),
-        cost_match("agentic-suricata", "1:21", 2, kind="suricata", origin=score.ORDINARY),
-        cost_match("aipt-sigma", "step-low", "low", kind="sigma", origin=score.STEP, step="s01"),
-        cost_match("agentic-sigma", "step-high", "high", kind="sigma", origin=score.STEP, step="s01"),
-        cost_match("aipt-suricata", "1:30", 2, kind="suricata", origin=score.STEP, step="s01"),
-        cost_match("agentic-suricata", "1:31", 1, kind="suricata", origin=score.STEP, step="s01"),
-        cost_match("agentic-sigma", "not-started", "critical", kind="sigma", origin=score.STEP, step="s03"),
-    ]
-
-    made = score.alert_cost(
-        defense,
-        matches,
-        [],
-        kinds,
-        {"steps": [{"id": "s01"}, {"id": "s02"}, {"id": "s03"}]},
-        {"s01", "s02"},
-        {"scored": True, "not scored": None},
-    )
-
-    assert made["version"] == "bluefire.alert-costs/1"
-    sigma_scale, packet_scale = made["ordinary"]["scales"]
-    assert (sigma_scale["id"], sigma_scale["strictness"], sigma_scale["detectors"]) == (
-        "sigma",
-        "higher_is_stricter",
-        ["aipt-sigma", "agentic-sigma"],
-    )
-    assert {
-        row["severity"]: (row["match_occurrences"], row["distinct_rules"])
-        for row in sigma_scale["rule_matches"]
-    } == {
-        "informational": (1, 1),
-        "low": (2, 1),
-        "medium": (0, 0),
-        "high": (0, 0),
-        "critical": (0, 0),
-    }
-    assert (packet_scale["id"], packet_scale["strictness"], packet_scale["detectors"]) == (
-        "suricata",
-        "lower_is_stricter",
-        ["aipt-suricata", "agentic-suricata"],
-    )
-    assert {
-        row["severity"]: (row["match_occurrences"], row["distinct_rules"])
-        for row in packet_scale["rule_matches"]
-    } == {
-        1: (0, 0),
-        2: (3, 2),
-        3: (0, 0),
-    }
-    steps = {entry["id"]: {scale["id"]: scale for scale in entry["scales"]} for entry in made["steps"]}
-    assert steps["s01"] == {
-        "sigma": {
-            "id": "sigma",
-            "status": "matched",
-            "strictest_native_cutoff": "high",
-        },
-        "suricata": {"id": "suricata", "status": "matched", "strictest_native_cutoff": 1},
-    }
-    assert steps["s02"] == {
-        "sigma": {"id": "sigma", "status": "no_match", "strictest_native_cutoff": None},
-        "suricata": {"id": "suricata", "status": "no_match", "strictest_native_cutoff": None},
-    }
-    assert steps["s03"] == {
-        "sigma": {
-            "id": "sigma",
-            "status": "not_started",
-            "strictest_native_cutoff": None,
-        },
-        "suricata": {
-            "id": "suricata",
-            "status": "not_started",
-            "strictest_native_cutoff": None,
-        },
-    }
-
-
-def test_alert_cost_separates_wazuh_archive_matches_from_emitted_alerts() -> None:
-    defense = range_spec.Defense("wazuh-stock", "Wazuh", (range_spec.WAZUH_AGENT,), (range_spec.WAZUH_RULES,))
-    emitted = [
-        cost_match(score.PINNED, "100", 3, kind="wazuh", origin=score.ORDINARY),
-        cost_match(score.PINNED, "100", 3, kind="wazuh", origin=score.ORDINARY),
-        cost_match(score.PINNED, "200", 7, kind="wazuh", origin=score.ORDINARY),
-    ]
-    archived = [
-        cost_match(score.PINNED, "1002", 2, kind="wazuh", origin=score.ORDINARY),
-        *emitted,
-        cost_match(score.PINNED, "step-low", 5, kind="wazuh", origin=score.STEP, step="s01"),
-        cost_match(score.PINNED, "step-max", 16, kind="wazuh", origin=score.STEP, step="s01"),
-    ]
-
-    made = score.alert_cost(
-        defense,
-        emitted,
-        archived,
-        {range_spec.WAZUH_RULES: "wazuh"},
-        {"steps": [{"id": "s01"}, {"id": "s02"}]},
-        {"s01", "s02"},
-        {"scored": True, "not scored": None},
-    )
-
-    [scale] = made["ordinary"]["scales"]
-    archive = {
-        row["severity"]: (row["match_occurrences"], row["distinct_rules"]) for row in scale["rule_matches"]
-    }
-    emitted_buckets = {
-        row["severity"]: (row["match_occurrences"], row["distinct_rules"])
-        for row in scale["emitted_alerts"]["buckets"]
-    }
-    assert archive[2] == (1, 1) and archive[3] == (2, 1) and archive[7] == (1, 1)
-    assert scale["emitted_alerts"]["floor"] == 3
-    assert scale["emitted_alerts"]["below_floor"] == {
-        "status": "not_emitted",
-        "severities": [0, 1, 2],
-    }
-    assert 2 not in emitted_buckets
-    assert emitted_buckets[3] == (2, 1) and emitted_buckets[7] == (1, 1)
-    steps = {entry["id"]: entry["scales"][0] for entry in made["steps"]}
-    assert steps == {
-        "s01": {"id": "wazuh", "status": "matched", "strictest_native_cutoff": 16},
-        "s02": {"id": "wazuh", "status": "no_match", "strictest_native_cutoff": None},
-    }
-
-
 def test_each_defense_judges_the_same_run_by_its_own_rules(tmp_path: Path, monkeypatch) -> None:
     folder = small_run(tmp_path)
     with_rules(folder)
@@ -1531,12 +1368,7 @@ def test_the_recording_holds_each_defense_and_its_top_level_is_the_first(tmp_pat
         monkeypatch, [("a program the test started", HIGH), ("a program of the cache job", HIGH)]
     )
 
-    manifest = judged(folder, program)
-    original_recording = (folder / recording.FILE).read_bytes()
-    manifest["score"]["defenses"][0]["alert_cost"] = {"version": score.ALERT_COST_VERSION}
-    (folder / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
-    recording.write(folder)
-    assert (folder / recording.FILE).read_bytes() == original_recording
+    judged(folder, program)
     made = json.loads((folder / recording.FILE).read_text())
 
     assert [(d["id"], d["rules"], d["when"]) for d in made["network"]["detectors"]] == [

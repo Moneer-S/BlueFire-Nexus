@@ -180,7 +180,9 @@ def _buckets(matches: list[dict], severities: tuple[int | str, ...]) -> list[dic
     distinct = {severity: set() for severity in severities}
     for match in matches:
         if match["severity"] not in distinct:
-            raise VerificationError(f"native severity {match['severity']!r} is outside its declared scale")
+            raise VerificationError(
+                f"native severity {match['severity']!r} is outside its declared scale"
+            )
         distinct[match["severity"]].add((match["detector"], match["rule"]))
     return [
         {
@@ -209,7 +211,10 @@ def _alert_cost(
     watched = set(defense["sensors"])
     for kind, detectors in defense["scales"]:
         selected = [
-            match for detector in detectors for match in streams[detector] if match["sensor"] in watched
+            match
+            for detector in detectors
+            for match in streams[detector]
+            if match["sensor"] in watched
         ]
         if kind == "wazuh":
             retained = [match for match in archive if match["sensor"] in watched]
@@ -265,7 +270,9 @@ def _alert_cost(
             matches = [
                 match
                 for match in threshold_matches[kind]
-                if match["origin"] == "step" and match["step"] == step and match["tied_by"] in COUNTED_TIES
+                if match["origin"] == "step"
+                and match["step"] == step
+                and match["tied_by"] in COUNTED_TIES
             ]
             thresholds.append(
                 {
@@ -294,13 +301,20 @@ def _source(root: Path, route: str, artifact_id: int, digest: str) -> dict:
 def _route(root: Path, route: str, source_run: int) -> dict:
     manifest, recording = _json(root / "manifest.json"), _json(root / "recording.json")
     run_url = f"https://github.com/{REPOSITORY}/actions/runs/{source_run}"
-    if manifest.get("run_url") != run_url or (recording.get("source") or {}).get("run_url") != run_url:
+    if (
+        manifest.get("run_url") != run_url
+        or (recording.get("source") or {}).get("run_url") != run_url
+    ):
         raise VerificationError(f"the {route} evidence is not from workflow run {source_run}")
     if manifest.get("result") != "sealed" or manifest.get("exit_code") != 0:
         raise VerificationError(f"the {route} evidence is not a sealed successful run")
     path = manifest.get("path") or {}
     step_ids = tuple(step.get("id") for step in path.get("steps") or [] if isinstance(step, dict))
-    if path.get("route") != route or step_ids != STEPS[route] or tuple(path.get("planned") or ()) != step_ids:
+    if (
+        path.get("route") != route
+        or step_ids != STEPS[route]
+        or tuple(path.get("planned") or ()) != step_ids
+    ):
         raise VerificationError(f"the {route} evidence is not the exact complete path")
     judged = (manifest.get("score") or {}).get("defenses")
     if not isinstance(judged, list) or len(judged) != len(DEFENSES):
@@ -337,7 +351,12 @@ def _route(root: Path, route: str, source_run: int) -> dict:
         }
     except (KeyError, TypeError) as error:
         raise VerificationError(f"the {route} ordinary activity has no exact counts") from error
-    return {"route": route, "run_id": manifest["run_id"], "ordinary": ordinary, "defenses": defenses}
+    return {
+        "route": route,
+        "run_id": manifest["run_id"],
+        "ordinary": ordinary,
+        "defenses": defenses,
+    }
 
 
 def _first_difference(expected: object, found: object, path: str = "result") -> str:

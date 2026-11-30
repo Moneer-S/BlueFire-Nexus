@@ -1,9 +1,17 @@
+import importlib.util
+import sys
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
-
-from bluefire_lab.range import alert_costs
 from bluefire_lab.range.spec import WAZUH_AGENT, WAZUH_RULES, Defense
+
+SCRIPT = Path(__file__).with_name("build_alert_costs.py")
+SPEC = importlib.util.spec_from_file_location("build_alert_costs", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+alert_costs = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = alert_costs
+SPEC.loader.exec_module(alert_costs)
 
 
 def wazuh_document(level: int) -> dict:
@@ -66,5 +74,7 @@ def test_published_result_refuses_a_missing_or_empty_archive_scale() -> None:
             }
         ],
     }
-    with pytest.raises(alert_costs.AlertCostError, match="archive scale has no retained rule match"):
+    with pytest.raises(
+        alert_costs.AlertCostError, match="archive scale has no retained rule match"
+    ):
         alert_costs._checked_cost(defense, empty_archive, ("s01",))

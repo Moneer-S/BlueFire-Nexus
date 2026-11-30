@@ -118,10 +118,6 @@ WORD = re.compile(r"[^\s;|&<>()'\"`]+")
 HOST_TOKEN = re.compile(r"[a-z][a-z0-9-]*\Z")
 # Wazuh's levels in bands: informational, low, medium, high and critical.
 BANDS = ((0, 3, "0 to 3"), (4, 6, "4 to 6"), (7, 11, "7 to 11"), (12, 14, "12 to 14"), (15, 15, "15"))
-WAZUH_LEVELS = tuple(range(17))
-WAZUH_EMISSION_FLOOR = 3
-SURICATA_PRIORITIES = (1, 2, 3)
-ALERT_COST_VERSION = "bluefire.alert-costs/1"
 REVIEW_FROM = 7
 # A step seen only by the address rule names this many of its lines, each cut to this many characters.
 SHOWN_LINES = 3
@@ -1405,228 +1401,6 @@ def live_matches(alerts: list[dict], picked: list[tuple], places: list, alert_le
     return found
 
 
-def wazuh_archive_matches(events: list[dict], picked: list[tuple], alert_level: int) -> list[dict] | None:
-    """Every Wazuh archive rule match, or None for an old input without native rule metadata."""
-
-    found = []
-    saw_rule = False
-    for number, (event, (origin, job, step, tied_by)) in enumerate(zip(events, picked, strict=True), start=1):
-        rule = event.get("rule") or {}
-        if not rule:
-            continue
-        saw_rule = True
-        rule_id, level = rule.get("id"), rule.get("level")
-        if rule_id is None or type(level) is not int or level not in WAZUH_LEVELS:
-            return None
-        host = (event.get("agent") or {}).get("name")
-        found.append(
-            {
-                "detector": PINNED,
-                "rule": str(rule_id),
-                "title": rule.get("description"),
-                "level": level,
-                "counts": level >= alert_level,
-                "moment": ecs.iso(_when(event)),
-                "host": host,
-                "sensor": sensor_id(WAZUH_AGENT, str(host)),
-                "event": number - 1,
-                "event_id": f"archive-{number}",
-                "origin": origin,
-                "job": job,
-                "step": step,
-                "tied_by": tied_by,
-            }
-        )
-    return found if saw_rule else None
-
-
-def _native_severity(match: dict, kind: str) -> int | str:
-    if kind == "wazuh":
-        level = match.get("level")
-        if type(level) is not int or level not in WAZUH_LEVELS:
-            raise ValueError("a Wazuh rule match has no native level from 0 through 16")
-        return level
-    if kind == "sigma":
-        level = match.get("level")
-        if level not in sigma.LEVELS:
-            raise ValueError("a Sigma rule match has no native severity category")
-        return str(level)
-    if kind == "suricata":
-        priority = match.get("priority")
-        if type(priority) is not int or priority < 1:
-            raise ValueError("a Suricata rule match has no positive native priority")
-        return priority
-    raise ValueError(f"unknown rule-set kind {kind!r} in alert-cost metrics")
-
-
-def _match_buckets(matches: list[dict], kind: str, severities: tuple[int | str, ...]) -> list[dict]:
-    occurrences: Counter = Counter()
-    rules: dict[int | str, set[tuple[str, str]]] = {severity: set() for severity in severities}
-    for match in matches:
-        severity = _native_severity(match, kind)
-        if severity not in rules:
-            raise ValueError(f"native {kind} severity {severity!r} is outside the declared scale")
-        occurrences[severity] += 1
-        rules[severity].add((str(match.get("detector")), str(match.get("rule"))))
-    return [
-        {
-            "severity": severity,
-            "match_occurrences": occurrences[severity],
-            "distinct_rules": len(rules[severity]),
-        }
-        for severity in severities
-    ]
-
-
-def _strictest(matches: list[dict], kind: str) -> int | str:
-    values = [_native_severity(match, kind) for match in matches]
-    if kind == "suricata":
-        return min(values)
-    if kind == "sigma":
-        return max(values, key=sigma.LEVELS.index)
-    return max(values)
-
-
-def alert_cost(
-    defense: Defense,
-    matches: list[dict],
-    archive_matches: list[dict],
-    rule_kinds: dict[str, str],
-    path: dict | None,
-    started: set[str],
-    ordinary: dict,
-) -> dict:
-    """Exact native-severity rule-match cost for one judged defense.
-
-    This is manifest-only detail. It deliberately does not change the existing false-alert score,
-    whose unit is distinct counting rules rather than match occurrences.
-    """
-
-    grouped: dict[str, dict] = {}
-    for rule_set in defense.rules:
-        kind = rule_kinds.get(rule_set)
-        if kind not in ("wazuh", "sigma", "suricata"):
-            raise ValueError(f"the judged defense {defense.id} has no native scale for {rule_set}")
-        scale = grouped.setdefault(kind, {"detectors": [], "matches": []})
-        detector = detector_id(rule_set)
-        if detector not in scale["detectors"]:
-            scale["detectors"].append(detector)
-
-    by_detector: dict[str, list[dict]] = {}
-    for match in matches:
-        by_detector.setdefault(str(match.get("detector")), []).append(match)
-    archive_by_detector: dict[str, list[dict]] = {}
-    for match in archive_matches:
-        archive_by_detector.setdefault(str(match.get("detector")), []).append(match)
-
-    scales = []
-    scale_matches: dict[str, list[dict]] = {}
-    for kind, group in grouped.items():
-        detectors = group["detectors"]
-        selected = [match for detector in detectors for match in by_detector.get(detector, [])]
-        if kind == "wazuh":
-            rule_matches = [
-                match for detector in detectors for match in archive_by_detector.get(detector, [])
-            ]
-            severities: tuple[int | str, ...] = WAZUH_LEVELS
-            scale = {
-                "id": "wazuh",
-                "kind": kind,
-                "native_severity": "level",
-                "strictness": "higher_is_stricter",
-                "detectors": detectors,
-                "rule_matches": _match_buckets(
-                    [match for match in rule_matches if match.get("origin") == ORDINARY],
-                    kind,
-                    severities,
-                ),
-                "emitted_alerts": {
-                    "floor": WAZUH_EMISSION_FLOOR,
-                    "below_floor": {
-                        "status": "not_emitted",
-                        "severities": list(range(WAZUH_EMISSION_FLOOR)),
-                    },
-                    "buckets": _match_buckets(
-                        [match for match in selected if match.get("origin") == ORDINARY],
-                        kind,
-                        tuple(range(WAZUH_EMISSION_FLOOR, len(WAZUH_LEVELS))),
-                    ),
-                },
-            }
-            scale_matches[kind] = rule_matches
-        elif kind == "sigma":
-            severities = sigma.LEVELS
-            scale = {
-                "id": "sigma",
-                "kind": kind,
-                "native_severity": "category",
-                "strictness": "higher_is_stricter",
-                "detectors": detectors,
-                "rule_matches": _match_buckets(
-                    [match for match in selected if match.get("origin") == ORDINARY],
-                    kind,
-                    severities,
-                ),
-            }
-            scale_matches[kind] = selected
-        else:
-            observed = {_native_severity(match, kind) for match in selected}
-            severities = tuple(sorted(set(SURICATA_PRIORITIES) | observed))
-            scale = {
-                "id": "suricata",
-                "kind": kind,
-                "native_severity": "priority",
-                "strictness": "lower_is_stricter",
-                "detectors": detectors,
-                "rule_matches": _match_buckets(
-                    [match for match in selected if match.get("origin") == ORDINARY],
-                    kind,
-                    severities,
-                ),
-            }
-            scale_matches[kind] = selected
-        scales.append(scale)
-
-    step_costs = []
-    for record in (path or {}).get("steps") or []:
-        step_id = record["id"]
-        thresholds = []
-        for scale in scales:
-            kind = scale["kind"]
-            on_step = [
-                match
-                for match in scale_matches[kind]
-                if match.get("origin") == STEP
-                and match.get("step") == step_id
-                and match.get("tied_by") in COUNTED
-            ]
-            if step_id not in started:
-                status, strictest = "not_started", None
-            elif not on_step:
-                status, strictest = "no_match", None
-            else:
-                status, strictest = "matched", _strictest(on_step, kind)
-            thresholds.append(
-                {
-                    "id": scale["id"],
-                    "status": status,
-                    "strictest_native_cutoff": strictest,
-                }
-            )
-        step_costs.append({"id": step_id, "scales": thresholds})
-
-    scored = ordinary.get("scored") is True
-    return {
-        "version": ALERT_COST_VERSION,
-        "ordinary": {
-            "status": "scored" if scored else "not_scored",
-            "not_scored": None if scored else ordinary.get("not scored"),
-            "scales": scales,
-        },
-        "steps": step_costs,
-    }
-
-
 def after_the_run(
     out: Path,
     rule_set: RuleSet,
@@ -1977,11 +1751,6 @@ def after_suricata(
             labels = document.get("labels") or {}
             rule = document.get("rule") or {}
             level = str(labels.get("level") or _suricata_level(alert))
-            priority = (alert.get("alert") or {}).get("severity")
-            if type(priority) is not int or priority < 1:
-                raise suricata.SuricataError(
-                    f"a Suricata alert of {rule_set.name} has no positive native priority"
-                )
             origin, job, step, tied_by = ties[place]
             matches.append(
                 {
@@ -1989,7 +1758,6 @@ def after_suricata(
                     "rule": str(rule.get("id")),
                     "title": rule.get("name") or rule.get("description") or str(rule.get("id")),
                     "level": level,
-                    "priority": priority,
                     "counts": level in sigma.ALERT_LEVELS,
                     "moment": document["@timestamp"],
                     "host": _observation_host(parent),
@@ -2073,9 +1841,6 @@ def judge(
     started: set[str],
     agree: bool,
     day: dict,
-    *,
-    rule_kinds: dict[str, str] | None = None,
-    wazuh_archive: list[dict] | None = None,
 ) -> dict:
     """What one defense made of the run: of each step of the path, the race, and the ordinary day.
 
@@ -2094,7 +1859,6 @@ def judge(
         for match in matches.get(detector, [])
         if match.get("sensor") in watched
     ]
-    archive_mine = [match for match in (wazuh_archive or []) if match.get("sensor") in watched]
     here = [_observation_sensor(event) in watched for event in events]
     found: dict = {
         "id": defense.id,
@@ -2192,16 +1956,6 @@ def judge(
         "matches": ordinary,
         "false alerts": sum(1 for rule in ordinary if rule["counts"]),
     }
-    if rule_kinds is not None and wazuh_archive is not None:
-        found["alert_cost"] = alert_cost(
-            defense,
-            mine,
-            archive_mine,
-            rule_kinds,
-            path,
-            started,
-            found["ordinary"],
-        )
     found["alerts on the engine's work and unattributed events"] = matched_rules(
         [m for m in mine if m["counts"] and m["origin"] not in (ORDINARY, STEP)]
     )
@@ -2444,8 +2198,6 @@ def record(
         # Every defense judges the same run: live manager alerts plus matches from the evaluator
         # appropriate to each retained rule-set kind.
         matches = {PINNED: live_matches(alerts, picked, places, alert_level)}
-        archive_matches = wazuh_archive_matches(events, found, alert_level)
-        rule_kinds = {WAZUH_RULES: "wazuh", **{rule_set.name: rule_set.kind for rule_set in rule_sets}}
         sets: dict[str, dict] = {}
         for rule_set in rule_sets:
             if rule_set.kind == "sigma":
@@ -2504,8 +2256,6 @@ def record(
                     {s.step for s in steps},
                     agree,
                     result,
-                    rule_kinds=rule_kinds,
-                    wazuh_archive=archive_matches,
                 )
                 if ready
                 else not_judged(defense, hosts, sets, unavailable)

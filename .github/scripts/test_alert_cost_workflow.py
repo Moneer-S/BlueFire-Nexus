@@ -4,7 +4,7 @@ import yaml
 
 ROOT = Path(__file__).parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "alert-costs.yml"
-VERIFIER = ROOT / "lab" / "range" / "verify_alert_costs.py"
+VERIFIER = ROOT / ".github" / "scripts" / "verify_alert_costs.py"
 
 
 def workflow() -> dict:
@@ -61,8 +61,8 @@ def test_hosted_result_is_independently_recomputed_and_exactly_compared() -> Non
     compare = step(job, "A tracked result is the exact hosted result")["run"]
     upload = step(job, "Upload the independently verified result")
 
-    assert "-m bluefire_lab.range.alert_costs" in derive
-    assert "lab/range/verify_alert_costs.py" in verify
+    assert ".github/scripts/build_alert_costs.py" in derive
+    assert ".github/scripts/verify_alert_costs.py" in verify
     assert '--source-run "$SOURCE_RUN"' in derive and '--source-run "$SOURCE_RUN"' in verify
     assert '--source-head "$SOURCE_HEAD"' in derive and '--source-head "$SOURCE_HEAD"' in verify
     assert 'cmp "$tracked" "$RUNNER_TEMP/result/alert-costs.json"' in compare
