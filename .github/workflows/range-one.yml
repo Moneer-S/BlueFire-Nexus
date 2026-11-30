@@ -15,6 +15,11 @@ name: range one
 
 on:
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
     paths:
       - lab/**
       - .github/workflows/range-one.yml
@@ -30,7 +35,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: true
 
 defaults:
@@ -327,45 +332,102 @@ jobs:
               {"case": "shop-fail2ban", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "sshd"},
           ]
           provider_cases = all_cases[-2:]
-          # Compare the whole PR, not only the latest synchronize push. A PR
-          # that ever changes shared range code must keep running all six cases
-          # even when a later provider-only push cancels its in-flight run.
+          # A synchronize payload identifies exactly the commits in that push. The
+          # per-head concurrency key above keeps its proof independent from earlier
+          # pushes, so this run can narrow to the cases its own delta affects.
           provider_only = {
               "lab/bluefire_lab/range/fail2ban.py",
               "lab/tests/range_fail2ban.py",
               "lab/tests/test_range_fail2ban_gate.py",
               "lab/tests/test_range_fail2ban.py",
-              "lab/tests/test_range_path_case_gate.py",
+              "lab/tests/test_range_fail2ban_engine.py",
           }
 
           event_path, output_path, summary_path = map(Path, sys.argv[1:])
-          event = json.loads(event_path.read_text(encoding="utf-8"))
+          try:
+              event = json.loads(event_path.read_text(encoding="utf-8"))
+          except (OSError, UnicodeError, json.JSONDecodeError):
+              event = None
           selected = all_cases
           reason = "main or manual run"
-          changed: list[str] = []
           if os.environ.get("EVENT_NAME") == "pull_request":
-              pull = event.get("pull_request")
-              if not isinstance(pull, dict):
-                  raise SystemExit("pull_request event has no pull_request object")
-              before = (pull.get("base") or {}).get("sha")
-              after = (pull.get("head") or {}).get("sha")
-              if not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) for value in (before, after)):
-                  raise SystemExit("pull_request comparison SHAs are missing or malformed")
-              if before == after:
-                  raise SystemExit("pull_request comparison has no commit range")
-              result = subprocess.run(
-                  ["git", "diff", "--name-only", "--diff-filter=ACDMRTUXB", "-z", before, after],
-                  check=True,
-                  stdout=subprocess.PIPE,
-              )
-              changed = [item.decode("utf-8") for item in result.stdout.split(b"\0") if item]
-              if not changed:
-                  raise SystemExit("pull_request comparison has no changed files")
-              if all(path in provider_only for path in changed):
-                  selected = provider_cases
-                  reason = "only the stock fail2ban provider or its evidence gate changed"
+              if not isinstance(event, dict):
+                  reason = "pull request payload could not be read; selected every case"
+              elif event.get("action") != "synchronize":
+                  reason = "pull request lifecycle run"
               else:
-                  reason = "shared range or workflow files changed"
+                  reason = "synchronize push could not be narrowed safely; selected every case"
+                  pull = event.get("pull_request")
+                  head_object = pull.get("head") if isinstance(pull, dict) else None
+                  before = event.get("before")
+                  after = event.get("after")
+                  head = head_object.get("sha") if isinstance(head_object, dict) else None
+                  shas = (before, after, head)
+                  valid_shas = all(
+                      isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value)
+                      for value in shas
+                  )
+
+                  def git_status(*arguments: str) -> int | None:
+                      try:
+                          result = subprocess.run(
+                              ["git", *arguments],
+                              check=False,
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL,
+                          )
+                      except OSError:
+                          return None
+                      return result.returncode
+
+                  if not valid_shas:
+                      reason = "synchronize comparison SHAs were missing or malformed; selected every case"
+                  elif after != head:
+                      reason = "synchronize after SHA did not match the PR head; selected every case"
+                  elif any(
+                      git_status("cat-file", "-e", f"{value}^{{commit}}") != 0
+                      for value in (before, after)
+                  ):
+                      reason = "synchronize comparison commits were unavailable; selected every case"
+                  else:
+                      ancestry = git_status("merge-base", "--is-ancestor", before, after)
+                      if ancestry != 0:
+                          reason = "synchronize push was not a verified fast-forward; selected every case"
+                      else:
+                          try:
+                              result = subprocess.run(
+                                  [
+                                      "git",
+                                      "diff",
+                                      "--name-only",
+                                      "--diff-filter=ACDMRTUXB",
+                                      "-z",
+                                      f"{before}..{after}",
+                                  ],
+                                  check=False,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL,
+                              )
+                          except OSError:
+                              result = None
+                          if result is None or result.returncode != 0:
+                              reason = "synchronize diff failed; selected every case"
+                          else:
+                              try:
+                                  changed = [
+                                      item.decode("utf-8")
+                                      for item in result.stdout.split(b"\0")
+                                      if item
+                                  ]
+                              except UnicodeDecodeError:
+                                  changed = []
+                              if not changed:
+                                  reason = "synchronize diff was empty or malformed; selected every case"
+                              elif all(path in provider_only for path in changed):
+                                  selected = provider_cases
+                                  reason = "only stock fail2ban provider files changed in this push"
+                              else:
+                                  reason = "shared range or workflow files changed in this push"
 
           matrix = json.dumps({"include": selected}, separators=(",", ":"))
           with output_path.open("a", encoding="utf-8") as output:

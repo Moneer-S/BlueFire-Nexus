@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -95,12 +96,15 @@ def git(repo: Path, *arguments: str) -> str:
 
 def run_case_selector(
     tmp_path: Path,
-    changed_path: str | None,
+    changed_paths: str | list[str] | None,
     *,
     action: str = "synchronize",
     event_name: str = "pull_request",
     message: str = "change",
     prior_changed_path: str | None = None,
+    payload_case: str | None = None,
+    force_push: bool = False,
+    fail_git_diff: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -118,14 +122,25 @@ def run_case_selector(
         prior.write_text("prior shared change\n", encoding="utf-8")
         git(repo, "add", prior_changed_path)
         git(repo, "commit", "--quiet", "-m", "prior shared change")
+    if force_push:
+        old = repo / "old-head.txt"
+        old.write_text("old head\n", encoding="utf-8")
+        git(repo, "add", "old-head.txt")
+        git(repo, "commit", "--quiet", "-m", "old head")
     before = git(repo, "rev-parse", "HEAD")
+    if force_push:
+        git(repo, "switch", "--quiet", "-c", "replacement", base)
     after = before
-    if changed_path is not None:
-        changed = repo / changed_path
-        changed.parent.mkdir(parents=True, exist_ok=True)
-        changed.write_text("changed\n", encoding="utf-8")
-        git(repo, "add", changed_path)
+    paths = [changed_paths] if isinstance(changed_paths, str) else (changed_paths or [])
+    if paths:
+        for changed_path in paths:
+            changed = repo / changed_path
+            changed.parent.mkdir(parents=True, exist_ok=True)
+            changed.write_text("changed\n", encoding="utf-8")
+        git(repo, "add", "--", *paths)
         git(repo, "commit", "--quiet", "-m", message)
+        after = git(repo, "rev-parse", "HEAD")
+    elif force_push:
         after = git(repo, "rev-parse", "HEAD")
 
     event = tmp_path / "event.json"
@@ -141,9 +156,38 @@ def run_case_selector(
         if event_name == "pull_request"
         else {}
     )
+    if payload_case is not None:
+        assert event_name == "pull_request"
+    if payload_case == "missing":
+        payload.pop("before")
+    elif payload_case == "malformed":
+        payload["before"] = "not-a-sha"
+    elif payload_case == "head-mismatch":
+        payload["pull_request"]["head"]["sha"] = "0" * 39 + "1"
+    elif payload_case == "unresolvable":
+        payload["before"] = "e" * 40
+        payload["after"] = "f" * 40
+        payload["pull_request"]["head"]["sha"] = "f" * 40
     event.write_text(json.dumps(payload), encoding="utf-8")
     environment = os.environ.copy()
     environment["EVENT_NAME"] = event_name
+    if fail_git_diff:
+        real_git = shutil.which("git")
+        assert real_git is not None
+        shim_directory = tmp_path / "shim"
+        shim_directory.mkdir()
+        shim = shim_directory / "git"
+        shim.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os\n"
+            "import sys\n"
+            "if sys.argv[1:2] == ['diff']:\n"
+            "    raise SystemExit(2)\n"
+            f"os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n",
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        environment["PATH"] = f"{shim_directory}{os.pathsep}{environment['PATH']}"
     return subprocess.run(
         [sys.executable, "-", str(event), str(output), str(summary)],
         cwd=repo,
@@ -256,8 +300,37 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     } <= seal_names
 
 
-def test_main_and_manual_runs_select_the_full_six_case_grid(tmp_path: Path) -> None:
-    result = run_case_selector(tmp_path, None, event_name="workflow_dispatch")
+def test_pr_triggers_and_concurrency_keep_each_head_push_independent() -> None:
+    document = workflow()
+
+    assert document["on"]["pull_request"]["types"] == [
+        "opened",
+        "synchronize",
+        "reopened",
+        "ready_for_review",
+    ]
+    assert document["concurrency"]["group"] == (
+        "${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}"
+    )
+
+
+@pytest.mark.parametrize("event_name", ["push", "workflow_dispatch"])
+def test_main_and_manual_runs_select_the_full_six_case_grid(
+    tmp_path: Path, event_name: str
+) -> None:
+    result = run_case_selector(tmp_path, None, event_name=event_name)
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+@pytest.mark.parametrize("action", ["opened", "reopened", "ready_for_review"])
+def test_pr_lifecycle_runs_select_the_full_six_case_grid(tmp_path: Path, action: str) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/bluefire_lab/range/fail2ban.py",
+        action=action,
+    )
 
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {"include": ALL_CASES}
@@ -270,7 +343,7 @@ def test_main_and_manual_runs_select_the_full_six_case_grid(tmp_path: Path) -> N
         "lab/tests/range_fail2ban.py",
         "lab/tests/test_range_fail2ban_gate.py",
         "lab/tests/test_range_fail2ban.py",
-        "lab/tests/test_range_path_case_gate.py",
+        "lab/tests/test_range_fail2ban_engine.py",
     ],
 )
 def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, changed_path: str) -> None:
@@ -284,11 +357,26 @@ def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, 
     assert selected_matrix(tmp_path) == {"include": ALL_CASES[-2:]}
 
 
-def test_provider_followup_cannot_hide_an_earlier_shared_pr_change(tmp_path: Path) -> None:
+def test_provider_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
         "lab/tests/range_fail2ban.py",
         prior_changed_path="lab/bluefire_lab/range/build.py",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES[-2:]}
+
+
+def test_first_integrated_push_with_shared_and_provider_changes_selects_all_cases(
+    tmp_path: Path,
+) -> None:
+    result = run_case_selector(
+        tmp_path,
+        [
+            "lab/bluefire_lab/range/fail2ban.py",
+            "lab/bluefire_lab/range/build.py",
+        ],
     )
 
     assert result.returncode == 0, result.stderr
@@ -301,6 +389,7 @@ def test_provider_followup_cannot_hide_an_earlier_shared_pr_change(tmp_path: Pat
         "lab/bluefire_lab/range/path.py",
         "lab/bluefire_lab/range/build.py",
         "lab/bluefire_lab/range/seal.py",
+        "lab/tests/test_range_path_case_gate.py",
         ".github/workflows/range-one.yml",
     ],
 )
@@ -311,11 +400,50 @@ def test_shared_integration_changes_select_all_six_cases(tmp_path: Path, changed
     assert selected_matrix(tmp_path) == {"include": ALL_CASES}
 
 
-def test_case_selection_fails_instead_of_emitting_an_empty_matrix(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "payload_case",
+    ["missing", "malformed", "head-mismatch", "unresolvable"],
+)
+def test_invalid_synchronize_payload_fails_safe_to_all_cases(
+    tmp_path: Path, payload_case: str
+) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/bluefire_lab/range/fail2ban.py",
+        payload_case=payload_case,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+def test_force_push_fails_safe_to_all_cases(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/bluefire_lab/range/fail2ban.py",
+        force_push=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+def test_empty_synchronize_delta_fails_safe_to_all_cases(tmp_path: Path) -> None:
     result = run_case_selector(tmp_path, None)
 
-    assert result.returncode != 0
-    assert not (tmp_path / "output.txt").exists()
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+def test_git_diff_error_fails_safe_to_all_cases(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/bluefire_lab/range/fail2ban.py",
+        fail_git_diff=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
 
 
 def test_both_packet_gates_require_exact_reconciled_delivery_gaps() -> None:
