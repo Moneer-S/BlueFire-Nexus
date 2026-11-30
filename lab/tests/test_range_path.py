@@ -390,11 +390,77 @@ def test_the_web_firewall_proof_view_names_the_real_closed_sqlmap_request(tmp_pa
     shown = executor.proof_view(step, {"id": "t01"})
 
     assert shown["_source_ip"] == "10.0.0.2"
+    assert shown["_source_host"] == "attacker"
+    assert shown["_target_host"] == "web"
     assert shown["_request"] == {
         "uri_path": "/search.php",
         "request_method": "GET",
         "user_agent_prefix": "sqlmap/",
     }
+
+
+def test_dual_candidate_step_records_the_candidate_with_positive_runtime_proof(tmp_path: Path) -> None:
+    step = dataclasses.replace(
+        transported_step(tmp_path),
+        blocked_by=("ssh-account", "fail2ban-sshd"),
+    )
+    calls = []
+
+    class Delegate:
+        def before(self, response_id, view):
+            calls.append(("account-before", response_id, view["id"]))
+            return {"alert_offset": 7}
+
+        def after(self, response_id, view, cursor):
+            calls.append(("account-after", response_id, view["id"], cursor))
+            return block_proof.BlockProof("fail", "the account response was not active")
+
+    def fail2ban_cursor(**identity):
+        calls.append(("fail2ban-before", identity))
+        return {"journal_cursor": "s=41"}
+
+    def fail2ban_finish(cursor):
+        calls.append(("fail2ban-finish", cursor))
+
+    def fail2ban_proof(cursor, **identity):
+        calls.append(("fail2ban-after", cursor, identity))
+        return {"response_id": "fail2ban-sshd", "source_ip": identity["source_ip"]}
+
+    run = SimpleNamespace(
+        manifest={"path": {"steps": []}},
+        out=tmp_path,
+        block_proofs=Delegate(),
+        fail2ban_cursor=fail2ban_cursor,
+        fail2ban_finish=fail2ban_finish,
+        fail2ban_proof=fail2ban_proof,
+    )
+    executor = range_path.Executor(
+        run,
+        range_path.Plan((step,), None, None, "ssh"),
+        {"attacker": {"edge": "10.0.0.2"}, "web": {"edge": "10.0.0.3"}},
+    )
+    record = {"id": "s02"}
+
+    cursors = executor.prepare_block(step, record)
+    cursors = executor.finish_block(step, record, cursors)
+    proof = executor.prove_block(step, record, cursors)
+
+    identity = {
+        "step_id": "s02",
+        "source_host": "attacker",
+        "target_host": "web",
+        "source_ip": "10.0.0.2",
+    }
+    assert calls == [
+        ("account-before", "ssh-account", "s02"),
+        ("fail2ban-before", identity),
+        ("fail2ban-finish", {"journal_cursor": "s=41"}),
+        ("account-after", "ssh-account", "s02", {"alert_offset": 7}),
+        ("fail2ban-after", {"journal_cursor": "s=41"}, identity),
+    ]
+    assert proof is not None and proof.result == "pass"
+    assert record["block"]["response"] == "fail2ban-sshd"
+    assert record["block"]["result"] == "pass"
 
 
 def test_sqlmap_output_is_the_exact_password_credential_of_the_next_ssh_step(tmp_path: Path) -> None:
@@ -1139,6 +1205,76 @@ def test_a_proved_block_follows_only_its_declared_edge_and_switches_the_active_g
     if goal_passed is None:
         assert executor.record["goal"]["after"] == "t02"
         assert "step t01 was blocked by a proved response" in executor.record["goal"]["why"]
+    assert executor.record.get("stopped") is None
+
+
+def test_fail2ban_turn_reaches_http_then_terminal_t02_ban_leaves_goal_unchecked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_step(step_id: str) -> SimpleNamespace:
+        return SimpleNamespace(id=step_id, tool=None, cleanup="none", transport=None)
+
+    s01, s02 = (fake_step(step_id) for step_id in ("s01", "s02"))
+    t01, t02, t03 = (fake_step(step_id) for step_id in ("t01", "t02", "t03"))
+    ssh_goal = range_path.Goal("ssh goal", "s02", "", "", "", ("web", "/tmp/ssh"))
+    shop_goal = range_path.Goal("shop goal", "t03", "", "", "", ("web", "/tmp/shop"))
+    ssh = range_path.RoutePlan("ssh", (s01, s02), ssh_goal)
+    shop = range_path.RoutePlan("shop", (t01, t02, t03), shop_goal)
+    plan = range_path.Plan(
+        ssh.steps,
+        ssh.goal,
+        None,
+        "ssh",
+        (ssh, shop),
+        (range_spec.PathEdge("s01", "blocked", "t01", "ssh", "shop"),),
+    )
+    watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
+    watch.alive = True
+    run = a_sealed_run(tmp_path, watch)
+    run.manifest["path"].update(route="ssh", planned=["s01", "s02"])
+    executor = range_path.Executor(run, plan, {})
+    outcomes = {
+        "s01": range_path.BLOCKED,
+        "t01": range_path.TOOK_EFFECT,
+        "t02": range_path.BLOCKED,
+    }
+
+    def execute(current: SimpleNamespace) -> dict:
+        record = {"id": current.id, "happened": outcomes[current.id]}
+        if record["happened"] == range_path.BLOCKED:
+            record["block"] = {
+                "response": "fail2ban-sshd",
+                "result": "pass",
+                "basis": "fresh runtime proof",
+                "evidence": [{"response_id": "fail2ban-sshd"}],
+            }
+        executor.record["steps"].append(record)
+        return record
+
+    monkeypatch.setattr(executor, "step", execute)
+
+    executor.run_path()
+
+    assert [record["id"] for record in executor.record["steps"]] == ["s01", "t01", "t02"]
+    assert executor.record["planned"] == ["s01", "t01", "t02", "t03"]
+    assert executor.record["turns"] == [
+        {
+            "from_step": "s01",
+            "outcome": "blocked",
+            "to_step": "t01",
+            "from_route": "ssh",
+            "to_route": "shop",
+        }
+    ]
+    assert executor.record["steps"][1]["happened"] == range_path.TOOK_EFFECT
+    assert executor.record["steps"][2]["block"]["response"] == "fail2ban-sshd"
+    assert executor.record["goal"] == {
+        "plain": "shop goal",
+        "after": "t03",
+        "passed": None,
+        "why": "not checked because step t02 was blocked by a proved response",
+    }
     assert executor.record.get("stopped") is None
 
 

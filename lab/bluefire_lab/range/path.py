@@ -55,7 +55,18 @@ from .. import atomic
 from ..report import count
 from . import block_proof, build
 from . import transport as step_transport
-from .spec import PathEdge, RouteStep, Spec, SpecError, ToolRouteStep, home, read
+from .spec import (
+    BLOCK_RESPONSES,
+    WEB_FIREWALL_RESPONSE,
+    PathEdge,
+    RouteStep,
+    Spec,
+    SpecError,
+    ToolRouteStep,
+    block_candidates,
+    home,
+    read,
+)
 
 STEP_KEYS = {
     "id",
@@ -167,8 +178,8 @@ class Step:
     setup_argv: tuple[str, ...] = ()
     post_argv: tuple[str, ...] = ()
     credential_path: str | None = None
-    # A response id opts the step into positive proof. It is not itself evidence of a block.
-    blocked_by: str | None = None
+    # Response ids opt the step into positive proof. A tuple preserves a YAML candidate list.
+    blocked_by: str | tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -199,6 +210,14 @@ class Plan:
     route: str | None = None
     routes: tuple[RoutePlan, ...] = ()
     edges: tuple[PathEdge, ...] = ()
+
+
+@dataclass(frozen=True)
+class _BlockCursor:
+    """One prepared response candidate and its opaque runtime cursor."""
+
+    response_id: str
+    cursor: object
 
 
 def _raw_section(spec: Spec) -> dict | None:
@@ -374,14 +393,26 @@ def _reached(step_id: str, host: str, text: str, what: str, spec: Spec) -> None:
             )
 
 
-def _blocked_by(value: object, where: str) -> str | None:
-    """A closed response id. Its presence opts into proof; it never proves a block."""
+def _blocked_by(value: object, where: str) -> str | tuple[str, ...] | None:
+    """Closed scalar-or-list response ids. Their presence never proves a block."""
 
     if value is None:
         return None
-    if value not in ("ssh-account", "web-firewall"):
-        raise SpecError(f"{where}: blocked_by must be ssh-account or web-firewall")
-    return value
+    if isinstance(value, str):
+        candidates = (value,)
+        retained: str | tuple[str, ...] = value
+    elif isinstance(value, list):
+        if not 2 <= len(value) <= len(BLOCK_RESPONSES):
+            raise SpecError(f"{where}: blocked_by lists two or three response candidates")
+        if not all(isinstance(candidate, str) for candidate in value) or len(set(value)) != len(value):
+            raise SpecError(f"{where}: blocked_by response candidates must be unique strings")
+        candidates = tuple(value)
+        retained = candidates
+    else:
+        raise SpecError(f"{where}: blocked_by must be one response id or a list of response ids")
+    if any(candidate not in BLOCK_RESPONSES for candidate in candidates):
+        raise SpecError(f"{where}: blocked_by must use only {', '.join(BLOCK_RESPONSES)}")
+    return retained
 
 
 def _tool_step(
@@ -404,6 +435,7 @@ def _tool_step(
 
     targets = value.get("to")
     targets = [targets] if isinstance(targets, str) else targets
+    blocked_by = _blocked_by(value.get("blocked_by"), f"step {step_id}")
     matches = (
         value.get("name") == declared.name
         and value.get("host") == declared.host
@@ -416,7 +448,7 @@ def _tool_step(
         and value.get("check") == declared.check
         and tuple(value.get("expect", ())) == declared.expect
         and str(value.get("plain", "")).strip() == declared.plain
-        and value.get("blocked_by") == declared.blocked_by
+        and blocked_by == declared.blocked_by
     )
     if not matches:
         raise SpecError(f"step {step_id}: the published-tool declaration differs from the typed spec")
@@ -1212,10 +1244,12 @@ class Executor:
         target = (
             step.transport.target if step.transport is not None else (step.to[0] if step.to else step.host)
         )
+        found["_source_host"] = source
+        found["_target_host"] = target
         shared = sorted(set(self.addresses.get(source, {})) & set(self.addresses.get(target, {})))
         if len(shared) == 1:
             found["_source_ip"] = self.addresses[source][shared[0]]
-        if step.blocked_by == "web-firewall" and step.tool == "sqlmap":
+        if WEB_FIREWALL_RESPONSE in block_candidates(step.blocked_by) and step.tool == "sqlmap":
             target_url = urlsplit(str(step.args.get("url", "")))
             found["_request"] = {
                 "uri_path": target_url.path,
@@ -1224,29 +1258,66 @@ class Executor:
             }
         return found
 
-    def prepare_block(self, step: Step, record: dict) -> object | None:
-        """Snapshot fresh response evidence immediately before the published command."""
+    def prepare_block(self, step: Step, record: dict) -> tuple[_BlockCursor, ...]:
+        """Snapshot each active candidate immediately before the published command."""
 
         if step.blocked_by is None or self.block_proofs is None:
+            return ()
+        view = self.proof_view(step, record)
+        prepared = []
+        for response_id in block_candidates(step.blocked_by):
+            cursor = self.block_proofs.before(response_id, view)
+            if cursor is not None:
+                prepared.append(_BlockCursor(response_id, cursor))
+        return tuple(prepared)
+
+    def finish_block(
+        self,
+        step: Step,
+        record: dict,
+        cursors: tuple[_BlockCursor, ...],
+    ) -> tuple[_BlockCursor, ...]:
+        """Close every prepared evidence window immediately after the command returns."""
+
+        if step.blocked_by is None or self.block_proofs is None or not cursors:
+            return cursors
+        view = self.proof_view(step, record)
+        return tuple(
+            _BlockCursor(
+                prepared.response_id,
+                self.block_proofs.finish(prepared.response_id, view, prepared.cursor),
+            )
+            for prepared in cursors
+        )
+
+    def prove_block(
+        self,
+        step: Step,
+        record: dict,
+        cursors: tuple[_BlockCursor, ...],
+    ) -> block_proof.BlockProof | None:
+        """Use any positive candidate proof; otherwise fail closed on uncertain evidence."""
+
+        if step.blocked_by is None or self.block_proofs is None or not cursors:
             return None
-        return self.block_proofs.before(step.blocked_by, self.proof_view(step, record))
-
-    def finish_block(self, step: Step, record: dict, cursor: object | None) -> object | None:
-        """Close a real request's evidence window immediately after its command returns."""
-
-        if step.blocked_by is None or self.block_proofs is None or cursor is None:
-            return cursor
-        return self.block_proofs.finish(step.blocked_by, self.proof_view(step, record), cursor)
-
-    def prove_block(self, step: Step, record: dict, cursor: object | None) -> block_proof.BlockProof | None:
-        """Correlate the completed real attempt with the prepared response evidence."""
-
-        if step.blocked_by is None or self.block_proofs is None or cursor is None:
+        view = self.proof_view(step, record)
+        results = [
+            (prepared.response_id, proof)
+            for prepared in cursors
+            if (proof := self.block_proofs.after(prepared.response_id, view, prepared.cursor)) is not None
+        ]
+        if not results:
             return None
-        proof = self.block_proofs.after(step.blocked_by, self.proof_view(step, record), cursor)
+        response_id, proof = next(
+            (candidate for candidate in results if candidate[1].result == "pass"),
+            next(
+                (candidate for candidate in results if candidate[1].result == "error"),
+                results[0],
+            ),
+        )
         if proof is not None:
             record["block"] = {
-                "response": step.blocked_by,
+                "response": response_id,
                 "result": proof.result,
                 "basis": proof.basis,
                 "evidence": [dict(item) for item in proof.evidence],
@@ -1685,13 +1756,13 @@ class Executor:
             check_result = None
             stdout_text, stderr_text, code = "", "", None
             attack_found: dict | None = None
-            block_cursor: object | None = None
+            block_cursors: tuple[_BlockCursor, ...] = ()
             if prereq_passed and not stopped:
-                block_cursor = self.prepare_block(step, record)
+                block_cursors = self.prepare_block(step, record)
                 try:
                     found = self.exec(step, f"step:{step.id}", step.attack, step.timeout, folder, "attack")
                 finally:
-                    block_cursor = self.finish_block(step, record, block_cursor)
+                    block_cursors = self.finish_block(step, record, block_cursors)
                 attack_found = found
                 (folder / "attack.stdout").replace(folder / "stdout")
                 (folder / "attack.stderr").replace(folder / "stderr")
@@ -1751,7 +1822,7 @@ class Executor:
                     # A block-capable tool whose process was refused can still conclusively show
                     # that its freshly cleared credential effect is absent. Other tool failures
                     # retain the established inconclusive result.
-                    can_check = step.blocked_by is not None and block_cursor is not None and can_check
+                    can_check = step.blocked_by is not None and bool(block_cursors) and can_check
                 if can_check and "check" not in record:
                     time.sleep(GRACE_SECONDS)
                     if self.stopped():
@@ -1771,7 +1842,7 @@ class Executor:
                 and not stopped
                 and not docker_error(code, stderr_text)
             ):
-                proof = self.prove_block(step, record, block_cursor)
+                proof = self.prove_block(step, record, block_cursors)
             record["happened"], record["why"] = happened(
                 prereq_passed, code, stderr_text, check_result, stopped, proof
             )

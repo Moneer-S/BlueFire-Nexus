@@ -181,20 +181,28 @@ def range_one_step(document: dict, step_id: str) -> dict:
     )
 
 
-def test_range_one_declares_only_the_two_closed_response_doors_and_one_blocked_turn() -> None:
+def test_range_one_declares_each_real_ssh_block_candidate_and_alternate_route_edge() -> None:
     spec = range_spec.load(RANGE_ONE)
 
-    assert spec.path_edges == (range_spec.PathEdge("s02", "blocked", "t01", "ssh", "shop"),)
+    ssh_ids = ("s01", "s02", "s03", "s04", "s05a", "s05b", "s06", "s07", "s08", "s09", "s10")
+    assert spec.path_edges == tuple(
+        range_spec.PathEdge(step_id, "blocked", "t01", "ssh", "shop") for step_id in ssh_ids
+    )
     by_id = {step.id: step for route in spec.routes for step in route.steps}
-    assert by_id["s02"].blocked_by == "ssh-account"
+    assert by_id["s01"].blocked_by == "fail2ban-sshd"
+    assert by_id["s02"].blocked_by == ("ssh-account", "fail2ban-sshd")
+    assert all(by_id[step_id].blocked_by == "fail2ban-sshd" for step_id in ssh_ids[2:])
     assert by_id["t01"].blocked_by == "web-firewall"
-    assert all(step.blocked_by is None for step_id, step in by_id.items() if step_id not in ("s02", "t01"))
+    assert all(
+        by_id[f"t{suffix}"].blocked_by == "fail2ban-sshd"
+        for suffix in ("02", "03", "04", "05a", "05b", "06", "07", "08", "09", "10")
+    )
 
 
 def test_blocked_by_rejects_an_unknown_response_and_the_wrong_door() -> None:
     unknown = range_one_document()
     range_one_step(unknown, "s02")["blocked_by"] = "some-mode-flag"
-    with pytest.raises(range_spec.SpecError, match="must be ssh-account or web-firewall"):
+    with pytest.raises(range_spec.SpecError, match="must use only ssh-account, fail2ban-sshd, web-firewall"):
         range_spec.parse(unknown)
 
     wrong_ssh_step = range_one_document()
@@ -206,6 +214,15 @@ def test_blocked_by_rejects_an_unknown_response_and_the_wrong_door() -> None:
     range_one_step(wrong_web_response, "t01")["blocked_by"] = "ssh-account"
     with pytest.raises(range_spec.SpecError, match="only the closed t01 sqlmap request"):
         range_spec.parse(wrong_web_response)
+
+
+@pytest.mark.parametrize("blocked_by", [[], ["fail2ban-sshd"], ["fail2ban-sshd", "fail2ban-sshd"]])
+def test_multiple_block_candidates_must_be_a_unique_list_of_at_least_two(blocked_by: list[str]) -> None:
+    document = range_one_document()
+    range_one_step(document, "s02")["blocked_by"] = blocked_by
+
+    with pytest.raises(range_spec.SpecError, match="blocked_by"):
+        range_spec.parse(document)
 
 
 @pytest.mark.parametrize(
