@@ -25,6 +25,13 @@ from bluefire_lab.range import spec as range_spec
 
 RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
 GUID = "11111111-2222-3333-4444-555555555555"
+SSH_DENIAL = {
+    "phase": "step",
+    "target_host": "web",
+    "target_port": 22,
+    "exit_code": 255,
+    "reason": "connection-refused",
+}
 
 
 def technique(tmp_path: Path, test: str, name: str = "T1000") -> Path:
@@ -424,7 +431,11 @@ def test_dual_candidate_step_records_the_candidate_with_positive_runtime_proof(t
 
     def fail2ban_proof(cursor, **identity):
         calls.append(("fail2ban-after", cursor, identity))
-        return {"response_id": "fail2ban-sshd", "source_ip": identity["source_ip"]}
+        return {
+            "response_id": "fail2ban-sshd",
+            "source_ip": identity["source_ip"],
+            "ssh_denial": identity["ssh_denial"],
+        }
 
     run = SimpleNamespace(
         manifest={"path": {"steps": []}},
@@ -443,7 +454,7 @@ def test_dual_candidate_step_records_the_candidate_with_positive_runtime_proof(t
 
     cursors = executor.prepare_block(step, record)
     cursors = executor.finish_block(step, record, cursors)
-    proof = executor.prove_block(step, record, cursors)
+    proof = executor.prove_block(step, record, cursors, SSH_DENIAL)
 
     identity = {
         "step_id": "s02",
@@ -456,11 +467,53 @@ def test_dual_candidate_step_records_the_candidate_with_positive_runtime_proof(t
         ("fail2ban-before", identity),
         ("fail2ban-finish", {"journal_cursor": "s=41"}),
         ("account-after", "ssh-account", "s02", {"alert_offset": 7}),
-        ("fail2ban-after", {"journal_cursor": "s=41"}, identity),
+        (
+            "fail2ban-after",
+            {"journal_cursor": "s=41"},
+            {**identity, "ssh_denial": SSH_DENIAL},
+        ),
     ]
     assert proof is not None and proof.result == "pass"
     assert record["block"]["response"] == "fail2ban-sshd"
     assert record["block"]["result"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "stderr"),
+    [
+        (66, "SSH credential file is missing, unreadable, or empty: /tmp/password\n"),
+        (67, "SSH password list has no entry for webadmin\n"),
+        (68, "SSH password list has a malformed entry for webadmin\n"),
+        (69, "SSH password list has too many entries for webadmin\n"),
+        (70, "mktemp: failed to create file\n"),
+        (127, "sh: 1: sshpass: not found\n"),
+        (255, "ssh: Could not resolve hostname web: Temporary failure in name resolution\n"),
+        (255, "Host key verification failed.\n"),
+        (255, "webadmin@web: Permission denied (publickey,password).\n"),
+        (255, "ssh: connect to host web port 22: Connection timed out\n"),
+        (255, "ssh: connect to host web port 22: No route to host\n"),
+        (255, "ssh: connect to host web port 22: Network is unreachable\n"),
+        (255, "ssh: connect to host build port 22: Connection refused\n"),
+        (255, "ssh: connect to host web port 2222: Connection refused\n"),
+        (
+            255,
+            "ssh: connect to host web port 22: Connection refused\nHost key verification failed.\n",
+        ),
+    ],
+)
+def test_fail2ban_receipt_rejects_local_or_unrelated_ssh_errors(exit_code, stderr) -> None:
+    assert range_path.ssh_denial_receipt(exit_code, stderr, phase="step") is None
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+def test_fail2ban_receipt_binds_exact_web_ssh_refusal_and_phase(line_end) -> None:
+    receipt = range_path.ssh_denial_receipt(
+        255,
+        f"ssh: connect to host web port 22: Connection refused{line_end}",
+        phase="prerequisite",
+    )
+
+    assert receipt == {**SSH_DENIAL, "phase": "prerequisite"}
 
 
 def test_s09_prerequisite_denial_uses_its_real_fail2ban_window_and_absent_effect(
@@ -489,7 +542,11 @@ def test_s09_prerequisite_denial_uses_its_real_fail2ban_window_and_absent_effect
 
     def fail2ban_proof(cursor, **identity):
         order.append(("proof", cursor, identity))
-        return {"response_id": "fail2ban-sshd", "source_ip": identity["source_ip"]}
+        return {
+            "response_id": "fail2ban-sshd",
+            "source_ip": identity["source_ip"],
+            "ssh_denial": identity["ssh_denial"],
+        }
 
     run.fail2ban_cursor = fail2ban_cursor
     run.fail2ban_finish = fail2ban_finish
@@ -504,14 +561,16 @@ def test_s09_prerequisite_denial_uses_its_real_fail2ban_window_and_absent_effect
         order.append(("exec", tag, argv, name))
         assert name == "prereq"
         (folder / "prereq.stdout").write_text("", encoding="utf-8")
-        (folder / "prereq.stderr").write_text("ssh: connect to host web port 22: refused\n", encoding="utf-8")
+        (folder / "prereq.stderr").write_text(
+            "ssh: connect to host web port 22: Connection refused\n", encoding="utf-8"
+        )
         return {
             "command": ["ssh", "web", *argv],
             "exit_code": 255,
             "daemon_exit_code": 255,
             "timed_out": False,
             "stopped": False,
-            "stderr": "ssh: connect to host web port 22: refused\n",
+            "stderr": "ssh: connect to host web port 22: Connection refused\n",
             "started_ns": 1_000_000_000,
             "ended_ns": 2_000_000_000,
             "seconds": 1.0,
@@ -539,7 +598,11 @@ def test_s09_prerequisite_denial_uses_its_real_fail2ban_window_and_absent_effect
         ("exec", "engine:prereq:s09", step.prereqs[0], "prereq"),
         ("finish", {"journal_cursor": "s=before-prerequisite"}),
         ("effect", "fail"),
-        ("proof", {"journal_cursor": "s=before-prerequisite"}, identity),
+        (
+            "proof",
+            {"journal_cursor": "s=before-prerequisite"},
+            {**identity, "ssh_denial": {**SSH_DENIAL, "phase": "prerequisite"}},
+        ),
     ]
     assert record["prereq_passed"] is False
     assert record["check"]["result"] == "fail"

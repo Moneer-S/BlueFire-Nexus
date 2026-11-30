@@ -98,6 +98,33 @@ PREREQ_SECONDS = 120
 CHECK_SECONDS = 120
 CLEANUP_SECONDS = 120
 KILL_SECONDS = 60
+SSH_CONNECTION_REFUSED = "ssh: connect to host web port 22: Connection refused"
+
+
+def ssh_denial_receipt(
+    exit_code: object,
+    stderr: object,
+    *,
+    phase: str,
+) -> dict[str, object] | None:
+    """Describe only the exact OpenSSH refusal produced by stock web:22 reject."""
+
+    if (
+        type(exit_code) is not int
+        or exit_code != 255
+        or phase not in ("step", "prerequisite")
+        or stderr not in (f"{SSH_CONNECTION_REFUSED}\n", f"{SSH_CONNECTION_REFUSED}\r\n")
+    ):
+        return None
+    return {
+        "phase": phase,
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+
+
 # How long the engine waits for the daemon's events of an exec after the command returned.
 EVENT_SECONDS = 15
 # How much longer it waits when they are late: the time the event watch is given to settle. A command
@@ -1314,17 +1341,21 @@ class Executor:
         step: Step,
         record: dict,
         cursors: tuple[_BlockCursor, ...],
+        ssh_denial: dict[str, object] | None = None,
     ) -> block_proof.BlockProof | None:
         """Use any positive candidate proof; otherwise fail closed on uncertain evidence."""
 
         if step.blocked_by is None or self.block_proofs is None or not cursors:
             return None
         view = self.proof_view(step, record)
-        results = [
-            (prepared.response_id, proof)
-            for prepared in cursors
-            if (proof := self.block_proofs.after(prepared.response_id, view, prepared.cursor)) is not None
-        ]
+        results = []
+        for prepared in cursors:
+            candidate_view = view
+            if prepared.response_id == FAIL2BAN_RESPONSE and ssh_denial is not None:
+                candidate_view = {**view, "_ssh_denial": dict(ssh_denial)}
+            proof = self.block_proofs.after(prepared.response_id, candidate_view, prepared.cursor)
+            if proof is not None:
+                results.append((prepared.response_id, proof))
         if not results:
             return None
         response_id, proof = next(
@@ -1911,7 +1942,12 @@ class Executor:
                 and not stopped
                 and not docker_error(code, stderr_text)
             ):
-                proof = self.prove_block(step, record, block_cursors)
+                denial = ssh_denial_receipt(
+                    code,
+                    stderr_text,
+                    phase="prerequisite" if prereq_denial is not None else "step",
+                )
+                proof = self.prove_block(step, record, block_cursors, denial)
             if prereq_denial is not None:
                 if not stopped and check_result == "fail" and proof is not None and proof.result == "pass":
                     record["happened"], record["why"] = BLOCKED, proof.basis

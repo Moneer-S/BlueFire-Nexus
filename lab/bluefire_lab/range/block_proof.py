@@ -15,6 +15,13 @@ from typing import Literal, Protocol
 
 ProofResult = Literal["pass", "fail", "error"]
 FAIL2BAN_RESPONSE = "fail2ban-sshd"
+FAIL2BAN_DENIAL_KEYS = {
+    "phase",
+    "target_host",
+    "target_port",
+    "exit_code",
+    "reason",
+}
 MAX_EVIDENCE_ITEMS = 16
 MAX_EVIDENCE_BYTES = 32 * 1024
 
@@ -82,6 +89,26 @@ def _fail2ban_identity(step: Mapping[str, object]) -> dict[str, str] | None:
     if not all(isinstance(value, str) and value for value in fields.values()):
         return None
     return fields  # type: ignore[return-value]
+
+
+def _fail2ban_denial(step: Mapping[str, object]) -> dict[str, object] | None:
+    """The bounded receipt derived from the real retained OpenSSH refusal."""
+
+    value = step.get("_ssh_denial")
+    if not isinstance(value, Mapping) or set(value) != FAIL2BAN_DENIAL_KEYS:
+        return None
+    if (
+        value.get("phase") not in ("step", "prerequisite")
+        or value.get("target_host") != "web"
+        or value.get("target_host") != step.get("_target_host")
+        or type(value.get("target_port")) is not int
+        or value.get("target_port") != 22
+        or type(value.get("exit_code")) is not int
+        or value.get("exit_code") != 255
+        or value.get("reason") != "connection-refused"
+    ):
+        return None
+    return dict(value)
 
 
 class RuntimeBlockProofs:
@@ -219,8 +246,14 @@ class RuntimeBlockProofs:
             identity = _fail2ban_identity(step)
             if response_id != FAIL2BAN_RESPONSE or not callable(prove) or identity is None:
                 return BlockProof("error", "the fail2ban proof lacks its closed real-SSH identity")
+            denial = _fail2ban_denial(step)
+            if denial is None:
+                return BlockProof(
+                    "fail",
+                    "the retained SSH attempt did not report the exact web port 22 connection refusal",
+                )
             try:
-                evidence = prove(cursor.value, **identity)
+                evidence = prove(cursor.value, **identity, ssh_denial=dict(denial))
             except Exception:
                 return BlockProof("error", "the fail2ban evidence could not be verified")
             if evidence is None:
@@ -228,7 +261,11 @@ class RuntimeBlockProofs:
                     "fail",
                     "no fresh stock fail2ban sshd ban matched this attacker-origin SSH attempt",
                 )
-            if not isinstance(evidence, Mapping) or evidence.get("response_id") != FAIL2BAN_RESPONSE:
+            if (
+                not isinstance(evidence, Mapping)
+                or evidence.get("response_id") != FAIL2BAN_RESPONSE
+                or evidence.get("ssh_denial") != denial
+            ):
                 return BlockProof("error", "the fail2ban proof returned malformed evidence")
             try:
                 return BlockProof(

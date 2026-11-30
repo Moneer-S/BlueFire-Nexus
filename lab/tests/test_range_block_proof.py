@@ -16,6 +16,14 @@ SSH_REQUEST = {
     "_target_host": "web",
     "_source_ip": "10.0.0.2",
 }
+SSH_DENIAL = {
+    "phase": "step",
+    "target_host": "web",
+    "target_port": 22,
+    "exit_code": 255,
+    "reason": "connection-refused",
+}
+SSH_DENIED_REQUEST = {**SSH_REQUEST, "_ssh_denial": SSH_DENIAL}
 
 
 def test_fail2ban_proof_binds_the_closed_window_and_exact_ssh_identity() -> None:
@@ -38,13 +46,14 @@ def test_fail2ban_proof_binds_the_closed_window_and_exact_ssh_identity() -> None
                 "nft_source_member": True,
                 "attacker_tcp22_denied": True,
                 "control_tcp22_reachable": True,
+                "ssh_denial": identity["ssh_denial"],
             }
 
     provider = block_proof.for_run(Run())
     assert provider is not None
     cursor = provider.before("fail2ban-sshd", SSH_REQUEST)
     cursor = provider.finish("fail2ban-sshd", SSH_REQUEST, cursor)
-    proof = provider.after("fail2ban-sshd", SSH_REQUEST, cursor)
+    proof = provider.after("fail2ban-sshd", SSH_DENIED_REQUEST, cursor)
 
     identity = {
         "step_id": "s02",
@@ -55,7 +64,7 @@ def test_fail2ban_proof_binds_the_closed_window_and_exact_ssh_identity() -> None
     assert calls == [
         ("cursor", identity),
         ("finish", {"journal_cursor": "s=41"}),
-        ("proof", {"journal_cursor": "s=41"}, identity),
+        ("proof", {"journal_cursor": "s=41"}, {**identity, "ssh_denial": SSH_DENIAL}),
     ]
     assert proof is not None and proof.result == "pass"
     assert proof.evidence[0]["response_id"] == "fail2ban-sshd"
@@ -73,7 +82,7 @@ def test_fail2ban_denial_without_the_runtime_proof_hook_is_rejected() -> None:
     assert provider is not None
     cursor = provider.before("fail2ban-sshd", SSH_REQUEST)
     cursor = provider.finish("fail2ban-sshd", SSH_REQUEST, cursor)
-    proof = provider.after("fail2ban-sshd", SSH_REQUEST, cursor)
+    proof = provider.after("fail2ban-sshd", SSH_DENIED_REQUEST, cursor)
 
     assert proof is not None and proof.result == "error"
     assert "lacks its closed real-SSH identity" in proof.basis
@@ -98,13 +107,75 @@ def test_fail2ban_no_match_or_wrong_response_id_cannot_prove_a_block() -> None:
         assert provider is not None
         cursor = provider.before("fail2ban-sshd", SSH_REQUEST)
         cursor = provider.finish("fail2ban-sshd", SSH_REQUEST, cursor)
-        return provider.after("fail2ban-sshd", SSH_REQUEST, cursor)
+        return provider.after("fail2ban-sshd", SSH_DENIED_REQUEST, cursor)
 
     no_match = proof(None)
-    wrong_response = proof({"response_id": "ssh-account"})
+    wrong_response = proof({"response_id": "ssh-account", "ssh_denial": SSH_DENIAL})
 
     assert no_match is not None and no_match.result == "fail"
     assert wrong_response is not None and wrong_response.result == "error"
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        None,
+        {**SSH_DENIAL, "phase": "setup"},
+        {**SSH_DENIAL, "target_host": "build"},
+        {**SSH_DENIAL, "target_port": 2222},
+        {**SSH_DENIAL, "exit_code": 70},
+        {**SSH_DENIAL, "reason": "connection-timed-out"},
+        {**SSH_DENIAL, "extra": True},
+    ],
+)
+def test_fail2ban_rejects_missing_or_malformed_actual_ssh_denial(receipt) -> None:
+    class Run:
+        def fail2ban_cursor(self, **_identity):
+            return {"journal_cursor": "s=41"}
+
+        def fail2ban_finish(self, _cursor):
+            return None
+
+        def fail2ban_proof(self, _cursor, **_identity):
+            raise AssertionError("invalid actual-command evidence must not reach the runtime proof")
+
+    request = dict(SSH_REQUEST)
+    if receipt is not None:
+        request["_ssh_denial"] = receipt
+    provider = block_proof.for_run(Run())
+    assert provider is not None
+    cursor = provider.before("fail2ban-sshd", SSH_REQUEST)
+    cursor = provider.finish("fail2ban-sshd", SSH_REQUEST, cursor)
+
+    proof = provider.after("fail2ban-sshd", request, cursor)
+
+    assert proof is not None and proof.result == "fail"
+    assert "exact web port 22 connection refusal" in proof.basis
+
+
+def test_fail2ban_runtime_must_retain_the_exact_ssh_denial_receipt() -> None:
+    class Run:
+        def fail2ban_cursor(self, **_identity):
+            return {"journal_cursor": "s=41"}
+
+        def fail2ban_finish(self, _cursor):
+            return None
+
+        def fail2ban_proof(self, _cursor, **_identity):
+            return {
+                "response_id": "fail2ban-sshd",
+                "ssh_denial": {**SSH_DENIAL, "reason": "connection-timed-out"},
+            }
+
+    provider = block_proof.for_run(Run())
+    assert provider is not None
+    cursor = provider.before("fail2ban-sshd", SSH_REQUEST)
+    cursor = provider.finish("fail2ban-sshd", SSH_REQUEST, cursor)
+
+    proof = provider.after("fail2ban-sshd", SSH_DENIED_REQUEST, cursor)
+
+    assert proof is not None and proof.result == "error"
+    assert "malformed evidence" in proof.basis
 
 
 def test_web_firewall_proof_binds_the_fresh_cursor_and_closed_sqlmap_request() -> None:
