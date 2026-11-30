@@ -315,9 +315,7 @@ def test_pr_triggers_and_concurrency_keep_each_head_push_independent() -> None:
 
 
 @pytest.mark.parametrize("event_name", ["push", "workflow_dispatch"])
-def test_main_and_manual_runs_select_the_full_six_case_grid(
-    tmp_path: Path, event_name: str
-) -> None:
+def test_main_and_manual_runs_select_the_full_six_case_grid(tmp_path: Path, event_name: str) -> None:
     result = run_case_selector(tmp_path, None, event_name=event_name)
 
     assert result.returncode == 0, result.stderr
@@ -404,9 +402,7 @@ def test_shared_integration_changes_select_all_six_cases(tmp_path: Path, changed
     "payload_case",
     ["missing", "malformed", "head-mismatch", "unresolvable"],
 )
-def test_invalid_synchronize_payload_fails_safe_to_all_cases(
-    tmp_path: Path, payload_case: str
-) -> None:
+def test_invalid_synchronize_payload_fails_safe_to_all_cases(tmp_path: Path, payload_case: str) -> None:
     result = run_case_selector(
         tmp_path,
         "lab/bluefire_lab/range/fail2ban.py",
