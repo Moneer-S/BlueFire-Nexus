@@ -1708,14 +1708,14 @@ class Run:
         account = shlex.quote(response.account)
         response_log = shlex.quote(active_response.ACTIVE_RESPONSE_LOG)
         auth_log = shlex.quote("/var/log/auth.log")
-        alert_id = shlex.quote(trigger["alert_id"])
         wait = int(active_response.WAIT_SECONDS)
         script = (
             f"end=$((SECONDS + {wait})); status=; ready=; "
             'while [ "$SECONDS" -lt "$end" ]; do '
             f"set -- $(passwd -S {account} 2>/dev/null || :); status=${{2:-}}; "
             f'if [ "$status" = L ] '
-            f"&& grep -F 'active-response/bin/disable-account:' {response_log} | grep -Fq -- {alert_id} "
+            f"&& grep -F 'active-response/bin/disable-account:' {response_log} "
+            '| grep -Fq \'"command":"add"\' '
             "; then ready=1; break; fi; "
             "sleep 0.2; done; "
             '[ "$ready" = 1 ] || exit 1; '
@@ -1750,13 +1750,15 @@ class Run:
             raise EngineError("the SSH response readiness probe returned malformed evidence") from error
         if marker != "log\n":
             raise EngineError("the SSH response readiness probe omitted its raw active-response log")
-        actions = active_response.actions(log_text, response, host, trigger["alert_id"])
-        if not active_response.applied(actions, values.get("lock", "")):
-            raise EngineError("the stock SSH response log and real account lock do not agree")
+        actions = active_response.actions(log_text, response, host, trigger)
+        correlation = active_response.correlation(trigger, actions)
+        if not active_response.applied(actions, values.get("lock", "")) or correlation is None:
+            raise EngineError("the stock SSH response event and real account lock do not agree")
         record.update(
             {
                 "trigger": trigger,
                 "actions": actions,
+                "correlation": correlation,
                 "lock": {
                     "status": values["lock"],
                     "observed_at": observed_at,
@@ -1769,6 +1771,8 @@ class Run:
         return {
             "response_id": response.id,
             "trigger_alert_id": trigger["alert_id"],
+            "stock_action_alert_id": correlation["stock_action_alert_id"],
+            "alert_ids_match": correlation["alert_ids_match"],
             "source": source,
             "source_ip": source_ip,
             "target": target,

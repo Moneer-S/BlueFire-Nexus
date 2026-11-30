@@ -13,6 +13,16 @@ OFF = "off"
 ACCOUNT = "account"
 MODES = (OFF, ACCOUNT)
 PROGRAMS = ("disable-account", "end-account-sessions")
+EVENT_FIELDS = (
+    "timestamp",
+    "full_log",
+    "host",
+    "rule_id",
+    "source_ip",
+    "source_port",
+    "account",
+    "location",
+)
 WAIT_SECONDS = 45
 _LOG = re.compile(
     r"^(?P<time>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) "
@@ -52,6 +62,7 @@ def initial(response: SshResponse | None, host: str | None, mode: str) -> dict |
         "applies_to": {"host": host, "rule_id": response.rule_id, "account_filter": None},
         "trigger": None,
         "actions": [],
+        "correlation": None,
         "lock": None,
         "applied_at": None,
         "effect": None,
@@ -75,31 +86,53 @@ def initial(response: SshResponse | None, host: str | None, mode: str) -> dict |
     }
 
 
+def event_identity(alert: object) -> dict | None:
+    """The immutable event fields shared by a manager alert and its response payload."""
+
+    if not isinstance(alert, Mapping):
+        return None
+    rule, agent, data = alert.get("rule"), alert.get("agent"), alert.get("data")
+    if not all(isinstance(value, Mapping) for value in (rule, agent, data)):
+        return None
+    event = {
+        "timestamp": alert.get("timestamp"),
+        "full_log": alert.get("full_log"),
+        "host": agent.get("name"),
+        "rule_id": rule.get("id"),
+        "source_ip": data.get("srcip"),
+        "source_port": data.get("srcport"),
+        "account": data.get("dstuser"),
+        "location": alert.get("location"),
+    }
+    return event if all(isinstance(event[field], str) for field in EVENT_FIELDS) else None
+
+
 def trigger(alerts: Iterable[dict], response: SshResponse, host: str, source_ip: str) -> dict | None:
     """The newest exact stock-rule alert for the guarded account and source."""
 
     matches = []
     for alert in alerts:
-        rule, agent, data = alert.get("rule") or {}, alert.get("agent") or {}, alert.get("data") or {}
+        event = event_identity(alert)
         if (
-            str(rule.get("id")) == str(response.rule_id)
-            and agent.get("name") == host
-            and data.get("srcip") == source_ip
-            and data.get("dstuser") == response.account
+            event is not None
+            and event["rule_id"] == str(response.rule_id)
+            and event["host"] == host
+            and event["source_ip"] == source_ip
+            and event["account"] == response.account
             and isinstance(alert.get("id"), str)
-            and isinstance(alert.get("timestamp"), str)
         ):
-            matches.append(alert)
+            matches.append((alert, event))
     if not matches:
         return None
-    alert = max(matches, key=lambda item: item["timestamp"])
+    alert, event = max(matches, key=lambda item: item[1]["timestamp"])
     return {
         "alert_id": alert["id"],
-        "time": alert["timestamp"],
+        "time": event["timestamp"],
         "host": host,
         "rule_id": response.rule_id,
         "source_ip": source_ip,
         "account": response.account,
+        "event": event,
     }
 
 
@@ -139,30 +172,29 @@ def inventory(text: str, host: str, rule_id: int) -> list[dict]:
                 )
             continue
         alert = parameters.get("alert")
-        data = alert.get("data") if isinstance(alert, dict) else None
-        rule = alert.get("rule") if isinstance(alert, dict) else None
+        event = event_identity(alert)
         if (
             message.get("command") != "add"
             or program not in PROGRAMS
             or not isinstance(alert, dict)
             or not isinstance(alert.get("id"), str)
-            or not isinstance(data, dict)
-            or not isinstance(data.get("dstuser"), str)
-            or not isinstance(rule, dict)
-            or str(rule.get("id")) != str(rule_id)
+            or event is None
+            or event["rule_id"] != str(rule_id)
+            or event["host"] != host
         ):
             continue
-        source_ip = data.get("srcip")
         found.append(
             {
                 "alert_id": alert["id"],
                 "rule_id": rule_id,
-                "host": host,
-                "source_ip": source_ip if isinstance(source_ip, str) else None,
-                "account": data["dstuser"],
+                "host": event["host"],
+                "source_ip": event["source_ip"],
+                "source_port": event["source_port"],
+                "account": event["account"],
                 "program": program,
                 "command": "add",
                 "logged_at": _time(matched.group("time")),
+                "event": event,
                 "raw": {"host": host, "path": ACTIVE_RESPONSE_LOG, "line": number},
             }
         )
@@ -190,14 +222,42 @@ def inventory(text: str, host: str, rule_id: int) -> list[dict]:
     return found
 
 
-def actions(text: str, response: SshResponse, host: str, alert_id: str) -> list[dict]:
+def actions(
+    text: str, response: SshResponse, host: str, selected_trigger: Mapping[str, object]
+) -> list[dict]:
     """Read the exact available add records and custom completion for one selected alert."""
 
+    selected_event = selected_trigger.get("event")
+    if not isinstance(selected_event, Mapping):
+        return []
     found: dict[str, dict] = {}
     for action in inventory(text, host, response.rule_id):
-        if action["alert_id"] == alert_id and action["account"] == response.account:
+        if action["event"] == selected_event and action["account"] == response.account:
             found.setdefault(action["program"], action)
     return [found[name] for name in PROGRAMS if name in found]
+
+
+def correlation(
+    selected_trigger: Mapping[str, object], records: Iterable[Mapping[str, object]]
+) -> dict | None:
+    """Describe the immutable-event match without treating alert IDs as event identity."""
+
+    stock = next((record for record in records if record.get("program") == "disable-account"), None)
+    manager_id = selected_trigger.get("alert_id")
+    action_id = stock.get("alert_id") if stock is not None else None
+    if (
+        stock is None
+        or not isinstance(manager_id, str)
+        or not isinstance(action_id, str)
+        or stock.get("event") != selected_trigger.get("event")
+    ):
+        return None
+    return {
+        "fields": list(EVENT_FIELDS),
+        "manager_alert_id": manager_id,
+        "stock_action_alert_id": action_id,
+        "alert_ids_match": manager_id == action_id,
+    }
 
 
 def action_counts(records: Iterable[Mapping[str, object]], field: str) -> list[dict]:
@@ -398,6 +458,7 @@ class BlockProofProvider:
             "kind": "wazuh-account-response",
             "id": record["id"],
             "trigger": record["trigger"],
+            "correlation": record["correlation"],
             "actions": [
                 {
                     **{
@@ -407,10 +468,12 @@ class BlockProofProvider:
                             "rule_id",
                             "host",
                             "source_ip",
+                            "source_port",
                             "account",
                             "program",
                             "command",
                             "logged_at",
+                            "event",
                             "raw",
                         )
                     },

@@ -11,6 +11,16 @@ from pathlib import Path
 PROGRAMS = {"disable-account", "end-account-sessions"}
 STOCK_PROGRAM = "disable-account"
 SESSION_PROGRAM = "end-account-sessions"
+EVENT_FIELDS = (
+    "timestamp",
+    "full_log",
+    "host",
+    "rule_id",
+    "source_ip",
+    "source_port",
+    "account",
+    "location",
+)
 ACTION_LOG = Path("raw/hosts/web/var/ossec/logs/active-responses.log")
 AUTH_LOG = Path("raw/hosts/web/var/log/auth.log")
 ALERTS = Path("live/alerts.json")
@@ -55,6 +65,25 @@ def action_payload(line: str, program: str) -> dict:
     return payload
 
 
+def event_identity(alert: object) -> dict | None:
+    if not isinstance(alert, dict):
+        return None
+    rule, agent, data = alert.get("rule"), alert.get("agent"), alert.get("data")
+    if not all(isinstance(value, dict) for value in (rule, agent, data)):
+        return None
+    event = {
+        "timestamp": alert.get("timestamp"),
+        "full_log": alert.get("full_log"),
+        "host": agent.get("name"),
+        "rule_id": rule.get("id"),
+        "source_ip": data.get("srcip"),
+        "source_port": data.get("srcport"),
+        "account": data.get("dstuser"),
+        "location": alert.get("location"),
+    }
+    return event if all(isinstance(event[field], str) for field in EVENT_FIELDS) else None
+
+
 def validate(case: str, manifest: dict, run: Path) -> dict:
     need(case in {"ssh-open", "shop-open", "ssh-account", "both-guards"}, "unknown hosted case")
     record = (manifest.get("response") or {}).get("ssh")
@@ -95,7 +124,10 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
 
     if expected_mode == "off":
         need(
-            record.get("trigger") is None and record.get("actions") == [], "an open case has response actions"
+            record.get("trigger") is None
+            and record.get("actions") == []
+            and record.get("correlation") is None,
+            "an open case has response actions",
         )
         need(
             record.get("lock") is None and record.get("effect") is None and record.get("effective") is None,
@@ -129,17 +161,19 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
     )
     alert_id = trigger.get("alert_id")
     need(isinstance(alert_id, str) and bool(alert_id), "the trigger alert id is absent")
+    trigger_event = trigger.get("event")
+    need(isinstance(trigger_event, dict), "the trigger event identity is absent")
     alerts = json_lines(run / ALERTS)
+    retained_alert = next((alert for alert in alerts if alert.get("id") == alert_id), None)
+    need(retained_alert is not None, "the selected trigger is absent from retained Wazuh alerts")
+    need(event_identity(retained_alert) == trigger_event, "the retained trigger event identity differs")
     need(
-        any(
-            alert.get("id") == alert_id
-            and str((alert.get("rule") or {}).get("id")) == "40112"
-            and (alert.get("agent") or {}).get("name") == "web"
-            and (alert.get("data") or {}).get("dstuser") == "webadmin"
-            and (alert.get("data") or {}).get("srcip") == source_ip
-            for alert in alerts
-        ),
-        "the selected trigger is absent from retained Wazuh alerts",
+        trigger.get("time") == trigger_event.get("timestamp")
+        and trigger_event.get("rule_id") == "40112"
+        and trigger_event.get("host") == "web"
+        and trigger_event.get("account") == "webadmin"
+        and trigger_event.get("source_ip") == source_ip,
+        "the trigger event identity has another target",
     )
     selected = record.get("actions")
     need(isinstance(selected, list), "the guarded run has no selected response actions")
@@ -156,7 +190,8 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
     lines = (run / ACTION_LOG).read_text(encoding="utf-8").splitlines()
     session_result_observed = False
     for action in selected:
-        need(action.get("alert_id") == alert_id, "selected action belongs to another Wazuh alert")
+        action_alert_id = action.get("alert_id")
+        need(isinstance(action_alert_id, str) and bool(action_alert_id), "selected action alert id is absent")
         need(
             action.get("rule_id") == 40112 and action.get("host") == "web",
             "selected action has another rule or host",
@@ -166,20 +201,21 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
             "selected action has another target",
         )
         need(action.get("command") == "add", "selected action was not applied")
+        need(action.get("event") == trigger_event, "selected action belongs to another event")
         program = action["program"]
         payload = action_payload(
             raw_line(lines, action.get("raw"), "/var/ossec/logs/active-responses.log"), program
         )
         alert = (payload.get("parameters") or {}).get("alert") or {}
         need(
-            payload.get("command") == "add" and alert.get("id") == alert_id,
+            payload.get("command") == "add" and alert.get("id") == action_alert_id,
             "raw action does not match selected alert",
         )
-        need(str((alert.get("rule") or {}).get("id")) == "40112", "raw action does not name stock rule")
+        need(event_identity(alert) == trigger_event, "raw action belongs to another event")
         if program == SESSION_PROGRAM and "result" in action:
             result = action.get("result")
             need(
-                isinstance(result, dict) and result.get("alert_id") == alert_id,
+                isinstance(result, dict) and result.get("alert_id") == action_alert_id,
                 "session result has another alert",
             )
             need(
@@ -193,6 +229,14 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
                 "raw session receipt differs",
             )
             session_result_observed = True
+    stock_action = by_program[STOCK_PROGRAM]
+    expected_correlation = {
+        "fields": list(EVENT_FIELDS),
+        "manager_alert_id": alert_id,
+        "stock_action_alert_id": stock_action["alert_id"],
+        "alert_ids_match": alert_id == stock_action["alert_id"],
+    }
+    need(record.get("correlation") == expected_correlation, "response event correlation differs")
     lock = record.get("lock")
     need(isinstance(lock, dict) and lock.get("status") == "L", "guarded account was not observed locked")
     steps = (manifest.get("path") or {}).get("steps") or []
@@ -244,6 +288,9 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
         "fresh_refusal_observed": True,
         "session_action_observed": SESSION_PROGRAM in by_program,
         "session_result_observed": session_result_observed,
+        "manager_alert_id": alert_id,
+        "stock_action_alert_id": stock_action["alert_id"],
+        "alert_ids_match": expected_correlation["alert_ids_match"],
     }
 
 
@@ -266,7 +313,11 @@ def main(argv: list[str]) -> int:
     if result["mode"] == "account":
         session_action = "yes" if result["session_action_observed"] else "no"
         session_result = "yes" if result["session_result_observed"] else "no"
-        summary += f"; session action observed: {session_action}; session result observed: {session_result}"
+        ids_match = "yes" if result["alert_ids_match"] else "no"
+        summary += (
+            f"; session action observed: {session_action}; session result observed: {session_result}; "
+            f"alert IDs match: {ids_match}"
+        )
     print(summary)
     return 0
 

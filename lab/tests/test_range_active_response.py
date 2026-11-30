@@ -108,13 +108,19 @@ def alert(
     *,
     account: str = "webadmin",
     source_ip: str = "10.20.0.2",
+    source_port: str = "41000",
+    full_log: str | None = None,
+    host: str = "web",
 ) -> dict:
     return {
         "id": identifier,
         "timestamp": moment,
-        "agent": {"name": "web"},
+        "full_log": full_log
+        or f"{moment} {host} sshd[91]: Accepted password for {account} from {source_ip} port {source_port} ssh2",
+        "agent": {"name": host},
         "rule": {"id": "40112", "level": 12},
-        "data": {"srcip": source_ip, "dstuser": account},
+        "data": {"srcip": source_ip, "srcport": source_port, "dstuser": account},
+        "location": "/var/log/auth.log",
     }
 
 
@@ -124,6 +130,10 @@ def add_message(
     *,
     account: str = "webadmin",
     source_ip: str = "10.20.0.2",
+    source_port: str = "41000",
+    moment: str = "2026-11-29T20:00:00.000Z",
+    full_log: str | None = None,
+    host: str = "web",
 ) -> str:
     return json.dumps(
         {
@@ -132,7 +142,15 @@ def add_message(
             "command": "add",
             "parameters": {
                 "program": f"active-response/bin/{program}",
-                "alert": alert(identifier, account=account, source_ip=source_ip),
+                "alert": alert(
+                    identifier,
+                    moment,
+                    account=account,
+                    source_ip=source_ip,
+                    source_port=source_port,
+                    full_log=full_log,
+                    host=host,
+                ),
             },
         },
         separators=(",", ":"),
@@ -189,9 +207,10 @@ def test_session_response_refuses_root_without_running_a_command(tmp_path: Path)
     assert called == []
 
 
-def test_trigger_and_actions_bind_the_same_real_alert_and_raw_agent_lines() -> None:
+def test_trigger_and_actions_bind_one_event_while_retaining_split_alert_ids() -> None:
     older = alert("1700000000.1", "2026-11-29T20:00:00.000Z")
     newer = alert("1700000001.1", "2026-11-29T20:00:01.000Z")
+    action_id = "1700000001.9"
     chosen = active_response.trigger([older, newer], RESPONSE, "web", "10.20.0.2")
     result = json.dumps(
         {
@@ -202,7 +221,7 @@ def test_trigger_and_actions_bind_the_same_real_alert_and_raw_agent_lines() -> N
                 "program": "active-response/bin/end-account-sessions",
                 "bluefire_result": {
                     "account": "webadmin",
-                    "alert_id": newer["id"],
+                    "alert_id": action_id,
                     "return_code": 1,
                     "status": "no-processes",
                 },
@@ -213,14 +232,18 @@ def test_trigger_and_actions_bind_the_same_real_alert_and_raw_agent_lines() -> N
     )
     raw = "\n".join(
         [
-            f"2026/11/29 20:00:02 active-response/bin/disable-account: {add_message('disable-account', newer['id'])}",
+            # The same target/rule/source with another immutable event must not bind.
+            f"2026/11/29 20:00:02 active-response/bin/disable-account: "
+            f"{add_message('disable-account', '1700000001.8', source_port='41001')}",
+            f"2026/11/29 20:00:02 active-response/bin/disable-account: "
+            f"{add_message('disable-account', action_id, moment=newer['timestamp'], full_log=newer['full_log'])}",
             f"2026/11/29 20:00:03 active-response/bin/end-account-sessions: "
-            f"{add_message('end-account-sessions', newer['id'])}",
+            f"{add_message('end-account-sessions', action_id, moment=newer['timestamp'], full_log=newer['full_log'])}",
             f"2026/11/29 20:00:03 active-response/bin/end-account-sessions: {result}",
         ]
     )
 
-    records = active_response.actions(raw, RESPONSE, "web", chosen["alert_id"])
+    records = active_response.actions(raw, RESPONSE, "web", chosen)
 
     assert chosen == {
         "alert_id": "1700000001.1",
@@ -229,25 +252,61 @@ def test_trigger_and_actions_bind_the_same_real_alert_and_raw_agent_lines() -> N
         "rule_id": 40112,
         "source_ip": "10.20.0.2",
         "account": "webadmin",
+        "event": active_response.event_identity(newer),
     }
     assert [record["program"] for record in records] == list(active_response.PROGRAMS)
+    assert {record["alert_id"] for record in records} == {action_id}
+    assert all(record["event"] == chosen["event"] for record in records)
     assert records[0]["raw"] == {
         "host": "web",
         "path": "/var/ossec/logs/active-responses.log",
-        "line": 1,
+        "line": 2,
     }
     assert records[1]["result"]["status"] == "no-processes"
     assert records[1]["result_logged_at"] == "2026-11-29T20:00:03Z"
     assert records[1]["result_raw"] == {
         "host": "web",
         "path": "/var/ossec/logs/active-responses.log",
-        "line": 3,
+        "line": 4,
     }
+    assert active_response.correlation(chosen, records) == {
+        "fields": list(active_response.EVENT_FIELDS),
+        "manager_alert_id": newer["id"],
+        "stock_action_alert_id": action_id,
+        "alert_ids_match": False,
+    }
+    exact = active_response.actions(
+        f"2026/11/29 20:00:02 active-response/bin/disable-account: "
+        f"{add_message('disable-account', newer['id'], moment=newer['timestamp'], full_log=newer['full_log'])}",
+        RESPONSE,
+        "web",
+        chosen,
+    )
+    assert active_response.correlation(chosen, exact)["alert_ids_match"] is True
     assert active_response.applied(records, "L")
     assert active_response.applied([records[0]], "L")
     assert not active_response.applied([], "L")
     assert not active_response.applied([records[1]], "L")
     assert not active_response.applied(records, "P")
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"moment": "2026-11-29T20:00:01.000Z"},
+        {"full_log": "another accepted-login event"},
+        {"source_port": "41001"},
+        {"host": "build"},
+    ],
+)
+def test_actions_reject_an_unrelated_event_with_the_same_rule_account_and_source(changed) -> None:
+    manager_alert = alert()
+    selected = active_response.trigger([manager_alert], RESPONSE, "web", "10.20.0.2")
+    raw = "2026/11/29 20:00:02 active-response/bin/disable-account: " + add_message(
+        "disable-account", "1700000000.9", **changed
+    )
+
+    assert active_response.actions(raw, RESPONSE, "web", selected) == []
 
 
 def test_inventory_counts_every_account_and_does_not_cross_bind_interleaved_results() -> None:
@@ -405,7 +464,11 @@ def test_readiness_binds_the_live_lock_and_stock_action_to_the_chosen_alert(
     run.containers = {"manager": "manager-id", "web": "web-id"}
     run.grep_alerts = lambda text: [alert()]
     run.write = lambda: None
-    raw = f"2026/11/29 20:00:02 active-response/bin/disable-account: {add_message('disable-account')}"
+    action_id = "1700000000.9"
+    raw = (
+        f"2026/11/29 20:00:02 active-response/bin/disable-account: "
+        f"{add_message('disable-account', action_id)}"
+    )
     scripts = []
 
     def execute(identifier, script, timeout, tag):
@@ -422,15 +485,22 @@ def test_readiness_binds_the_live_lock_and_stock_action_to_the_chosen_alert(
     cursor = run.wait_ssh_account_response("attacker", "web", "10.20.0.2")
 
     assert cursor["trigger_alert_id"] == "1700000000.1"
+    assert cursor["stock_action_alert_id"] == action_id
+    assert cursor["alert_ids_match"] is False
     assert cursor["auth_line"] == 40
     assert scripts[0][0] == "web-id"
-    assert scripts[0][1].count("1700000000.1") == 1
+    assert "1700000000.1" not in scripts[0][1]
+    assert action_id not in scripts[0][1]
+    assert '"command":"add"' in scripts[0][1]
     assert "end-account-sessions" not in scripts[0][1]
     assert '"command":"result"' not in scripts[0][1]
     assert scripts[0][3] == "engine:response"
     response = run.manifest["response"]["ssh"]
     assert response["lock"]["status"] == "L"
     assert [item["program"] for item in response["actions"]] == ["disable-account"]
+    assert response["correlation"]["manager_alert_id"] == "1700000000.1"
+    assert response["correlation"]["stock_action_alert_id"] == action_id
+    assert response["correlation"]["alert_ids_match"] is False
 
 
 def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path: Path) -> None:
@@ -442,8 +512,10 @@ def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path
     auth_log.parent.mkdir(parents=True)
     alerts_log.parent.mkdir(parents=True)
     trigger_alert = alert(moment="2026-11-29T20:00:00.000Z")
+    action_id = "1700000000.9"
     action_log.write_text(
-        f"2026/11/29 20:00:02 active-response/bin/disable-account: {add_message('disable-account')}\n",
+        f"2026/11/29 20:00:02 active-response/bin/disable-account: "
+        f"{add_message('disable-account', action_id)}\n",
         encoding="utf-8",
     )
     auth_log.write_text(
@@ -453,14 +525,16 @@ def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path
     )
     alerts_log.write_text(json.dumps(trigger_alert) + "\n", encoding="utf-8")
     stock_action = {
-        "alert_id": trigger_alert["id"],
+        "alert_id": action_id,
         "rule_id": 40112,
         "host": "web",
         "source_ip": "10.20.0.2",
+        "source_port": "41000",
         "account": "webadmin",
         "program": "disable-account",
         "command": "add",
         "logged_at": "2026-11-29T20:00:02Z",
+        "event": active_response.event_identity(trigger_alert),
         "raw": {
             "host": "web",
             "path": str(response_gate.ACTION_LOG).removeprefix("raw/hosts/web"),
@@ -477,8 +551,15 @@ def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path
                 "rule_id": 40112,
                 "source_ip": "10.20.0.2",
                 "account": "webadmin",
+                "event": active_response.event_identity(trigger_alert),
             },
             "actions": [stock_action],
+            "correlation": {
+                "fields": list(active_response.EVENT_FIELDS),
+                "manager_alert_id": trigger_alert["id"],
+                "stock_action_alert_id": action_id,
+                "alert_ids_match": False,
+            },
             "lock": {
                 "status": "L",
                 "observed_at": "2026-11-29T20:00:04Z",
@@ -515,6 +596,9 @@ def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path
     assert result["session_action_observed"] is False
     assert result["session_result_observed"] is False
     assert result["unobserved_programs"] == ["end-account-sessions"]
+    assert result["manager_alert_id"] == trigger_alert["id"]
+    assert result["stock_action_alert_id"] == action_id
+    assert result["alert_ids_match"] is False
     response["lock"]["status"] = "P"
     with pytest.raises(ValueError, match="not observed locked"):
         response_gate.validate("ssh-account", manifest, run)
@@ -524,7 +608,7 @@ def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path
         response_gate.validate("ssh-account", manifest, run)
 
 
-def test_block_proof_returns_bounded_exact_id_action_and_fresh_effect_evidence(monkeypatch) -> None:
+def test_block_proof_retains_split_ids_and_fresh_effect_evidence(monkeypatch) -> None:
     class BlockProof:
         def __init__(self, result, basis, evidence):
             self.result = result
@@ -535,6 +619,8 @@ def test_block_proof_returns_bounded_exact_id_action_and_fresh_effect_evidence(m
     module.BlockProof = BlockProof
     monkeypatch.setitem(sys.modules, module.__name__, module)
     response = active_response.initial(RESPONSE, "web", active_response.ACCOUNT)
+    trigger_event = active_response.event_identity(alert(moment="2026-11-29T20:00:01Z"))
+    action_id = "1700000000.9"
     response.update(
         {
             "trigger": {
@@ -544,17 +630,20 @@ def test_block_proof_returns_bounded_exact_id_action_and_fresh_effect_evidence(m
                 "rule_id": 40112,
                 "source_ip": "10.20.0.2",
                 "account": "webadmin",
+                "event": trigger_event,
             },
             "actions": [
                 {
-                    "alert_id": "1700000000.1",
+                    "alert_id": action_id,
                     "rule_id": 40112,
                     "host": "web",
                     "source_ip": "10.20.0.2",
+                    "source_port": "41000",
                     "account": "webadmin",
                     "program": "disable-account",
                     "command": "add",
                     "logged_at": "2026-11-29T20:00:02Z",
+                    "event": trigger_event,
                     "raw": {
                         "host": "web",
                         "path": "/var/ossec/logs/active-responses.log",
@@ -562,6 +651,12 @@ def test_block_proof_returns_bounded_exact_id_action_and_fresh_effect_evidence(m
                     },
                 },
             ],
+            "correlation": {
+                "fields": list(active_response.EVENT_FIELDS),
+                "manager_alert_id": "1700000000.1",
+                "stock_action_alert_id": action_id,
+                "alert_ids_match": False,
+            },
             "lock": {
                 "status": "L",
                 "observed_at": "2026-11-29T20:00:04Z",
@@ -586,7 +681,9 @@ def test_block_proof_returns_bounded_exact_id_action_and_fresh_effect_evidence(m
     )
 
     assert proof.result == "pass"
-    assert proof.evidence[0]["actions"][0]["alert_id"] == "1700000000.1"
+    assert proof.evidence[0]["trigger"]["alert_id"] == "1700000000.1"
+    assert proof.evidence[0]["actions"][0]["alert_id"] == action_id
+    assert proof.evidence[0]["correlation"]["alert_ids_match"] is False
     assert [action["program"] for action in proof.evidence[0]["actions"]] == ["disable-account"]
     assert proof.evidence[1]["auth"]["raw"]["line"] == 41
     assert response["effective"] is True
