@@ -290,8 +290,8 @@ jobs:
           if-no-files-found: error
 
   # A pull request that changes shared integration runs the whole comparison on every
-  # push. A provider-and-evidence-only pull request runs the two fail2ban cases. Main and
-  # a manually started run always use all cases.
+  # push. An isolated fail2ban provider/evidence change or WAF comparison-gate change
+  # runs its semantic group. Main and a manually started run always use all cases.
   select-cases:
     name: select affected hosted cases
     runs-on: ubuntu-24.04
@@ -319,23 +319,35 @@ jobs:
           from pathlib import Path
 
           all_cases = [
-              {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "off"},
-              {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "off"},
-              {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection", "fail2ban": "off"},
-              {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking", "fail2ban": "off"},
-              {"case": "ssh-fail2ban", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "sshd"},
-              {"case": "shop-fail2ban", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "sshd"},
+              {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
+              {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
+              {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
+              {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
+              {"case": "ssh-fail2ban", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "sshd", "waf_comparison": False},
+              {"case": "shop-fail2ban", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "sshd", "waf_comparison": False},
+              {"case": "ssh-waf-pl1", "route": "ssh", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": True},
+              {"case": "shop-waf-pl1", "route": "shop", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": True},
+              {"case": "ssh-waf-pl2", "route": "ssh", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 2, "fail2ban": "off", "waf_comparison": True},
+              {"case": "shop-waf-pl2", "route": "shop", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 2, "fail2ban": "off", "waf_comparison": True},
           ]
-          provider_cases = all_cases[-2:]
+          fail2ban_names = {"ssh-fail2ban", "shop-fail2ban"}
+          waf_names = {"ssh-waf-pl1", "shop-waf-pl1", "ssh-waf-pl2", "shop-waf-pl2"}
+          fail2ban_cases = [item for item in all_cases if item["case"] in fail2ban_names]
+          waf_cases = [item for item in all_cases if item["case"] in waf_names]
+          if len(fail2ban_cases) != 2 or len(waf_cases) != 4:
+              raise SystemExit("the semantic hosted case groups are incomplete")
           # Compare the whole PR, not only the latest synchronize push. A PR
-          # that ever changes shared range code must keep running all six cases
+          # that ever changes shared range code must keep running all ten cases
           # even when a later provider-only push cancels its in-flight run.
-          provider_only = {
+          fail2ban_only = {
               "lab/bluefire_lab/range/fail2ban.py",
               "lab/tests/range_fail2ban.py",
               "lab/tests/test_range_fail2ban_gate.py",
               "lab/tests/test_range_fail2ban.py",
-              "lab/tests/test_range_path_case_gate.py",
+          }
+          waf_only = {
+              "lab/tests/range_waf_levels.py",
+              "lab/tests/test_range_waf_levels_gate.py",
           }
 
           event_path, output_path, summary_path = map(Path, sys.argv[1:])
@@ -361,9 +373,12 @@ jobs:
               changed = [item.decode("utf-8") for item in result.stdout.split(b"\0") if item]
               if not changed:
                   raise SystemExit("pull_request comparison has no changed files")
-              if all(path in provider_only for path in changed):
-                  selected = provider_cases
+              if all(path in fail2ban_only for path in changed):
+                  selected = fail2ban_cases
                   reason = "only the stock fail2ban provider or its evidence gate changed"
+              elif all(path in waf_only for path in changed):
+                  selected = waf_cases
+                  reason = "only the stock web firewall comparison evidence gate changed"
               else:
                   reason = "shared range or workflow files changed"
 
@@ -403,6 +418,7 @@ jobs:
       ROUTE: ${{ matrix.route }}
       SSH_RESPONSE: ${{ matrix.ssh_response }}
       WEB_FIREWALL: ${{ matrix.web_firewall }}
+      WEB_FIREWALL_PL: ${{ matrix.web_firewall_pl }}
       FAIL2BAN: ${{ matrix.fail2ban }}
       # The rule engine, the same program at the same address and digest as in lab.yml.
       ZIRCOLITE_URL: https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip
@@ -501,7 +517,8 @@ jobs:
         run: |
           "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
             --suricata-image "$SURICATA_IMAGE" --ssh-response-mode "$SSH_RESPONSE" \
-            --web-firewall-mode "$WEB_FIREWALL" --fail2ban-mode "$FAIL2BAN"
+            --web-firewall-mode "$WEB_FIREWALL" \
+            --web-firewall-paranoia-level "$WEB_FIREWALL_PL" --fail2ban-mode "$FAIL2BAN"
 
       # Open paths reach the matching-upload goal. A guarded path may turn only after a
       # proved block; with both doors guarded it ends at the second proved block and
@@ -668,9 +685,19 @@ jobs:
       # declared mode is checked against the running config and the retained
       # transaction that actually handled stock sqlmap's request.
       - name: The web firewall and its audit evidence were observed
+        if: matrix.waf_comparison == false
         run: |
           "$RUNNER_TEMP/venv/bin/python" lab/tests/range_web_firewall.py \
             "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/web-firewall-cost.json"
+
+      # The isolated comparison reconstructs the stock PL1/PL2 selection from
+      # bounded raw files, then measures either the real stop or the truthful
+      # continuation and every ordinary job against its raw denominator.
+      - name: The WAF level result and ordinary cost were observed
+        if: matrix.waf_comparison == true
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_waf_levels.py \
+            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/waf-level-cost.json"
 
       # A counted browser job may have received an HTTP refusal. Read its actual nginx
       # responses during the activity window and keep the status totals in the artifact.
@@ -851,7 +878,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL; fail2ban: $FAIL2BAN."
+            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL PL$WEB_FIREWALL_PL; fail2ban: $FAIL2BAN."
             echo "Image build, from the end of the builder's set-up: ${BUILD_SECONDS:-?} s."
             echo
           } >> "$GITHUB_STEP_SUMMARY"
@@ -873,6 +900,10 @@ jobs:
           if [ -f "$OUT/run/fail2ban-cost.json" ]; then
             jq -r '"Stock fail2ban: \(.mode); proved stops: \(.proved_stops); ordinary source banned: \(.ordinary_banned); ordinary SSH refused: \(.ordinary_refused)."' \
               "$OUT/run/fail2ban-cost.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$OUT/run/waf-level-cost.json" ]; then
+            jq -r '"Stock web firewall: PL\(.paranoia_level); path outcome: \(.path.outcome); ordinary browse: \(.ordinary.browse.responses)/\(.ordinary.browse.launches) responses."' \
+              "$OUT/run/waf-level-cost.json" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Take down what is left
