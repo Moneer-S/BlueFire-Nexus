@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -9,6 +11,50 @@ import yaml
 
 ROOT = Path(__file__).parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "range-one.yml"
+ALL_CASES = [
+    {
+        "case": "ssh-open",
+        "route": "ssh",
+        "ssh_response": "off",
+        "web_firewall": "detection",
+        "fail2ban": "off",
+    },
+    {
+        "case": "shop-open",
+        "route": "shop",
+        "ssh_response": "off",
+        "web_firewall": "detection",
+        "fail2ban": "off",
+    },
+    {
+        "case": "ssh-account",
+        "route": "ssh",
+        "ssh_response": "account",
+        "web_firewall": "detection",
+        "fail2ban": "off",
+    },
+    {
+        "case": "both-guards",
+        "route": "ssh",
+        "ssh_response": "account",
+        "web_firewall": "blocking",
+        "fail2ban": "off",
+    },
+    {
+        "case": "ssh-fail2ban",
+        "route": "ssh",
+        "ssh_response": "off",
+        "web_firewall": "detection",
+        "fail2ban": "sshd",
+    },
+    {
+        "case": "shop-fail2ban",
+        "route": "shop",
+        "ssh_response": "off",
+        "web_firewall": "detection",
+        "fail2ban": "sshd",
+    },
+]
 
 
 def workflow() -> dict:
@@ -25,6 +71,93 @@ def atomic_selector_source() -> str:
     _, after_marker = script.split("<<'PY' |\n", 1)
     source, _ = after_marker.split("\nPY\n", 1)
     return source
+
+
+def case_selector_source() -> str:
+    job = workflow()["jobs"]["select-cases"]
+    script = named_step(job, "Select cases from changed files")["run"]
+    _, after_marker = script.split("<<'PY'\n", 1)
+    source, _ = after_marker.split("\nPY\n", 1)
+    return source
+
+
+def git(repo: Path, *arguments: str) -> str:
+    result = subprocess.run(
+        ["git", *arguments],
+        cwd=repo,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def run_case_selector(
+    tmp_path: Path,
+    changed_path: str | None,
+    *,
+    action: str = "synchronize",
+    event_name: str = "pull_request",
+    message: str = "change",
+    prior_changed_path: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "--quiet")
+    git(repo, "config", "user.email", "range@example.invalid")
+    git(repo, "config", "user.name", "Range test")
+    marker = repo / "base.txt"
+    marker.write_text("base\n", encoding="utf-8")
+    git(repo, "add", "base.txt")
+    git(repo, "commit", "--quiet", "-m", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    if prior_changed_path is not None:
+        prior = repo / prior_changed_path
+        prior.parent.mkdir(parents=True, exist_ok=True)
+        prior.write_text("prior shared change\n", encoding="utf-8")
+        git(repo, "add", prior_changed_path)
+        git(repo, "commit", "--quiet", "-m", "prior shared change")
+    before = git(repo, "rev-parse", "HEAD")
+    after = before
+    if changed_path is not None:
+        changed = repo / changed_path
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_text("changed\n", encoding="utf-8")
+        git(repo, "add", changed_path)
+        git(repo, "commit", "--quiet", "-m", message)
+        after = git(repo, "rev-parse", "HEAD")
+
+    event = tmp_path / "event.json"
+    output = tmp_path / "output.txt"
+    summary = tmp_path / "summary.md"
+    payload = (
+        {
+            "action": action,
+            "before": before,
+            "after": after,
+            "pull_request": {"base": {"sha": base}, "head": {"sha": after}},
+        }
+        if event_name == "pull_request"
+        else {}
+    )
+    event.write_text(json.dumps(payload), encoding="utf-8")
+    environment = os.environ.copy()
+    environment["EVENT_NAME"] = event_name
+    return subprocess.run(
+        [sys.executable, "-", str(event), str(output), str(summary)],
+        cwd=repo,
+        input=case_selector_source(),
+        text=True,
+        capture_output=True,
+        check=False,
+        env=environment,
+    )
+
+
+def selected_matrix(tmp_path: Path) -> dict:
+    text = (tmp_path / "output.txt").read_text(encoding="utf-8")
+    line = next(item for item in text.splitlines() if item.startswith("matrix="))
+    return json.loads(line.removeprefix("matrix="))
 
 
 def run_atomic_selector(tmp_path: Path, routes: list[dict]) -> subprocess.CompletedProcess[str]:
@@ -45,31 +178,16 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
 
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["timeout-minutes"] == "60"
+    assert job["needs"] == "select-cases"
     assert job["strategy"] == {
         "fail-fast": "false",
-        "matrix": {
-            "include": [
-                {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection"},
-                {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection"},
-                {
-                    "case": "ssh-account",
-                    "route": "ssh",
-                    "ssh_response": "account",
-                    "web_firewall": "detection",
-                },
-                {
-                    "case": "both-guards",
-                    "route": "ssh",
-                    "ssh_response": "account",
-                    "web_firewall": "blocking",
-                },
-            ]
-        },
+        "matrix": "${{ fromJSON(needs.select-cases.outputs.matrix) }}",
     }
     assert job["env"]["CASE"] == "${{ matrix.case }}"
     assert job["env"]["ROUTE"] == "${{ matrix.route }}"
     assert job["env"]["SSH_RESPONSE"] == "${{ matrix.ssh_response }}"
     assert job["env"]["WEB_FIREWALL"] == "${{ matrix.web_firewall }}"
+    assert job["env"]["FAIL2BAN"] == "${{ matrix.fail2ban }}"
 
     install = named_step(job, "Install the lab")["run"]
     run = named_step(job, "Run the range")["run"]
@@ -78,12 +196,17 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "run"
     ]
     recording_gate = named_step(job, "Every step is scored, and the recording plays")["run"]
+    fail2ban_gate = named_step(job, "The stock fail2ban result and ordinary cost were observed")
     upload = named_step(job, "Upload the run")["with"]
 
     assert 'echo "OUT=$RUNNER_TEMP/range-one-$CASE"' in install
     assert 'range run "$SPEC" --route "$ROUTE" --out "$OUT/run"' in run
     assert '--ssh-response-mode "$SSH_RESPONSE"' in run
     assert '--web-firewall-mode "$WEB_FIREWALL"' in run
+    assert '--fail2ban-mode "$FAIL2BAN"' in run
+    assert fail2ban_gate["if"] == "matrix.fail2ban == 'sshd'"
+    assert "range_fail2ban.py \\" in fail2ban_gate["run"]
+    assert '"$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/fail2ban-cost.json"' in fail2ban_gate["run"]
     assert 'range_path_case.py "$CASE" "$OUT/run/manifest.json"' in path_gate
     assert '.result == "sealed"' in delivery_gate
     assert ".plants.passed == true" in delivery_gate
@@ -101,6 +224,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "Every packet reached a bounded capture artifact",
         "Every job of the ordinary activity ran and reached the archive",
         "The SSH response and ordinary cost were observed",
+        "The stock fail2ban result and ordinary cost were observed",
         "The web firewall and its audit evidence were observed",
         "Ordinary browsing responses and refusals were measured",
         "Every archived event and alert is an ECS line, and the ordinary day is scored",
@@ -115,6 +239,68 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "Planted breaks fail the seal",
         "A network connect after the seal makes the run invalid",
     } <= seal_names
+
+
+def test_main_and_manual_runs_select_the_full_six_case_grid(tmp_path: Path) -> None:
+    result = run_case_selector(tmp_path, None, event_name="workflow_dispatch")
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [
+        "lab/bluefire_lab/range/fail2ban.py",
+        "lab/tests/range_fail2ban.py",
+        "lab/tests/test_range_fail2ban_gate.py",
+        "lab/tests/test_range_fail2ban.py",
+        "lab/tests/test_range_path_case_gate.py",
+    ],
+)
+def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, changed_path: str) -> None:
+    result = run_case_selector(
+        tmp_path,
+        changed_path,
+        message="[skip ci] does not skip changed-file selection",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES[-2:]}
+
+
+def test_provider_followup_cannot_hide_an_earlier_shared_pr_change(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/tests/range_fail2ban.py",
+        prior_changed_path="lab/bluefire_lab/range/build.py",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [
+        "lab/bluefire_lab/range/path.py",
+        "lab/bluefire_lab/range/build.py",
+        "lab/bluefire_lab/range/seal.py",
+        ".github/workflows/range-one.yml",
+    ],
+)
+def test_shared_integration_changes_select_all_six_cases(tmp_path: Path, changed_path: str) -> None:
+    result = run_case_selector(tmp_path, changed_path)
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+def test_case_selection_fails_instead_of_emitting_an_empty_matrix(tmp_path: Path) -> None:
+    result = run_case_selector(tmp_path, None)
+
+    assert result.returncode != 0
+    assert not (tmp_path / "output.txt").exists()
 
 
 def test_the_published_tool_probe_is_exact_and_observed() -> None:

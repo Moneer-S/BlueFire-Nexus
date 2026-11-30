@@ -60,9 +60,7 @@ def terminal_goal(goal: dict, step_id: str, after: str) -> None:
         f"the {step_id} stop has a fabricated goal result",
     )
     need(
-        isinstance(goal.get("why"), str)
-        and step_id in goal["why"]
-        and "blocked" in goal["why"],
+        isinstance(goal.get("why"), str) and step_id in goal["why"] and "blocked" in goal["why"],
         f"the no-goal result does not name the {step_id} stop",
     )
 
@@ -148,7 +146,11 @@ def validate_fail2ban(case: str, path: dict, steps: list[dict], goal: dict) -> N
     if len(blocked) == 1:
         need(actual == expected, "the alternate shop route did not execute all steps")
         need(
-            all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps if step is not first),
+            all(
+                step.get("happened") in {"took effect", "attempted without effect"}
+                for step in steps
+                if step is not first
+            ),
             "the resolved path has an unattempted or inconclusive step",
         )
         need(steps[-1].get("happened") == "took effect", "the alternate final upload did not take effect")

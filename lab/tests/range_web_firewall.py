@@ -74,7 +74,18 @@ def view(tx: dict) -> dict:
 
 
 def validate(case: str, manifest: dict, run: Path) -> dict:
-    need(case in {"ssh-open", "shop-open", "ssh-account", "both-guards"}, "unknown hosted case")
+    need(
+        case
+        in {
+            "ssh-open",
+            "shop-open",
+            "ssh-account",
+            "both-guards",
+            "ssh-fail2ban",
+            "shop-fail2ban",
+        },
+        "unknown hosted case",
+    )
     mode = "blocking" if case == "both-guards" else "detection"
     record = manifest.get("web_firewall")
     need(isinstance(record, dict) and record.get("host") == "web", "the existing web host has no firewall")
