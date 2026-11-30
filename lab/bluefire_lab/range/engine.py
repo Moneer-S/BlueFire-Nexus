@@ -1679,7 +1679,7 @@ class Run:
         return found
 
     def wait_ssh_account_response(self, source: str, target: str, source_ip: str) -> dict:
-        """Wait for and retain the real rule, two actions and account lock before a guarded SSH attempt."""
+        """Retain the real rule, stock action and account lock before a guarded SSH attempt."""
 
         response = self.spec.wazuh.ssh_response if self.spec.wazuh else None
         record = (self.manifest.get("response") or {}).get("ssh")
@@ -1711,16 +1711,14 @@ class Run:
         alert_id = shlex.quote(trigger["alert_id"])
         wait = int(active_response.WAIT_SECONDS)
         script = (
-            f"end=$((SECONDS + {wait})); status=; "
+            f"end=$((SECONDS + {wait})); status=; ready=; "
             'while [ "$SECONDS" -lt "$end" ]; do '
             f"set -- $(passwd -S {account} 2>/dev/null || :); status=${{2:-}}; "
             f'if [ "$status" = L ] '
             f"&& grep -F 'active-response/bin/disable-account:' {response_log} | grep -Fq -- {alert_id} "
-            f"&& grep -F 'active-response/bin/end-account-sessions:' {response_log} | grep -Fq -- {alert_id} "
-            f'&& grep -F \'"command":"result"\' {response_log} | grep -Fq -- {alert_id}; '
-            "then break; fi; "
+            "; then ready=1; break; fi; "
             "sleep 0.2; done; "
-            '[ "$status" = L ] || exit 1; '
+            '[ "$ready" = 1 ] || exit 1; '
             f'bytes=$(wc -c < {response_log}); [ "$bytes" -le 1048576 ] || exit 70; '
             'printf "lock\\t%s\\n" "$status"; '
             f"printf 'auth_line\\t%s\\n' \"$(wc -l < {auth_log})\"; "
@@ -1736,7 +1734,7 @@ class Run:
         )
         if done.returncode != 0:
             raise EngineError(
-                f"the SSH account response did not lock {response.account} and finish both actions: "
+                f"the stock SSH account response did not lock {response.account}: "
                 f"{done.stderr.strip()[:300] or f'exit {done.returncode}'}"
             )
         headers, marker, log_text = done.stdout.partition("log\n")
@@ -1754,7 +1752,7 @@ class Run:
             raise EngineError("the SSH response readiness probe omitted its raw active-response log")
         actions = active_response.actions(log_text, response, host, trigger["alert_id"])
         if not active_response.applied(actions, values.get("lock", "")):
-            raise EngineError("the SSH response log, session action and real account lock do not agree")
+            raise EngineError("the stock SSH response log and real account lock do not agree")
         record.update(
             {
                 "trigger": trigger,

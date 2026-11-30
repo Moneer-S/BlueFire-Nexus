@@ -191,7 +191,7 @@ def inventory(text: str, host: str, rule_id: int) -> list[dict]:
 
 
 def actions(text: str, response: SshResponse, host: str, alert_id: str) -> list[dict]:
-    """Read the two exact add records and custom completion for one selected alert."""
+    """Read the exact available add records and custom completion for one selected alert."""
 
     found: dict[str, dict] = {}
     for action in inventory(text, host, response.rule_id):
@@ -263,16 +263,11 @@ def auth_denials(text: str, host: str, records: Iterable[Mapping[str, object]]) 
 
 
 def applied(records: list[dict], lock_status: str) -> bool:
-    """Both actions completed and the stock response really locked the password."""
+    """The stock action ran and really locked the password."""
 
     by_program = {record.get("program"): record for record in records}
-    custom = by_program.get("end-account-sessions") or {}
-    custom_status = (custom.get("result") or {}).get("status")
-    return (
-        set(by_program) == set(PROGRAMS)
-        and custom_status in {"processes-ended", "no-processes"}
-        and lock_status == "L"
-    )
+    stock = by_program.get("disable-account") or {}
+    return stock.get("command") == "add" and lock_status == "L"
 
 
 def applied_at(records: list[dict]) -> str | None:

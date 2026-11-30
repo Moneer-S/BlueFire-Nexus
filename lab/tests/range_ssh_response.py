@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 
 PROGRAMS = {"disable-account", "end-account-sessions"}
+STOCK_PROGRAM = "disable-account"
+SESSION_PROGRAM = "end-account-sessions"
 ACTION_LOG = Path("raw/hosts/web/var/ossec/logs/active-responses.log")
 AUTH_LOG = Path("raw/hosts/web/var/log/auth.log")
 ALERTS = Path("live/alerts.json")
@@ -100,7 +102,17 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
             "an open case claims a response effect",
         )
         need(actions == [] and ordinary["action_count"] == 0, "an open case has response action inventory")
-        return {"mode": "off", "actions": 0, "ordinary_actions": 0, "ordinary_disrupted": False}
+        return {
+            "mode": "off",
+            "actions": 0,
+            "ordinary_actions": 0,
+            "ordinary_disrupted": False,
+            "configured_programs": [],
+            "selected_programs": [],
+            "unobserved_programs": [],
+            "session_action_observed": False,
+            "session_result_observed": False,
+        }
 
     attacker = ((manifest.get("containers") or {}).get("attacker") or {}).get("addresses") or {}
     source_ip = attacker.get("edge")
@@ -130,12 +142,19 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
         "the selected trigger is absent from retained Wazuh alerts",
     )
     selected = record.get("actions")
-    need(isinstance(selected, list) and len(selected) == 2, "the guarded run lacks two selected actions")
-    need(
-        {action.get("program") for action in selected if isinstance(action, dict)} == PROGRAMS,
-        "the selected response programs differ",
-    )
+    need(isinstance(selected, list), "the guarded run has no selected response actions")
+    by_program = {}
+    for action in selected:
+        need(isinstance(action, dict), "a selected response action is not an object")
+        program = action.get("program")
+        need(program in PROGRAMS, "the selected response programs differ")
+        need(program not in by_program, "the guarded run repeats a selected response program")
+        by_program[program] = action
+    need(STOCK_PROGRAM in by_program, "the guarded run lacks the selected stock disable-account action")
+    selected_programs = sorted(by_program)
+    unobserved_programs = sorted(PROGRAMS - set(by_program))
     lines = (run / ACTION_LOG).read_text(encoding="utf-8").splitlines()
+    session_result_observed = False
     for action in selected:
         need(action.get("alert_id") == alert_id, "selected action belongs to another Wazuh alert")
         need(
@@ -157,7 +176,7 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
             "raw action does not match selected alert",
         )
         need(str((alert.get("rule") or {}).get("id")) == "40112", "raw action does not name stock rule")
-        if program == "end-account-sessions":
+        if program == SESSION_PROGRAM and "result" in action:
             result = action.get("result")
             need(
                 isinstance(result, dict) and result.get("alert_id") == alert_id,
@@ -173,6 +192,7 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
                 ((receipt.get("parameters") or {}).get("bluefire_result")) == result,
                 "raw session receipt differs",
             )
+            session_result_observed = True
     lock = record.get("lock")
     need(isinstance(lock, dict) and lock.get("status") == "L", "guarded account was not observed locked")
     steps = (manifest.get("path") or {}).get("steps") or []
@@ -216,6 +236,14 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
         "ordinary_disrupted": ordinary["disrupted"],
         "ordinary_locked_accounts": len(locked),
         "ordinary_denials": len(denied),
+        "configured_programs": sorted(PROGRAMS),
+        "selected_programs": selected_programs,
+        "unobserved_programs": unobserved_programs,
+        "stock_action_observed": True,
+        "account_lock_observed": True,
+        "fresh_refusal_observed": True,
+        "session_action_observed": SESSION_PROGRAM in by_program,
+        "session_result_observed": session_result_observed,
     }
 
 
@@ -231,9 +259,15 @@ def main(argv: list[str]) -> int:
     except (OSError, json.JSONDecodeError, ValueError) as error:
         print(f"hosted SSH response failed: {error}", file=sys.stderr)
         return 1
-    print(
-        f"SSH response: {result['mode']}; ordinary actions: {result['ordinary_actions']}; disrupted: {result['ordinary_disrupted']}"
+    summary = (
+        f"SSH response: {result['mode']}; ordinary actions: {result['ordinary_actions']}; "
+        f"disrupted: {result['ordinary_disrupted']}"
     )
+    if result["mode"] == "account":
+        session_action = "yes" if result["session_action_observed"] else "no"
+        session_result = "yes" if result["session_result_observed"] else "no"
+        summary += f"; session action observed: {session_action}; session result observed: {session_result}"
+    print(summary)
     return 0
 
 

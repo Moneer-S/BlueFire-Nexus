@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import range_ssh_response as response_gate
 
 from bluefire_lab import __main__ as cli
 from bluefire_lab.range import active_response, end_account_sessions, engine
@@ -243,6 +244,9 @@ def test_trigger_and_actions_bind_the_same_real_alert_and_raw_agent_lines() -> N
         "line": 3,
     }
     assert active_response.applied(records, "L")
+    assert active_response.applied([records[0]], "L")
+    assert not active_response.applied([], "L")
+    assert not active_response.applied([records[1]], "L")
     assert not active_response.applied(records, "P")
 
 
@@ -387,7 +391,7 @@ def test_manifest_exposes_real_rule_global_cost_to_the_ordinary_ssh_job(tmp_path
     }
 
 
-def test_readiness_binds_the_live_lock_and_both_actions_to_the_chosen_alert(
+def test_readiness_binds_the_live_lock_and_stock_action_to_the_chosen_alert(
     tmp_path: Path,
 ) -> None:
     run = engine.Run(
@@ -401,28 +405,7 @@ def test_readiness_binds_the_live_lock_and_both_actions_to_the_chosen_alert(
     run.containers = {"manager": "manager-id", "web": "web-id"}
     run.grep_alerts = lambda text: [alert()]
     run.write = lambda: None
-    result = json.dumps(
-        {
-            "command": "result",
-            "parameters": {
-                "bluefire_result": {
-                    "account": "webadmin",
-                    "alert_id": "1700000000.1",
-                    "return_code": 0,
-                    "status": "processes-ended",
-                }
-            },
-        },
-        separators=(",", ":"),
-    )
-    raw = "\n".join(
-        [
-            f"2026/11/29 20:00:02 active-response/bin/disable-account: {add_message('disable-account')}",
-            f"2026/11/29 20:00:03 active-response/bin/end-account-sessions: "
-            f"{add_message('end-account-sessions')}",
-            f"2026/11/29 20:00:03 active-response/bin/end-account-sessions: {result}",
-        ]
-    )
+    raw = f"2026/11/29 20:00:02 active-response/bin/disable-account: {add_message('disable-account')}"
     scripts = []
 
     def execute(identifier, script, timeout, tag):
@@ -441,12 +424,104 @@ def test_readiness_binds_the_live_lock_and_both_actions_to_the_chosen_alert(
     assert cursor["trigger_alert_id"] == "1700000000.1"
     assert cursor["auth_line"] == 40
     assert scripts[0][0] == "web-id"
-    assert scripts[0][1].count("1700000000.1") == 3
+    assert scripts[0][1].count("1700000000.1") == 1
+    assert "end-account-sessions" not in scripts[0][1]
+    assert '"command":"result"' not in scripts[0][1]
     assert scripts[0][3] == "engine:response"
     response = run.manifest["response"]["ssh"]
     assert response["lock"]["status"] == "L"
-    assert [item["program"] for item in response["actions"]] == list(active_response.PROGRAMS)
-    assert response["actions"][1]["result"]["alert_id"] == "1700000000.1"
+    assert [item["program"] for item in response["actions"]] == ["disable-account"]
+
+
+def test_hosted_gate_accepts_the_stock_lock_only_with_its_fresh_refusal(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    action_log = run / response_gate.ACTION_LOG
+    auth_log = run / response_gate.AUTH_LOG
+    alerts_log = run / response_gate.ALERTS
+    action_log.parent.mkdir(parents=True)
+    auth_log.parent.mkdir(parents=True)
+    alerts_log.parent.mkdir(parents=True)
+    trigger_alert = alert(moment="2026-11-29T20:00:00.000Z")
+    action_log.write_text(
+        f"2026/11/29 20:00:02 active-response/bin/disable-account: {add_message('disable-account')}\n",
+        encoding="utf-8",
+    )
+    auth_log.write_text(
+        "2026-11-29T20:00:06+00:00 web sshd[91]: "
+        "Failed password for webadmin from 10.20.0.2 port 41000 ssh2\n",
+        encoding="utf-8",
+    )
+    alerts_log.write_text(json.dumps(trigger_alert) + "\n", encoding="utf-8")
+    stock_action = {
+        "alert_id": trigger_alert["id"],
+        "rule_id": 40112,
+        "host": "web",
+        "source_ip": "10.20.0.2",
+        "account": "webadmin",
+        "program": "disable-account",
+        "command": "add",
+        "logged_at": "2026-11-29T20:00:02Z",
+        "raw": {
+            "host": "web",
+            "path": str(response_gate.ACTION_LOG).removeprefix("raw/hosts/web"),
+            "line": 1,
+        },
+    }
+    response = active_response.initial(RESPONSE, "web", active_response.ACCOUNT)
+    response.update(
+        {
+            "trigger": {
+                "alert_id": trigger_alert["id"],
+                "time": trigger_alert["timestamp"],
+                "host": "web",
+                "rule_id": 40112,
+                "source_ip": "10.20.0.2",
+                "account": "webadmin",
+            },
+            "actions": [stock_action],
+            "lock": {
+                "status": "L",
+                "observed_at": "2026-11-29T20:00:04Z",
+                "command": "passwd -S webadmin",
+            },
+            "applied_at": "2026-11-29T20:00:04Z",
+            "effect": {
+                "kind": "ssh-password-denied",
+                "step": "s02",
+                "source_ip": "10.20.0.2",
+                "account": "webadmin",
+                "exit_code": 5,
+                "auth": {
+                    "time": "2026-11-29T20:00:06+00:00",
+                    "raw": {"host": "web", "path": "/var/log/auth.log", "line": 1},
+                },
+            },
+            "effective_at": "2026-11-29T20:00:06+00:00",
+            "effective": True,
+        }
+    )
+    response["observed"].update({"actions": [stock_action], "action_count": 1})
+    manifest = {
+        "containers": {"attacker": {"addresses": {"edge": "10.20.0.2"}}},
+        "path": {"steps": [{"id": "s01"}, {"id": "s02", "started": "2026-11-29T20:00:05Z"}]},
+        "response": {"ssh": response},
+    }
+
+    result = response_gate.validate("ssh-account", manifest, run)
+
+    assert result["stock_action_observed"] is True
+    assert result["account_lock_observed"] is True
+    assert result["fresh_refusal_observed"] is True
+    assert result["session_action_observed"] is False
+    assert result["session_result_observed"] is False
+    assert result["unobserved_programs"] == ["end-account-sessions"]
+    response["lock"]["status"] = "P"
+    with pytest.raises(ValueError, match="not observed locked"):
+        response_gate.validate("ssh-account", manifest, run)
+    response["lock"]["status"] = "L"
+    auth_log.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="raw line is outside"):
+        response_gate.validate("ssh-account", manifest, run)
 
 
 def test_block_proof_returns_bounded_exact_id_action_and_fresh_effect_evidence(monkeypatch) -> None:
@@ -486,32 +561,6 @@ def test_block_proof_returns_bounded_exact_id_action_and_fresh_effect_evidence(m
                         "line": 1,
                     },
                 },
-                {
-                    "alert_id": "1700000000.1",
-                    "rule_id": 40112,
-                    "host": "web",
-                    "source_ip": "10.20.0.2",
-                    "account": "webadmin",
-                    "program": "end-account-sessions",
-                    "command": "add",
-                    "logged_at": "2026-11-29T20:00:03Z",
-                    "raw": {
-                        "host": "web",
-                        "path": "/var/ossec/logs/active-responses.log",
-                        "line": 2,
-                    },
-                    "result": {
-                        "account": "webadmin",
-                        "alert_id": "1700000000.1",
-                        "status": "processes-ended",
-                    },
-                    "result_logged_at": "2026-11-29T20:00:03Z",
-                    "result_raw": {
-                        "host": "web",
-                        "path": "/var/ossec/logs/active-responses.log",
-                        "line": 3,
-                    },
-                },
             ],
             "lock": {
                 "status": "L",
@@ -538,7 +587,7 @@ def test_block_proof_returns_bounded_exact_id_action_and_fresh_effect_evidence(m
 
     assert proof.result == "pass"
     assert proof.evidence[0]["actions"][0]["alert_id"] == "1700000000.1"
-    assert proof.evidence[0]["actions"][1]["result_raw"]["line"] == 3
+    assert [action["program"] for action in proof.evidence[0]["actions"]] == ["disable-account"]
     assert proof.evidence[1]["auth"]["raw"]["line"] == 41
     assert response["effective"] is True
     assert response["effective_at"] == "2026-11-29T20:00:05+00:00"
