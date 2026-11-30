@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
 from datetime import datetime
 from pathlib import Path
+
+import yaml
 
 PROGRAMS = {"disable-account", "end-account-sessions"}
 ACTION_PATH = "/var/ossec/logs/active-responses.log"
@@ -101,6 +104,106 @@ def group_counts(records: list[dict]) -> list[dict]:
     ]
 
 
+def ordinary_context(
+    manifest: dict,
+) -> tuple[dict[tuple[str, str, str], str], set[str], dict[str, str]]:
+    """Declared SSH jobs and observed address ownership, independent of response summaries."""
+
+    spec_record = manifest.get("spec")
+    need(isinstance(spec_record, dict), "manifest has no retained spec")
+    source_text = spec_record.get("text")
+    digest = spec_record.get("sha256")
+    need(isinstance(source_text, str) and isinstance(digest, str), "retained spec has no text or digest")
+    need(
+        hashlib.sha256(source_text.encode()).hexdigest() == digest, "retained spec hash differs from its text"
+    )
+    try:
+        spec = yaml.safe_load(source_text)
+    except yaml.YAMLError as error:
+        raise ValueError("retained spec is malformed") from error
+    need(isinstance(spec, dict), "retained spec is not an object")
+    hosts = spec.get("hosts")
+    need(isinstance(hosts, dict) and hosts, "retained spec has no hosts")
+
+    containers = manifest.get("containers")
+    need(
+        isinstance(containers, dict) and set(containers) == set(hosts),
+        "manifest containers differ from retained spec hosts",
+    )
+    address_hosts: dict[str, str] = {}
+    for host, container in containers.items():
+        addresses = container.get("addresses") if isinstance(container, dict) else None
+        need(isinstance(addresses, dict) and addresses, f"manifest container {host} has no addresses")
+        for address in addresses.values():
+            need(isinstance(address, str) and address, f"manifest container {host} has a malformed address")
+            owner = address_hosts.get(address)
+            need(owner is None or owner == host, f"manifest address {address} belongs to multiple hosts")
+            address_hosts[address] = host
+
+    activity = spec.get("activity")
+    jobs = activity.get("jobs") if isinstance(activity, dict) else None
+    need(isinstance(jobs, list), "retained spec has no ordinary jobs")
+    names = set()
+    ssh_names = set()
+    ssh_jobs: dict[tuple[str, str, str], str] = {}
+    for job in jobs:
+        need(isinstance(job, dict), "retained ordinary job is malformed")
+        name = job.get("name")
+        need(isinstance(name, str) and name and name not in names, "retained ordinary job names are invalid")
+        names.add(name)
+        if job.get("do") != "ssh":
+            continue
+        source_host = job.get("host")
+        target_text = job.get("target")
+        need(
+            isinstance(source_host, str) and source_host in hosts and isinstance(target_text, str),
+            f"ordinary SSH job {name} has malformed endpoints",
+        )
+        account, separator, target_host = target_text.partition("@")
+        need(
+            separator == "@" and account != "" and target_host in hosts and "@" not in target_host,
+            f"ordinary SSH job {name} has a malformed target",
+        )
+        identity = (source_host, target_host, account)
+        need(identity not in ssh_jobs, f"ordinary SSH job {name} has ambiguous attribution")
+        ssh_jobs[identity] = name
+        ssh_names.add(name)
+    return ssh_jobs, ssh_names, address_hosts
+
+
+def ordinary_job(
+    record: dict,
+    ssh_jobs: dict[tuple[str, str, str], str],
+    ssh_names: set[str],
+    address_hosts: dict[str, str],
+) -> str | None:
+    """Bind one response fact to a declared ordinary SSH job, if any."""
+
+    source_host = address_hosts.get(record.get("source_ip"))
+    if source_host is None:
+        need("source_host" not in record, "response source host is not backed by a container address")
+    else:
+        need(record.get("source_host") == source_host, "response source host differs from its address")
+    expected = ssh_jobs.get((source_host, record.get("host"), record.get("account")))
+    claimed = record.get("ordinary_job")
+    if claimed is not None:
+        need(isinstance(claimed, str) and claimed in ssh_names, "response names an unknown ordinary SSH job")
+    need(claimed == expected, "response ordinary job differs from its source, target, or account")
+    return expected
+
+
+def validate_account_state(status: dict, host: str) -> None:
+    """Validate the primary passwd-status observation before using it as cost evidence."""
+
+    account = status.get("account")
+    need(
+        status.get("host") == host and isinstance(account, str) and account, "response account state differs"
+    )
+    need(status.get("status") in {"L", "P", "NP"}, "response account state has an invalid raw status")
+    need(status.get("command") == f"passwd -S {account}", "response account state names another command")
+    instant(status.get("observed_at"))
+
+
 def raw_inventory(agent_lines: dict[str, list[str]]) -> set[tuple[str, int, str]]:
     found = set()
     for host, lines in agent_lines.items():
@@ -135,6 +238,7 @@ def validate_observed(
     auth_lines: dict[str, list[str]],
     auth_bytes: dict[str, int],
 ) -> tuple[dict, dict, set[tuple[str, int, str]]]:
+    ssh_jobs, ssh_names, address_hosts = ordinary_context(manifest)
     observed = record.get("observed")
     need(isinstance(observed, dict), "SSH response observations are absent")
     actions = observed.get("actions")
@@ -177,10 +281,13 @@ def validate_observed(
             and all(isinstance(status, dict) and status.get("host") == host for status in host_statuses),
             f"response account states differ on {host}",
         )
+        for status in host_statuses:
+            validate_account_state(status, host)
         statuses.extend(host_statuses)
     need(observed.get("account_status") == statuses, "aggregate response account states differ")
 
     references = set()
+    ordinary_actions = []
     for action in actions:
         host = action.get("host")
         program = action.get("program")
@@ -206,6 +313,8 @@ def validate_observed(
         need((alert.get("agent") or {}).get("name") == host, "raw action host differs")
         need(str((alert.get("rule") or {}).get("id")) == "40112", "raw action rule differs")
         need(data.get("dstuser") == account and data.get("srcip") == source, "raw action target differs")
+        if ordinary_job(action, ssh_jobs, ssh_names, address_hosts) is not None:
+            ordinary_actions.append(action)
         if program == "end-account-sessions":
             result = action.get("result")
             need(isinstance(result, dict) and result.get("alert_id") == alert_id, "session result differs")
@@ -235,6 +344,7 @@ def validate_observed(
 
     denials = observed.get("failed_ssh_after_action")
     need(isinstance(denials, list), "response denial evidence is absent")
+    ordinary_denials = []
     for denial in denials:
         need(isinstance(denial, dict) and denial.get("host") in agents, "response denial host is absent")
         host = denial["host"]
@@ -257,10 +367,15 @@ def validate_observed(
             is not None,
             "response denial raw line differs",
         )
+        if ordinary_job(denial, ssh_jobs, ssh_names, address_hosts) is not None:
+            ordinary_denials.append(denial)
 
     ordinary = observed.get("ordinary")
     need(isinstance(ordinary, dict), "ordinary response cost was not measured")
-    ordinary_actions = [action for action in actions if isinstance(action.get("ordinary_job"), str)]
+    need(
+        ordinary.get("jobs") == sorted({action["ordinary_job"] for action in ordinary_actions}),
+        "ordinary response jobs differ from declared activity",
+    )
     need(ordinary.get("action_count") == len(ordinary_actions), "ordinary action count does not reconcile")
     need(ordinary.get("by_host") == counts(ordinary_actions, "host"), "ordinary totals by host differ")
     need(
@@ -283,9 +398,11 @@ def validate_observed(
         if (status.get("host"), status.get("account")) in ordinary_pairs and status.get("status") == "L"
     ]
     need(locked == expected_locked, "ordinary locked-account evidence differs")
-    expected_denied = [denial for denial in denials if isinstance(denial.get("ordinary_job"), str)]
-    need(denied == expected_denied, "ordinary denial evidence differs")
-    need(ordinary.get("disrupted") is bool(locked or denied), "ordinary disruption flag differs")
+    need(denied == ordinary_denials, "ordinary denial evidence differs")
+    need(
+        ordinary.get("disrupted") is bool(expected_locked or ordinary_denials),
+        "ordinary disruption flag differs",
+    )
     return observed, ordinary, references
 
 

@@ -1,6 +1,7 @@
 """The hosted response gate reconciles every enrolled agent's retained evidence."""
 
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -18,6 +19,35 @@ MODULE_SPEC.loader.exec_module(gate)
 
 AGENTS = ["web", "db", "build"]
 RESPONSE = range_spec.SshResponse("ssh-account", 40112, "webadmin")
+SPEC_TEXT = """\
+hosts:
+  web: {}
+  db: {}
+  build: {}
+  client: {}
+  attacker: {}
+activity:
+  jobs:
+    - {name: mistyped-admin, host: client, do: ssh, target: siteadmin@web}
+    - {name: staff1-login, host: client, do: ssh, target: staff1@web}
+    - {name: browse, host: client, do: http, target: web}
+"""
+
+
+def manifest_context() -> dict:
+    return {
+        "spec": {
+            "text": SPEC_TEXT,
+            "sha256": hashlib.sha256(SPEC_TEXT.encode()).hexdigest(),
+        },
+        "containers": {
+            "web": {"addresses": {"edge": "10.20.0.20"}},
+            "db": {"addresses": {"core": "10.30.0.30"}},
+            "build": {"addresses": {"core": "10.30.0.40"}},
+            "client": {"addresses": {"edge": "10.20.0.2"}},
+            "attacker": {"addresses": {"edge": "10.30.0.4"}},
+        },
+    }
 
 
 def add_message(host: str, program: str, identifier: str, account: str, source: str) -> str:
@@ -82,7 +112,7 @@ def write_log(run: Path, host: str, path: str, lines: list[str]) -> int:
 
 def evidence_fixture(run: Path) -> tuple[dict, dict, dict, dict, dict]:
     action_lines = {
-        "web": response_lines("web", "1700000000.1", "webadmin", "10.20.0.2"),
+        "web": response_lines("web", "1700000000.1", "siteadmin", "10.20.0.2"),
         "db": [],
         "build": response_lines("build", "1700000001.1", "ci", "10.30.0.4"),
     }
@@ -95,13 +125,18 @@ def evidence_fixture(run: Path) -> tuple[dict, dict, dict, dict, dict]:
         *active_response.inventory("\n".join(action_lines["web"]), "web", 40112),
         *active_response.inventory("\n".join(action_lines["build"]), "build", 40112),
     ]
+    for action in actions:
+        if action["host"] == "web":
+            action.update({"source_host": "client", "ordinary_job": "mistyped-admin"})
+        else:
+            action["source_host"] = "attacker"
     statuses = [
         {
             "host": "web",
-            "account": "webadmin",
+            "account": "siteadmin",
             "status": "L",
             "observed_at": "2026-11-29T20:00:04Z",
-            "command": "passwd -S webadmin",
+            "command": "passwd -S siteadmin",
         },
         {
             "host": "build",
@@ -112,6 +147,7 @@ def evidence_fixture(run: Path) -> tuple[dict, dict, dict, dict, dict]:
         },
     ]
     by_host = {host: [status for status in statuses if status["host"] == host] for host in AGENTS}
+    ordinary_actions = [action for action in actions if action.get("ordinary_job") == "mistyped-admin"]
     observed = {
         "agents": {
             host: {
@@ -141,15 +177,15 @@ def evidence_fixture(run: Path) -> tuple[dict, dict, dict, dict, dict]:
         "account_status": statuses,
         "failed_ssh_after_action": [],
         "ordinary": {
-            "jobs": [],
-            "action_count": 0,
-            "by_host": [],
-            "by_account": [],
-            "by_source": [],
-            "by_host_account_source": [],
-            "locked_accounts": [],
+            "jobs": ["mistyped-admin"],
+            "action_count": len(ordinary_actions),
+            "by_host": active_response.action_counts(ordinary_actions, "host"),
+            "by_account": active_response.action_counts(ordinary_actions, "account"),
+            "by_source": active_response.action_counts(ordinary_actions, "source_ip"),
+            "by_host_account_source": active_response.action_group_counts(ordinary_actions),
+            "locked_accounts": [statuses[0]],
             "failed_ssh_after_action": [],
-            "disrupted": False,
+            "disrupted": True,
         },
     }
     return {"observed": observed}, action_lines, action_bytes, auth_lines, auth_bytes
@@ -157,15 +193,28 @@ def evidence_fixture(run: Path) -> tuple[dict, dict, dict, dict, dict]:
 
 def validate_fixture(run: Path, record: dict, logs: tuple[dict, dict, dict, dict]) -> None:
     action_lines, action_bytes, auth_lines, auth_bytes = logs
-    gate.validate_observed(record, {}, run, AGENTS, action_lines, action_bytes, auth_lines, auth_bytes)
+    gate.validate_observed(
+        record,
+        manifest_context(),
+        run,
+        AGENTS,
+        action_lines,
+        action_bytes,
+        auth_lines,
+        auth_bytes,
+    )
 
 
 def test_gate_accepts_actions_and_account_state_from_each_physical_agent(tmp_path: Path) -> None:
     record, *logs = evidence_fixture(tmp_path)
 
-    observed, _, references = gate.validate_observed(record, {}, tmp_path, AGENTS, *logs)
+    observed, ordinary, references = gate.validate_observed(
+        record, manifest_context(), tmp_path, AGENTS, *logs
+    )
 
     assert observed["by_host"] == [{"host": "build", "actions": 2}, {"host": "web", "actions": 2}]
+    assert ordinary["jobs"] == ["mistyped-admin"]
+    assert ordinary["action_count"] == 2
     assert ("build", 1, "disable-account") in references
 
 
@@ -176,6 +225,81 @@ def test_gate_rejects_a_cross_host_raw_reference(tmp_path: Path) -> None:
     build_action["raw"]["host"] = "web"
 
     with pytest.raises(ValueError, match="wrong file"):
+        validate_fixture(tmp_path, changed, tuple(logs))
+
+
+def rewrite_ordinary_summary(record: dict) -> None:
+    observed = record["observed"]
+    actions = [action for action in observed["actions"] if isinstance(action.get("ordinary_job"), str)]
+    pairs = {(action["host"], action["account"]) for action in actions}
+    locked = [
+        status
+        for status in observed["account_status"]
+        if (status["host"], status["account"]) in pairs and status["status"] == "L"
+    ]
+    observed["ordinary"] = {
+        "jobs": sorted({action["ordinary_job"] for action in actions}),
+        "action_count": len(actions),
+        "by_host": active_response.action_counts(actions, "host"),
+        "by_account": active_response.action_counts(actions, "account"),
+        "by_source": active_response.action_counts(actions, "source_ip"),
+        "by_host_account_source": active_response.action_group_counts(actions),
+        "locked_accounts": locked,
+        "failed_ssh_after_action": [],
+        "disrupted": bool(locked),
+    }
+
+
+def test_gate_rejects_a_self_consistent_unknown_ordinary_job(tmp_path: Path) -> None:
+    record, *logs = evidence_fixture(tmp_path)
+    changed = copy.deepcopy(record)
+    for action in changed["observed"]["actions"]:
+        if action["host"] == "build":
+            action["ordinary_job"] = "invented-job"
+    rewrite_ordinary_summary(changed)
+
+    with pytest.raises(ValueError, match="unknown ordinary SSH job"):
+        validate_fixture(tmp_path, changed, tuple(logs))
+
+
+def test_gate_rejects_a_known_job_with_mismatched_source_target_and_account(tmp_path: Path) -> None:
+    record, *logs = evidence_fixture(tmp_path)
+    changed = copy.deepcopy(record)
+    for action in changed["observed"]["actions"]:
+        if action["host"] == "build":
+            action["ordinary_job"] = "staff1-login"
+    rewrite_ordinary_summary(changed)
+
+    with pytest.raises(ValueError, match="differs from its source, target, or account"):
+        validate_fixture(tmp_path, changed, tuple(logs))
+
+
+def test_gate_rejects_a_source_host_not_backed_by_the_observed_address(tmp_path: Path) -> None:
+    record, *logs = evidence_fixture(tmp_path)
+    changed = copy.deepcopy(record)
+    for action in changed["observed"]["actions"]:
+        if action["host"] == "build":
+            action["source_host"] = "client"
+
+    with pytest.raises(ValueError, match="source host differs from its address"):
+        validate_fixture(tmp_path, changed, tuple(logs))
+
+
+def test_gate_rejects_locked_cost_not_bound_to_the_account_status_command(tmp_path: Path) -> None:
+    record, *logs = evidence_fixture(tmp_path)
+    changed = copy.deepcopy(record)
+    observed = changed["observed"]
+    status_groups = [
+        observed["agents"]["web"]["account_status"],
+        observed["account_status"],
+        observed["ordinary"]["locked_accounts"],
+    ]
+    for statuses in status_groups:
+        for status in statuses:
+            if status["host"] == "web":
+                status["command"] = "passwd -S staff1"
+
+    with pytest.raises(ValueError, match="account state names another command"):
         validate_fixture(tmp_path, changed, tuple(logs))
 
 
@@ -223,10 +347,14 @@ def open_manifest(run: Path) -> dict:
             "action_count": 0,
             "account_status": [],
         }
-    return {
-        "response": {"ssh": record},
-        "defense": {"agents": AGENTS, "collected": collected},
-    }
+    manifest = manifest_context()
+    manifest.update(
+        {
+            "response": {"ssh": record},
+            "defense": {"agents": AGENTS, "collected": collected},
+        }
+    )
+    return manifest
 
 
 def test_open_case_gate_still_scans_every_agent_for_hidden_actions(tmp_path: Path) -> None:
