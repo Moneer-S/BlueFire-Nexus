@@ -29,9 +29,9 @@ FIND_TIME_SECONDS = 10 * 60
 BAN_TIME_SECONDS = 10 * 60
 MAX_RUNTIME_BYTES = 256 * 1024
 _MARKER = "__BLUEFIRE_FAIL2BAN__"
-_ACTION = re.compile(r"\\b([A-Za-z0-9_.-]*nftables[A-Za-z0-9_.-]*)\\b")
+_ACTION = re.compile(r"\b([A-Za-z0-9_.-]*nftables[A-Za-z0-9_.-]*)\b")
 
-RSYSLOG_CONF = """\\
+RSYSLOG_CONF = """\
 # This host gives sshd's real syslog records to journald. Rsyslog follows the
 # same journal concurrently so the existing /var/log/auth.log Wazuh feed stays
 # in place.
@@ -90,6 +90,8 @@ def initial(spec: Spec, mode: str) -> dict | None:
             "bantime_seconds": None,
             "journalmatch": None,
         },
+        "action": None,
+        "control": None,
         "stock_configuration": None,
         "verified": False,
         "effects": [],
@@ -97,6 +99,7 @@ def initial(spec: Spec, mode: str) -> dict | None:
         "raw": {},
         "error": None,
     }
+
 
 def journald_start_lines() -> list[str]:
     """Start the journal daemon without systemd as PID 1 and wait for dev-log."""
@@ -106,7 +109,7 @@ def journald_start_lines() -> list[str]:
         "/lib/systemd/systemd-journald &",
         "tries=0",
         "while [ ! -S /run/systemd/journal/dev-log ]; do "
-        "tries=$((tries + 1)); [ \"$tries\" -lt 100 ] || exit 1; sleep 0.1; done",
+        'tries=$((tries + 1)); [ "$tries" -lt 100 ] || exit 1; sleep 0.1; done',
         "ln -sfn /run/systemd/journal/dev-log /dev/log",
     ]
 
@@ -118,7 +121,7 @@ def server_start_lines() -> list[str]:
         "fail2ban-client -x start",
         "tries=0",
         "until fail2ban-client ping >/dev/null 2>&1; do "
-        "tries=$((tries + 1)); [ \"$tries\" -lt 100 ] || exit 1; sleep 0.1; done",
+        'tries=$((tries + 1)); [ "$tries" -lt 100 ] || exit 1; sleep 0.1; done',
     ]
 
 
@@ -135,7 +138,10 @@ def runtime_probe() -> str:
         _section("nftables_package", "dpkg-query -W nftables | cut -f2"),
         _section("ping", "fail2ban-client ping"),
         _section("status", "fail2ban-client status sshd"),
-        _section("backend", "fail2ban-client get sshd backend"),
+        _section(
+            "backend",
+            "grep -F \"Added logfile: 'systemd-journal'\" /var/log/fail2ban.log | tail -n 1",
+        ),
         _section("maxretry", "fail2ban-client get sshd maxretry"),
         _section("findtime", "fail2ban-client get sshd findtime"),
         _section("bantime", "fail2ban-client get sshd bantime"),
@@ -175,3 +181,91 @@ def _integer(sections: Mapping[str, str], key: str) -> int:
         raise ValueError(f"the fail2ban {key} probe returned no integer")
     return int(values[-1])
 
+
+def parse_runtime(text: str) -> dict:
+    """Validate the package and stock jail values observed in the container."""
+
+    sections = _sections(text)
+    required = {
+        "fail2ban_package",
+        "nftables_package",
+        "ping",
+        "status",
+        "backend",
+        "maxretry",
+        "findtime",
+        "bantime",
+        "journalmatch",
+        "actions",
+        "dpkg_verify",
+        "configuration",
+    }
+    if not required.issubset(sections):
+        raise ValueError("the fail2ban runtime probe omitted a required section")
+    if sections["fail2ban_package"] != PACKAGE_VERSION:
+        raise ValueError(f"fail2ban package version is not {PACKAGE_VERSION}")
+    if not sections["nftables_package"]:
+        raise ValueError("the explicit nftables package version is absent")
+    if "pong" not in sections["ping"].lower() or JAIL not in sections["status"]:
+        raise ValueError("the fail2ban sshd jail is not running")
+    backend = "systemd" if "systemd-journal" in sections["backend"] else None
+    if backend != "systemd":
+        raise ValueError("the fail2ban sshd jail backend is not systemd")
+    maxretry = _integer(sections, "maxretry")
+    findtime = _integer(sections, "findtime")
+    bantime = _integer(sections, "bantime")
+    if (maxretry, findtime, bantime) != (MAX_RETRY, FIND_TIME_SECONDS, BAN_TIME_SECONDS):
+        raise ValueError("the fail2ban sshd jail retry or time settings differ from stock")
+    actions = sorted(set(_ACTION.findall(sections["actions"])))
+    if len(actions) != 1:
+        raise ValueError("the fail2ban sshd jail does not have one nftables action")
+    if "_COMM=sshd" not in sections["journalmatch"]:
+        raise ValueError("the fail2ban sshd jail does not match sshd's journal records")
+    if sections["dpkg_verify"]:
+        raise ValueError("dpkg reports a changed file in the fail2ban package")
+    listed = sections["configuration"].splitlines()
+    defaults = "/etc/fail2ban/jail.d/defaults-debian.conf"
+    if defaults not in listed or any(path.endswith(".local") for path in listed):
+        raise ValueError("the distro jail file is absent or a local fail2ban override exists")
+    return {
+        "package_version": sections["fail2ban_package"],
+        "nftables_package_version": sections["nftables_package"],
+        "action": actions[0],
+        "backend": backend,
+        "maxretry": maxretry,
+        "findtime_seconds": findtime,
+        "bantime_seconds": bantime,
+        "journalmatch": sections["journalmatch"],
+        "configuration_files": listed,
+        "stock_configuration": True,
+    }
+
+
+def action_probe(action: str) -> str:
+    """Read the selected action's effective start, ban and unban commands."""
+
+    action = shlex.quote(action)
+    return "; ".join(
+        [
+            _section("actionstart", f"fail2ban-client get sshd action {action} actionstart"),
+            _section("actionban", f"fail2ban-client get sshd action {action} actionban"),
+            _section("actionunban", f"fail2ban-client get sshd action {action} actionunban"),
+            _section("port", f"fail2ban-client get sshd action {action} port"),
+        ]
+    )
+
+
+def parse_action(text: str, action: str) -> dict:
+    """Prove the running action is nftables, source-set based, and scoped to SSH."""
+
+    sections = _sections(text)
+    if set(sections) != {"actionstart", "actionban", "actionunban", "port"}:
+        raise ValueError("the fail2ban nftables action probe is incomplete")
+    combined = "\n".join(sections.values())
+    if "nft " not in combined or "f2b" not in combined:
+        raise ValueError("the fail2ban action does not build an nftables f2b ruleset")
+    if "<ip>" not in sections["actionban"] or "<ip>" not in sections["actionunban"]:
+        raise ValueError("the fail2ban action does not add and remove the banned source")
+    if sections["port"].strip() not in {"22", "ssh"}:
+        raise ValueError("the fail2ban action is not scoped to TCP port 22")
+    return {"name": action, **sections, "port": PORT}
