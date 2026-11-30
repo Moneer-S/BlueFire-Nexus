@@ -30,11 +30,26 @@ MODES = (DETECTION, BLOCKING)
 RULE_ENGINE = {DETECTION: "DetectionOnly", BLOCKING: "On"}
 OBSERVED_ENGINE = {DETECTION: "DetectionOnly", BLOCKING: "Enabled"}
 MODE_ENV = "BLUEFIRE_WEB_FIREWALL_MODE"
+PARANOIA_LEVEL_ENV = "BLUEFIRE_WEB_FIREWALL_PARANOIA_LEVEL"
+DEFAULT_PARANOIA_LEVEL = 1
+PARANOIA_LEVELS = (1, 2)
 AUDIT_LOG = "/var/log/modsecurity/audit.json"
 ACTIVE_CONFIG = "/etc/nginx/bluefire-modsecurity.conf"
 CONFIGS = {
     DETECTION: "/etc/nginx/bluefire-modsecurity-detection.conf",
     BLOCKING: "/etc/nginx/bluefire-modsecurity-blocking.conf",
+}
+PL2_CONFIG = "/etc/nginx/bluefire-modsecurity-blocking-pl2.conf"
+PL2_ACTION = 'SecAction "id:900000,phase:1,nolog,pass,t:none,setvar:tx.paranoia_level=2"'
+PACKAGE_FILE_SHA256 = {
+    "/etc/modsecurity/crs/crs-setup.conf":
+        "bf702cca7e5078eaef50a86084d43582634470e883f133acd966539352fee589",
+    "/usr/share/modsecurity-crs/rules/REQUEST-901-INITIALIZATION.conf":
+        "e548d4b1e5080874fb6bd08030a8426d5ee2b8ddf6ab9f4a7d8a9820b40447bf",
+    "/usr/share/modsecurity-crs/rules/REQUEST-913-SCANNER-DETECTION.conf":
+        "230b56a9447066e822587bb3cc3abedb8b8b3ec43467edee3bae6d22efe41241",
+    "/usr/share/modsecurity-crs/rules/REQUEST-949-BLOCKING-EVALUATION.conf":
+        "c173d4e4e2d456ea1a7b6254502d607b4e5a5728022468ca8328510299fab9fe",
 }
 REQUEST_ID_HEADER = "X-Request-ID"
 PROBE_URI = "/search.php?q=Blue%20mug"
@@ -63,11 +78,24 @@ class EvidenceError(ValueError):
     """The audit evidence is malformed, contradictory or too large to trust."""
 
 
-def host_for(spec, mode: str = DETECTION) -> str | None:
-    """Return the one host carrying both pinned packages, or reject a partial setup."""
+def selected_config(mode: str, paranoia_level: int = DEFAULT_PARANOIA_LEVEL) -> str:
+    """Return the one rendered config for an explicit engine/PL selection."""
 
     if mode not in MODES:
         raise ConfigurationError(f"unknown web firewall mode: {mode}")
+    if paranoia_level not in PARANOIA_LEVELS or isinstance(paranoia_level, bool):
+        raise ConfigurationError(f"unknown web firewall paranoia level: {paranoia_level}")
+    if mode == DETECTION and paranoia_level != DEFAULT_PARANOIA_LEVEL:
+        raise ConfigurationError("detection mode is available only at web firewall paranoia level 1")
+    return PL2_CONFIG if paranoia_level == 2 else CONFIGS[mode]
+
+
+def host_for(
+    spec, mode: str = DETECTION, paranoia_level: int = DEFAULT_PARANOIA_LEVEL
+) -> str | None:
+    """Return the one host carrying both pinned packages, or reject a partial setup."""
+
+    selected_config(mode, paranoia_level)
     required = set(PACKAGE_VERSIONS)
     found: list[str] = []
     for host in spec.hosts.values():
@@ -93,12 +121,19 @@ def host_for(spec, mode: str = DETECTION) -> str | None:
     return found[0]
 
 
-def config(mode: str, audit_log: str = AUDIT_LOG) -> str:
+def config(
+    mode: str,
+    audit_log: str = AUDIT_LOG,
+    *,
+    paranoia_level: int = DEFAULT_PARANOIA_LEVEL,
+) -> str:
     """The complete project-owned rules file for one runtime mode."""
 
-    if mode not in MODES:
-        raise ValueError(f"unknown web firewall mode: {mode}")
-    return f"""\
+    try:
+        selected_config(mode, paranoia_level)
+    except ConfigurationError as error:
+        raise ValueError(str(error)) from error
+    rendered = f"""\
 # The range's web firewall: Ubuntu's ModSecurity nginx module and packaged OWASP CRS.
 # Request and response bodies are deliberately absent from the retained audit parts.
 Include /etc/nginx/modsecurity.conf
@@ -117,20 +152,35 @@ Include /etc/modsecurity/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf
 Include /usr/share/modsecurity-crs/rules/*.conf
 Include /etc/modsecurity/crs/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf
 """
+    if paranoia_level == 2:
+        setup = "Include /etc/modsecurity/crs/crs-setup.conf\n"
+        rendered = rendered.replace(setup, setup + PL2_ACTION + "\n", 1)
+    return rendered
 
 
-def expected_config_sha256(mode: str, audit_log: str = AUDIT_LOG) -> str:
+def expected_config_sha256(
+    mode: str,
+    audit_log: str = AUDIT_LOG,
+    *,
+    paranoia_level: int = DEFAULT_PARANOIA_LEVEL,
+) -> str:
     """The digest the running host must report for its selected rules file."""
 
-    return hashlib.sha256(config(mode, audit_log).encode()).hexdigest()
+    return hashlib.sha256(
+        config(mode, audit_log, paranoia_level=paranoia_level).encode()
+    ).hexdigest()
 
 
-def manifest(host: str, mode: str) -> dict:
+def manifest(
+    host: str, mode: str, paranoia_level: int = DEFAULT_PARANOIA_LEVEL
+) -> dict:
     """The declared firewall record, before a running host supplies observations."""
 
+    selected = selected_config(mode, paranoia_level)
     return {
         "host": host,
         "mode": mode,
+        "paranoia_level": paranoia_level,
         "snapshot": SNAPSHOT,
         "packages": [
             {
@@ -143,16 +193,28 @@ def manifest(host: str, mode: str) -> dict:
         ],
         "configuration": {
             "active_file": ACTIVE_CONFIG,
-            "selected_file": CONFIGS[mode],
-            "raw_file": f"raw/hosts/{host}{CONFIGS[mode]}",
+            "selected_file": selected,
+            "raw_file": f"raw/hosts/{host}{selected}",
             "copy": None,
-            "expected_sha256": expected_config_sha256(mode),
+            "expected_sha256": expected_config_sha256(
+                mode, paranoia_level=paranoia_level
+            ),
             "observed_sha256": None,
             "raw_sha256": None,
             "matches": None,
             "rule_engine": RULE_ENGINE[mode],
             "audit_log": AUDIT_LOG,
         },
+        "package_files": [
+            {
+                "file": path,
+                "expected_sha256": digest,
+                "observed_sha256": None,
+                "raw_file": f"raw/hosts/{host}{path}",
+                "copy": None,
+            }
+            for path, digest in PACKAGE_FILE_SHA256.items()
+        ],
         "ordinary_request_probe": None,
         "path_window": None,
         "audit": {
@@ -172,28 +234,43 @@ def runtime_probe() -> str:
     """A fixed in-host probe for package, selected-mode and exact-config observations."""
 
     packages = " ".join(PACKAGE_VERSIONS)
+    package_files = " ".join(PACKAGE_FILE_SHA256)
     return (
         "set -eu; "
         f"mode=${{{MODE_ENV}:-}}; "
-        f'case "$mode" in {DETECTION}|{BLOCKING}) ;; *) exit 2;; esac; '
+        f"paranoia_level=${{{PARANOIA_LEVEL_ENV}:-}}; "
+        f'case "$mode:$paranoia_level" in '
+        f'{DETECTION}:1) expected={CONFIGS[DETECTION]} ;; '
+        f'{BLOCKING}:1) expected={CONFIGS[BLOCKING]} ;; '
+        f'{BLOCKING}:2) expected={PL2_CONFIG} ;; *) exit 2;; esac; '
         f"selected=$(readlink -f -- {ACTIVE_CONFIG}); "
-        f'[ "$selected" = "{CONFIGS[DETECTION]}" ] || [ "$selected" = "{CONFIGS[BLOCKING]}" ] || exit 2; '
+        '[ "$selected" = "$expected" ] || exit 2; '
         'set -- $(sha256sum -- "$selected"); digest=$1; '
-        'printf "mode\\t%s\\nselected\\t%s\\nsha256\\t%s\\n" "$mode" "$selected" "$digest"; '
+        'printf "mode\\t%s\\nparanoia_level\\t%s\\nselected\\t%s\\nsha256\\t%s\\n" '
+        '"$mode" "$paranoia_level" "$selected" "$digest"; '
+        f"for file in {package_files}; do set -- $(sha256sum -- \"$file\"); "
+        'printf "file\\t%s\\t%s\\n" "$file" "$1"; done; '
         "dpkg-query --show --showformat='package\\t${Package}\\t${Status}\\t${Version}\\n' -- " + packages
     )
 
 
-def parse_runtime(text: str, mode: str) -> dict:
+def parse_runtime(
+    text: str, mode: str, paranoia_level: int = DEFAULT_PARANOIA_LEVEL
+) -> dict:
     """Parse and verify the fixed runtime probe without retaining unexpected output."""
 
-    if mode not in MODES or len(text.encode()) > 16 * 1024:
+    try:
+        expected_selected = selected_config(mode, paranoia_level)
+    except ConfigurationError as error:
+        raise EvidenceError(str(error)) from error
+    if len(text.encode()) > 16 * 1024:
         raise EvidenceError("the ModSecurity runtime observation is invalid")
     simple: dict[str, str] = {}
     packages: dict[str, str] = {}
+    package_files: dict[str, str] = {}
     for line in text.splitlines():
         fields = line.split("\t")
-        if len(fields) == 2 and fields[0] in {"mode", "selected", "sha256"}:
+        if len(fields) == 2 and fields[0] in {"mode", "paranoia_level", "selected", "sha256"}:
             if fields[0] in simple or not fields[1]:
                 raise EvidenceError("the ModSecurity runtime observation has duplicate fields")
             simple[fields[0]] = fields[1]
@@ -202,17 +279,30 @@ def parse_runtime(text: str, mode: str) -> dict:
             if name in packages or name not in PACKAGE_VERSIONS or status != "install ok installed":
                 raise EvidenceError("the ModSecurity runtime package observation is invalid")
             packages[name] = version
+        elif len(fields) == 3 and fields[0] == "file":
+            path, digest = fields[1:]
+            if (
+                path in package_files
+                or path not in PACKAGE_FILE_SHA256
+                or len(digest) != 64
+                or any(character not in "0123456789abcdef" for character in digest)
+            ):
+                raise EvidenceError("the ModSecurity runtime package-file observation is invalid")
+            package_files[path] = digest
         else:
             raise EvidenceError("the ModSecurity runtime observation is malformed")
     expected_simple = {
         "mode": mode,
-        "selected": CONFIGS[mode],
-        "sha256": expected_config_sha256(mode),
+        "paranoia_level": str(paranoia_level),
+        "selected": expected_selected,
+        "sha256": expected_config_sha256(mode, paranoia_level=paranoia_level),
     }
     if simple != expected_simple:
         raise EvidenceError("the running ModSecurity mode or configuration differs from the selected one")
     if packages != PACKAGE_VERSIONS:
         raise EvidenceError("the running ModSecurity or CRS package differs from the pinned version")
+    if package_files != PACKAGE_FILE_SHA256:
+        raise EvidenceError("a running packaged OWASP CRS file differs from the pinned package")
     return {
         "packages": [
             {
@@ -222,6 +312,14 @@ def parse_runtime(text: str, mode: str) -> dict:
                 "snapshot": SNAPSHOT,
             }
             for name, expected in PACKAGE_VERSIONS.items()
+        ],
+        "package_files": [
+            {
+                "file": path,
+                "expected_sha256": expected,
+                "observed_sha256": package_files[path],
+            }
+            for path, expected in PACKAGE_FILE_SHA256.items()
         ],
         "configuration": {
             "active_file": ACTIVE_CONFIG,
@@ -598,6 +696,25 @@ def analyse_config(path: Path, record: dict) -> None:
     if digest != expected or record["configuration"].get("observed_sha256") != expected:
         raise EvidenceError("the copied ModSecurity configuration differs from the rendered runtime file")
     record["configuration"]["raw_sha256"] = digest
+
+
+def analyse_package_files(record: dict, root: Path) -> None:
+    """Bind retained CRS package files to both runtime and pinned digests."""
+
+    expected_records = record.get("package_files")
+    if not isinstance(expected_records, list) or len(expected_records) != len(PACKAGE_FILE_SHA256):
+        raise EvidenceError("the web firewall package-file records are incomplete")
+    for item in expected_records:
+        path = item.get("file")
+        expected = PACKAGE_FILE_SHA256.get(path)
+        raw_file = item.get("raw_file")
+        if expected is None or item.get("expected_sha256") != expected or not isinstance(raw_file, str):
+            raise EvidenceError("the web firewall package-file record is invalid")
+        data = (root / raw_file).read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != expected or item.get("observed_sha256") != expected:
+            raise EvidenceError(f"the retained packaged OWASP CRS file differs from {path}")
+        item["raw_sha256"] = digest
 
 
 def markdown(record: dict) -> str:
