@@ -1744,7 +1744,7 @@ class Run:
         record["runtime_receipt"] = self._web_firewall_process(
             "runtime", done, modsecurity.MAX_RUNTIME_OUTPUT
         )
-        if done.returncode != 0:
+        if done.returncode != 0 or done.stderr:
             raise EngineError("the web firewall runtime probe failed")
         try:
             observed = modsecurity.parse_runtime(

@@ -246,6 +246,9 @@ def runtime_probe() -> str:
         '"$mode" "$paranoia_level" "$selected" "$digest"; '
         f'for file in {package_files}; do set -- $(sha256sum -- "$file"); '
         'printf "file\\t%s\\t%s\\n" "$file" "$1"; done; '
+        f"verification=$(dpkg --verify -- {RULES_PACKAGE}); "
+        '[ -z "$verification" ]; '
+        f'printf "verified\\t%s\\n" {RULES_PACKAGE}; '
         "dpkg-query --show --showformat='package\\t${Package}\\t${Status}\\t${Version}\\n' -- " + packages
     )
 
@@ -264,7 +267,13 @@ def parse_runtime(text: str, mode: str, paranoia_level: int = DEFAULT_PARANOIA_L
     package_files: dict[str, str] = {}
     for line in text.splitlines():
         fields = line.split("\t")
-        if len(fields) == 2 and fields[0] in {"mode", "paranoia_level", "selected", "sha256"}:
+        if len(fields) == 2 and fields[0] in {
+            "mode",
+            "paranoia_level",
+            "selected",
+            "sha256",
+            "verified",
+        }:
             if fields[0] in simple or not fields[1]:
                 raise EvidenceError("the ModSecurity runtime observation has duplicate fields")
             simple[fields[0]] = fields[1]
@@ -290,6 +299,7 @@ def parse_runtime(text: str, mode: str, paranoia_level: int = DEFAULT_PARANOIA_L
         "paranoia_level": str(paranoia_level),
         "selected": expected_selected,
         "sha256": expected_config_sha256(mode, paranoia_level=paranoia_level),
+        "verified": RULES_PACKAGE,
     }
     if simple != expected_simple:
         raise EvidenceError("the running ModSecurity mode or configuration differs from the selected one")

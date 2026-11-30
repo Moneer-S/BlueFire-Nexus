@@ -27,6 +27,7 @@ def runtime_text(mode: str, paranoia_level: int = modsecurity.DEFAULT_PARANOIA_L
         f"sha256\t{modsecurity.expected_config_sha256(mode, paranoia_level=paranoia_level)}",
     ]
     lines += [f"file\t{path}\t{digest}" for path, digest in modsecurity.PACKAGE_FILE_SHA256.items()]
+    lines.append(f"verified\t{modsecurity.RULES_PACKAGE}")
     lines += [
         f"package\t{name}\tinstall ok installed\t{version}"
         for name, version in modsecurity.PACKAGE_VERSIONS.items()
@@ -181,6 +182,12 @@ def test_runtime_observation_requires_exact_packages_mode_and_config(mode: str, 
     )
     with pytest.raises(modsecurity.EvidenceError, match="packaged OWASP CRS"):
         modsecurity.parse_runtime(wrong_file, mode, paranoia_level)
+
+    wrong_verification = runtime_text(mode, paranoia_level).replace(
+        f"verified\t{modsecurity.RULES_PACKAGE}", "verified\tanother-package"
+    )
+    with pytest.raises(modsecurity.EvidenceError, match="mode or configuration"):
+        modsecurity.parse_runtime(wrong_verification, mode, paranoia_level)
 
 
 @pytest.mark.parametrize("mode", modsecurity.MODES)
@@ -459,6 +466,30 @@ def test_runtime_adapter_refuses_an_unbounded_raw_probe_receipt(tmp_path: Path) 
         run._web_firewall_process("runtime", too_large, modsecurity.MAX_RUNTIME_OUTPUT)
 
     assert not (tmp_path / "raw/response/web-firewall/runtime.json").exists()
+
+
+def test_runtime_adapter_retains_and_rejects_package_verification_stderr(tmp_path: Path) -> None:
+    run = engine.Run(loaded(), "range-one.yaml", tmp_path, None, 0)
+    run.containers = {"web": "web-id"}
+    run.write = lambda: None
+    run.execute = lambda *_args: subprocess.CompletedProcess(
+        [], 0, runtime_text(modsecurity.DETECTION), "dpkg verification warning\n"
+    )
+
+    with pytest.raises(engine.EngineError, match="runtime probe failed"):
+        run.verify_web_firewall()
+
+    receipt = run.manifest["web_firewall"]["runtime_receipt"]
+    raw = json.loads((tmp_path / receipt["raw_file"]).read_text(encoding="utf-8"))
+    assert raw["stderr"] == "dpkg verification warning\n"
+
+
+def test_runtime_probe_requires_empty_dpkg_verification_before_success_marker() -> None:
+    script = modsecurity.runtime_probe()
+
+    assert f"dpkg --verify -- {modsecurity.RULES_PACKAGE}" in script
+    assert '[ -z "$verification" ]' in script
+    assert f'printf "verified\\t%s\\n" {modsecurity.RULES_PACKAGE}' in script
 
 
 def test_path_adapter_takes_and_proves_a_window_at_the_actual_stock_tool_boundary(
