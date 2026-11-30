@@ -58,6 +58,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -473,6 +474,7 @@ class Run:
         suricata_image: str | None = None,
         ssh_response_mode: str = active_response.OFF,
         web_firewall_mode: str = modsecurity.DETECTION,
+        build_context: build.Rendered | None = None,
     ):
         self.spec = spec
         response = spec.wazuh.ssh_response if spec.wazuh else None
@@ -493,6 +495,9 @@ class Run:
         self.suricata_image = suricata_image
         self.web_firewall_mode = web_firewall_mode
         self.web_firewall_host = modsecurity.host_for(spec, web_firewall_mode)
+        # A validated context rendered before a hosted Bake, or a private temporary one for a direct run.
+        self.build_context = build_context
+        self._temporary_build = None
         self._web_firewall_token: object | None = None
         self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
         self.networks: dict[str, str] = {}
@@ -751,6 +756,13 @@ class Run:
             self.manifest["rule_sets"][rule_set.name] = rulesets.fetch(self.spec, rule_set, self.out)
         self.write()
 
+    def discard_temporary_build(self) -> None:
+        """Remove a direct run's key-bearing context as soon as its images exist, and on every error."""
+
+        if self._temporary_build is not None:
+            self._temporary_build.cleanup()
+            self._temporary_build = None
+
     def prepare_images(self) -> None:
         """Pull the pinned images, and build the others from the rendered spec unless all their tags exist.
 
@@ -769,12 +781,17 @@ class Run:
             image = inspect("image", "inspect", reference)[0]
             self.images[host.name] = {"reference": reference, "id": image["Id"], "digest": host.digest}
         if any(host.built for host in self.spec.hosts.values()):
-            rendered = build.render(
-                self.spec,
-                self.out / "build",
-                ssh_response_mode=self.ssh_response_mode,
-            )
+            rendered = self.build_context
+            if rendered is None:
+                self._temporary_build = tempfile.TemporaryDirectory(prefix="bluefire-range-build-")
+                rendered = build.render(
+                    self.spec,
+                    Path(self._temporary_build.name),
+                    ssh_response_mode=self.ssh_response_mode,
+                    web_firewall_mode=self.web_firewall_mode,
+                )
             self.plan = range_path.plan(self.spec, rendered.folder, self.route)
+            build.retain(rendered, self.spec, self.out / "build")
             if self.spec.atomics and self.spec.atomics.lock:
                 locked = atomics.read_lock(
                     atomics.lock_path(self.spec).read_text(encoding="utf-8"), self.spec
@@ -825,7 +842,8 @@ class Run:
                 "built_now": bool(missing),
                 "seconds": round(time.monotonic() - started, 1),
                 "note": "an image found under the tag of this build context, built on the pinned image, is not "
-                "built again: the lab trusts that the local image under that tag was built from the context",
+                "built again: the lab trusts that the local image under that tag was built from the context; "
+                "the retained folder omits ephemeral private key bytes and keeps their receipt",
             }
             for host, tag in rendered.tags.items():
                 image = inspect("image", "inspect", tag)[0]
@@ -843,6 +861,7 @@ class Run:
                     )
         self.manifest["images"] = self.images
         self.write()
+        self.discard_temporary_build()
 
     def registry_layers(self, image: str) -> list[str]:
         """The layers of a pinned image for the daemon's platform, read from its registry without pulling it."""
@@ -2823,6 +2842,7 @@ class Run:
             # A second Ctrl-C, or a SIGTERM after a SIGINT, must not cut the teardown or the last write short.
             held = hold_signals()
             try:
+                self.discard_temporary_build()
                 complete = True
                 capture = self.manifest["packet_capture"]
                 if capture is not None:
@@ -3215,17 +3235,34 @@ def run(
     suricata_image: str | None = None,
     ssh_response_mode: str = active_response.OFF,
     web_firewall_mode: str = modsecurity.DETECTION,
+    build_context: Path | None = None,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
         print("bluefire-lab range: the Suricata image must have a tag and immutable sha256 digest")
         return EXIT_REFUSED
     firewall_host = None
+    rendered_context = None
     try:
         spec = load(spec_path)
         # Validate selection before creating an output folder or looking at Docker.
         range_path.section(spec, route)
         active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
         firewall_host = modsecurity.host_for(spec, web_firewall_mode)
+        if build_context is not None:
+            context_path = Path(build_context).resolve()
+            out_path = Path(out).resolve()
+            if (
+                context_path == out_path
+                or context_path.is_relative_to(out_path)
+                or out_path.is_relative_to(context_path)
+            ):
+                raise SpecError("the build context and run output must be separate folders")
+            rendered_context = build.load_rendered(
+                spec,
+                context_path,
+                ssh_response_mode=ssh_response_mode,
+                web_firewall_mode=web_firewall_mode,
+            )
     except (OSError, SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
@@ -3258,6 +3295,8 @@ def run(
                 run_options["route"] = route
             if ssh_response_mode != active_response.OFF:
                 run_options["ssh_response_mode"] = ssh_response_mode
+            if rendered_context is not None:
+                run_options["build_context"] = rendered_context
             engine = Run(
                 spec,
                 Path(spec_path).name,
@@ -3281,7 +3320,13 @@ def run(
     return code
 
 
-def render(spec_path: Path, out: Path) -> int:
+def render(
+    spec_path: Path,
+    out: Path,
+    *,
+    ssh_response_mode: str = active_response.OFF,
+    web_firewall_mode: str = modsecurity.DETECTION,
+) -> int:
     """Write the build context of the range's images, and print the tags they will carry."""
 
     try:
@@ -3295,8 +3340,13 @@ def render(spec_path: Path, out: Path) -> int:
         )
         return EXIT_OK
     try:
-        rendered = build.render(spec, Path(out))
-    except SpecError as error:
+        rendered = build.render(
+            spec,
+            Path(out),
+            ssh_response_mode=ssh_response_mode,
+            web_firewall_mode=web_firewall_mode,
+        )
+    except (SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
     for host, tag in rendered.tags.items():

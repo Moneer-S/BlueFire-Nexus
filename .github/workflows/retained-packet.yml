@@ -70,7 +70,8 @@ jobs:
       - name: Render the host images
         id: render
         run: |
-          "$LAB" range render "$SPEC" --out range-build
+          "$LAB" range render "$SPEC" --out range-build \
+            --ssh-response-mode off --web-firewall-mode detection
           {
             echo "cache<<EOF"
             jq -r '.target | keys[] | "\(.).cache-from=type=gha,scope=retained-packet-\(.)", "\(.).cache-to=type=gha,mode=max,scope=retained-packet-\(.)"' range-build/bake.json
@@ -97,7 +98,8 @@ jobs:
 
       - name: Run the sealed range
         run: |
-          "$LAB" range run "$SPEC" --out "$OUT" --suricata-image "$SURICATA_IMAGE"
+          "$LAB" range run "$SPEC" --out "$OUT" --suricata-image "$SURICATA_IMAGE" \
+            --ssh-response-mode off --web-firewall-mode detection --build-context range-build
 
       - name: Check the source result
         run: |

@@ -363,7 +363,8 @@ jobs:
       - name: Render the images
         id: render
         run: |
-          "$LAB" range render "$SPEC" --out range-build
+          "$LAB" range render "$SPEC" --out range-build \
+            --ssh-response-mode "$SSH_RESPONSE" --web-firewall-mode "$WEB_FIREWALL"
           {
             echo "cache<<EOF"
             jq -r '.target | keys[] | "\(.).cache-from=type=gha,scope=range-one-\(.)",
@@ -418,7 +419,7 @@ jobs:
         run: |
           "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
             --suricata-image "$SURICATA_IMAGE" --ssh-response-mode "$SSH_RESPONSE" \
-            --web-firewall-mode "$WEB_FIREWALL"
+            --web-firewall-mode "$WEB_FIREWALL" --build-context range-build
 
       # Open paths reach the matching-upload goal. A guarded path may turn only after a
       # proved block; with both doors guarded it ends at the second proved block and

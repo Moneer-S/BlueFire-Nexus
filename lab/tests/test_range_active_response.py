@@ -37,11 +37,68 @@ def test_cli_forwards_the_explicit_account_response_mode(monkeypatch, tmp_path: 
                 str(tmp_path / "run"),
                 "--ssh-response-mode",
                 "account",
+                "--build-context",
+                str(tmp_path / "range-build"),
             ]
         )
         == 0
     )
     assert received["ssh_response_mode"] == "account"
+    assert received["build_context"] == tmp_path / "range-build"
+
+
+def test_cli_forwards_both_guard_modes_to_render(monkeypatch, tmp_path: Path) -> None:
+    received = {}
+
+    def render(*args, **kwargs):
+        received.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(cli.range_engine, "render", render)
+
+    assert (
+        cli.main(
+            [
+                "range",
+                "render",
+                str(tmp_path / "range.yaml"),
+                "--out",
+                str(tmp_path / "range-build"),
+                "--ssh-response-mode",
+                "account",
+                "--web-firewall-mode",
+                "blocking",
+            ]
+        )
+        == 0
+    )
+    assert received == {"ssh_response_mode": "account", "web_firewall_mode": "blocking"}
+
+
+@pytest.mark.parametrize(
+    ("out_parts", "context_parts"),
+    [
+        (("run",), ("run", "range-build")),
+        (("range-build", "run"), ("range-build",)),
+    ],
+)
+def test_run_refuses_an_external_context_that_overlaps_its_uploaded_folder(
+    monkeypatch,
+    capsys,
+    tmp_path: Path,
+    out_parts: tuple[str, ...],
+    context_parts: tuple[str, ...],
+) -> None:
+    def should_not_load(*args, **kwargs):
+        raise AssertionError("overlap must be refused before the context is read")
+
+    monkeypatch.setattr(engine.build, "load_rendered", should_not_load)
+    out = tmp_path.joinpath(*out_parts)
+    context = tmp_path.joinpath(*context_parts)
+
+    assert engine.run(RANGE_ONE, out, build_context=context) == engine.EXIT_REFUSED
+    assert not out.exists()
+    assert "the build context and run output must be separate folders" in capsys.readouterr().out
 
 
 def alert(

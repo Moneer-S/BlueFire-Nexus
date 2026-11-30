@@ -9,10 +9,11 @@ import yaml
 
 ROOT = Path(__file__).parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "range-one.yml"
+RETAINED_PACKET = ROOT / ".github" / "workflows" / "retained-packet.yml"
 
 
-def workflow() -> dict:
-    return yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+def workflow(path: Path = WORKFLOW) -> dict:
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 
 def named_step(job: dict, name: str) -> dict:
@@ -72,6 +73,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert job["env"]["WEB_FIREWALL"] == "${{ matrix.web_firewall }}"
 
     install = named_step(job, "Install the lab")["run"]
+    render = named_step(job, "Render the images")["run"]
     run = named_step(job, "Run the range")["run"]
     path_gate = named_step(job, "The path followed its declared route and recorded each stop")["run"]
     delivery_gate = named_step(job, "The defense saw every mark and every line, and every plant is in place")[
@@ -81,9 +83,13 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     upload = named_step(job, "Upload the run")["with"]
 
     assert 'echo "OUT=$RUNNER_TEMP/range-one-$CASE"' in install
+    assert 'range render "$SPEC" --out range-build' in render
+    assert '--ssh-response-mode "$SSH_RESPONSE"' in render
+    assert '--web-firewall-mode "$WEB_FIREWALL"' in render
     assert 'range run "$SPEC" --route "$ROUTE" --out "$OUT/run"' in run
     assert '--ssh-response-mode "$SSH_RESPONSE"' in run
     assert '--web-firewall-mode "$WEB_FIREWALL"' in run
+    assert "--build-context range-build" in run
     assert 'range_path_case.py "$CASE" "$OUT/run/manifest.json"' in path_gate
     assert '.result == "sealed"' in delivery_gate
     assert ".plants.passed == true" in delivery_gate
@@ -115,6 +121,31 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "Planted breaks fail the seal",
         "A network connect after the seal makes the run invalid",
     } <= seal_names
+
+
+def test_both_hosted_bakes_are_reused_by_their_matching_range_run() -> None:
+    main_steps = workflow()["jobs"]["range-one"]["steps"]
+    retained_steps = workflow(RETAINED_PACKET)["jobs"]["make-fixture"]["steps"]
+
+    assert (
+        [step["name"] for step in main_steps].index("Render the images")
+        < [step["name"] for step in main_steps].index("Build the images")
+        < [step["name"] for step in main_steps].index("Run the range")
+    )
+    retained_render = named_step(workflow(RETAINED_PACKET)["jobs"]["make-fixture"], "Render the host images")[
+        "run"
+    ]
+    retained_run = named_step(workflow(RETAINED_PACKET)["jobs"]["make-fixture"], "Run the sealed range")[
+        "run"
+    ]
+    assert "--ssh-response-mode off --web-firewall-mode detection" in retained_render
+    assert "--ssh-response-mode off --web-firewall-mode detection" in retained_run
+    assert "--build-context range-build" in retained_run
+    assert (
+        [step["name"] for step in retained_steps].index("Render the host images")
+        < [step["name"] for step in retained_steps].index("Build the images")
+        < [step["name"] for step in retained_steps].index("Run the sealed range")
+    )
 
 
 def test_the_published_tool_probe_is_exact_and_observed() -> None:

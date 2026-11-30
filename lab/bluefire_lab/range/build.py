@@ -2,9 +2,11 @@
 
 The build context holds the Dockerfile, `bake.json` and the few files the
 images copy in. Every image is tagged `<prefix>-<host>:<hash>`, where the hash
-is the SHA-256 of the build context (without `bake.json`, which holds the
-tags), first 16 hex digits: the same spec gives the same tags, and a changed
-spec, or a change in what the lab renders from it, gives new ones. A host with
+is the SHA-256 of the build context (without `bake.json`, which holds the tags),
+first 16 hex digits. The context includes one fresh SSH key bundle made before
+the images build, so a new render gets new tags and every image of that render
+copies the same keys. Reopening that exact context keeps its tags. A changed
+spec, guard mode or rendered file also gives new ones. A host with
 an image pinned in the spec is not built.
 
 Stages:
@@ -17,14 +19,10 @@ Stages:
   Nothing of this stage but the package reaches another one.
 - `base`: rsyslog, procps, iproute2, snoopy and the Wazuh agent. The agent's
   stock ossec.conf is kept beside the one the range runs, as ossec.conf.stock.
-- `key-tools`: installs the pinned SSH client used to make the range's keys.
-- `keys`: makes every SSH key the spec plants: an ed25519 host key for each
-  host that runs sshd, and each named key pair. They are lab keys with no
-  value outside the range. It also writes each account's authorized_keys and
-  known_hosts, which the hosts copy. Every Bake target bypasses this stage's
-  cache, so one multi-target bake shares one fresh bundle instead of restoring
-  different random bundles from target-scoped caches. The tool stage remains
-  cached, so refreshing the keys does not repeat the package downloads.
+- `keys`: a static scratch stage holding the one ephemeral SSH bundle that the
+  renderer made before the build: an ed25519 host key for each host that runs
+  sshd, each named key pair, and the matching authorized_keys and known_hosts.
+  The host stages all copy from this one bundle.
 - `conf`: runs `ossec.py` (the lab's edits of the stock ossec.conf) with the
   Python inside the pinned manager image, for the manager and every agent.
 - `host-<name>`: one per host built from base, with its packages, then what
@@ -43,6 +41,9 @@ from __future__ import annotations
 import hashlib
 import json
 import shlex
+import stat
+import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -51,6 +52,9 @@ from .spec import REPOS, Host, Spec, SpecError, home
 
 DOCKERFILE = "Dockerfile"
 BAKE = "bake.json"
+BUILD_SETTINGS = "build-settings.json"
+KEY_BUNDLE = "files/keys"
+KEY_RECEIPT = "key-bundle-receipt.json"
 LABEL_RANGE = "bluefire.lab.range"
 SNOOPY_LIBRARY = "/lib/x86_64-linux-gnu/libsnoopy.so"
 MANAGER_PYTHON = "/var/ossec/framework/python/bin/python3"
@@ -377,40 +381,128 @@ def authorized(spec: Spec) -> dict[tuple[str, str], list[str]]:
     return found
 
 
-def keys_script(spec: Spec) -> str:
-    """The script of the `keys` stage: every key the spec plants, and the files made from them."""
+def key_modes(spec: Spec) -> dict[str, int]:
+    """The exact files and modes of the ephemeral bundle, relative to its folder."""
 
-    lines = [
-        "#!/bin/sh",
-        "# Makes the range's SSH keys. They are lab keys with no value outside the range,",
-        "# made together for one image bake and never restored from an older keys-stage cache.",
-        "set -eu",
-        "umask 077",
-        "mkdir -p /keys/host /keys/key /keys/authorized /keys/known_hosts",
-    ]
+    found: dict[str, int] = {}
     for name in sshd_hosts(spec):
-        lines.append(f"ssh-keygen -q -t ed25519 -N '' -C 'host key of {name}' -f /keys/host/{name}")
+        found[f"host/{name}"] = 0o600
+        found[f"host/{name}.pub"] = 0o644
     for host in spec.hosts.values():
         for key in host.keys:
             if key.private:
-                bits = f" -b {RSA_BITS}" if key.type == "rsa" else ""
-                lines.append(
-                    f"ssh-keygen -q -t {key.type}{bits} -N '' -C '{key.private}@{host.name}' -f /keys/key/{key.name}"
-                )
-    for (target, account), names in authorized(spec).items():
-        lines.append(f"mkdir -p /keys/authorized/{target}")
-        lines += [f"cat /keys/key/{name}.pub >> /keys/authorized/{target}/{account}" for name in names]
+                found[f"key/{key.name}"] = 0o600
+                found[f"key/{key.name}.pub"] = 0o644
+    for target, account in authorized(spec):
+        found[f"authorized/{target}/{account}"] = 0o600
     for host in spec.hosts.values():
         for known in host.known_hosts:
-            file = f"/keys/known_hosts/{host.name}/{known.account}"
-            lines.append(f"mkdir -p /keys/known_hosts/{host.name}")
-            lines += [
-                f"printf '%s %s\\n' {target} \"$(cut -d' ' -f1,2 /keys/host/{target}.pub)\" >> {file}"
-                for target in known.hosts
-            ]
+            found[f"known_hosts/{host.name}/{known.account}"] = 0o644
+    return found
+
+
+def private_key_files(spec: Spec) -> set[str]:
+    """Private halves that must not travel in a retained run artifact."""
+
+    found = {f"host/{name}" for name in sshd_hosts(spec)}
+    found.update(f"key/{key.name}" for host in spec.hosts.values() for key in host.keys if key.private)
+    return found
+
+
+def _ssh_keygen(*arguments: str) -> None:
+    """Run the host key utility quietly without putting key bytes or local paths in an error."""
+
+    try:
+        done = subprocess.run(
+            ["ssh-keygen", "-q", *arguments],
+            capture_output=True,
+            check=False,
+        )
+    except OSError as error:
+        raise SpecError("ssh-keygen is required to make the range's ephemeral SSH keys") from error
+    if done.returncode != 0:
+        raise SpecError("ssh-keygen could not make the range's ephemeral SSH keys")
+
+
+def _public_key(path: Path) -> str:
+    fields = path.read_text(encoding="utf-8").split()
+    if len(fields) < 2:
+        raise SpecError("ssh-keygen wrote a malformed public key")
+    return " ".join(fields[:2])
+
+
+def generate_key_bundle(spec: Spec, folder: Path) -> None:
+    """Make one complete ephemeral bundle before any image build starts."""
+
+    folder = Path(folder)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=False)
+    for name in sshd_hosts(spec):
+        target = folder / "host" / name
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _ssh_keygen("-t", "ed25519", "-N", "", "-C", f"host key of {name}", "-f", str(target))
+    for host in spec.hosts.values():
+        for key in host.keys:
+            if not key.private:
+                continue
+            target = folder / "key" / key.name
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            arguments = ["-t", key.type]
+            if key.type == "rsa":
+                arguments += ["-b", str(RSA_BITS)]
+            arguments += ["-N", "", "-C", f"{key.private}@{host.name}", "-f", str(target)]
+            _ssh_keygen(*arguments)
+    for (target, account), names in authorized(spec).items():
+        path = folder / "authorized" / target / account
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_bytes(b"".join((folder / "key" / f"{name}.pub").read_bytes() for name in names))
+    for host in spec.hosts.values():
+        for known in host.known_hosts:
+            path = folder / "known_hosts" / host.name / known.account
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as known_hosts:
+                known_hosts.write(
+                    "".join(
+                        f"{target} {_public_key(folder / 'host' / f'{target}.pub')}\n"
+                        for target in known.hosts
+                    )
+                )
             if known.hashed:
-                lines.append(f"ssh-keygen -q -H -f {file} > /dev/null && rm -f {file}.old")
-    return "\n".join(lines) + "\n"
+                _ssh_keygen("-H", "-f", str(path))
+                Path(str(path) + ".old").unlink(missing_ok=True)
+    modes = key_modes(spec)
+    for path in sorted(folder.rglob("*")):
+        if path.is_dir():
+            path.chmod(0o700)
+    for relative, mode in modes.items():
+        (folder / relative).chmod(mode)
+    read_key_bundle(spec, folder)
+
+
+def read_key_bundle(spec: Spec, folder: Path) -> dict[str, bytes]:
+    """Read a complete regular-file bundle and reject missing, extra or exposed private files."""
+
+    folder = Path(folder)
+    if folder.is_symlink() or not folder.is_dir():
+        raise SpecError("the rendered SSH key bundle is not a regular folder")
+    found: dict[str, Path] = {}
+    for path in folder.rglob("*"):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise SpecError("the rendered SSH key bundle contains a link or special file")
+        if path.is_file():
+            found[path.relative_to(folder).as_posix()] = path
+    modes = key_modes(spec)
+    if set(found) != set(modes):
+        raise SpecError("the rendered SSH key bundle does not match the spec")
+    contents = {}
+    for relative, mode in modes.items():
+        path = found[relative]
+        if stat.S_IMODE(path.stat().st_mode) != mode:
+            raise SpecError("the rendered SSH key bundle has an unsafe file mode")
+        content = path.read_bytes()
+        if not content:
+            raise SpecError("the rendered SSH key bundle contains an empty file")
+        contents[f"{KEY_BUNDLE}/{relative}"] = content
+    return contents
 
 
 def sshd_conf(host: Host) -> str:
@@ -541,7 +633,7 @@ def plant_lines(spec: Spec, host: Host) -> list[str]:
             lines.append("RUN visudo -cq")
     if host.sshd:
         lines += [
-            "# The SSH server: its settings, and the host key made in the keys stage.",
+            "# The SSH server: its settings, and the host key made before the image build.",
             "RUN rm -f /etc/ssh/ssh_host_*",
             f"COPY --from=keys --chmod=0600 /keys/host/{name} {HOST_KEY}",
             f"COPY --from=keys --chmod=0644 /keys/host/{name}.pub {HOST_KEY}.pub",
@@ -592,7 +684,7 @@ def plant_lines(spec: Spec, host: Host) -> list[str]:
             for account in dict.fromkeys(ssh_accounts)
         ]
         lines += [
-            "# SSH keys, accepted keys and known hosts, made in the keys stage.",
+            "# SSH keys, accepted keys and known hosts, made together before the image build.",
             _run(*folders),
             *copies,
         ]
@@ -743,6 +835,23 @@ def conf_settings(spec: Spec, ssh_response_mode: str = active_response.OFF) -> d
     return settings
 
 
+def rendered_settings(
+    spec: Spec,
+    ssh_response_mode: str = active_response.OFF,
+    web_firewall_mode: str = modsecurity.DETECTION,
+) -> dict:
+    """The spec and guard selections this exact build context represents."""
+
+    active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
+    modsecurity.host_for(spec, web_firewall_mode)
+    return {
+        "version": 1,
+        "spec_sha256": spec.sha256,
+        "ssh_response_mode": ssh_response_mode,
+        "web_firewall_mode": web_firewall_mode,
+    }
+
+
 def _run(*commands: str) -> str:
     return "RUN " + " \\\n && ".join(commands)
 
@@ -819,15 +928,9 @@ def dockerfile(spec: Spec, ssh_response_mode: str = active_response.OFF) -> str:
     if needs_keys(built):
         parts += [
             "",
-            "# The key generator's package layer remains cacheable when the random key output is not.",
-            "FROM ubuntu AS key-tools",
-            "ARG DEBIAN_FRONTEND=noninteractive",
-            _run(APT_INSTALL + "openssh-client", APT_CLEAN),
-            "",
-            "# Bake bypasses this stage's cache so every target copies one fresh, coherent key bundle.",
-            "FROM key-tools AS keys",
-            "COPY files/keys.sh /keys.sh",
-            "RUN sh /keys.sh",
+            "# One ephemeral bundle made by the renderer before the build; every host copies this stage.",
+            "FROM scratch AS keys",
+            "COPY files/keys/ /keys/",
         ]
     if wazuh:
         parts += [
@@ -891,6 +994,7 @@ def files(
     fetched: dict[str, bytes] | None = None,
     *,
     ssh_response_mode: str = active_response.OFF,
+    web_firewall_mode: str = modsecurity.DETECTION,
 ) -> dict[str, bytes]:
     """The build context, without bake.json: relative path to content.
 
@@ -899,13 +1003,20 @@ def files(
     context at that path.
     """
 
-    found = {DOCKERFILE: dockerfile(spec, ssh_response_mode).encode()}
+    found = {
+        DOCKERFILE: dockerfile(spec, ssh_response_mode).encode(),
+        BUILD_SETTINGS: (
+            json.dumps(
+                rendered_settings(spec, ssh_response_mode, web_firewall_mode),
+                indent=2,
+            )
+            + "\n"
+        ).encode(),
+    }
     built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
     if built:
         found["files/rsyslog.conf"] = RSYSLOG_CONF.encode()
         found["files/snoopy.ini"] = SNOOPY_INI.encode()
-    if needs_keys(built):
-        found["files/keys.sh"] = keys_script(spec).encode()
     for host in built:
         found.update(host_files(spec, host))
     needed = atomics.single_files(spec) + atomics.src_folders(spec) if spec.atomics else []
@@ -941,15 +1052,83 @@ def tags(spec: Spec, digest: str) -> dict[str, str]:
 def bake(spec: Spec, tagged: dict[str, str]) -> dict:
     """The bake file: one target per built host. Paths are relative to the build folder."""
 
-    built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
-    refresh_keys = needs_keys(built)
-    targets = {}
-    for host, tag in tagged.items():
-        target = {"context": ".", "dockerfile": DOCKERFILE, "target": f"host-{host}", "tags": [tag]}
-        if refresh_keys:
-            target["no-cache-filter"] = ["keys"]
-        targets[host] = target
+    targets = {
+        host: {"context": ".", "dockerfile": DOCKERFILE, "target": f"host-{host}", "tags": [tag]}
+        for host, tag in tagged.items()
+    }
     return {"group": {"default": {"targets": list(targets)}}, "target": targets}
+
+
+def _context(
+    spec: Spec,
+    get: atomics.Fetch,
+    *,
+    ssh_response_mode: str,
+    web_firewall_mode: str,
+    key_bundle: Path | None,
+) -> dict[str, bytes]:
+    fetched = (
+        atomics.fetch(spec, get)
+        if spec.atomics and (atomics.single_files(spec) or atomics.src_folders(spec))
+        else {}
+    )
+    context = files(
+        spec,
+        fetched,
+        ssh_response_mode=ssh_response_mode,
+        web_firewall_mode=web_firewall_mode,
+    )
+    built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
+    if needs_keys(built):
+        if key_bundle is not None:
+            context.update(read_key_bundle(spec, key_bundle))
+        else:
+            with tempfile.TemporaryDirectory(prefix="bluefire-range-keys-") as temporary:
+                folder = Path(temporary) / "keys"
+                generate_key_bundle(spec, folder)
+                context.update(read_key_bundle(spec, folder))
+    elif key_bundle is not None:
+        raise SpecError("the supplied build context has an SSH key bundle that the spec does not need")
+    return context
+
+
+def _context_mode(spec: Spec, relative: str) -> int:
+    prefix = KEY_BUNDLE + "/"
+    if relative.startswith(prefix):
+        return key_modes(spec)[relative.removeprefix(prefix)]
+    return 0o644
+
+
+def _write_context(spec: Spec, out: Path, context: dict[str, bytes]) -> None:
+    out = Path(out)
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise SpecError("the build context output is not a regular folder")
+    if out.exists() and any(out.iterdir()):
+        raise SpecError("the build context output folder is not empty")
+    out.mkdir(parents=True, exist_ok=True)
+    out.chmod(0o755)
+    for relative, content in context.items():
+        path = out / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(_context_mode(spec, relative))
+    for path in out.rglob("*"):
+        if path.is_dir():
+            relative = path.relative_to(out).as_posix()
+            path.chmod(0o700 if relative == KEY_BUNDLE or relative.startswith(KEY_BUNDLE + "/") else 0o755)
+
+
+def _read_context(folder: Path) -> dict[str, bytes]:
+    folder = Path(folder)
+    if folder.is_symlink() or not folder.is_dir():
+        raise SpecError("the supplied build context is not a regular folder")
+    context = {}
+    for path in folder.rglob("*"):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise SpecError("the supplied build context contains a link or special file")
+        if path.is_file() and path.relative_to(folder).as_posix() != BAKE:
+            context[path.relative_to(folder).as_posix()] = path.read_bytes()
+    return context
 
 
 def render(
@@ -958,30 +1137,84 @@ def render(
     get: atomics.Fetch = atomics.http_get,
     *,
     ssh_response_mode: str = active_response.OFF,
+    web_firewall_mode: str = modsecurity.DETECTION,
 ) -> Rendered:
-    """Fetch and check the published files, and write the build context and the bake file into `out`.
+    """Fetch pinned files, make one key bundle, and write the exact build context into `out`."""
 
-    Every file and folder is written with a fixed mode (0644, 0755), since a
-    COPY keeps the modes of the context.
-    """
-
-    out = Path(out)
-    fetched = (
-        atomics.fetch(spec, get)
-        if spec.atomics and (atomics.single_files(spec) or atomics.src_folders(spec))
-        else {}
+    context = _context(
+        spec,
+        get,
+        ssh_response_mode=ssh_response_mode,
+        web_firewall_mode=web_firewall_mode,
+        key_bundle=None,
     )
-    context = files(spec, fetched, ssh_response_mode=ssh_response_mode)
     digest = context_hash(context)
     tagged = tags(spec, digest)
-    out.mkdir(parents=True, exist_ok=True)
-    for relative, content in context.items():
-        path = out / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-        path.chmod(0o644)
-        for folder in path.relative_to(out).parents:
-            if folder != Path("."):
-                (out / folder).chmod(0o755)
+    out = Path(out)
+    _write_context(spec, out, context)
     (out / BAKE).write_text(json.dumps(bake(spec, tagged), indent=2) + "\n", encoding="utf-8")
+    (out / BAKE).chmod(0o644)
     return Rendered(out, digest, tagged)
+
+
+def load_rendered(
+    spec: Spec,
+    folder: Path,
+    get: atomics.Fetch = atomics.http_get,
+    *,
+    ssh_response_mode: str = active_response.OFF,
+    web_firewall_mode: str = modsecurity.DETECTION,
+) -> Rendered:
+    """Validate and reopen one rendered context for the run that baked its exact tags."""
+
+    folder = Path(folder)
+    built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
+    bundle = folder / KEY_BUNDLE if needs_keys(built) else None
+    expected = _context(
+        spec,
+        get,
+        ssh_response_mode=ssh_response_mode,
+        web_firewall_mode=web_firewall_mode,
+        key_bundle=bundle,
+    )
+    actual = _read_context(folder)
+    if actual != expected:
+        raise SpecError("the supplied build context does not match the spec and guard modes")
+    digest = context_hash(actual)
+    tagged = tags(spec, digest)
+    bake_path = folder / BAKE
+    if bake_path.is_symlink() or not bake_path.is_file():
+        raise SpecError("the supplied build context has no regular bake file")
+    try:
+        plan = json.loads(bake_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SpecError("the supplied build context has an invalid bake file") from error
+    if plan != bake(spec, tagged):
+        raise SpecError("the supplied build context's bake file does not match its files and tags")
+    return Rendered(folder, digest, tagged)
+
+
+def retain(rendered: Rendered, spec: Spec, out: Path) -> None:
+    """Keep the inspectable context and a private-key receipt, never the private key bytes."""
+
+    context = _read_context(rendered.folder)
+    private = {f"{KEY_BUNDLE}/{relative}" for relative in private_key_files(spec)}
+    missing = private - set(context)
+    if missing:
+        raise SpecError("the rendered build context is missing a private key named by the spec")
+    receipt = {
+        "version": 1,
+        "context_sha256": rendered.digest,
+        "private_files": [
+            {"path": relative, "sha256": hashlib.sha256(context[relative]).hexdigest()}
+            for relative in sorted(private)
+        ],
+        "note": "ephemeral private key bytes are omitted from the retained run folder",
+    }
+    retained = {relative: content for relative, content in context.items() if relative not in private}
+    out = Path(out)
+    _write_context(spec, out, retained)
+    (out / BAKE).write_bytes((rendered.folder / BAKE).read_bytes())
+    (out / BAKE).chmod(0o644)
+    (out / KEY_RECEIPT).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    (out / KEY_RECEIPT).chmod(0o644)
