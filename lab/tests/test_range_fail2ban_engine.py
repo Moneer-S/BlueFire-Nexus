@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from bluefire_lab import __main__ as cli
 from bluefire_lab.range import engine, fail2ban, seal
+from bluefire_lab.range import spec as range_spec
 from bluefire_lab.range.spec import Base, Host, Spec, Sshd
+
+RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
+EFFECT_SCHEMA = "bluefire.fail2ban-effect/1"
+ORDINARY_JOBS = (
+    ("admin", "client", "web", "ops"),
+    ("mistyped-admin", "client", "web", "siteadmin"),
+    ("staff1-login", "client", "web", "staff1"),
+    ("staff2-login", "client", "web", "staff2"),
+    ("staff3-login", "client", "web", "staff3"),
+    ("monitor", "build", "web", "monitor"),
+)
 
 
 def a_spec() -> Spec:
@@ -26,6 +40,14 @@ def a_spec() -> Spec:
                 role="published test host",
                 networks=("edge",),
                 listens=(),
+                image=None,
+            ),
+            "inet": Host(
+                name="inet",
+                kind="server",
+                role="stand-in internet",
+                networks=("edge",),
+                listens=(80,),
                 image=None,
             ),
             "web": Host(
@@ -178,3 +200,594 @@ def test_guarded_static_seal_receives_fail2ban_mode(monkeypatch, tmp_path: Path)
     run.static_checks(started=False)
     assert len(received) == 1
     assert received[0][1] == {"fail2ban_mode": fail2ban.SSHD}
+
+
+def test_runtime_verification_retains_raw_stock_config_action_and_clean_control(
+    monkeypatch, tmp_path: Path
+) -> None:
+    run = engine.Run(
+        a_spec(),
+        "range.yaml",
+        tmp_path,
+        None,
+        0,
+        fail2ban_mode=fail2ban.SSHD,
+    )
+    run.containers = {"web": "web-id", "inet": "inet-id"}
+    run.manifest["containers"] = {
+        "web": {"addresses": {"edge": "10.0.0.3"}},
+        "inet": {"addresses": {"edge": "10.0.0.4"}},
+    }
+    run.write = lambda: None
+    runtime = {
+        "package_version": fail2ban.PACKAGE_VERSION,
+        "nftables_package_version": "1.0.9-1build1",
+        "action": "nftables",
+        "backend": "systemd",
+        "maxretry": 5,
+        "findtime_seconds": 600,
+        "bantime_seconds": 600,
+        "journalmatch": "_SYSTEMD_UNIT=sshd.service + _COMM=sshd",
+        "stock_configuration": True,
+    }
+    action = {
+        "name": "nftables",
+        "actionstart": "nft add table inet f2b-table",
+        "actionban": "nft add element inet f2b-table addr-set-sshd { <ip> }",
+        "actionunban": "nft delete element inet f2b-table addr-set-sshd { <ip> }",
+        "port": 22,
+    }
+    identity = {
+        "host": "inet",
+        "target_host": "web",
+        "network": "edge",
+        "source_ip": "10.0.0.4",
+    }
+    cursor = SimpleNamespace(before_status="Status for the jail: sshd", before_nft='{"nftables": []}')
+    control = {
+        **identity,
+        "clean": {"status_banned": False, "nft_banned": False},
+        "tcp22": {"connected": True, "returncode": 0, "banner_prefix": "SSH-2.0-"},
+    }
+    monkeypatch.setattr(fail2ban, "parse_runtime", lambda text: runtime if text == "runtime\n" else None)
+    monkeypatch.setattr(
+        fail2ban,
+        "parse_action",
+        lambda text, name: action if (text, name) == ("action\n", "nftables") else None,
+    )
+    monkeypatch.setattr(fail2ban, "control_identity", lambda spec, addresses: identity, raising=False)
+    monkeypatch.setattr(fail2ban, "cursor_probe", lambda: "cursor probe", raising=False)
+    monkeypatch.setattr(fail2ban, "tcp_probe", lambda target: f"tcp probe {target}", raising=False)
+    monkeypatch.setattr(fail2ban, "parse_cursor", lambda text, **fields: cursor, raising=False)
+    monkeypatch.setattr(
+        fail2ban,
+        "parse_tcp",
+        lambda returncode, stdout, stderr="": {
+            "connected": returncode == 0,
+            "returncode": returncode,
+            "banner_prefix": "SSH-2.0-" if stdout.startswith("SSH-2.0-") else None,
+        },
+        raising=False,
+    )
+    monkeypatch.setattr(
+        fail2ban,
+        "verify_control",
+        lambda found, status, nft, tcp: (
+            control
+            if (found, status, nft, tcp["connected"])
+            == (identity, cursor.before_status, cursor.before_nft, True)
+            else None
+        ),
+        raising=False,
+    )
+
+    def execute(identifier: str, _script: str, _timeout: float, tag: str):
+        responses = {
+            "engine:fail2ban-runtime": ("web-id", 0, "runtime\n", ""),
+            "engine:fail2ban-action": ("web-id", 0, "action\n", ""),
+            "engine:fail2ban-control": ("web-id", 0, "cursor\n", ""),
+            "engine:fail2ban-control-tcp": (
+                "inet-id",
+                0,
+                "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.8\r\n",
+                "",
+            ),
+        }
+        expected, returncode, stdout, stderr = responses[tag]
+        assert identifier == expected
+        return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+    run.execute = execute
+    run.verify_fail2ban()
+
+    record = run.manifest["fail2ban"]
+    assert record["verified"] is True
+    assert record["stock_configuration"] is True
+    assert record["package"]["observed_version"] == fail2ban.PACKAGE_VERSION
+    assert record["nftables_package"]["observed_version"] == "1.0.9-1build1"
+    assert record["jail"] == {
+        "name": "sshd",
+        "enabled": True,
+        "backend": "systemd",
+        "banaction": "nftables",
+        "port": 22,
+        "maxretry": 5,
+        "findtime_seconds": 600,
+        "bantime_seconds": 600,
+        "journalmatch": "_SYSTEMD_UNIT=sshd.service + _COMM=sshd",
+    }
+    assert record["action"] == action
+    assert record["control"] == control
+    assert (tmp_path / record["raw"]["runtime"]).read_text() == "runtime\n"
+    assert (tmp_path / record["raw"]["action"]).read_text() == "action\n"
+    assert (tmp_path / record["raw"]["control"]["cursor"]).read_text() == "cursor\n"
+    tcp_receipt = json.loads((tmp_path / record["raw"]["control"]["tcp"]).read_text())
+    assert tcp_receipt == {
+        "returncode": 0,
+        "stdout": "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.8\r\n",
+        "stderr": "",
+    }
+    assert run.fail2ban_completion_error(False) is None
+    assert run.fail2ban_completion_error(True) == "the ordinary fail2ban cost did not measure"
+
+
+def _closed_attempt(monkeypatch, tmp_path: Path, *, reason: str = "published-step-denial-absent"):
+    run = engine.Run(
+        a_spec(),
+        "range.yaml",
+        tmp_path,
+        None,
+        0,
+        fail2ban_mode=fail2ban.SSHD,
+    )
+    run.containers = {"web": "web-id", "attacker": "attacker-id", "inet": "inet-id"}
+    record = run.manifest["fail2ban"]
+    record["verified"] = True
+    record["control"] = {
+        "host": "inet",
+        "target_host": "web",
+        "network": "edge",
+        "source_ip": "10.0.0.4",
+        "clean": {"status_banned": False, "nft_banned": False},
+        "tcp22": {"connected": True, "returncode": 0, "banner_prefix": "SSH-2.0-"},
+    }
+    run.write = lambda: None
+    cursor = SimpleNamespace(
+        step="s02",
+        source_host="attacker",
+        target_host="web",
+        source_ip="10.0.0.2",
+        journal_cursor="s=41",
+        fail2ban_offset=120,
+        before_status="before status",
+        before_nft="before nft",
+    )
+    candidate = {
+        "schema": EFFECT_SCHEMA,
+        "response_id": fail2ban.RESPONSE_ID,
+        "step": "s02",
+        "source_host": "attacker",
+        "target_host": "web",
+        "source_ip": "10.0.0.2",
+        "proved": False,
+        "reason": reason,
+        "ssh_denial": None,
+        "jail": "sshd",
+        "ticket": {
+            "before_banned": False,
+            "after_banned": reason == "published-step-denial-absent",
+            "currently_banned": int(reason == "published-step-denial-absent"),
+            "total_banned": int(reason == "published-step-denial-absent"),
+        },
+        "nftables": (
+            {
+                "family": "inet",
+                "table": "f2b-table",
+                "chain": "f2b-chain",
+                "set": "addr-set-sshd",
+                "source_ip": "10.0.0.2",
+                "protocol": "tcp",
+                "port": 22,
+                "verdict": "reject",
+            }
+            if reason == "published-step-denial-absent"
+            else None
+        ),
+        "effect": {
+            "attacker_tcp22": ("denied" if reason == "published-step-denial-absent" else "connected"),
+            "control_tcp22": "connected",
+        },
+        "journal": {"records": 1, "failed_records": 1, "transports": ["syslog"]},
+        "fail2ban": {"ban_records": int(reason == "published-step-denial-absent")},
+        "control": {"host": "inet", "source_ip": "10.0.0.4"},
+    }
+    monkeypatch.setattr(fail2ban, "cursor_probe", lambda: "cursor probe", raising=False)
+    monkeypatch.setattr(fail2ban, "tcp_probe", lambda target: f"tcp probe {target}", raising=False)
+    monkeypatch.setattr(fail2ban, "parse_cursor", lambda text, **identity: cursor, raising=False)
+    monkeypatch.setattr(
+        fail2ban,
+        "finish_probe",
+        lambda found: "finish probe" if found is cursor else "",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        fail2ban,
+        "parse_tcp",
+        lambda returncode, stdout, stderr="": {"connected": not returncode},
+        raising=False,
+    )
+    monkeypatch.setattr(fail2ban, "parse_attempt", lambda *args, **kwargs: dict(candidate), raising=False)
+
+    def execute(identifier: str, _script: str, _timeout: float, tag: str):
+        responses = {
+            "engine:fail2ban-cursor": ("web-id", 0, "cursor markers\n", ""),
+            "engine:fail2ban-finish": ("web-id", 0, "finish markers\n", ""),
+            "engine:fail2ban-attacker-tcp": (
+                "attacker-id",
+                1,
+                "",
+                "bash: connect: Connection refused\nbash: line 1: /dev/tcp/web/22: Connection refused\n",
+            ),
+            "engine:fail2ban-step-control-tcp": (
+                "inet-id",
+                0,
+                "SSH-2.0-OpenSSH_9.6p1\r\n",
+                "",
+            ),
+        }
+        expected, returncode, stdout, stderr = responses[tag]
+        assert identifier == expected
+        return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+    run.execute = execute
+    token = run.fail2ban_cursor(
+        step_id="s02",
+        source_host="attacker",
+        target_host="web",
+        source_ip="10.0.0.2",
+    )
+    run.fail2ban_finish(token)
+    return run, token, candidate
+
+
+def test_attempt_stays_unproved_until_exact_published_ssh_denial_rewrites_same_raw_record(
+    monkeypatch, tmp_path: Path
+) -> None:
+    run, token, candidate = _closed_attempt(monkeypatch, tmp_path)
+    step = run.manifest["fail2ban"]["raw"]["steps"]["s02"]
+    effect_path = tmp_path / step["files"]["effect"]
+
+    assert step["proved"] is False
+    assert step["reason"] == "published-step-denial-absent"
+    assert json.loads(effect_path.read_text()) == candidate
+    assert run.manifest["fail2ban"]["effects"] == []
+    assert (tmp_path / step["files"]["cursor"]).read_text() == "cursor markers\n"
+    assert (tmp_path / step["files"]["finish"]).read_text() == "finish markers\n"
+    attacker_tcp = json.loads((tmp_path / step["files"]["attacker_tcp"]).read_text())
+    assert attacker_tcp == {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": ("bash: connect: Connection refused\nbash: line 1: /dev/tcp/web/22: Connection refused\n"),
+    }
+    assert json.loads((tmp_path / step["files"]["control_tcp"]).read_text())["returncode"] == 0
+
+    calls = []
+
+    def prove(attempt, **identity):
+        calls.append((attempt, identity))
+        denial = identity.pop("ssh_denial")
+        assert identity == {
+            "step": "s02",
+            "source_host": "attacker",
+            "target_host": "web",
+            "source_ip": "10.0.0.2",
+        }
+        return {**attempt, "proved": True, "reason": None, "ssh_denial": dict(denial)}
+
+    monkeypatch.setattr(fail2ban, "prove_attempt", prove, raising=False)
+    denial = {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+    proof = run.fail2ban_proof(
+        token,
+        step_id="s02",
+        source_host="attacker",
+        target_host="web",
+        source_ip="10.0.0.2",
+        ssh_denial=denial,
+    )
+
+    assert len(calls) == 1
+    assert proof is not None and proof["ssh_denial"] == denial
+    assert json.loads(effect_path.read_text()) == proof
+    assert step["proved"] is True
+    assert step["reason"] is None
+    assert run.manifest["fail2ban"]["effects"] == [proof]
+
+
+def test_engine_rejects_malformed_ssh_denial_before_runtime_proof(monkeypatch, tmp_path: Path) -> None:
+    run, token, candidate = _closed_attempt(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        fail2ban,
+        "prove_attempt",
+        lambda *args, **kwargs: pytest.fail("malformed receipt reached the pure proof"),
+        raising=False,
+    )
+    valid = {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+    malformed = [
+        {key: value for key, value in valid.items() if key != "phase"},
+        {**valid, "extra": True},
+        {**valid, "phase": "setup"},
+        {**valid, "target_host": "build"},
+        {**valid, "target_port": True},
+        {**valid, "exit_code": 70},
+        {**valid, "reason": "connection-timed-out"},
+    ]
+
+    for receipt in malformed:
+        with pytest.raises(engine.EngineError, match="exact published-step SSH denial"):
+            run.fail2ban_proof(
+                token,
+                step_id="s02",
+                source_host="attacker",
+                target_host="web",
+                source_ip="10.0.0.2",
+                ssh_denial=receipt,
+            )
+
+    step = run.manifest["fail2ban"]["raw"]["steps"]["s02"]
+    assert step["proved"] is False
+    assert json.loads((tmp_path / step["files"]["effect"]).read_text()) == candidate
+    assert run.manifest["fail2ban"]["effects"] == []
+
+
+def test_no_ban_attempt_keeps_canonical_negative_effect(monkeypatch, tmp_path: Path) -> None:
+    run, token, candidate = _closed_attempt(monkeypatch, tmp_path, reason="source-not-banned")
+    monkeypatch.setattr(fail2ban, "prove_attempt", lambda *args, **kwargs: None, raising=False)
+    denial = {
+        "phase": "prerequisite",
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+
+    assert (
+        run.fail2ban_proof(
+            token,
+            step_id="s02",
+            source_host="attacker",
+            target_host="web",
+            source_ip="10.0.0.2",
+            ssh_denial=denial,
+        )
+        is None
+    )
+    step = run.manifest["fail2ban"]["raw"]["steps"]["s02"]
+    assert step["reason"] == "source-not-banned"
+    assert json.loads((tmp_path / step["files"]["effect"]).read_text()) == candidate
+    assert run.manifest["fail2ban"]["effects"] == []
+
+
+def test_probe_failure_retains_identity_bound_evidence_error_and_halts(monkeypatch, tmp_path: Path) -> None:
+    run = engine.Run(
+        a_spec(),
+        "range.yaml",
+        tmp_path,
+        None,
+        0,
+        fail2ban_mode=fail2ban.SSHD,
+    )
+    run.containers = {"web": "web-id"}
+    run.manifest["fail2ban"]["verified"] = True
+    run.write = lambda: None
+    run.execute = lambda *args, **kwargs: subprocess.CompletedProcess([], 0, "bad cursor\n", "")
+    monkeypatch.setattr(fail2ban, "EFFECT_SCHEMA", EFFECT_SCHEMA, raising=False)
+    monkeypatch.setattr(fail2ban, "cursor_probe", lambda: "cursor probe", raising=False)
+    monkeypatch.setattr(
+        fail2ban,
+        "parse_cursor",
+        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("bad markers")),
+        raising=False,
+    )
+
+    with pytest.raises(engine.EngineError, match="could not open"):
+        run.fail2ban_cursor(
+            step_id="s02",
+            source_host="attacker",
+            target_host="web",
+            source_ip="10.0.0.2",
+        )
+
+    record = run.manifest["fail2ban"]
+    step = record["raw"]["steps"]["s02"]
+    effect = json.loads((tmp_path / step["files"]["effect"]).read_text())
+    assert effect["proved"] is False
+    assert effect["reason"] == "evidence-error"
+    assert (effect["step"], effect["source_host"], effect["target_host"], effect["source_ip"]) == (
+        "s02",
+        "attacker",
+        "web",
+        "10.0.0.2",
+    )
+    assert effect["files"] == step["files"]
+    assert record["effects"] == []
+    assert "bad markers" in record["error"]
+
+
+def _ordinary_run(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(fail2ban, "ORDINARY_JOBS", ORDINARY_JOBS, raising=False)
+    spec = range_spec.load(RANGE_ONE)
+    run = engine.Run(
+        spec,
+        str(RANGE_ONE),
+        tmp_path,
+        None,
+        0,
+        fail2ban_mode=fail2ban.SSHD,
+    )
+    run.containers = {"web": "web-id", "client": "client-id", "build": "build-id"}
+    run.manifest["containers"] = {
+        "web": {"addresses": {"edge": "10.0.0.3"}},
+        "client": {"addresses": {"edge": "10.0.0.4"}},
+        "build": {"addresses": {"inside": "10.0.1.4"}},
+    }
+    run.manifest["fail2ban"]["verified"] = True
+    run.manifest["activity"]["jobs"] = {}
+    runtime_root = tmp_path / "raw/response/fail2ban"
+    (runtime_root / "control").mkdir(parents=True, exist_ok=True)
+    for relative in ("runtime.txt", "action.txt", "control/cursor.txt", "control/tcp.txt"):
+        (runtime_root / relative).write_text(f"{relative}\n")
+    run.manifest["fail2ban"]["raw"].update(
+        {
+            "runtime": "raw/response/fail2ban/runtime.txt",
+            "action": "raw/response/fail2ban/action.txt",
+            "control": {
+                "cursor": "raw/response/fail2ban/control/cursor.txt",
+                "tcp": "raw/response/fail2ban/control/tcp.txt",
+            },
+        }
+    )
+    auth = tmp_path / "raw/hosts/web/var/log/auth.log"
+    auth.parent.mkdir(parents=True, exist_ok=True)
+    auth.write_text("accepted receipts\n")
+    monitor = tmp_path / "raw/hosts/build/run/bluefire/job-monitor/output"
+    monitor.parent.mkdir(parents=True, exist_ok=True)
+    monitor.write_text("complete web and db port output\n")
+    for index, (name, source_host, _target_host, _account) in enumerate(ORDINARY_JOBS, 1):
+        if name == "monitor":
+            relative = "raw/hosts/build/run/bluefire/job-monitor/state"
+            text = f"{index} 493920\n"
+        else:
+            relative = f"raw/hosts/{source_host}/run/bluefire/job-{name}/runs"
+            text = f"{index}\n"
+        state = tmp_path / relative
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(text)
+        run.manifest["activity"]["jobs"][name] = {"runs": index - 1}
+    cursor = SimpleNamespace(before_status="Status for the jail: sshd", before_nft='{"nftables": []}')
+    monkeypatch.setattr(fail2ban, "cursor_probe", lambda: "cursor probe", raising=False)
+    monkeypatch.setattr(fail2ban, "tcp_probe", lambda target: f"tcp probe {target}", raising=False)
+    monkeypatch.setattr(fail2ban, "parse_cursor", lambda *args, **kwargs: cursor, raising=False)
+    monkeypatch.setattr(
+        fail2ban,
+        "parse_tcp",
+        lambda returncode, stdout, stderr="": {
+            "connected": True,
+            "returncode": returncode,
+            "banner_prefix": "SSH-2.0-",
+        },
+        raising=False,
+    )
+
+    def execute(identifier: str, _script: str, _timeout: float, tag: str):
+        if tag == "engine:fail2ban-ordinary":
+            assert identifier == "web-id"
+            return subprocess.CompletedProcess([], 0, "ordinary cursor markers\n", "")
+        assert (identifier, tag) == ("client-id", "engine:fail2ban-ordinary-tcp")
+        return subprocess.CompletedProcess([], 0, "SSH-2.0-OpenSSH_9.6p1\r\n", "")
+
+    run.execute = execute
+    run.write = lambda: None
+    return run
+
+
+def test_ordinary_cost_uses_copied_launch_success_and_live_source_receipts(
+    monkeypatch, tmp_path: Path
+) -> None:
+    run = _ordinary_run(monkeypatch, tmp_path)
+    captured = {}
+
+    def ordinary_record(**values):
+        captured.update(values)
+        return {
+            "source_host": values["source_host"],
+            "source_ip": values["source_ip"],
+            "banned": False,
+            "tcp22": values["tcp"],
+            "jobs": [{**job, "refused": job["runs"] - job["successes"]} for job in values["jobs"]],
+            "measured": True,
+        }
+
+    monkeypatch.setattr(fail2ban, "ordinary_record", ordinary_record, raising=False)
+    run.measure_fail2ban_ordinary()
+
+    record = run.manifest["fail2ban"]
+    assert record["ordinary"]["measured"] is True
+    assert (captured["source_host"], captured["source_ip"]) == ("client", "10.0.0.4")
+    assert len(captured["jobs"]) == 6
+    assert all(
+        set(job) == {"name", "source_host", "target_host", "account", "runs", "successes"}
+        for job in captured["jobs"]
+    )
+    raw = record["raw"]["ordinary"]
+    receipts = json.loads((tmp_path / raw["counters"]).read_text())
+    assert [item["name"] for item in receipts] == [item[0] for item in ORDINARY_JOBS]
+    assert set(receipts[0]) == {
+        "name",
+        "source_host",
+        "target_host",
+        "account",
+        "path",
+        "format",
+        "text",
+    }
+    monitor = next(item for item in receipts if item["name"] == "monitor")
+    assert monitor["format"] == "launch-count-next-due-minute"
+    assert len(monitor["text"].split()) == 2
+    assert raw["activity"]["monitor"] == {
+        "launched": "raw/hosts/build/run/bluefire/job-monitor/state",
+        "successes": "raw/hosts/build/run/bluefire/job-monitor/output",
+    }
+    assert (tmp_path / raw["cursor"]).read_text() == "ordinary cursor markers\n"
+    assert (tmp_path / raw["status"]).read_text() == "Status for the jail: sshd\n"
+    assert (tmp_path / raw["nft"]).read_text() == '{"nftables": []}\n'
+    assert json.loads((tmp_path / raw["tcp"]).read_text())["stdout"].startswith("SSH-2.0-")
+    assert run.fail2ban_completion_error(True) is None
+
+
+def test_missing_ordinary_success_receipt_is_inconclusive_and_fails_evidence(
+    monkeypatch, tmp_path: Path
+) -> None:
+    run = _ordinary_run(monkeypatch, tmp_path)
+    (tmp_path / "raw/hosts/build/run/bluefire/job-monitor/output").unlink()
+    monkeypatch.setattr(
+        fail2ban,
+        "ordinary_record",
+        lambda **values: pytest.fail("missing raw success evidence reached the ordinary parser"),
+        raising=False,
+    )
+
+    with pytest.raises(engine.EngineError, match="ordinary fail2ban evidence failed"):
+        run.measure_fail2ban_ordinary()
+
+    record = run.manifest["fail2ban"]
+    assert record["ordinary"]["measured"] is False
+    assert "no copied success evidence" in record["ordinary"]["error"]
+    assert record["error"] == record["ordinary"]["error"]
+
+
+def test_successful_run_becomes_invalid_when_fail2ban_evidence_failed() -> None:
+    assert engine.outcome(
+        (0, "sealed", None),
+        True,
+        True,
+        {"passed": True},
+        None,
+        None,
+        "ordinary evidence absent",
+    ) == (
+        engine.EXIT_INVALID,
+        "invalid",
+        "the fail2ban evidence failed: ordinary evidence absent",
+    )

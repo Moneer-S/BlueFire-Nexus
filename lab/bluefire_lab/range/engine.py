@@ -60,6 +60,7 @@ import sys
 import tarfile
 import threading
 import time
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -495,6 +496,7 @@ class Run:
         self.suricata_image = suricata_image
         self.fail2ban_mode = fail2ban_mode
         self.fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
+        self._fail2ban_attempts: dict[int, dict] = {}
         self.web_firewall_mode = web_firewall_mode
         self.web_firewall_host = modsecurity.host_for(spec, web_firewall_mode)
         self._web_firewall_token: object | None = None
@@ -1015,6 +1017,517 @@ class Run:
             raise EngineError(str(error)) from error
         self.manifest["tools"] = observed
         self.write()
+
+    def _fail2ban_text(self, relative: str, text: str) -> str:
+        path = self.out / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return relative
+
+    def _fail2ban_json(self, relative: str, value: object) -> str:
+        path = self.out / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, value)
+        return relative
+
+    def _fail2ban_process(self, relative: str, done: subprocess.CompletedProcess) -> str:
+        return self._fail2ban_json(
+            relative,
+            {
+                "returncode": done.returncode,
+                "stdout": done.stdout,
+                "stderr": done.stderr,
+            },
+        )
+
+    def verify_fail2ban(self) -> None:
+        """Prove the pinned stock jail, action and clean control before activity or the path."""
+
+        record = self.manifest["fail2ban"]
+        if record is None:
+            return
+        host = self.fail2ban_host
+        assert host is not None
+        raw = record["raw"]
+        root = "raw/response/fail2ban"
+        try:
+            runtime_done = self.execute(
+                self.containers[host], fail2ban.runtime_probe(), 30, "engine:fail2ban-runtime"
+            )
+            raw["runtime"] = self._fail2ban_text(f"{root}/runtime.txt", runtime_done.stdout)
+            if runtime_done.returncode != 0:
+                raise EngineError("the fail2ban runtime probe failed")
+            runtime = fail2ban.parse_runtime(runtime_done.stdout)
+
+            action_done = self.execute(
+                self.containers[host],
+                fail2ban.action_probe(runtime["action"]),
+                30,
+                "engine:fail2ban-action",
+            )
+            raw["action"] = self._fail2ban_text(f"{root}/action.txt", action_done.stdout)
+            if action_done.returncode != 0:
+                raise EngineError("the fail2ban action probe failed")
+            action = fail2ban.parse_action(action_done.stdout, runtime["action"])
+
+            record["package"]["observed_version"] = runtime["package_version"]
+            record["nftables_package"]["observed_version"] = runtime["nftables_package_version"]
+            record["jail"].update(
+                {
+                    "enabled": True,
+                    "backend": runtime["backend"],
+                    "banaction": "nftables",
+                    "port": action["port"],
+                    "maxretry": runtime["maxretry"],
+                    "findtime_seconds": runtime["findtime_seconds"],
+                    "bantime_seconds": runtime["bantime_seconds"],
+                    "journalmatch": runtime["journalmatch"],
+                }
+            )
+            record["action"] = action
+            record["stock_configuration"] = runtime["stock_configuration"]
+
+            addresses = {
+                name: entry.get("addresses") or {} for name, entry in self.manifest["containers"].items()
+            }
+            identity = fail2ban.control_identity(self.spec, addresses)
+            cursor_done = self.execute(
+                self.containers[host], fail2ban.cursor_probe(), 30, "engine:fail2ban-control"
+            )
+            control_raw = {"cursor": self._fail2ban_text(f"{root}/control/cursor.txt", cursor_done.stdout)}
+            raw["control"] = control_raw
+            if cursor_done.returncode != 0:
+                raise EngineError("the fail2ban control cursor probe failed")
+            cursor = fail2ban.parse_cursor(
+                cursor_done.stdout,
+                step="control",
+                source_host=identity["host"],
+                target_host=identity["target_host"],
+                source_ip=identity["source_ip"],
+            )
+            tcp_done = self.execute(
+                self.containers[identity["host"]],
+                fail2ban.tcp_probe(identity["target_host"]),
+                10,
+                "engine:fail2ban-control-tcp",
+            )
+            control_raw["tcp"] = self._fail2ban_process(f"{root}/control/tcp.txt", tcp_done)
+            tcp = fail2ban.parse_tcp(tcp_done.returncode, tcp_done.stdout, tcp_done.stderr)
+            record["control"] = fail2ban.verify_control(
+                identity, cursor.before_status, cursor.before_nft, tcp
+            )
+            record["verified"] = True
+            record["error"] = None
+        except Exception as error:
+            record["verified"] = False
+            record["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.write()
+            raise EngineError(f"the fail2ban runtime evidence failed: {error}") from error
+        self.write()
+
+    def _fail2ban_evidence_error(
+        self,
+        identity: dict[str, str],
+        files: dict[str, str],
+        error: Exception,
+    ) -> dict:
+        record = self.manifest["fail2ban"]
+        assert record is not None
+        folder = f"raw/response/fail2ban/steps/{identity['step_id']}"
+        files["effect"] = f"{folder}/effect.json"
+        effect = {
+            "schema": fail2ban.EFFECT_SCHEMA,
+            "proved": False,
+            "reason": "evidence-error",
+            "response_id": fail2ban.RESPONSE_ID,
+            "step": identity["step_id"],
+            "source_host": identity["source_host"],
+            "target_host": identity["target_host"],
+            "source_ip": identity["source_ip"],
+            "error": f"{type(error).__name__}: {error}"[:500],
+            "files": dict(files),
+        }
+        self._fail2ban_json(files["effect"], effect)
+        record["raw"].setdefault("steps", {})[identity["step_id"]] = {
+            "proved": False,
+            "reason": "evidence-error",
+            "files": dict(files),
+        }
+        record["error"] = effect["error"]
+        self.write()
+        return effect
+
+    def fail2ban_cursor(
+        self,
+        *,
+        step_id: str,
+        source_host: str,
+        target_host: str,
+        source_ip: str,
+    ) -> object | None:
+        """Open a bounded stock-jail evidence window at one real SSH edge."""
+
+        record = self.manifest["fail2ban"]
+        if record is None:
+            return None
+        if record.get("verified") is not True:
+            raise EngineError("the fail2ban runtime was not verified before the SSH attempt")
+        identity = {
+            "step_id": step_id,
+            "source_host": source_host,
+            "target_host": target_host,
+            "source_ip": source_ip,
+        }
+        if any(
+            state["identity"]["step_id"] == step_id for state in self._fail2ban_attempts.values()
+        ) or step_id in record["raw"].setdefault("steps", {}):
+            raise EngineError(f"the fail2ban evidence window for {step_id} was already opened")
+        folder = f"raw/response/fail2ban/steps/{step_id}"
+        files: dict[str, str] = {}
+        try:
+            host = self.fail2ban_host
+            assert host is not None
+            done = self.execute(self.containers[host], fail2ban.cursor_probe(), 30, "engine:fail2ban-cursor")
+            files["cursor"] = self._fail2ban_text(f"{folder}/cursor.txt", done.stdout)
+            if done.returncode != 0:
+                raise EngineError("the fail2ban attempt cursor probe failed")
+            cursor = fail2ban.parse_cursor(
+                done.stdout,
+                step=step_id,
+                source_host=source_host,
+                target_host=target_host,
+                source_ip=source_ip,
+            )
+        except Exception as error:
+            self._fail2ban_evidence_error(identity, files, error)
+            raise EngineError(f"the fail2ban evidence window could not open: {error}") from error
+        self._fail2ban_attempts[id(cursor)] = {
+            "cursor": cursor,
+            "identity": identity,
+            "files": files,
+            "record": None,
+        }
+        self.write()
+        return cursor
+
+    def fail2ban_finish(self, cursor: object) -> None:
+        """Close one real SSH edge, retain all raw probes, and derive its effect record."""
+
+        state = self._fail2ban_attempts.get(id(cursor))
+        if state is None or state["cursor"] is not cursor:
+            raise EngineError("the fail2ban cursor is not an open SSH attempt")
+        if state["record"] is not None:
+            return
+        identity = state["identity"]
+        files = state["files"]
+        folder = f"raw/response/fail2ban/steps/{identity['step_id']}"
+        try:
+            host = self.fail2ban_host
+            assert host is not None
+            finish_done = self.execute(
+                self.containers[host],
+                fail2ban.finish_probe(cursor),
+                30,
+                "engine:fail2ban-finish",
+            )
+            files["finish"] = self._fail2ban_text(f"{folder}/finish.txt", finish_done.stdout)
+            if finish_done.returncode != 0:
+                raise EngineError("the fail2ban attempt finish probe failed")
+
+            attacker_done = self.execute(
+                self.containers[identity["source_host"]],
+                fail2ban.tcp_probe(identity["target_host"]),
+                10,
+                "engine:fail2ban-attacker-tcp",
+            )
+            files["attacker_tcp"] = self._fail2ban_process(f"{folder}/attacker-tcp.txt", attacker_done)
+            attacker_tcp = fail2ban.parse_tcp(
+                attacker_done.returncode, attacker_done.stdout, attacker_done.stderr
+            )
+
+            control = self.manifest["fail2ban"]["control"]
+            control_done = self.execute(
+                self.containers[control["host"]],
+                fail2ban.tcp_probe(control["target_host"]),
+                10,
+                "engine:fail2ban-step-control-tcp",
+            )
+            files["control_tcp"] = self._fail2ban_process(f"{folder}/control-tcp.txt", control_done)
+            control_tcp = fail2ban.parse_tcp(
+                control_done.returncode, control_done.stdout, control_done.stderr
+            )
+            effect = fail2ban.parse_attempt(
+                cursor,
+                finish_done.stdout,
+                attacker_tcp=attacker_tcp,
+                control_tcp=control_tcp,
+                control=control,
+            )
+            files["effect"] = f"{folder}/effect.json"
+            self._fail2ban_json(files["effect"], effect)
+            self.manifest["fail2ban"]["raw"].setdefault("steps", {})[identity["step_id"]] = {
+                "proved": effect["proved"],
+                "reason": effect["reason"],
+                "files": dict(files),
+            }
+            state["record"] = effect
+            self.write()
+        except Exception as error:
+            state["record"] = self._fail2ban_evidence_error(identity, files, error)
+            raise EngineError(f"the fail2ban evidence window could not close: {error}") from error
+
+    def fail2ban_proof(
+        self,
+        cursor: object,
+        *,
+        step_id: str,
+        source_host: str,
+        target_host: str,
+        source_ip: str,
+        ssh_denial: Mapping[str, object],
+    ) -> dict | None:
+        """Return only a positive identity-bound stop from the closed SSH window."""
+
+        state = self._fail2ban_attempts.get(id(cursor))
+        if state is None or state["cursor"] is not cursor or not isinstance(state["record"], dict):
+            raise EngineError("the fail2ban SSH attempt has no closed evidence record")
+        if state["record"].get("reason") == "evidence-error":
+            raise EngineError("the fail2ban SSH attempt evidence is inconclusive")
+        expected_denial = {
+            "phase": str,
+            "target_host": str,
+            "target_port": int,
+            "exit_code": int,
+            "reason": str,
+        }
+        if (
+            not isinstance(ssh_denial, Mapping)
+            or set(ssh_denial) != set(expected_denial)
+            or any(type(ssh_denial[key]) is not value_type for key, value_type in expected_denial.items())
+            or ssh_denial["phase"] not in {"step", "prerequisite"}
+            or ssh_denial["target_host"] != target_host
+            or ssh_denial["target_host"] != "web"
+            or ssh_denial["target_port"] != 22
+            or ssh_denial["exit_code"] != 255
+            or ssh_denial["reason"] != "connection-refused"
+        ):
+            raise EngineError("the fail2ban proof lacks the exact published-step SSH denial receipt")
+        proof = fail2ban.prove_attempt(
+            state["record"],
+            step=step_id,
+            source_host=source_host,
+            target_host=target_host,
+            source_ip=source_ip,
+            ssh_denial=ssh_denial,
+        )
+        if proof is not None:
+            record = self.manifest["fail2ban"]
+            files = state["files"]
+            self._fail2ban_json(files["effect"], proof)
+            raw = record["raw"]["steps"][step_id]
+            raw["proved"] = True
+            raw["reason"] = proof["reason"]
+            state["record"] = proof
+            effects = record["effects"]
+            if not any(item.get("step") == proof["step"] for item in effects):
+                effects.append(proof)
+            self.write()
+        return proof
+
+    def measure_fail2ban_ordinary(self) -> None:
+        """Measure actual SSH/monitor starts, successes and the shared source's live ban effect."""
+
+        record = self.manifest["fail2ban"]
+        if record is None:
+            return
+        root = "raw/response/fail2ban/ordinary"
+        raw: dict[str, object] = {}
+        record["raw"]["ordinary"] = raw
+        try:
+            activity_record = self.manifest.get("activity")
+            if not isinstance(activity_record, dict) or not activity_record.get("jobs"):
+                raise EngineError("the ordinary activity was not counted from its copied raw logs")
+            declared = {job.name: job for job in self.spec.activity.jobs}
+            receipts = []
+            jobs = []
+            activity_files = {}
+            for name, source_host, target_host, account in fail2ban.ORDINARY_JOBS:
+                job = declared.get(name)
+                if job is None or job.host != source_host:
+                    raise EngineError(f"the ordinary fail2ban job {name} differs from the spec")
+                if name == "monitor":
+                    if job.do != "monitor" or job.account != account or target_host not in job.targets:
+                        raise EngineError("the ordinary monitor no longer scans the fail2ban host")
+                    relative = f"raw/hosts/{source_host}{activity.STATE}/job-{name}/state"
+                    format_name = "launch-count-next-due-minute"
+                    success_file = f"raw/hosts/{source_host}{activity.STATE}/job-{name}/output"
+                else:
+                    if job.do != "ssh" or job.target != target_host or job.target_account != account:
+                        raise EngineError(f"the ordinary SSH job {name} differs from the spec")
+                    relative = f"raw/hosts/{source_host}{activity.STATE}/job-{name}/runs"
+                    format_name = "integer-line"
+                    success_file = f"raw/hosts/{target_host}{activity.AUTH_LOG}"
+                state = self.out / relative
+                if not state.is_file():
+                    raise EngineError(f"the ordinary fail2ban job {name} has no copied launch counter")
+                text = state.read_text(encoding="utf-8", errors="replace")
+                fields = text.split()
+                expected_fields = 2 if name == "monitor" else 1
+                if len(fields) != expected_fields or not all(field.isdigit() for field in fields):
+                    raise EngineError(f"the ordinary fail2ban job {name} has a malformed launch counter")
+                launched = int(fields[0])
+                counted = activity_record["jobs"].get(name)
+                successes = counted.get("runs") if isinstance(counted, dict) else None
+                if type(successes) is not int or successes < 0 or successes > launched:
+                    raise EngineError(f"the ordinary fail2ban job {name} has no valid success count")
+                if not (self.out / success_file).is_file():
+                    raise EngineError(f"the ordinary fail2ban job {name} has no copied success evidence")
+                receipts.append(
+                    {
+                        "name": name,
+                        "source_host": source_host,
+                        "target_host": target_host,
+                        "account": account,
+                        "path": relative,
+                        "format": format_name,
+                        "text": text,
+                    }
+                )
+                activity_files[name] = {"launched": relative, "successes": success_file}
+                jobs.append(
+                    {
+                        "name": name,
+                        "source_host": source_host,
+                        "target_host": target_host,
+                        "account": account,
+                        "runs": launched,
+                        "successes": successes,
+                    }
+                )
+            raw["counters"] = self._fail2ban_json(f"{root}/counters.txt", receipts)
+            raw["activity"] = activity_files
+
+            source_host = "client"
+            target_host = self.fail2ban_host
+            assert target_host is not None
+            common = [
+                network
+                for network in self.spec.hosts[source_host].networks
+                if network in self.spec.hosts[target_host].networks
+            ]
+            if common != ["edge"]:
+                raise EngineError("the ordinary fail2ban source has no single declared edge to web")
+            source_ip = (self.manifest["containers"][source_host].get("addresses") or {}).get("edge")
+            if not isinstance(source_ip, str) or not source_ip:
+                raise EngineError("the ordinary fail2ban source address was not recorded by the seal")
+            cursor_done = self.execute(
+                self.containers[target_host],
+                fail2ban.cursor_probe(),
+                30,
+                "engine:fail2ban-ordinary",
+            )
+            raw["cursor"] = self._fail2ban_text(f"{root}/cursor.txt", cursor_done.stdout)
+            if cursor_done.returncode != 0:
+                raise EngineError("the ordinary fail2ban state probe failed")
+            cursor = fail2ban.parse_cursor(
+                cursor_done.stdout,
+                step="ordinary",
+                source_host=source_host,
+                target_host=target_host,
+                source_ip=source_ip,
+            )
+            raw["status"] = self._fail2ban_text(f"{root}/status.txt", cursor.before_status + "\n")
+            raw["nft"] = self._fail2ban_text(f"{root}/nft.json", cursor.before_nft + "\n")
+            tcp_done = self.execute(
+                self.containers[source_host],
+                fail2ban.tcp_probe(target_host),
+                10,
+                "engine:fail2ban-ordinary-tcp",
+            )
+            raw["tcp"] = self._fail2ban_process(f"{root}/tcp.txt", tcp_done)
+            tcp = fail2ban.parse_tcp(tcp_done.returncode, tcp_done.stdout, tcp_done.stderr)
+            record["ordinary"] = fail2ban.ordinary_record(
+                source_host=source_host,
+                source_ip=source_ip,
+                status_text=cursor.before_status,
+                nft_text=cursor.before_nft,
+                tcp=tcp,
+                jobs=jobs,
+            )
+        except Exception as error:
+            detail = f"{type(error).__name__}: {error}"[:500]
+            record["ordinary"] = {"measured": False, "error": detail}
+            record["error"] = detail
+            self.write()
+            raise EngineError(f"the ordinary fail2ban evidence failed: {error}") from error
+        self.write()
+
+    def fail2ban_completion_error(self, require_ordinary: bool) -> str | None:
+        """Name missing active-mode evidence before a sealed run can be reported complete."""
+
+        record = self.manifest["fail2ban"]
+        if record is None:
+            return None
+        if record.get("error"):
+            return str(record["error"])
+        if record.get("verified") is not True:
+            return "the stock runtime did not verify"
+        raw = record.get("raw")
+        if not isinstance(raw, Mapping):
+            return "the stock runtime retained no raw evidence map"
+
+        required: list[tuple[str, object]] = [
+            ("runtime", raw.get("runtime")),
+            ("action", raw.get("action")),
+        ]
+        control = raw.get("control")
+        if not isinstance(control, Mapping):
+            return "the stock runtime retained no raw control evidence"
+        required += [("control cursor", control.get("cursor")), ("control TCP", control.get("tcp"))]
+        for name, relative in required:
+            if not isinstance(relative, str) or not (self.out / relative).is_file():
+                return f"the stock runtime retained no raw {name} evidence"
+
+        if not require_ordinary:
+            return None
+        ordinary = record.get("ordinary")
+        if not isinstance(ordinary, Mapping) or ordinary.get("measured") is not True:
+            return "the ordinary fail2ban cost did not measure"
+        ordinary_raw = raw.get("ordinary")
+        if not isinstance(ordinary_raw, Mapping):
+            return "the ordinary fail2ban cost retained no raw evidence"
+        for name in ("cursor", "status", "nft", "tcp", "counters"):
+            relative = ordinary_raw.get(name)
+            if not isinstance(relative, str) or not (self.out / relative).is_file():
+                return f"the ordinary fail2ban cost retained no raw {name} evidence"
+        activity_raw = ordinary_raw.get("activity")
+        if not isinstance(activity_raw, Mapping):
+            return "the ordinary fail2ban cost retained no activity evidence map"
+        for name, _source_host, _target_host, _account in fail2ban.ORDINARY_JOBS:
+            files = activity_raw.get(name)
+            if not isinstance(files, Mapping):
+                return f"the ordinary fail2ban job {name} retained no raw evidence"
+            for kind in ("launched", "successes"):
+                relative = files.get(kind)
+                if not isinstance(relative, str) or not (self.out / relative).is_file():
+                    return f"the ordinary fail2ban job {name} retained no raw {kind} evidence"
+
+        steps = raw.get("steps") or {}
+        if not isinstance(steps, Mapping):
+            return "the fail2ban attempts retained no raw evidence map"
+        for step, attempt in steps.items():
+            if not isinstance(step, str) or not isinstance(attempt, Mapping):
+                return "a fail2ban attempt retained malformed raw evidence"
+            if attempt.get("reason") == "evidence-error":
+                return f"the fail2ban attempt {step} has inconclusive evidence"
+            files = attempt.get("files")
+            if not isinstance(files, Mapping):
+                return f"the fail2ban attempt {step} retained no raw files"
+            for kind in ("cursor", "finish", "attacker_tcp", "control_tcp", "effect"):
+                relative = files.get(kind)
+                if not isinstance(relative, str) or not (self.out / relative).is_file():
+                    return f"the fail2ban attempt {step} retained no raw {kind} evidence"
+        return None
 
     def verify_web_firewall(self) -> None:
         """Prove the selected runtime, exact packages/config, and time ordinary requests."""
@@ -2771,6 +3284,7 @@ class Run:
                 return code
             self.verify_published_tools()
             self.verify_web_firewall()
+            self.verify_fail2ban()
             sealed = True
             code, result = EXIT_INVALID, "invalid"
             self.plant_checks()
@@ -2893,6 +3407,20 @@ class Run:
                         self.analyse()
                     except Exception as error:  # noqa: BLE001 - every exit path writes its outputs
                         self.manifest["defense"]["collect_error"] = f"{type(error).__name__}: {error}"[:500]
+                fail2ban_record = self.manifest.get("fail2ban")
+                ordinary = self.manifest.get("activity")
+                if (
+                    self.started
+                    and fail2ban_record is not None
+                    and fail2ban_record.get("verified") is True
+                    and isinstance(ordinary, dict)
+                    and ordinary.get("go")
+                    and ordinary.get("stop")
+                ):
+                    try:
+                        self.measure_fail2ban_ordinary()
+                    except Exception:
+                        pass  # the bounded error is retained in manifest.fail2ban
                 if self.created:
                     try:
                         complete = self.teardown()
@@ -2939,6 +3467,7 @@ class Run:
                             else None
                         )
                     ),
+                    self.fail2ban_completion_error(code == EXIT_OK),
                 )
                 self.manifest.update({"result": result, "reason": reason, "exit_code": code})
                 self.manifest["engine_clock"]["ended"] = now()
@@ -3129,6 +3658,7 @@ def outcome(
     planted: dict | None,
     conversion_error: str | None = None,
     evidence_error: str | None = None,
+    fail2ban_error: str | None = None,
 ) -> tuple[int, str, str | None]:
     """A run's exit code, result and reason once its teardown is over.
 
@@ -3137,7 +3667,7 @@ def outcome(
     failed seal, so that "not ready" never hides one. Otherwise only a run that
     ended sealed changes here: a teardown that left objects behind makes it an
     engine error, a failed event watch during the teardown or a failed
-    conversion of the archive and alerts to ECS or incomplete firewall evidence
+    conversion of the archive and alerts to ECS or incomplete response evidence
     makes it invalid, and only then
     failed plant checks make it "plants not in place", so that this softer
     result never hides one of the others.
@@ -3157,6 +3687,8 @@ def outcome(
         return EXIT_INVALID, "invalid", f"the conversion to ECS failed: {conversion_error}"
     if evidence_error:
         return EXIT_INVALID, "invalid", f"the web firewall evidence failed: {evidence_error}"
+    if fail2ban_error:
+        return EXIT_INVALID, "invalid", f"the fail2ban evidence failed: {fail2ban_error}"
     if planted and not planted.get("passed"):
         # The range was sealed, and not the range its spec describes: the path could not run in it.
         failed = [
