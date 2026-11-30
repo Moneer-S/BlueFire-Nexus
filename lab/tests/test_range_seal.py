@@ -114,28 +114,29 @@ def capability_check(
 
 
 def test_the_guarded_web_host_allows_exactly_one_net_admin_capability() -> None:
-    allowed = capability_check([fail2ban.CAPABILITY])
+    allowed = capability_check(["CAP_NET_ADMIN"])
 
     assert allowed["pass"] is True
-    assert allowed["observed"] == ["NET_ADMIN"]
-    assert allowed["expected"] == ["NET_ADMIN"]
+    assert allowed["observed"] == ["CAP_NET_ADMIN"]
+    assert allowed["expected"] == ["CAP_NET_ADMIN"]
 
 
 def test_the_fail2ban_allowance_catches_a_planted_extra_capability() -> None:
-    planted = capability_check([fail2ban.CAPABILITY, "SYS_ADMIN"])
+    planted = capability_check(["CAP_NET_ADMIN", "CAP_SYS_ADMIN"])
 
     assert planted["pass"] is False
-    assert planted["observed"] == ["NET_ADMIN", "SYS_ADMIN"]
-    assert planted["expected"] == ["NET_ADMIN"]
+    assert planted["observed"] == ["CAP_NET_ADMIN", "CAP_SYS_ADMIN"]
+    assert planted["expected"] == ["CAP_NET_ADMIN"]
 
 
 @pytest.mark.parametrize(
     ("host", "mode", "capabilities", "passes"),
     [
         ("web", fail2ban.SSHD, None, False),
-        ("web", fail2ban.SSHD, ["SYS_ADMIN"], False),
-        ("db", fail2ban.SSHD, [fail2ban.CAPABILITY], False),
-        ("web", fail2ban.OFF, [fail2ban.CAPABILITY], False),
+        ("web", fail2ban.SSHD, ["NET_ADMIN"], False),
+        ("web", fail2ban.SSHD, ["CAP_SYS_ADMIN"], False),
+        ("db", fail2ban.SSHD, ["CAP_NET_ADMIN"], False),
+        ("web", fail2ban.OFF, ["CAP_NET_ADMIN"], False),
         ("db", fail2ban.SSHD, None, True),
     ],
 )
@@ -150,7 +151,7 @@ def test_the_net_admin_allowance_does_not_weaken_the_rest_of_the_seal() -> None:
     config = data["HostConfig"]
     config.update(
         Privileged=True,
-        CapAdd=[fail2ban.CAPABILITY],
+        CapAdd=["CAP_NET_ADMIN"],
         PidMode="host",
         NetworkMode="host",
         SecurityOpt=["seccomp=unconfined"],

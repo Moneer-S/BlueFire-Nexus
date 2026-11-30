@@ -240,7 +240,8 @@ def container(
     wanted = {spec.network_name(network): networks.get(network) for network in spec.hosts[host].networks}
     security = config.get("SecurityOpt") or []
     response_host = fail2ban.host_for(spec, fail2ban_mode)
-    expected_capabilities = [fail2ban.CAPABILITY] if host == response_host else []
+    canonical_capability = f"CAP_{fail2ban.CAPABILITY.removeprefix('CAP_')}"
+    expected_capabilities = [canonical_capability] if host == response_host else []
     added_capabilities = config.get("CapAdd") or []
     namespaces = {
         key: config.get(key) or "" for key in ("PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode")
