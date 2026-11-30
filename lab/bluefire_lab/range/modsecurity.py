@@ -42,14 +42,12 @@ CONFIGS = {
 PL2_CONFIG = "/etc/nginx/bluefire-modsecurity-blocking-pl2.conf"
 PL2_ACTION = 'SecAction "id:900000,phase:1,nolog,pass,t:none,setvar:tx.paranoia_level=2"'
 PACKAGE_FILE_SHA256 = {
-    "/etc/modsecurity/crs/crs-setup.conf":
-        "bf702cca7e5078eaef50a86084d43582634470e883f133acd966539352fee589",
-    "/usr/share/modsecurity-crs/rules/REQUEST-901-INITIALIZATION.conf":
-        "e548d4b1e5080874fb6bd08030a8426d5ee2b8ddf6ab9f4a7d8a9820b40447bf",
-    "/usr/share/modsecurity-crs/rules/REQUEST-913-SCANNER-DETECTION.conf":
-        "230b56a9447066e822587bb3cc3abedb8b8b3ec43467edee3bae6d22efe41241",
-    "/usr/share/modsecurity-crs/rules/REQUEST-949-BLOCKING-EVALUATION.conf":
-        "c173d4e4e2d456ea1a7b6254502d607b4e5a5728022468ca8328510299fab9fe",
+    "/etc/modsecurity/crs/crs-setup.conf": "bf702cca7e5078eaef50a86084d43582634470e883f133acd966539352fee589",
+    "/etc/modsecurity/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf": "76930665d3543d09edfba45be58395dce26e75dbd36cd54159fe793f6692b9a9",
+    "/etc/modsecurity/crs/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf": "b3bbd3f8e26035eeb4f32f5a331794bb5235cb08e594beb9f80a8829e5167b9a",
+    "/usr/share/modsecurity-crs/rules/REQUEST-901-INITIALIZATION.conf": "e548d4b1e5080874fb6bd08030a8426d5ee2b8ddf6ab9f4a7d8a9820b40447bf",
+    "/usr/share/modsecurity-crs/rules/REQUEST-913-SCANNER-DETECTION.conf": "230b56a9447066e822587bb3cc3abedb8b8b3ec43467edee3bae6d22efe41241",
+    "/usr/share/modsecurity-crs/rules/REQUEST-949-BLOCKING-EVALUATION.conf": "c173d4e4e2d456ea1a7b6254502d607b4e5a5728022468ca8328510299fab9fe",
 }
 REQUEST_ID_HEADER = "X-Request-ID"
 PROBE_URI = "/search.php?q=Blue%20mug"
@@ -67,7 +65,12 @@ MAX_AUDIT_WINDOW = 8 * 1024 * 1024
 MAX_AUDIT_FILE = 64 * 1024 * 1024
 MAX_AUDIT_TRANSACTIONS = 4096
 MAX_MESSAGES = 256
+MAX_MESSAGE_TAGS = 64
 MAX_COMPONENTS = 64
+MAX_RUNTIME_OUTPUT = 16 * 1024
+MAX_ORDINARY_OUTPUT = 32 * 1024
+MAX_PROBE_STDERR = 4 * 1024
+MAX_PROBE_RECEIPT = 64 * 1024
 
 
 class ConfigurationError(ValueError):
@@ -83,16 +86,14 @@ def selected_config(mode: str, paranoia_level: int = DEFAULT_PARANOIA_LEVEL) -> 
 
     if mode not in MODES:
         raise ConfigurationError(f"unknown web firewall mode: {mode}")
-    if paranoia_level not in PARANOIA_LEVELS or isinstance(paranoia_level, bool):
+    if type(paranoia_level) is not int or paranoia_level not in PARANOIA_LEVELS:
         raise ConfigurationError(f"unknown web firewall paranoia level: {paranoia_level}")
     if mode == DETECTION and paranoia_level != DEFAULT_PARANOIA_LEVEL:
         raise ConfigurationError("detection mode is available only at web firewall paranoia level 1")
     return PL2_CONFIG if paranoia_level == 2 else CONFIGS[mode]
 
 
-def host_for(
-    spec, mode: str = DETECTION, paranoia_level: int = DEFAULT_PARANOIA_LEVEL
-) -> str | None:
+def host_for(spec, mode: str = DETECTION, paranoia_level: int = DEFAULT_PARANOIA_LEVEL) -> str | None:
     """Return the one host carrying both pinned packages, or reject a partial setup."""
 
     selected_config(mode, paranoia_level)
@@ -166,14 +167,10 @@ def expected_config_sha256(
 ) -> str:
     """The digest the running host must report for its selected rules file."""
 
-    return hashlib.sha256(
-        config(mode, audit_log, paranoia_level=paranoia_level).encode()
-    ).hexdigest()
+    return hashlib.sha256(config(mode, audit_log, paranoia_level=paranoia_level).encode()).hexdigest()
 
 
-def manifest(
-    host: str, mode: str, paranoia_level: int = DEFAULT_PARANOIA_LEVEL
-) -> dict:
+def manifest(host: str, mode: str, paranoia_level: int = DEFAULT_PARANOIA_LEVEL) -> dict:
     """The declared firewall record, before a running host supplies observations."""
 
     selected = selected_config(mode, paranoia_level)
@@ -196,9 +193,7 @@ def manifest(
             "selected_file": selected,
             "raw_file": f"raw/hosts/{host}{selected}",
             "copy": None,
-            "expected_sha256": expected_config_sha256(
-                mode, paranoia_level=paranoia_level
-            ),
+            "expected_sha256": expected_config_sha256(mode, paranoia_level=paranoia_level),
             "observed_sha256": None,
             "raw_sha256": None,
             "matches": None,
@@ -215,6 +210,7 @@ def manifest(
             }
             for path, digest in PACKAGE_FILE_SHA256.items()
         ],
+        "runtime_receipt": None,
         "ordinary_request_probe": None,
         "path_window": None,
         "audit": {
@@ -240,30 +236,28 @@ def runtime_probe() -> str:
         f"mode=${{{MODE_ENV}:-}}; "
         f"paranoia_level=${{{PARANOIA_LEVEL_ENV}:-}}; "
         f'case "$mode:$paranoia_level" in '
-        f'{DETECTION}:1) expected={CONFIGS[DETECTION]} ;; '
-        f'{BLOCKING}:1) expected={CONFIGS[BLOCKING]} ;; '
-        f'{BLOCKING}:2) expected={PL2_CONFIG} ;; *) exit 2;; esac; '
+        f"{DETECTION}:1) expected={CONFIGS[DETECTION]} ;; "
+        f"{BLOCKING}:1) expected={CONFIGS[BLOCKING]} ;; "
+        f"{BLOCKING}:2) expected={PL2_CONFIG} ;; *) exit 2;; esac; "
         f"selected=$(readlink -f -- {ACTIVE_CONFIG}); "
         '[ "$selected" = "$expected" ] || exit 2; '
         'set -- $(sha256sum -- "$selected"); digest=$1; '
         'printf "mode\\t%s\\nparanoia_level\\t%s\\nselected\\t%s\\nsha256\\t%s\\n" '
         '"$mode" "$paranoia_level" "$selected" "$digest"; '
-        f"for file in {package_files}; do set -- $(sha256sum -- \"$file\"); "
+        f'for file in {package_files}; do set -- $(sha256sum -- "$file"); '
         'printf "file\\t%s\\t%s\\n" "$file" "$1"; done; '
         "dpkg-query --show --showformat='package\\t${Package}\\t${Status}\\t${Version}\\n' -- " + packages
     )
 
 
-def parse_runtime(
-    text: str, mode: str, paranoia_level: int = DEFAULT_PARANOIA_LEVEL
-) -> dict:
+def parse_runtime(text: str, mode: str, paranoia_level: int = DEFAULT_PARANOIA_LEVEL) -> dict:
     """Parse and verify the fixed runtime probe without retaining unexpected output."""
 
     try:
         expected_selected = selected_config(mode, paranoia_level)
     except ConfigurationError as error:
         raise EvidenceError(str(error)) from error
-    if len(text.encode()) > 16 * 1024:
+    if len(text.encode()) > MAX_RUNTIME_OUTPUT:
         raise EvidenceError("the ModSecurity runtime observation is invalid")
     simple: dict[str, str] = {}
     packages: dict[str, str] = {}
@@ -412,7 +406,7 @@ def ordinary_probe(requests: int = ORDINARY_REQUESTS) -> str:
 def parse_ordinary(text: str, requests: int = ORDINARY_REQUESTS) -> dict:
     """Parse curl's bounded status/time rows and return reproducible aggregate cost."""
 
-    if len(text.encode()) > 32 * 1024:
+    if len(text.encode()) > MAX_ORDINARY_OUTPUT:
         raise EvidenceError("the ordinary firewall probe output is too large")
     statuses: dict[str, int] = {}
     durations: list[float] = []
@@ -530,18 +524,37 @@ def summary(transaction: dict) -> dict:
     except ValueError as error:
         raise EvidenceError("ModSecurity transaction client_ip is not an IP address") from error
     rule_ids: list[str] = []
+    message_summaries: list[dict] = []
     if len(messages) > MAX_MESSAGES:
         raise EvidenceError(f"ModSecurity transaction has more than {MAX_MESSAGES} messages")
     for number, message in enumerate(messages, start=1):
         if not isinstance(message, dict) or not isinstance(message.get("details"), dict):
             raise EvidenceError(f"ModSecurity transaction message {number} has no details object")
-        rule_id = message["details"].get("ruleId")
+        details = message["details"]
+        rule_id = details.get("ruleId")
         if isinstance(rule_id, int) and not isinstance(rule_id, bool):
             rule_id = str(rule_id)
         if not isinstance(rule_id, str) or not rule_id.isdigit() or len(rule_id) > 20:
             raise EvidenceError(f"ModSecurity transaction message {number} has no numeric ruleId")
         if rule_id not in rule_ids:
             rule_ids.append(rule_id)
+        tags = details.get("tags", [])
+        if (
+            not isinstance(tags, list)
+            or len(tags) > MAX_MESSAGE_TAGS
+            or not all(isinstance(tag, str) for tag in tags)
+        ):
+            raise EvidenceError(f"ModSecurity transaction message {number} has invalid tags")
+        message_text = message.get("message")
+        if message_text is not None:
+            message_text = _text(message_text, f"message {number}")
+        message_summaries.append(
+            {
+                "rule_id": rule_id,
+                "tags": [_text(tag, f"message {number} tag", maximum=200) for tag in tags],
+                "message": message_text,
+            }
+        )
 
     uri = _text(request.get("uri"), "request.uri")
     components = producer.get("components")
@@ -563,6 +576,7 @@ def summary(transaction: dict) -> dict:
         "connector": _text(producer.get("connector"), "producer.connector", maximum=200),
         "components": [_text(value, "producer.components", maximum=200) for value in components],
         "rule_ids": rule_ids,
+        "messages": message_summaries,
     }
 
 
@@ -616,19 +630,36 @@ def evidence(
     if not candidates:
         return None
 
-    expected_status = 403 if mode == BLOCKING else 200
     expected_engine = OBSERVED_ENGINE[mode]
+    interruptions: list[bool] = []
     for found in candidates:
         if (
             found["source_ip"] != source_ip
             or found["uri"] != uri
             or found["method"] != method
             or found["user_agent"] != user_agent
-            or found["status"] != expected_status
             or found["engine"] != expected_engine
-            or not REQUIRED_RULES.issubset(found["rule_ids"])
         ):
             raise EvidenceError("the matching ModSecurity transaction contradicts the selected mode")
+        required = REQUIRED_RULES.issubset(found["rule_ids"])
+        if mode == DETECTION:
+            consistent = found["status"] == 200 and required
+            interrupted = False
+        elif found["status"] == 403 and required:
+            consistent = True
+            interrupted = True
+        else:
+            # A blocking run can truthfully continue only when the exact stock
+            # request returned normally and neither scanner+threshold pair
+            # claims an intervention. RelevantOnly can also retain no matching
+            # line at all; that is represented by evidence() returning None.
+            consistent = found["status"] == 200 and REQUIRED_RULES.isdisjoint(found["rule_ids"])
+            interrupted = False
+        if not consistent:
+            raise EvidenceError("the matching ModSecurity transaction contradicts the selected mode")
+        interruptions.append(interrupted)
+    if len(set(interruptions)) != 1:
+        raise EvidenceError("matching ModSecurity transactions disagree about intervention")
     found = candidates[0]
     return {
         "transaction_id": found["transaction_id"],
@@ -637,12 +668,13 @@ def evidence(
         "uri": found["uri"],
         "user_agent": found["user_agent"],
         "status": found["status"],
-        # JSON audit logs do not invent an interruption field. In Enabled mode,
-        # the same transaction's CRS blocking-evaluation rule and 403 response
-        # are the retained intervention proof; DetectionOnly remains non-disruptive.
-        "interrupted": mode == BLOCKING,
+        # JSON audit logs do not invent an interruption field. The same
+        # transaction's blocking-evaluation rule and 403 response are the
+        # retained positive proof; a retained 200 is explicitly non-disruptive.
+        "interrupted": interruptions[0],
         "engine": found["engine"],
         "rule_ids": found["rule_ids"],
+        "messages": found["messages"],
         "matching_transactions": len(candidates),
     }
 
@@ -679,8 +711,6 @@ def analyse_raw(path: Path, record: dict) -> None:
             method=window["request"]["method"],
             user_agent=window["request"]["user_agent"],
         )
-        if proof is None:
-            raise EvidenceError("the fresh ModSecurity audit window has no matching stock sqlmap request")
         live = window.get("evidence")
         if live is not None and live != proof:
             raise EvidenceError("the retained ModSecurity audit proof differs from the live path proof")
@@ -704,17 +734,27 @@ def analyse_package_files(record: dict, root: Path) -> None:
     expected_records = record.get("package_files")
     if not isinstance(expected_records, list) or len(expected_records) != len(PACKAGE_FILE_SHA256):
         raise EvidenceError("the web firewall package-file records are incomplete")
+    seen: set[str] = set()
     for item in expected_records:
         path = item.get("file")
         expected = PACKAGE_FILE_SHA256.get(path)
         raw_file = item.get("raw_file")
-        if expected is None or item.get("expected_sha256") != expected or not isinstance(raw_file, str):
+        expected_raw = f"raw/hosts/{record.get('host')}{path}"
+        if (
+            expected is None
+            or path in seen
+            or item.get("expected_sha256") != expected
+            or raw_file != expected_raw
+        ):
             raise EvidenceError("the web firewall package-file record is invalid")
+        seen.add(path)
         data = (root / raw_file).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         if digest != expected or item.get("observed_sha256") != expected:
             raise EvidenceError(f"the retained packaged OWASP CRS file differs from {path}")
         item["raw_sha256"] = digest
+    if seen != set(PACKAGE_FILE_SHA256):
+        raise EvidenceError("the web firewall package-file records are incomplete")
 
 
 def markdown(record: dict) -> str:
@@ -729,7 +769,8 @@ def markdown(record: dict) -> str:
     lines = [
         "### Web firewall",
         "",
-        f"Mode: {record['mode']}. Host: {record['host']}. Packages: {packages}.",
+        f"Mode: {record['mode']}. Paranoia level: {record['paranoia_level']}. "
+        f"Host: {record['host']}. Packages: {packages}.",
         f"Configuration: {record['configuration']['selected_file']} "
         f"({'matched' if record['configuration'].get('matches') else 'not verified'}).",
         f"Raw audit: {record['audit']['raw_file']} ({record['audit'].get('bytes')} bytes).",

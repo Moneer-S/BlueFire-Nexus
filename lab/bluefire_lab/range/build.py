@@ -675,8 +675,7 @@ def plant_lines(spec: Spec, host: Host) -> list[str]:
                 f"{modsecurity.CONFIGS[modsecurity.DETECTION]}",
                 f"COPY --chmod=0644 files/{name}/modsecurity-blocking.conf "
                 f"{modsecurity.CONFIGS[modsecurity.BLOCKING]}",
-                f"COPY --chmod=0644 files/{name}/modsecurity-blocking-pl2.conf "
-                f"{modsecurity.PL2_CONFIG}",
+                f"COPY --chmod=0644 files/{name}/modsecurity-blocking-pl2.conf {modsecurity.PL2_CONFIG}",
                 _run(
                     f"install -d -m 0750 -o www-data -g adm {str(Path(modsecurity.AUDIT_LOG).parent)}",
                     f"touch {modsecurity.AUDIT_LOG}",

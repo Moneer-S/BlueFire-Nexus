@@ -476,6 +476,7 @@ class Run:
         fail2ban_mode: str = fail2ban.OFF,
         ssh_response_mode: str = active_response.OFF,
         web_firewall_mode: str = modsecurity.DETECTION,
+        web_firewall_paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL,
     ):
         self.spec = spec
         response = spec.wazuh.ssh_response if spec.wazuh else None
@@ -498,7 +499,8 @@ class Run:
         self.fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
         self._fail2ban_attempts: dict[int, dict] = {}
         self.web_firewall_mode = web_firewall_mode
-        self.web_firewall_host = modsecurity.host_for(spec, web_firewall_mode)
+        self.web_firewall_paranoia_level = web_firewall_paranoia_level
+        self.web_firewall_host = modsecurity.host_for(spec, web_firewall_mode, web_firewall_paranoia_level)
         self._web_firewall_token: object | None = None
         self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
         self.networks: dict[str, str] = {}
@@ -567,7 +569,9 @@ class Run:
             self.manifest["tools"] = tool_pins.declared_records(self.published_tools)
         if self.web_firewall_host is not None:
             self.manifest["web_firewall"] = modsecurity.manifest(
-                self.web_firewall_host, self.web_firewall_mode
+                self.web_firewall_host,
+                self.web_firewall_mode,
+                self.web_firewall_paranoia_level,
             )
         if spec.wazuh:
             self.manifest["defense"] = {
@@ -913,7 +917,12 @@ class Run:
                 source.mkdir(exist_ok=True)
                 planted = ["--mount", f"type=bind,source={source},target=/plant,readonly"]
             environment = (
-                ["--env", f"{modsecurity.MODE_ENV}={self.web_firewall_mode}"]
+                [
+                    "--env",
+                    f"{modsecurity.MODE_ENV}={self.web_firewall_mode}",
+                    "--env",
+                    f"{modsecurity.PARANOIA_LEVEL_ENV}={self.web_firewall_paranoia_level}",
+                ]
                 if host.name == self.web_firewall_host
                 else []
             )
@@ -1679,6 +1688,50 @@ class Run:
                 return error
         return None
 
+    def _web_firewall_process(
+        self,
+        name: str,
+        done: subprocess.CompletedProcess,
+        stdout_limit: int,
+    ) -> dict[str, object]:
+        """Retain one bounded, non-secret WAF probe receipt for independent gates."""
+
+        if (
+            not isinstance(done.stdout, str)
+            or not isinstance(done.stderr, str)
+            or len(done.stdout.encode()) > stdout_limit
+            or len(done.stderr.encode()) > modsecurity.MAX_PROBE_STDERR
+        ):
+            raise EngineError(f"the web firewall {name} receipt exceeded its byte bound")
+        relative = f"raw/response/web-firewall/{name}.json"
+        path = self.out / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = (
+            json.dumps(
+                {
+                    "returncode": done.returncode,
+                    "stdout": done.stdout,
+                    "stderr": done.stderr,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n"
+        ).encode()
+        if len(data) > modsecurity.MAX_PROBE_RECEIPT:
+            raise EngineError(f"the web firewall {name} receipt exceeded its serialized byte bound")
+        path.write_bytes(data)
+        return {
+            "raw_file": relative,
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "bounds": {
+                "stdout_bytes": stdout_limit,
+                "stderr_bytes": modsecurity.MAX_PROBE_STDERR,
+                "receipt_bytes": modsecurity.MAX_PROBE_RECEIPT,
+            },
+        }
+
     def verify_web_firewall(self) -> None:
         """Prove the selected runtime, exact packages/config, and time ordinary requests."""
 
@@ -1688,14 +1741,24 @@ class Run:
         host = self.web_firewall_host
         assert host is not None
         done = self.execute(self.containers[host], modsecurity.runtime_probe(), 30, "engine:web-firewall")
+        record["runtime_receipt"] = self._web_firewall_process(
+            "runtime", done, modsecurity.MAX_RUNTIME_OUTPUT
+        )
         if done.returncode != 0:
             raise EngineError("the web firewall runtime probe failed")
         try:
-            observed = modsecurity.parse_runtime(done.stdout, self.web_firewall_mode)
+            observed = modsecurity.parse_runtime(
+                done.stdout,
+                self.web_firewall_mode,
+                self.web_firewall_paranoia_level,
+            )
         except modsecurity.EvidenceError as error:
             raise EngineError(str(error)) from error
         record["packages"] = observed["packages"]
         record["configuration"].update(observed["configuration"])
+        observed_files = {item["file"]: item for item in observed["package_files"]}
+        for item in record["package_files"]:
+            item["observed_sha256"] = observed_files[item["file"]]["observed_sha256"]
 
         target = self.spec.hosts[host]
         sources = [
@@ -1722,6 +1785,14 @@ class Run:
             modsecurity.ORDINARY_REQUESTS * 15 + 30,
             "engine:web-firewall-cost",
         )
+        ordinary_receipt = self._web_firewall_process(
+            "ordinary-request-probe", done, modsecurity.MAX_ORDINARY_OUTPUT
+        )
+        record["ordinary_request_probe"] = {
+            "host": source.name,
+            "source_ip": source_ip,
+            "raw_receipt": ordinary_receipt,
+        }
         if done.returncode != 0:
             raise EngineError("the ordinary web firewall request probe failed")
         try:
@@ -1730,11 +1801,7 @@ class Run:
             raise EngineError(str(error)) from error
         if probe["statuses"] != {"200": modsecurity.ORDINARY_REQUESTS}:
             raise EngineError("the web firewall changed an ordinary shop request's HTTP status")
-        record["ordinary_request_probe"] = {
-            "host": source.name,
-            "source_ip": source_ip,
-            **probe,
-        }
+        record["ordinary_request_probe"].update(probe)
         self.write()
 
     def _web_firewall_cursor(self) -> int:
@@ -1882,9 +1949,10 @@ class Run:
             window["error"] = f"{type(error).__name__}: {error}"[:500]
             self.write()
             raise
-        # DetectionOnly evidence remains useful in the run manifest, but can
-        # never prove that an absent credential effect was firewall-blocked.
-        return proof if self.web_firewall_mode == modsecurity.BLOCKING else None
+        # A retained transaction remains useful in the manifest, but only its
+        # positive same-transaction intervention can prove an absent effect was
+        # firewall-blocked. Mode selection alone never supplies that proof.
+        return proof if proof is not None and proof.get("interrupted") is True else None
 
     def collect_web_firewall(self) -> None:
         """Copy the serial audit log and selected project config before teardown."""
@@ -1897,6 +1965,8 @@ class Run:
         record["audit"]["copy"] = self.copy_out(host, modsecurity.AUDIT_LOG)
         selected = record["configuration"]["selected_file"]
         record["configuration"]["copy"] = self.copy_out(host, selected)
+        for item in record["package_files"]:
+            item["copy"] = self.copy_out(host, item["file"])
         self.write()
 
     def analyse_web_firewall(self) -> None:
@@ -1908,12 +1978,14 @@ class Run:
         for label, copied in (
             ("audit log", record["audit"].get("copy")),
             ("configuration", record["configuration"].get("copy")),
+            *[(f"package file {item.get('file')}", item.get("copy")) for item in record["package_files"]],
         ):
             if not copied or not copied.get("copied") or copied.get("refused"):
                 raise modsecurity.EvidenceError(f"the web firewall {label} was not copied as a regular file")
         audit = self.out / record["audit"]["raw_file"]
         configuration = self.out / record["configuration"]["raw_file"]
         modsecurity.analyse_config(configuration, record)
+        modsecurity.analyse_package_files(record, self.out)
         modsecurity.analyse_raw(audit, record)
         record["verified"] = True
         record["error"] = None
@@ -3916,6 +3988,7 @@ def run(
     fail2ban_mode: str = fail2ban.OFF,
     ssh_response_mode: str = active_response.OFF,
     web_firewall_mode: str = modsecurity.DETECTION,
+    web_firewall_paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
         print("bluefire-lab range: the Suricata image must have a tag and immutable sha256 digest")
@@ -3928,7 +4001,7 @@ def run(
         range_path.section(spec, route)
         active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
         fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
-        firewall_host = modsecurity.host_for(spec, web_firewall_mode)
+        firewall_host = modsecurity.host_for(spec, web_firewall_mode, web_firewall_paranoia_level)
     except (OSError, SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
@@ -3959,6 +4032,7 @@ def run(
                 run_options["fail2ban_mode"] = fail2ban_mode
             if firewall_host is not None:
                 run_options["web_firewall_mode"] = web_firewall_mode
+                run_options["web_firewall_paranoia_level"] = web_firewall_paranoia_level
             if route is not None:
                 run_options["route"] = route
             if ssh_response_mode != active_response.OFF:

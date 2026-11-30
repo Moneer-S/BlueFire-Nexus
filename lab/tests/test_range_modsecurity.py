@@ -1,6 +1,7 @@
 """Focused contracts for the real range firewall; JSON examples are parser fixtures, not results."""
 
 import base64
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -18,12 +19,14 @@ def loaded():
     return range_spec.load(RANGE_ONE)
 
 
-def runtime_text(mode: str) -> str:
+def runtime_text(mode: str, paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL) -> str:
     lines = [
         f"mode\t{mode}",
-        f"selected\t{modsecurity.CONFIGS[mode]}",
-        f"sha256\t{modsecurity.expected_config_sha256(mode)}",
+        f"paranoia_level\t{paranoia_level}",
+        f"selected\t{modsecurity.selected_config(mode, paranoia_level)}",
+        f"sha256\t{modsecurity.expected_config_sha256(mode, paranoia_level=paranoia_level)}",
     ]
+    lines += [f"file\t{path}\t{digest}" for path, digest in modsecurity.PACKAGE_FILE_SHA256.items()]
     lines += [
         f"package\t{name}\tinstall ok installed\t{version}"
         for name, version in modsecurity.PACKAGE_VERSIONS.items()
@@ -84,12 +87,17 @@ def test_rendered_nginx_host_selects_one_exact_config_without_new_topology_or_ca
     assert 'modsecurity_transaction_id "$request_id";' in site
     assert f"add_header {modsecurity.REQUEST_ID_HEADER} $request_id always;" in site
     assert modsecurity.MODE_ENV in script
+    assert modsecurity.PARANOIA_LEVEL_ENV in script
     assert f"${{{modsecurity.MODE_ENV}:-{modsecurity.DETECTION}}}" in script
     assert f'ln -sfn "$config" {modsecurity.ACTIVE_CONFIG}' in script
     lines = script.splitlines()
     assert lines.index("nginx -t") < lines.index("nginx")
     assert files["files/web/modsecurity-detection.conf"] == modsecurity.config(modsecurity.DETECTION).encode()
     assert files["files/web/modsecurity-blocking.conf"] == modsecurity.config(modsecurity.BLOCKING).encode()
+    assert (
+        files["files/web/modsecurity-blocking-pl2.conf"]
+        == modsecurity.config(modsecurity.BLOCKING, paranoia_level=2).encode()
+    )
     assert "worker_processes" not in stage
     assert "--cap-add" not in stage
     assert "FROM owasp/modsecurity" not in stage
@@ -117,20 +125,62 @@ def test_configs_keep_bodies_out_of_the_serial_json_audit_and_load_packaged_crs(
             == __import__("hashlib").sha256(text.encode()).hexdigest()
         )
 
+    baseline = modsecurity.config(modsecurity.BLOCKING)
+    pl2 = modsecurity.config(modsecurity.BLOCKING, paranoia_level=2)
+    setup = "Include /etc/modsecurity/crs/crs-setup.conf\n"
+    assert modsecurity.PL2_ACTION not in baseline
+    assert pl2 == baseline.replace(setup, setup + modsecurity.PL2_ACTION + "\n", 1)
+    assert pl2.count(modsecurity.PL2_ACTION) == 1
+    assert pl2.index(setup) < pl2.index(modsecurity.PL2_ACTION)
+    assert pl2.index(modsecurity.PL2_ACTION) < pl2.index(
+        "Include /etc/modsecurity/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf"
+    )
 
-@pytest.mark.parametrize("mode", modsecurity.MODES)
-def test_runtime_observation_requires_exact_packages_mode_and_config(mode: str) -> None:
-    observed = modsecurity.parse_runtime(runtime_text(mode), mode)
+
+@pytest.mark.parametrize("level", [True, False, 1.0, 2.0, "2", None, 0, 3])
+def test_paranoia_level_selection_rejects_non_integer_or_unknown_values(level: object) -> None:
+    with pytest.raises(modsecurity.ConfigurationError, match="paranoia level"):
+        modsecurity.selected_config(modsecurity.BLOCKING, level)
+    with pytest.raises(ValueError, match="paranoia level"):
+        modsecurity.config(modsecurity.BLOCKING, paranoia_level=level)
+
+
+def test_detection_cannot_silently_select_paranoia_level_two() -> None:
+    with pytest.raises(modsecurity.ConfigurationError, match="detection mode"):
+        modsecurity.selected_config(modsecurity.DETECTION, 2)
+
+
+@pytest.mark.parametrize(
+    ("mode", "paranoia_level"),
+    [(modsecurity.DETECTION, 1), (modsecurity.BLOCKING, 1), (modsecurity.BLOCKING, 2)],
+)
+def test_runtime_observation_requires_exact_packages_mode_and_config(mode: str, paranoia_level: int) -> None:
+    observed = modsecurity.parse_runtime(runtime_text(mode, paranoia_level), mode, paranoia_level)
 
     assert [item["observed_version"] for item in observed["packages"]] == list(
         modsecurity.PACKAGE_VERSIONS.values()
     )
-    assert observed["configuration"]["selected_file"] == modsecurity.CONFIGS[mode]
+    assert observed["configuration"]["selected_file"] == modsecurity.selected_config(mode, paranoia_level)
     assert observed["configuration"]["matches"] is True
+    assert observed["package_files"] == [
+        {
+            "file": path,
+            "expected_sha256": digest,
+            "observed_sha256": digest,
+        }
+        for path, digest in modsecurity.PACKAGE_FILE_SHA256.items()
+    ]
 
-    wrong = runtime_text(mode).replace("3.3.5-2", "3.3.5-3")
+    wrong = runtime_text(mode, paranoia_level).replace("3.3.5-2", "3.3.5-3")
     with pytest.raises(modsecurity.EvidenceError, match="pinned version"):
-        modsecurity.parse_runtime(wrong, mode)
+        modsecurity.parse_runtime(wrong, mode, paranoia_level)
+
+    path, digest = next(iter(modsecurity.PACKAGE_FILE_SHA256.items()))
+    wrong_file = runtime_text(mode, paranoia_level).replace(
+        f"file\t{path}\t{digest}", f"file\t{path}\t{'0' * 64}"
+    )
+    with pytest.raises(modsecurity.EvidenceError, match="packaged OWASP CRS"):
+        modsecurity.parse_runtime(wrong_file, mode, paranoia_level)
 
 
 @pytest.mark.parametrize("mode", modsecurity.MODES)
@@ -163,6 +213,51 @@ def test_fresh_stock_sqlmap_transaction_proves_detection_or_blocking(mode: str) 
     assert proof["status"] == (403 if mode == modsecurity.BLOCKING else 200)
     assert proof["interrupted"] is (mode == modsecurity.BLOCKING)
     assert modsecurity.REQUIRED_RULES.issubset(proof["rule_ids"])
+
+
+def test_blocking_mode_retains_a_truthful_non_intervention_when_the_request_continues() -> None:
+    line = audit_line(
+        modsecurity.BLOCKING,
+        response={"http_code": 200},
+        messages=[
+            {
+                "message": "PL2 scanner observation",
+                "details": {"ruleId": "913101", "tags": ["paranoia-level/2"]},
+            }
+        ],
+    )
+
+    proof = modsecurity.evidence(
+        line,
+        start=0,
+        end=len(line.encode()),
+        mode=modsecurity.BLOCKING,
+        source_ip="172.18.0.2",
+    )
+
+    assert proof is not None
+    assert proof["status"] == 200
+    assert proof["interrupted"] is False
+    assert proof["messages"] == [
+        {
+            "rule_id": "913101",
+            "tags": ["paranoia-level/2"],
+            "message": "PL2 scanner observation",
+        }
+    ]
+
+
+def test_blocking_mode_can_truthfully_have_no_relevant_audit_transaction() -> None:
+    assert (
+        modsecurity.evidence(
+            "",
+            start=0,
+            end=0,
+            mode=modsecurity.BLOCKING,
+            source_ip="172.18.0.2",
+        )
+        is None
+    )
 
 
 def test_a_matching_request_with_weak_or_contradictory_proof_fails_closed() -> None:
@@ -228,6 +323,80 @@ def test_raw_audit_analysis_uses_only_the_line_aligned_fresh_cursor(tmp_path: Pa
     assert record["path_window"]["evidence"]["status"] == 403
 
 
+def test_raw_audit_analysis_accepts_a_success_with_no_relevant_transaction(tmp_path: Path) -> None:
+    record = modsecurity.manifest("web", modsecurity.BLOCKING, 2)
+    record["path_window"] = {
+        "step": "t01",
+        "start": 0,
+        "end": 0,
+        "bytes": 0,
+        "request": {
+            "source_ip": "172.18.0.2",
+            "method": modsecurity.PROBE_METHOD,
+            "uri": modsecurity.PROBE_URI,
+            "user_agent": modsecurity.PROBE_USER_AGENT,
+        },
+        "evidence": None,
+        "error": None,
+    }
+    audit = tmp_path / "audit.json"
+    audit.write_bytes(b"")
+
+    modsecurity.analyse_raw(audit, record)
+
+    assert record["audit"]["bytes"] == 0
+    assert record["audit"]["transactions"] == 0
+    assert record["path_window"]["evidence"] is None
+
+
+def test_retained_package_files_must_match_runtime_and_pinned_bytes(monkeypatch, tmp_path: Path) -> None:
+    content = b"pinned packaged CRS fixture\n"
+    digest = hashlib.sha256(content).hexdigest()
+    package_file = "/usr/share/modsecurity-crs/rules/pinned.conf"
+    monkeypatch.setattr(modsecurity, "PACKAGE_FILE_SHA256", {package_file: digest})
+    record = modsecurity.manifest("web", modsecurity.BLOCKING, 2)
+    item = record["package_files"][0]
+    item["observed_sha256"] = digest
+    retained = tmp_path / item["raw_file"]
+    retained.parent.mkdir(parents=True)
+    retained.write_bytes(content)
+
+    modsecurity.analyse_package_files(record, tmp_path)
+
+    assert item["raw_sha256"] == digest
+    retained.write_bytes(content + b"changed")
+    with pytest.raises(modsecurity.EvidenceError, match="retained packaged OWASP CRS"):
+        modsecurity.analyse_package_files(record, tmp_path)
+
+
+def test_collection_copies_the_selected_config_audit_and_every_package_file(tmp_path: Path) -> None:
+    run = engine.Run(
+        loaded(),
+        "range-one.yaml",
+        tmp_path,
+        None,
+        0,
+        web_firewall_mode=modsecurity.BLOCKING,
+        web_firewall_paranoia_level=2,
+    )
+    copied = []
+    run.write = lambda: None
+
+    def copy_out(host: str, path: str) -> dict:
+        copied.append((host, path))
+        return {"copied": True, "refused": False}
+
+    run.copy_out = copy_out
+    run.collect_web_firewall()
+
+    assert copied == [
+        ("web", modsecurity.AUDIT_LOG),
+        ("web", modsecurity.PL2_CONFIG),
+        *(("web", path) for path in modsecurity.PACKAGE_FILE_SHA256),
+    ]
+    assert all(item["copy"]["copied"] is True for item in run.manifest["web_firewall"]["package_files"])
+
+
 def test_ordinary_request_cost_has_exact_rows_statuses_and_milliseconds() -> None:
     rows = "".join(f"200\t0.{number:06d}\n" for number in range(1, 21))
 
@@ -265,10 +434,31 @@ def test_runtime_adapter_records_observed_packages_config_and_ordinary_cost(tmp_
 
     record = run.manifest["web_firewall"]
     assert all(item["observed_version"] for item in record["packages"])
+    assert all(item["observed_sha256"] for item in record["package_files"])
     assert record["configuration"]["matches"] is True
+    assert record["runtime_receipt"]["raw_file"] == "raw/response/web-firewall/runtime.json"
+    assert (tmp_path / record["runtime_receipt"]["raw_file"]).is_file()
     assert record["ordinary_request_probe"]["host"] == "client"
     assert record["ordinary_request_probe"]["source_ip"] == "172.18.0.4"
     assert record["ordinary_request_probe"]["median_ms"] == 1.0
+    ordinary_raw = record["ordinary_request_probe"]["raw_receipt"]
+    assert ordinary_raw["raw_file"] == "raw/response/web-firewall/ordinary-request-probe.json"
+    assert (tmp_path / ordinary_raw["raw_file"]).is_file()
+
+
+def test_runtime_adapter_refuses_an_unbounded_raw_probe_receipt(tmp_path: Path) -> None:
+    run = engine.Run(loaded(), "range-one.yaml", tmp_path, None, 0)
+    too_large = subprocess.CompletedProcess(
+        [],
+        0,
+        "x" * (modsecurity.MAX_RUNTIME_OUTPUT + 1),
+        "",
+    )
+
+    with pytest.raises(engine.EngineError, match="exceeded its byte bound"):
+        run._web_firewall_process("runtime", too_large, modsecurity.MAX_RUNTIME_OUTPUT)
+
+    assert not (tmp_path / "raw/response/web-firewall/runtime.json").exists()
 
 
 def test_path_adapter_takes_and_proves_a_window_at_the_actual_stock_tool_boundary(
@@ -327,7 +517,55 @@ def test_path_adapter_takes_and_proves_a_window_at_the_actual_stock_tool_boundar
     assert proof["interrupted"] is True
 
 
-def test_cli_defaults_to_detection_and_accepts_blocking(monkeypatch, tmp_path: Path) -> None:
+def test_path_adapter_retains_but_does_not_turn_a_non_intervention_into_a_block(
+    tmp_path: Path,
+) -> None:
+    run = engine.Run(
+        loaded(),
+        "range-one.yaml",
+        tmp_path,
+        None,
+        0,
+        route="shop",
+        web_firewall_mode=modsecurity.BLOCKING,
+        web_firewall_paranoia_level=2,
+    )
+    run.containers = {"web": "web-id"}
+    run.manifest["containers"] = {
+        "web": {"addresses": {"edge": "172.18.0.3"}},
+        "attacker": {"addresses": {"edge": "172.18.0.2"}},
+    }
+    run.write = lambda: None
+    fresh = audit_line(
+        modsecurity.BLOCKING,
+        response={"http_code": 200},
+        messages=[{"message": "observe", "details": {"ruleId": "913101"}}],
+    ).encode()
+    cursors = iter((0, len(fresh)))
+
+    def execute(_identifier: str, _script: str, _timeout: float, tag: str):
+        if tag == "engine:web-firewall-cursor":
+            return subprocess.CompletedProcess([], 0, f"{next(cursors)}\n", "")
+        assert tag == "engine:web-firewall-proof"
+        return subprocess.CompletedProcess([], 0, base64.b64encode(fresh).decode() + "\n", "")
+
+    run.execute = execute
+
+    cursor = run.web_firewall_cursor()
+    run.web_firewall_finish(cursor)
+    proof = run.web_firewall_proof(
+        cursor,
+        source_ip="172.18.0.2",
+        uri_path=modsecurity.PROBE_PATH,
+        request_method=modsecurity.PROBE_METHOD,
+        user_agent_prefix=modsecurity.PROBE_USER_AGENT_PREFIX,
+    )
+
+    assert proof is None
+    assert run.manifest["web_firewall"]["path_window"]["evidence"]["interrupted"] is False
+
+
+def test_cli_defaults_to_detection_pl1_and_accepts_blocking_pl2(monkeypatch, tmp_path: Path) -> None:
     calls = []
     monkeypatch.setattr(
         lab_main.range_engine, "run", lambda *args, **kwargs: calls.append((args, kwargs)) or 0
@@ -335,6 +573,7 @@ def test_cli_defaults_to_detection_and_accepts_blocking(monkeypatch, tmp_path: P
 
     assert lab_main.main(["range", "run", str(RANGE_ONE), "--out", str(tmp_path / "one")]) == 0
     assert calls[-1][1]["web_firewall_mode"] == modsecurity.DETECTION
+    assert calls[-1][1]["web_firewall_paranoia_level"] == 1
     assert (
         lab_main.main(
             [
@@ -345,11 +584,29 @@ def test_cli_defaults_to_detection_and_accepts_blocking(monkeypatch, tmp_path: P
                 str(tmp_path / "two"),
                 "--web-firewall-mode",
                 modsecurity.BLOCKING,
+                "--web-firewall-paranoia-level",
+                "2",
             ]
         )
         == 0
     )
     assert calls[-1][1]["web_firewall_mode"] == modsecurity.BLOCKING
+    assert calls[-1][1]["web_firewall_paranoia_level"] == 2
+
+
+def test_run_refuses_detection_at_paranoia_level_two_before_creating_output(tmp_path: Path) -> None:
+    out = tmp_path / "refused"
+
+    assert (
+        engine.run(
+            RANGE_ONE,
+            out,
+            web_firewall_mode=modsecurity.DETECTION,
+            web_firewall_paranoia_level=2,
+        )
+        == engine.EXIT_REFUSED
+    )
+    assert not out.exists()
 
 
 def test_successful_run_becomes_invalid_when_firewall_evidence_did_not_verify() -> None:
