@@ -612,6 +612,79 @@ def test_s09_prerequisite_denial_uses_its_real_fail2ban_window_and_absent_effect
     assert record["block"]["result"] == "pass"
 
 
+def test_local_prerequisite_error_cannot_be_proved_by_active_fail2ban(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step = dataclasses.replace(
+        transported_step(tmp_path, DOWNLOAD_WITH_PREREQ),
+        id="s09",
+        cleanup="after_path",
+        blocked_by="fail2ban-sshd",
+    )
+    watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
+    watch.containers.add(ATTACKER_CONTAINER)
+    watch.alive = True
+    run = a_sealed_run(tmp_path, watch)
+    run.containers = {"attacker": ATTACKER_CONTAINER}
+    order = []
+
+    def fail2ban_cursor(**identity):
+        order.append(("cursor", identity))
+        return {"journal_cursor": "s=before-prerequisite"}
+
+    def fail2ban_finish(cursor):
+        order.append(("finish", cursor))
+
+    def fail2ban_proof(_cursor, **_identity):
+        raise AssertionError("a local transport error must not reach the runtime proof")
+
+    run.fail2ban_cursor = fail2ban_cursor
+    run.fail2ban_finish = fail2ban_finish
+    run.fail2ban_proof = fail2ban_proof
+    executor = range_path.Executor(
+        run,
+        range_path.Plan((step,), None, None, "ssh"),
+        {"attacker": {"edge": "10.0.0.2"}, "web": {"edge": "10.0.0.3"}},
+    )
+    local_error = "SSH credential file is missing, unreadable, or empty: /tmp/password\n"
+
+    def execute(_step, tag, argv, _timeout, folder, name):
+        order.append(("exec", tag, argv, name))
+        (folder / "prereq.stdout").write_text("", encoding="utf-8")
+        (folder / "prereq.stderr").write_text(local_error, encoding="utf-8")
+        return {
+            "command": ["ssh", "web", *argv],
+            "exit_code": 66,
+            "daemon_exit_code": 66,
+            "timed_out": False,
+            "stopped": False,
+            "stderr": local_error,
+            "started_ns": 1_000_000_000,
+            "ended_ns": 2_000_000_000,
+            "seconds": 1.0,
+            "time_source": "daemon",
+        }
+
+    def absent_effect(_check, _step, _stdout):
+        order.append(("effect", "fail"))
+        return "fail", [{"kind": "run", "result": "fail"}]
+
+    monkeypatch.setattr(executor, "exec", execute)
+    monkeypatch.setattr(executor, "evaluate", absent_effect)
+    monkeypatch.setattr(range_path, "GRACE_SECONDS", 0)
+
+    record = executor.step(step)
+
+    assert [item[0] for item in order] == ["cursor", "exec", "finish", "effect"]
+    assert record["prereq_passed"] is False
+    assert record["happened"] == range_path.INCONCLUSIVE
+    assert record["block"]["response"] == "fail2ban-sshd"
+    assert record["block"]["result"] == "fail"
+    assert "exact web port 22 connection refusal" in record["why"]
+    assert (tmp_path / "raw" / "steps" / "s09" / "stderr").read_text() == local_error
+
+
 def test_inactive_fail2ban_does_not_move_the_wazuh_candidate_to_the_prerequisite(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
