@@ -174,7 +174,7 @@ def runtime_probe() -> str:
             "grep -F "
             "-e \"Jail 'sshd' uses systemd {}\" "
             "-e \"Initiated 'systemd' backend\" "
-            "-e \"Added journal match\" /var/log/fail2ban.log",
+            '-e "Added journal match" /var/log/fail2ban.log',
         ),
         _section("maxretry", "fail2ban-client get sshd maxretry"),
         _section("findtime", "fail2ban-client get sshd findtime"),
@@ -337,24 +337,29 @@ def parse_action(text: str, action: str) -> dict:
     ):
         raise ValueError("the fail2ban action is not an input-hook reject action")
 
-    def mutation(command: str, verb: str) -> str | None:
+    def mutation(command: str, verb: str) -> tuple[str, str] | None:
         match = re.search(
-            rf"(?s)\bnft\s+{verb}\s+element\s+\S+\s+\S+\s+(\S+).*?<ip>",
+            rf"(?s)\bnft\s+{verb}\s+element\s+\S+\s+(\S+)\s+(\S+)\s+"
+            r"\{[^}]*<ip>[^}]*\}",
             command,
         )
-        return match.group(1) if match is not None else None
+        return (match.group(1), match.group(2)) if match is not None else None
 
-    banned_set = mutation(sections["actionban"], "add")
-    unbanned_set = mutation(sections["actionunban"], "delete")
-    if banned_set is None or banned_set != unbanned_set or "f2b" not in banned_set:
-        raise ValueError("the fail2ban action does not add and remove one f2b source set")
+    banned_mutation = mutation(sections["actionban"], "add")
+    unbanned_mutation = mutation(sections["actionunban"], "delete")
+    if banned_mutation != ("f2b-table", "<addr_set>") or unbanned_mutation != banned_mutation:
+        raise ValueError("the fail2ban action does not add and remove its stock source set")
+    table, banned_set = banned_mutation
 
     start = sections["actionstart"]
+    table_token = rf"(?<!\S){re.escape(table)}(?!\S)"
+    set_token = rf"(?<!\S){re.escape(banned_set)}(?!\S)"
     start_checks = (
         re.search(r"(?s)\bnft\s+(?:--\s+)?add\s+chain\b.*?\btype\s+filter\s+hook\s+input\b", start),
-        re.search(rf"(?s)\bnft\s+add\s+set\b.*?\b{re.escape(banned_set)}\b", start),
+        re.search(rf"(?s)\bnft\s+add\s+set\b.*?{table_token}\s+{set_token}", start),
         re.search(
-            rf"(?s)\bnft\s+add\s+rule\b.*?\bdport\b.*?\bsaddr\s+@{re.escape(banned_set)}\b.*?\breject\b",
+            rf"(?s)\bnft\s+add\s+rule\b.*?{table_token}.*?\bdport\b.*?"
+            rf"\bsaddr\s+@{re.escape(banned_set)}(?!\S).*?\breject\b",
             start,
         ),
     )
@@ -460,15 +465,25 @@ def parse_tcp(returncode: int, stdout: str, stderr: str = "") -> dict:
     if type(returncode) is not int:
         raise EvidenceError("the TCP probe return code is not an integer")
     stdout = _bounded(stdout, 4096, "TCP output")
-    _bounded(stderr, 4096, "TCP error output")
+    stderr = _bounded(stderr, 4096, "TCP error output")
     banner = stdout.splitlines()[0] if stdout.splitlines() else ""
     if returncode == 0 and not banner.startswith("SSH-2.0-"):
         raise EvidenceError("the successful TCP probe returned no SSH banner")
     connected = returncode in {0, 2, 3}
+    refused = (
+        returncode == 1
+        and stdout == ""
+        and stderr.splitlines()
+        == [
+            "bash: connect: Connection refused",
+            f"bash: line 1: /dev/tcp/{HOST}/{PORT}: Connection refused",
+        ]
+    )
     return {
         "connected": connected,
         "returncode": returncode,
         "banner_prefix": "SSH-2.0-" if banner.startswith("SSH-2.0-") else None,
+        "refusal": "connection-refused" if refused else None,
     }
 
 
@@ -792,7 +807,7 @@ def _tcp_outcome(result: Mapping) -> str:
     returncode = result.get("returncode")
     if result.get("connected") is True:
         return "connected"
-    if returncode in {1, 124, 137}:
+    if returncode == 1 and result.get("refusal") == "connection-refused":
         return "denied"
     return "error"
 
