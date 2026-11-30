@@ -57,6 +57,7 @@ from . import block_proof, build
 from . import transport as step_transport
 from .spec import (
     BLOCK_RESPONSES,
+    FAIL2BAN_RESPONSE,
     WEB_FIREWALL_RESPONSE,
     PathEdge,
     RouteStep,
@@ -944,6 +945,17 @@ def happened(
     return INCONCLUSIVE, "the effect check itself could not be run"
 
 
+def _unproved_response_prerequisite(step: Step, record: dict) -> bool:
+    """A real fail2ban-windowed SSH prerequisite failed without a proved block."""
+
+    return (
+        FAIL2BAN_RESPONSE in block_candidates(getattr(step, "blocked_by", None))
+        and record.get("prereq_passed") is False
+        and record.get("exit_code") is not None
+        and record.get("happened") == INCONCLUSIVE
+    )
+
+
 def fill(text: str, addresses: dict[str, dict[str, str]]) -> str:
     """Put each host's address in each {ip:<host>@<network>}."""
 
@@ -1258,14 +1270,21 @@ class Executor:
             }
         return found
 
-    def prepare_block(self, step: Step, record: dict) -> tuple[_BlockCursor, ...]:
-        """Snapshot each active candidate immediately before the published command."""
+    def prepare_block(
+        self,
+        step: Step,
+        record: dict,
+        only: tuple[str, ...] | None = None,
+    ) -> tuple[_BlockCursor, ...]:
+        """Snapshot each requested active candidate immediately before a real attempt."""
 
         if step.blocked_by is None or self.block_proofs is None:
             return ()
         view = self.proof_view(step, record)
         prepared = []
         for response_id in block_candidates(step.blocked_by):
+            if only is not None and response_id not in only:
+                continue
             cursor = self.block_proofs.before(response_id, view)
             if cursor is not None:
                 prepared.append(_BlockCursor(response_id, cursor))
@@ -1704,6 +1723,9 @@ class Executor:
         stopped = False
         try:
             prereq_passed, notes = True, []
+            prereq_denial: dict | None = None
+            prereq_stdout = ""
+            block_cursors: tuple[_BlockCursor, ...] = ()
             if step.tool is not None:
                 setup = self.exec(
                     step,
@@ -1724,9 +1746,24 @@ class Executor:
                 record["setup_passed"] = prereq_passed
             else:
                 for number, argv in enumerate(step.prereqs, start=1):
-                    found = self.exec(
-                        step, f"engine:prereq:{step.id}", argv, PREREQ_SECONDS, folder, "prereq"
-                    )
+                    prereq_cursors = ()
+                    if step.transport is not None and FAIL2BAN_RESPONSE in block_candidates(step.blocked_by):
+                        prereq_cursors = self.prepare_block(
+                            step,
+                            record,
+                            only=(FAIL2BAN_RESPONSE,),
+                        )
+                    try:
+                        found = self.exec(
+                            step,
+                            f"engine:prereq:{step.id}",
+                            argv,
+                            PREREQ_SECONDS,
+                            folder,
+                            "prereq",
+                        )
+                    finally:
+                        prereq_cursors = self.finish_block(step, record, prereq_cursors)
                     stdout = (folder / "prereq.stdout").read_text(encoding="utf-8", errors="replace")
                     notes += [
                         f"prerequisite {number}: {shlex.join(found['command'])}",
@@ -1739,6 +1776,10 @@ class Executor:
                     stopped |= found["stopped"]
                     if found["exit_code"] != 0 or found["timed_out"] or found["stopped"]:
                         prereq_passed = False
+                        if prereq_cursors:
+                            prereq_denial = found
+                            prereq_stdout = stdout
+                            block_cursors = prereq_cursors
                         break
             (folder / "prereq.txt").write_text(
                 "\n".join(notes)
@@ -1755,15 +1796,14 @@ class Executor:
             record["prereq_passed"] = prereq_passed
             check_result = None
             stdout_text, stderr_text, code = "", "", None
-            attack_found: dict | None = None
-            block_cursors: tuple[_BlockCursor, ...] = ()
+            attempt_found: dict | None = prereq_denial
             if prereq_passed and not stopped:
                 block_cursors = self.prepare_block(step, record)
                 try:
                     found = self.exec(step, f"step:{step.id}", step.attack, step.timeout, folder, "attack")
                 finally:
                     block_cursors = self.finish_block(step, record, block_cursors)
-                attack_found = found
+                attempt_found = found
                 (folder / "attack.stdout").replace(folder / "stdout")
                 (folder / "attack.stderr").replace(folder / "stderr")
                 stdout_text = (folder / "stdout").read_text(encoding="utf-8", errors="replace")
@@ -1831,29 +1871,75 @@ class Executor:
                         check_result, seen = self.evaluate(step.check, step, stdout_text)
                         record["check"] = {"result": check_result, "parts": seen}
                         (folder / "check.txt").write_text(json.dumps(record["check"], indent=2) + "\n")
+            elif prereq_denial is not None:
+                found = prereq_denial
+                stdout_text = prereq_stdout
+                stderr_text, code = found["stderr"], found["exit_code"]
+                record.update(
+                    {
+                        "exit_code": code,
+                        "stopped_by_timeout": found["timed_out"],
+                        "started_ns": found["started_ns"],
+                        "ended_ns": found["ended_ns"],
+                        "started": iso(found["started_ns"]),
+                        "ended": iso(found["ended_ns"]),
+                        "seconds": found["seconds"],
+                        "time_source": found["time_source"],
+                    }
+                )
+                if found.get("daemon_exit_code") is not None:
+                    record["daemon_exit_code"] = found["daemon_exit_code"]
+                (folder / "stdout").write_text(stdout_text, encoding="utf-8")
+                (folder / "stderr").write_text(stderr_text, encoding="utf-8")
+                can_check = not stopped and not found["timed_out"] and not docker_error(code, stderr_text)
+                if can_check:
+                    time.sleep(GRACE_SECONDS)
+                    if self.stopped():
+                        stopped = True
+                    else:
+                        check_result, seen = self.evaluate(step.check, step, stdout_text)
+                        record["check"] = {"result": check_result, "parts": seen}
+                        (folder / "check.txt").write_text(json.dumps(record["check"], indent=2) + "\n")
             else:
                 (folder / "stdout").write_text("")
                 (folder / "stderr").write_text("")
             proof = None
             if (
                 check_result == "fail"
-                and attack_found is not None
-                and not attack_found["timed_out"]
+                and attempt_found is not None
+                and not attempt_found["timed_out"]
                 and not stopped
                 and not docker_error(code, stderr_text)
             ):
                 proof = self.prove_block(step, record, block_cursors)
-            record["happened"], record["why"] = happened(
-                prereq_passed, code, stderr_text, check_result, stopped, proof
-            )
+            if prereq_denial is not None:
+                if not stopped and check_result == "fail" and proof is not None and proof.result == "pass":
+                    record["happened"], record["why"] = BLOCKED, proof.basis
+                else:
+                    record["happened"] = INCONCLUSIVE
+                    if stopped:
+                        record["why"] = "the run was stopped during the transported prerequisite"
+                    elif check_result != "fail":
+                        record["why"] = (
+                            "the transported prerequisite failed, and the step's absent effect was not proved"
+                        )
+                    elif proof is not None:
+                        record["why"] = proof.basis
+                    else:
+                        record["why"] = "the transported prerequisite failed without positive response proof"
+            else:
+                record["happened"], record["why"] = happened(
+                    prereq_passed, code, stderr_text, check_result, stopped, proof
+                )
             if step.tool is not None and not prereq_passed and not stopped:
                 record["happened"] = NOT_ATTEMPTED
                 record["why"] = "the fixed published-tool setup did not pass"
             if "check" not in record:
                 (folder / "check.txt").write_text("The check did not run: " + record["why"] + "\n")
             self.run.write()
-            attempted = record["happened"] in (TOOK_EFFECT, NO_EFFECT) or (
-                record["happened"] == INCONCLUSIVE and code is not None
+            attempted = prereq_denial is None and (
+                record["happened"] in (TOOK_EFFECT, NO_EFFECT)
+                or (record["happened"] == INCONCLUSIVE and code is not None)
             )
             if step.cleanup == "after_check" and attempted and not stopped:
                 self.undo(step, record)
@@ -1944,6 +2030,7 @@ class Executor:
         active_goal = current.goal
         goal_blocker: str | None = None
         stopped_step: Step | None = None
+        uncertain_step: Step | None = None
         while current is not None:
             switched = False
             for step in current.steps:
@@ -2000,6 +2087,10 @@ class Executor:
                     switched = True
                     self.run.write()
                     break
+                if _unproved_response_prerequisite(step, record):
+                    uncertain_step = step
+                    current = None
+                    break
                 if step.tool is not None and record["happened"] != TOOK_EFFECT:
                     failed_tools.add(step.id)
             if self.record.get("stopped") or current is None:
@@ -2016,6 +2107,16 @@ class Executor:
                     "after": active_goal.after,
                     "passed": None,
                     "why": f"not checked because step {stopped_step.id} was blocked by a proved response",
+                }
+            elif uncertain_step is not None:
+                self.record["goal"] = {
+                    "plain": active_goal.plain,
+                    "after": active_goal.after,
+                    "passed": None,
+                    "why": (
+                        f"not checked because step {uncertain_step.id}'s SSH prerequisite failed without a "
+                        "proved response block"
+                    ),
                 }
             else:
                 if active_goal.after in failed_tools:
@@ -2039,6 +2140,7 @@ class Executor:
                 record
                 and record.get("exit_code") is not None
                 and record["happened"] not in (NOT_ATTEMPTED, BLOCKED)
+                and not _unproved_response_prerequisite(step, record)
             ):
                 self.undo(step, record)
         self.run.write()
