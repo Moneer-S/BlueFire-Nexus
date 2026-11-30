@@ -1,0 +1,76 @@
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "alert-costs.yml"
+VERIFIER = ROOT / "lab" / "range" / "verify_alert_costs.py"
+
+
+def workflow() -> dict:
+    return yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+def step(job: dict, name: str) -> dict:
+    return next(item for item in job["steps"] if item.get("name") == name)
+
+
+def test_retained_alert_costs_are_pinned_to_the_exact_successful_source() -> None:
+    document = workflow()
+    job = document["jobs"]["retained-alert-costs"]
+
+    assert document["permissions"] == {"actions": "read", "contents": "read"}
+    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["timeout-minutes"] == "15"
+    assert job["env"] == {
+        "SOURCE_RUN": "46299053334",
+        "SOURCE_HEAD": "405e12fa6b19392864ceff078733e99e49da6ead",  # pragma: allowlist secret
+        "SSH_ARTIFACT_ID": "15325283916",
+        "SSH_ARTIFACT_SIZE": "37999647",
+        "SSH_ARTIFACT_DIGEST": "sha256:5b62fff8594a15e86d94066fe397e466611f17935e8d01918d037f92763bd932",
+        "SHOP_ARTIFACT_ID": "15325982168",
+        "SHOP_ARTIFACT_SIZE": "31681119",
+        "SHOP_ARTIFACT_DIGEST": "sha256:368ac95e352acd9d591c34687328cb84a094fb5d7c8e480fa7902fe5ae783de6",
+    }
+
+    authenticate = step(job, "Authenticate the source run and artifact records")["run"]
+    assert 'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"' in authenticate
+    assert 'gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"' in authenticate
+    for clause in (
+        ".head_sha == $head",
+        '.conclusion == "success"',
+        ".name == $name",
+        ".digest == $digest",
+        ".size_in_bytes == $size",
+        ".expired == false",
+        ".workflow_run.id == $run",
+    ):
+        assert clause in authenticate
+
+    download = step(job, "Hash the exact artifact ZIPs before extraction")["run"]
+    assert "actions/artifacts/$id/zip" in download
+    assert 'test "$(stat --format=%s "$archive")" = "$size"' in download
+    assert 'test "sha256:$(sha256sum "$archive"' in download
+    assert download.index("sha256sum") < download.index("unzip -q")
+
+
+def test_hosted_result_is_independently_recomputed_and_exactly_compared() -> None:
+    job = workflow()["jobs"]["retained-alert-costs"]
+    derive = step(job, "Derive the two-route result")["run"]
+    verify = step(job, "Independently recompute every bucket and threshold")["run"]
+    compare = step(job, "A tracked result is the exact hosted result")["run"]
+    upload = step(job, "Upload the independently verified result")
+
+    assert "-m bluefire_lab.range.alert_costs" in derive
+    assert "lab/range/verify_alert_costs.py" in verify
+    assert '--source-run "$SOURCE_RUN"' in derive and '--source-run "$SOURCE_RUN"' in verify
+    assert '--source-head "$SOURCE_HEAD"' in derive and '--source-head "$SOURCE_HEAD"' in verify
+    assert 'cmp "$tracked" "$RUNNER_TEMP/result/alert-costs.json"' in compare
+    assert upload["uses"] == "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
+    assert upload["with"]["path"] == "${{ runner.temp }}/result/alert-costs.json"
+
+    source = VERIFIER.read_text(encoding="utf-8")
+    assert "bluefire_lab" not in source
+    assert "import score" not in source
+    assert "def _buckets(" in source
+    assert "def _strictest(" in source

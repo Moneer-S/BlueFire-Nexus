@@ -1,0 +1,180 @@
+name: retained alert costs
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/alert-costs.yml
+      - docs/assets/front/alert-costs.json
+      - lab/bluefire_lab/range/alert_costs.py
+      - lab/bluefire_lab/range/score.py
+      - lab/range/verify_alert_costs.py
+      - lab/tests/test_alert_cost_workflow.py
+      - lab/tests/test_range_alert_costs.py
+      - lab/tests/test_range_score.py
+      - lab/tests/test_range_score_packets.py
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  retained-alert-costs:
+    name: derive both routes from retained raw evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SOURCE_RUN: "46299053334"
+      SOURCE_HEAD: 405e12fa6b19392864ceff078733e99e49da6ead # pragma: allowlist secret
+      SSH_ARTIFACT_ID: "15325283916"
+      SSH_ARTIFACT_SIZE: "37999647"
+      SSH_ARTIFACT_DIGEST: sha256:5b62fff8594a15e86d94066fe397e466611f17935e8d01918d037f92763bd932
+      SHOP_ARTIFACT_ID: "15325982168"
+      SHOP_ARTIFACT_SIZE: "31681119"
+      SHOP_ARTIFACT_DIGEST: sha256:368ac95e352acd9d591c34687328cb84a094fb5d7c8e480fa7902fe5ae783de6
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Authenticate the source run and artifact records
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source-run.json"
+          jq -e \
+            --argjson run "$SOURCE_RUN" \
+            --arg head "$SOURCE_HEAD" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '.id == $run and .head_sha == $head and .status == "completed" and
+             .conclusion == "success" and .repository.full_name == $repo' \
+            "$RUNNER_TEMP/source-run.json" >/dev/null
+
+          authenticate_artifact() {
+            local id="$1" name="$2" size="$3" digest="$4" receipt="$5"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$receipt"
+            jq -e \
+              --argjson id "$id" \
+              --argjson run "$SOURCE_RUN" \
+              --argjson size "$size" \
+              --arg name "$name" \
+              --arg digest "$digest" \
+              '.id == $id and .name == $name and .digest == $digest and
+               .size_in_bytes == $size and .expired == false and .workflow_run.id == $run and
+               (.archive_download_url | type == "string" and length > 0)' \
+              "$receipt" >/dev/null
+          }
+          authenticate_artifact \
+            "$SSH_ARTIFACT_ID" range-one-ssh-run "$SSH_ARTIFACT_SIZE" "$SSH_ARTIFACT_DIGEST" \
+            "$RUNNER_TEMP/ssh-artifact.json"
+          authenticate_artifact \
+            "$SHOP_ARTIFACT_ID" range-one-shop-run "$SHOP_ARTIFACT_SIZE" "$SHOP_ARTIFACT_DIGEST" \
+            "$RUNNER_TEMP/shop-artifact.json"
+
+      - name: Hash the exact artifact ZIPs before extraction
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          download_artifact() {
+            local id="$1" size="$2" digest="$3" route="$4"
+            local archive="$RUNNER_TEMP/source-$route.zip"
+            curl --fail --location --silent --show-error \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header "X-GitHub-Api-Version: 2022-11-28" \
+              --output "$archive" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+            test "$(stat --format=%s "$archive")" = "$size"
+            test "sha256:$(sha256sum "$archive" | cut -d ' ' -f 1)" = "$digest"
+            mkdir "$RUNNER_TEMP/source-$route"
+            unzip -q "$archive" -d "$RUNNER_TEMP/source-$route"
+          }
+          download_artifact \
+            "$SSH_ARTIFACT_ID" "$SSH_ARTIFACT_SIZE" "$SSH_ARTIFACT_DIGEST" ssh
+          download_artifact \
+            "$SHOP_ARTIFACT_ID" "$SHOP_ARTIFACT_SIZE" "$SHOP_ARTIFACT_DIGEST" shop
+
+      - name: Locate exactly one retained run in each artifact
+        id: retained
+        run: |
+          set -euo pipefail
+          locate_run() {
+            local folder="$1" output="$2"
+            mapfile -t manifests < <(find "$folder" -type f -name manifest.json -print)
+            if [[ "${#manifests[@]}" -ne 1 ]]; then
+              echo "expected one manifest below $folder, found ${#manifests[@]}" >&2
+              return 1
+            fi
+            local root="${manifests[0]%/manifest.json}"
+            test -f "$root/recording.json"
+            test -f "$root/events.ecs.ndjson"
+            test -f "$root/alerts.ecs.ndjson"
+            printf '%s=%s\n' "$output" "$root" >> "$GITHUB_OUTPUT"
+          }
+          locate_run "$RUNNER_TEMP/source-ssh" ssh
+          locate_run "$RUNNER_TEMP/source-shop" shop
+
+      - name: Install the retained-result reader
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
+
+      - name: Derive the two-route result
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m bluefire_lab.range.alert_costs \
+            --source-run "$SOURCE_RUN" \
+            --source-head "$SOURCE_HEAD" \
+            --ssh "${{ steps.retained.outputs.ssh }}" \
+            --shop "${{ steps.retained.outputs.shop }}" \
+            --ssh-artifact-id "$SSH_ARTIFACT_ID" \
+            --shop-artifact-id "$SHOP_ARTIFACT_ID" \
+            --ssh-artifact-digest "$SSH_ARTIFACT_DIGEST" \
+            --shop-artifact-digest "$SHOP_ARTIFACT_DIGEST" \
+            --out "$RUNNER_TEMP/result/alert-costs.json"
+
+      - name: Independently recompute every bucket and threshold
+        run: |
+          python3 lab/range/verify_alert_costs.py \
+            --result "$RUNNER_TEMP/result/alert-costs.json" \
+            --source-run "$SOURCE_RUN" \
+            --source-head "$SOURCE_HEAD" \
+            --ssh "${{ steps.retained.outputs.ssh }}" \
+            --shop "${{ steps.retained.outputs.shop }}" \
+            --ssh-artifact-id "$SSH_ARTIFACT_ID" \
+            --shop-artifact-id "$SHOP_ARTIFACT_ID" \
+            --ssh-artifact-digest "$SSH_ARTIFACT_DIGEST" \
+            --shop-artifact-digest "$SHOP_ARTIFACT_DIGEST"
+
+      - name: A tracked result is the exact hosted result
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          tracked=docs/assets/front/alert-costs.json
+          if [[ -n "$BASE_SHA" ]] && git cat-file -e "$BASE_SHA:$tracked" 2>/dev/null && [[ ! -f "$tracked" ]]; then
+            echo "$tracked was removed" >&2
+            exit 1
+          fi
+          if [[ -f "$tracked" ]]; then
+            cmp "$tracked" "$RUNNER_TEMP/result/alert-costs.json"
+          else
+            echo "No tracked result yet; use only the hosted artifact from this run."
+          fi
+
+      - name: Upload the independently verified result
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: retained-alert-costs
+          path: ${{ runner.temp }}/result/alert-costs.json
+          retention-days: 30
+          if-no-files-found: error

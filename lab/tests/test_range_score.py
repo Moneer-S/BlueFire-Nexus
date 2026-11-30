@@ -1343,7 +1343,10 @@ def test_alert_cost_splits_mixed_native_scales_and_keeps_explicit_nulls() -> Non
         "higher_is_stricter",
         ["aipt-sigma", "agentic-sigma"],
     )
-    assert {row["severity"]: (row["matches"], row["rules"]) for row in sigma_scale["rule_matches"]} == {
+    assert {
+        row["severity"]: (row["match_occurrences"], row["distinct_rules"])
+        for row in sigma_scale["rule_matches"]
+    } == {
         "informational": (1, 1),
         "low": (2, 1),
         "medium": (0, 0),
@@ -1355,23 +1358,38 @@ def test_alert_cost_splits_mixed_native_scales_and_keeps_explicit_nulls() -> Non
         "lower_is_stricter",
         ["aipt-suricata", "agentic-suricata"],
     )
-    assert {row["severity"]: (row["matches"], row["rules"]) for row in packet_scale["rule_matches"]} == {
+    assert {
+        row["severity"]: (row["match_occurrences"], row["distinct_rules"])
+        for row in packet_scale["rule_matches"]
+    } == {
         1: (0, 0),
         2: (3, 2),
         3: (0, 0),
     }
     steps = {entry["id"]: {scale["id"]: scale for scale in entry["scales"]} for entry in made["steps"]}
     assert steps["s01"] == {
-        "sigma": {"id": "sigma", "status": "matched", "strictest": "high"},
-        "suricata": {"id": "suricata", "status": "matched", "strictest": 1},
+        "sigma": {
+            "id": "sigma",
+            "status": "matched",
+            "strictest_native_cutoff": "high",
+        },
+        "suricata": {"id": "suricata", "status": "matched", "strictest_native_cutoff": 1},
     }
     assert steps["s02"] == {
-        "sigma": {"id": "sigma", "status": "no_match", "strictest": None},
-        "suricata": {"id": "suricata", "status": "no_match", "strictest": None},
+        "sigma": {"id": "sigma", "status": "no_match", "strictest_native_cutoff": None},
+        "suricata": {"id": "suricata", "status": "no_match", "strictest_native_cutoff": None},
     }
     assert steps["s03"] == {
-        "sigma": {"id": "sigma", "status": "not_started", "strictest": None},
-        "suricata": {"id": "suricata", "status": "not_started", "strictest": None},
+        "sigma": {
+            "id": "sigma",
+            "status": "not_started",
+            "strictest_native_cutoff": None,
+        },
+        "suricata": {
+            "id": "suricata",
+            "status": "not_started",
+            "strictest_native_cutoff": None,
+        },
     }
 
 
@@ -1400,9 +1418,12 @@ def test_alert_cost_separates_wazuh_archive_matches_from_emitted_alerts() -> Non
     )
 
     [scale] = made["ordinary"]["scales"]
-    archive = {row["severity"]: (row["matches"], row["rules"]) for row in scale["rule_matches"]}
+    archive = {
+        row["severity"]: (row["match_occurrences"], row["distinct_rules"]) for row in scale["rule_matches"]
+    }
     emitted_buckets = {
-        row["severity"]: (row["matches"], row["rules"]) for row in scale["emitted_alerts"]["buckets"]
+        row["severity"]: (row["match_occurrences"], row["distinct_rules"])
+        for row in scale["emitted_alerts"]["buckets"]
     }
     assert archive[2] == (1, 1) and archive[3] == (2, 1) and archive[7] == (1, 1)
     assert scale["emitted_alerts"]["floor"] == 3
@@ -1414,8 +1435,8 @@ def test_alert_cost_separates_wazuh_archive_matches_from_emitted_alerts() -> Non
     assert emitted_buckets[3] == (2, 1) and emitted_buckets[7] == (1, 1)
     steps = {entry["id"]: entry["scales"][0] for entry in made["steps"]}
     assert steps == {
-        "s01": {"id": "wazuh", "status": "matched", "strictest": 16},
-        "s02": {"id": "wazuh", "status": "no_match", "strictest": None},
+        "s01": {"id": "wazuh", "status": "matched", "strictest_native_cutoff": 16},
+        "s02": {"id": "wazuh", "status": "no_match", "strictest_native_cutoff": None},
     }
 
 

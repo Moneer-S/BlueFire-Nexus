@@ -1471,8 +1471,8 @@ def _match_buckets(matches: list[dict], kind: str, severities: tuple[int | str, 
     return [
         {
             "severity": severity,
-            "matches": occurrences[severity],
-            "rules": len(rules[severity]),
+            "match_occurrences": occurrences[severity],
+            "distinct_rules": len(rules[severity]),
         }
         for severity in severities
     ]
@@ -1606,7 +1606,13 @@ def alert_cost(
                 status, strictest = "no_match", None
             else:
                 status, strictest = "matched", _strictest(on_step, kind)
-            thresholds.append({"id": scale["id"], "status": status, "strictest": strictest})
+            thresholds.append(
+                {
+                    "id": scale["id"],
+                    "status": status,
+                    "strictest_native_cutoff": strictest,
+                }
+            )
         step_costs.append({"id": step_id, "scales": thresholds})
 
     scored = ordinary.get("scored") is True
