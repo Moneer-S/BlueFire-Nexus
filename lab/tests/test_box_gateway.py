@@ -425,8 +425,8 @@ def test_restart_recovers_persisted_closed_reason(tmp_path: Path) -> None:
         (
             418,
             "text/plain; charset=utf-8",
-            "not JSON — local fixture".encode(),
-            {"utf8": "not JSON — local fixture"},
+            b"not JSON - local fixture",
+            {"utf8": "not JSON - local fixture"},
         ),
         (
             200,
