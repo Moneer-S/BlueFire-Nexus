@@ -933,7 +933,7 @@ jobs:
                 and .score.path.clock."response auth lines checked" == 0
                 and .score.path.clock."response auth lines outside their step" == 0
                 and .score.path.clock."response auth lines without exact raw and archive match" == 0
-                and .score.path.clock."steps on the engine's clock" == []
+                and .score.path.clock["steps on the engine\u0027s clock"] == []
                 and $recording[0].source.setup.time_comparison == "unverified"
                 and ($recording[0].steps[0] | has("turn") | not)
                 and ($recording[0].score | has("first_alert_seconds") | not)

@@ -581,6 +581,15 @@ def test_both_packet_gates_require_exact_reconciled_delivery_gaps() -> None:
         assert '>= (.tcpdump.captured + .tcpdump."dropped by kernel")' in gate
 
 
+def test_recording_playback_gate_is_valid_bash() -> None:
+    gate = named_step(workflow()["jobs"]["range-one"], "Every step is scored, and the recording plays")["run"]
+
+    checked = subprocess.run(["bash", "-n"], input=gate, text=True, capture_output=True, check=False)
+
+    assert checked.returncode == 0, checked.stderr
+    assert 'clock["steps on the engine\\u0027s clock"] == []' in gate
+
+
 def test_both_hosted_bakes_are_reused_by_their_matching_range_run() -> None:
     main_steps = workflow()["jobs"]["range-one"]["steps"]
     retained_steps = workflow(RETAINED_PACKET)["jobs"]["make-fixture"]["steps"]
