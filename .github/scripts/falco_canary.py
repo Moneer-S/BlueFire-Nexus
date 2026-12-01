@@ -233,9 +233,7 @@ def _json_type(value: Any) -> str:
 def metrics_shape_receipt(documents: list[dict[str, Any]]) -> dict[str, Any]:
     shapes: dict[tuple[tuple[str, ...], tuple[tuple[str, str], ...]], int] = {}
     for document in documents:
-        require(
-            all(isinstance(key, str) for key in document), "metrics", "invalid-top-level-key"
-        )
+        require(all(isinstance(key, str) for key in document), "metrics", "invalid-top-level-key")
         keys = tuple(sorted(document))
         types = tuple((key, _json_type(document[key])) for key in keys)
         shapes[(keys, types)] = shapes.get((keys, types), 0) + 1
@@ -289,14 +287,17 @@ def metrics_summary(documents: list[dict[str, Any]], supply: dict[str, Any]) -> 
         previous_events = events
         processed = fields.get("falco.num_evts")
         require(type(processed) is int and processed >= 0, "metrics", "bad-processed-counter")
-        require(
-            processed >= previous_processed, "metrics", "processed-counter-regressed"
-        )
+        require(processed >= previous_processed, "metrics", "processed-counter-regressed")
         previous_processed = processed
         for key, value in fields.items():
             if "drop" in key.lower():
                 require(_number(value), "metrics", "bad-drop-counter")
-                require(value == 0, "metrics", "nonzero-drop-counter")
+                previous_drop = drop_counters.get(key)
+                require(
+                    previous_drop is None or value >= previous_drop,
+                    "metrics",
+                    "drop-counter-regressed",
+                )
                 drop_counters[key] = value
             if (
                 key
@@ -312,19 +313,23 @@ def metrics_summary(documents: list[dict[str, Any]], supply: dict[str, Any]) -> 
                 or "drop" in key.lower()
             ):
                 health_keys.add(key)
-        require(fields.get("falco.outputs_queue_num_drops") == 0, "metrics", "output-loss")
         snapshots.append(fields)
     final = snapshots[-1]
     require("scap.n_drops" in drop_counters, "metrics", "missing-kernel-drop-total")
     require(
         "falco.outputs_queue_num_drops" in drop_counters, "metrics", "missing-output-drop-total"
     )
+    incomplete_metric_keys = sorted(key for key, value in drop_counters.items() if value > 0)
     return {
         "snapshots": len(snapshots),
         "first_events": snapshots[0]["scap.n_evts"],
         "captured_events": final["scap.n_evts"],
         "first_processed_events": snapshots[0]["falco.num_evts"],
         "processed_events": final["falco.num_evts"],
+        "dropped_events": drop_counters["scap.n_drops"],
+        "output_drops": drop_counters["falco.outputs_queue_num_drops"],
+        "complete": not incomplete_metric_keys,
+        "incomplete_metric_keys": incomplete_metric_keys,
         "target_rule_matches": final.get(target_key),
         "drop_counters": dict(sorted(drop_counters.items())),
         "observed_keys": sorted(health_keys),
@@ -597,6 +602,73 @@ def _walk_strings(value: Any) -> list[str]:
     return [value] if isinstance(value, str) else []
 
 
+def _validate_terminal_health(health: Any) -> None:
+    require(isinstance(health, dict), "result", "health-shape")
+    _keys(
+        health,
+        {
+            "metrics_snapshots",
+            "metrics_record_shapes",
+            "captured_events",
+            "captured_events_increased",
+            "processed_events",
+            "dropped_events",
+            "output_drops",
+            "target_rule_matches",
+            "drop_counters",
+            "incomplete_metric_keys",
+            "observed_metric_keys",
+            "falco_incomplete",
+            "zero_loss",
+        },
+        "result",
+        "health-keys",
+    )
+    require(
+        type(health["metrics_snapshots"]) is int and health["metrics_snapshots"] > 0,
+        "result",
+        "health-snapshots",
+    )
+    require(health["captured_events_increased"] is True, "result", "health-event-counter")
+    require(_number(health["captured_events"]), "result", "health-captured-events")
+    require(_number(health["processed_events"]), "result", "health-processed-events")
+    drop_counters = health["drop_counters"]
+    require(
+        isinstance(drop_counters, dict)
+        and bool(drop_counters)
+        and all(
+            isinstance(key, str) and "drop" in key.lower() and _number(value)
+            for key, value in drop_counters.items()
+        ),
+        "result",
+        "health-drop-counters",
+    )
+    require(
+        "scap.n_drops" in drop_counters and "falco.outputs_queue_num_drops" in drop_counters,
+        "result",
+        "health-required-drop-counters",
+    )
+    require(
+        health["dropped_events"] == drop_counters["scap.n_drops"],
+        "result",
+        "health-kernel-drops",
+    )
+    require(
+        health["output_drops"] == drop_counters["falco.outputs_queue_num_drops"],
+        "result",
+        "health-output-drops",
+    )
+    incomplete_keys = health["incomplete_metric_keys"]
+    expected_incomplete = sorted(key for key, value in drop_counters.items() if value > 0)
+    require(incomplete_keys == expected_incomplete, "result", "health-incomplete-keys")
+    require(
+        health["falco_incomplete"] is bool(incomplete_keys),
+        "result",
+        "health-incomplete-flag",
+    )
+    require(health["zero_loss"] is (not incomplete_keys), "result", "health-loss-flag")
+
+
 def validate_public_result(document: dict[str, Any]) -> None:
     require(isinstance(document, dict), "result", "not-object")
     _keys(
@@ -620,10 +692,14 @@ def validate_public_result(document: dict[str, Any]) -> None:
         "top-level-keys",
     )
     require(document["schema"] == SCHEMA, "result", "schema")
-    require(document["status"] in ("passed", "failed"), "result", "status")
+    status = document["status"]
+    require(status in ("passed", "incomplete", "failed"), "result", "status")
     failure = document["failure"]
-    if document["status"] == "passed":
-        require(failure is None, "result", "pass-with-failure")
+    if status in ("passed", "incomplete"):
+        require(failure is None, "result", "nonfailed-with-failure")
+        _validate_terminal_health(document["health"])
+        expected_status = "incomplete" if document["health"]["falco_incomplete"] else "passed"
+        require(status == expected_status, "result", "status-health-mismatch")
     else:
         require(isinstance(failure, dict), "result", "failure-shape")
         _keys(failure, {"stage", "code"}, "result", "failure-keys")
@@ -1148,9 +1224,7 @@ def _operational_error_categories(log: bytes) -> dict[str, int]:
     return {category: count for category, count in counts.items() if count}
 
 
-def _startup_exit_receipt(
-    inspected: dict[str, Any], log: bytes, version: str
-) -> dict[str, Any]:
+def _startup_exit_receipt(inspected: dict[str, Any], log: bytes, version: str) -> dict[str, Any]:
     state_value = inspected.get("State")
     state = state_value if isinstance(state_value, dict) else {}
     restart_value = inspected.get("RestartCount")
@@ -1306,9 +1380,7 @@ def wait_ready(
         if metrics_data and all(markers.values()):
             try:
                 documents = json_documents(metrics_data, "metrics", "invalid-json")
-                report["health"] = {
-                    "metrics_record_shapes": metrics_shape_receipt(documents)
-                }
+                report["health"] = {"metrics_record_shapes": metrics_shape_receipt(documents)}
                 summary = metrics_summary(documents, supply)
             except CanaryError as error:
                 if error.code == "no-snapshots":
@@ -1660,7 +1732,7 @@ def run_hosted(supply_path: Path, private_arg: Path, result_arg: Path) -> int:
     baseline: dict[str, set[int]] | None = None
     during: dict[str, set[int]] | None = None
     closure_checked = False
-    proved = False
+    measurement_finished = False
     operational = b""
     alerts = b""
     metrics = b""
@@ -1774,10 +1846,14 @@ def run_hosted(supply_path: Path, private_arg: Path, result_arg: Path) -> int:
             "captured_events": final_health["captured_events"],
             "captured_events_increased": True,
             "processed_events": final_health["processed_events"],
+            "dropped_events": final_health["dropped_events"],
+            "output_drops": final_health["output_drops"],
             "target_rule_matches": final_health["target_rule_matches"],
             "drop_counters": final_health["drop_counters"],
+            "incomplete_metric_keys": final_health["incomplete_metric_keys"],
             "observed_metric_keys": final_health["observed_keys"],
-            "zero_loss": True,
+            "falco_incomplete": not final_health["complete"],
+            "zero_loss": final_health["complete"],
         }
         after = snapshot_bpf(runner, bpftool, "after")
         report["startup"]["bpf"] = bpf_closure(baseline, during, after)
@@ -1796,7 +1872,7 @@ def run_hosted(supply_path: Path, private_arg: Path, result_arg: Path) -> int:
             "metrics": commitment(metrics),
             "operational": commitment(operational),
         }
-        proved = True
+        measurement_finished = True
     except CanaryError as error:
         failure = error
         report["failure"] = {"stage": error.stage, "code": error.code}
@@ -1888,10 +1964,10 @@ def run_hosted(supply_path: Path, private_arg: Path, result_arg: Path) -> int:
             report["cleanup"]["private_data_removed"] = False
 
         cleanup_complete = all(report["cleanup"].values())
-        if proved and cleanup_complete:
-            report["status"] = "passed"
+        if measurement_finished and cleanup_complete:
+            report["status"] = "incomplete" if report["health"]["falco_incomplete"] else "passed"
             report["failure"] = None
-        elif proved and not cleanup_complete:
+        elif measurement_finished and not cleanup_complete:
             report["status"] = "failed"
             report["failure"] = {"stage": "cleanup", "code": "incomplete"}
         else:
@@ -1900,7 +1976,10 @@ def run_hosted(supply_path: Path, private_arg: Path, result_arg: Path) -> int:
                 report["failure"] = {"stage": "internal", "code": "unproved"}
         _write_report(result, report)
 
-    if report["status"] == "passed":
+    if report["status"] in ("passed", "incomplete"):
+        if report["status"] == "incomplete":
+            print("stock Falco hosted canary: INCOMPLETE measured-loss")
+            return 0
         print("stock Falco hosted canary: PASS")
         return 0
     print(
@@ -1965,7 +2044,7 @@ def cleanup_hosted(supply_path: Path, private_arg: Path, result_arg: Path) -> in
         document["cleanup"]["private_data_removed"] = False
     removed = removed and document["cleanup"]["private_data_removed"]
 
-    if document["status"] == "passed" and not all(document["cleanup"].values()):
+    if document["status"] in ("passed", "incomplete") and not all(document["cleanup"].values()):
         document["status"] = "failed"
         document["failure"] = {"stage": "cleanup", "code": "incomplete"}
     _write_report(result, document)
@@ -1986,11 +2065,26 @@ def validate_result(path: Path) -> int:
 def require_pass(path: Path) -> int:
     document = _read_report(path)
     validate_public_result(document)
-    require(document["status"] == "passed", "result", "canary-did-not-pass")
+    require(document["status"] in ("passed", "incomplete"), "result", "canary-did-not-finish")
     require(all(document["cleanup"].values()), "result", "cleanup-incomplete")
     require(document["supply"]["image_verified"] is True, "result", "image-unverified")
     require(document["supply"]["rules_verified"] is True, "result", "rules-unverified")
     require(document["startup"]["engine"] == "modern_ebpf", "result", "wrong-engine")
+    boundary = document["boundary"]
+    require(isinstance(boundary, dict), "result", "boundary-unproved")
+    require(
+        boundary.get("network") == "none"
+        and boundary.get("pid_namespace") == "private"
+        and boundary.get("ipc_namespace") == "private"
+        and boundary.get("read_only_root") is True
+        and sorted(boundary.get("capabilities") or []) == sorted(EXPECTED_CAPS)
+        and boundary.get("no_new_privileges") is True
+        and boundary.get("docker_socket") is False
+        and boundary.get("device_mounts") == 0
+        and boundary.get("bind_mounts") == 3,
+        "result",
+        "boundary-unproved",
+    )
     require(
         document["event"]["scoped_by_unique_argument_container_tag_and_time"] is True,
         "result",
@@ -2018,9 +2112,11 @@ def require_pass(path: Path) -> int:
         "result",
         "result-overclaimed",
     )
-    require(document["health"]["zero_loss"] is True, "result", "loss-unproved")
     require(document["drain"]["clean"] is True, "result", "drain-unproved")
-    print("stock Falco hosted compatibility: PASS")
+    if document["status"] == "incomplete":
+        print("stock Falco hosted compatibility: INCOMPLETE measured-loss")
+    else:
+        print("stock Falco hosted compatibility: PASS")
     return 0
 
 

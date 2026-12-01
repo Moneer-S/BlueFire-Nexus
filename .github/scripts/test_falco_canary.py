@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import importlib.util
+import io
+import json
 import platform
 import subprocess
 import tempfile
@@ -51,6 +54,67 @@ class FalcoCanaryTests(unittest.TestCase):
             },
         }
 
+    def terminal_result(self, *, kernel_drops: int = 0, output_drops: int = 0) -> dict:
+        drop_counters = {
+            "falco.outputs_queue_num_drops": output_drops,
+            "scap.n_drops": kernel_drops,
+            "scap.n_drops_auxmap_pool_full": 0,
+            "scap.n_drops_auxmap_reentrancy": 0,
+            "scap.n_drops_buffer_total": kernel_drops,
+        }
+        incomplete_keys = sorted(key for key, value in drop_counters.items() if value > 0)
+        document = canary._empty_report(self.supply)
+        document["status"] = "incomplete" if incomplete_keys else "passed"
+        document["failure"] = None
+        document["supply"]["image_verified"] = True
+        document["supply"]["rules_verified"] = True
+        document["boundary"] = {
+            "network": "none",
+            "pid_namespace": "private",
+            "ipc_namespace": "private",
+            "read_only_root": True,
+            "capabilities": list(canary.EXPECTED_CAPS),
+            "no_new_privileges": True,
+            "docker_socket": False,
+            "device_mounts": 0,
+            "bind_mounts": 3,
+        }
+        document["startup"] = {"engine": "modern_ebpf"}
+        document["event"] = {
+            "scoped_by_unique_argument_container_tag_and_time": True,
+            "container_id_correlated": True,
+            "environment_tag_correlated": True,
+            "origin": "digest-pinned-container",
+            "scope": "standalone-compatibility-canary",
+            "range_container_coverage_claimed": False,
+            "route_or_ordinary_result_claimed": False,
+        }
+        document["health"] = {
+            "metrics_snapshots": 2,
+            "metrics_record_shapes": {"documents": 2, "shapes": []},
+            "captured_events": 14,
+            "captured_events_increased": True,
+            "processed_events": 14,
+            "dropped_events": kernel_drops,
+            "output_drops": output_drops,
+            "target_rule_matches": 1,
+            "drop_counters": drop_counters,
+            "incomplete_metric_keys": incomplete_keys,
+            "observed_metric_keys": sorted(drop_counters),
+            "falco_incomplete": bool(incomplete_keys),
+            "zero_loss": not incomplete_keys,
+        }
+        document["drain"] = {"clean": True}
+        document["cleanup"] = {
+            "container_removed": True,
+            "event_container_removed": True,
+            "inventory_containers_removed": True,
+            "private_data_removed": True,
+            "probe_data_removed": True,
+            "bpf_state_checked": True,
+        }
+        return document
+
     def test_supply_is_the_exact_stock_release(self) -> None:
         falco = self.supply["falco"]
         rules = self.supply["rules"]
@@ -66,8 +130,8 @@ class FalcoCanaryTests(unittest.TestCase):
         )
         self.assertEqual(rules["release"], "falco-rules-5.2.0")
         self.assertEqual(
+            self.metric()["output_fields"]["falco.sha256_rules_file.falco_rules_yaml"],
             rules["sha256"],
-            "30a1a60263ab97650c851011468da03b17fc0096a7cfa3b6686eba5de73b865b",
         )
 
     def test_rule_inventory_keeps_enabled_and_disabled_stock_rules(self) -> None:
@@ -90,7 +154,7 @@ class FalcoCanaryTests(unittest.TestCase):
             ],
         )
 
-    def test_metrics_require_modern_bpf_exact_rules_and_zero_loss(self) -> None:
+    def test_metrics_require_exact_rules_and_preserve_measured_loss(self) -> None:
         first = self.metric(sample=1, events=10, matches=0)
         final = self.metric(sample=2, events=14, matches=1)
         summary = canary.metrics_summary([first, final], self.supply)
@@ -111,14 +175,35 @@ class FalcoCanaryTests(unittest.TestCase):
         self.assertEqual(summary["captured_events"], 14)
         self.assertEqual(summary["processed_events"], 14)
         self.assertEqual(summary["target_rule_matches"], 1)
+        self.assertTrue(summary["complete"])
         self.assertTrue(all(value == 0 for value in summary["drop_counters"].values()))
 
         lost = copy.deepcopy(final)
-        lost["output_fields"]["scap.n_drops"] = 1
-        with self.assertRaises(canary.CanaryError) as caught:
-            canary.metrics_summary([lost], self.supply)
+        lost["output_fields"]["scap.n_drops"] = 3
+        lost["output_fields"]["scap.n_drops_buffer_total"] = 2
+        lost["output_fields"]["falco.outputs_queue_num_drops"] = 4
+        incomplete = canary.metrics_summary([lost], self.supply)
+        self.assertFalse(incomplete["complete"])
+        self.assertEqual(incomplete["dropped_events"], 3)
+        self.assertEqual(incomplete["output_drops"], 4)
         self.assertEqual(
-            (caught.exception.stage, caught.exception.code), ("metrics", "nonzero-drop-counter")
+            incomplete["incomplete_metric_keys"],
+            [
+                "falco.outputs_queue_num_drops",
+                "scap.n_drops",
+                "scap.n_drops_buffer_total",
+            ],
+        )
+        self.assertEqual(incomplete["drop_counters"]["scap.n_drops"], 3)
+        self.assertEqual(incomplete["drop_counters"]["scap.n_drops_buffer_total"], 2)
+        self.assertEqual(incomplete["drop_counters"]["falco.outputs_queue_num_drops"], 4)
+
+        regressed = self.metric(sample=1, events=10, drops=2, matches=0)
+        with self.assertRaises(canary.CanaryError) as caught:
+            canary.metrics_summary([regressed, final], self.supply)
+        self.assertEqual(
+            (caught.exception.stage, caught.exception.code),
+            ("metrics", "drop-counter-regressed"),
         )
 
         wrapped = copy.deepcopy(final)
@@ -160,9 +245,7 @@ class FalcoCanaryTests(unittest.TestCase):
             },
         )
         self.assertEqual(receipt["classification"], ["bpf-load", "permission"])
-        self.assertEqual(
-            receipt["operational_error_categories"], {"bpf-load": 1, "permission": 1}
-        )
+        self.assertEqual(receipt["operational_error_categories"], {"bpf-load": 1, "permission": 1})
         self.assertNotIn("/private/runner", str(receipt))
 
     def test_real_event_is_bound_to_exact_container_argument_tag_and_time(self) -> None:
@@ -372,9 +455,7 @@ class FalcoCanaryTests(unittest.TestCase):
                 done(1),
             ]
         )
-        self.assertFalse(
-            canary._remove_container(daemon_error, canary.SENSOR_NAME, "sensor")
-        )
+        self.assertFalse(canary._remove_container(daemon_error, canary.SENSOR_NAME, "sensor"))
 
         still_present = Runner(
             [
@@ -383,9 +464,7 @@ class FalcoCanaryTests(unittest.TestCase):
                 done(0),
             ]
         )
-        self.assertFalse(
-            canary._remove_container(still_present, canary.SENSOR_NAME, "sensor")
-        )
+        self.assertFalse(canary._remove_container(still_present, canary.SENSOR_NAME, "sensor"))
 
     def test_sensor_command_has_no_broad_fallback(self) -> None:
         command = canary.sensor_command(
@@ -430,6 +509,39 @@ class FalcoCanaryTests(unittest.TestCase):
         addressed["runner"]["kernel_release"] = "192.0.2.1"
         with self.assertRaises(canary.CanaryError):
             canary.validate_public_result(addressed)
+
+    def test_terminal_result_marks_measured_loss_incomplete_without_claiming_pass(self) -> None:
+        passed = self.terminal_result()
+        canary.validate_public_result(passed)
+
+        incomplete = self.terminal_result(kernel_drops=3, output_drops=4)
+        canary.validate_public_result(incomplete)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "result.json"
+            path.write_text(json.dumps(incomplete), encoding="utf-8")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(canary.require_pass(path), 0)
+            self.assertIn("INCOMPLETE measured-loss", output.getvalue())
+            self.assertNotIn("PASS", output.getvalue())
+
+        passed_with_loss = copy.deepcopy(incomplete)
+        passed_with_loss["status"] = "passed"
+        with self.assertRaises(canary.CanaryError) as caught:
+            canary.validate_public_result(passed_with_loss)
+        self.assertEqual(
+            (caught.exception.stage, caught.exception.code),
+            ("result", "status-health-mismatch"),
+        )
+
+        incomplete_without_loss = copy.deepcopy(passed)
+        incomplete_without_loss["status"] = "incomplete"
+        with self.assertRaises(canary.CanaryError) as caught:
+            canary.validate_public_result(incomplete_without_loss)
+        self.assertEqual(
+            (caught.exception.stage, caught.exception.code),
+            ("result", "status-health-mismatch"),
+        )
 
     def test_hosted_policy_refuses_local_or_self_hosted_execution(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

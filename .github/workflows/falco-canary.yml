@@ -49,7 +49,7 @@ jobs:
         run: |
           python3 .github/scripts/falco_canary.py cleanup             --supply "$SUPPLY"             --private-dir "$RUNNER_TEMP/falco-private-stock-canary"             --result "$RUNNER_TEMP/falco-canary-result/falco-canary.json"
 
-      - name: Validate the public failure or success record
+      - name: Validate the public failure, incomplete, or success record
         id: validate
         if: always()
         continue-on-error: true
@@ -65,7 +65,7 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Require compatibility and complete cleanup
+      - name: Require strict gates and complete cleanup
         if: always()
         env:
           CANARY_OUTCOME: ${{ steps.canary.outcome }}

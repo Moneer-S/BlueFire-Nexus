@@ -13,7 +13,7 @@ manifest_digest = "sha256:27a94a2841d872ec5ff158f2c86a9d87b0b74503d0445d63cbd57d
 
 [falco.image.labels]
 "org.opencontainers.image.licenses" = "Apache-2.0"
-"org.opencontainers.image.revision" = "7625e203c17c88c91fa1b1b8e2937907f22a1523"
+"org.opencontainers.image.revision" = "7625e203c17c88c91fa1b1b8e2937907f22a1523" # pragma: allowlist secret
 "org.opencontainers.image.version" = "0.45.2"
 
 [rules]
