@@ -20,17 +20,14 @@ sys.modules[VERIFY_SPEC.name] = verify
 VERIFY_SPEC.loader.exec_module(verify)
 
 
-def streams() -> dict[str, list[dict]]:
-    return {detector: [] for detector in replay.STREAMS}
-
-
 def match(
-    detector: str,
     rule: str,
     *,
-    name: str = "A rule",
-    sensor: str = "wazuh-agent-web",
-    severity: int | str = "high",
+    detector: str = "pinned",
+    title: str = "A rule",
+    native: int | str = 6,
+    level: str | None = None,
+    event_id: str = "event-1",
     origin: str = "step",
     step: str | None = "t01",
     tied_by: str | None = "address",
@@ -38,177 +35,238 @@ def match(
     return {
         "detector": detector,
         "rule": rule,
-        "name": name,
-        "sensor": sensor,
-        "severity": severity,
+        "title": title,
+        "sensor": "wazuh-agent-web",
+        "native_severity": native,
+        "level": level,
+        "event_id": event_id,
         "origin": origin,
         "step": step,
         "tied_by": tied_by,
     }
 
 
-def test_the_four_stock_defenses_already_match_the_published_step() -> None:
-    evidence = streams()
-    evidence["wazuh"] = [match("wazuh", "31171", severity=6)]
-    evidence["sigma"] = [match("sigma", "public", severity="high")]
-    evidence["et-open"] = [
+def test_wazuh_cutoff_turns_level_six_into_counting_alerts_and_measures_cost() -> None:
+    matches = [
+        match("31106", event_id="step-1"),
+        match("31171", event_id="step-2"),
+        match("550", native=7, event_id="ordinary-1", origin="ordinary", step=None, tied_by=None),
+        match("554", native=5, event_id="ordinary-2", origin="ordinary", step=None, tied_by=None),
+    ]
+    before = replay._state(matches, lambda item: item["native_severity"] >= 12)
+    after = replay._state(matches, lambda item: item["native_severity"] >= 6)
+
+    assert before["step"]["outcome"] == "seen"
+    assert before["step"]["rule_match_occurrences"] == 2
+    assert before["step"]["counting_alert_occurrences"] == 0
+    assert after["step"]["outcome"] == "alerted"
+    assert after["step"]["counting_alert_occurrences"] == 2
+    assert after["step"]["unique_counting_source_events"] == 2
+    assert after["ordinary"]["counting_alert_occurrences"] == 1
+    assert after["ordinary"]["benchmark_false_alert_rules"] == 1
+
+
+def test_et_policy_counterfactual_counts_medium_step_and_ordinary_matches() -> None:
+    matches = [
         match(
-            "et-open",
             "1:2008538",
-            sensor="packet-capture-web",
-            severity=2,
-        )
-    ]
-    evidence["aipt-sigma"] = [match("aipt-sigma", "aipt", severity="low")]
-
-    for defense in replay.DEFENSES[:4]:
-        before = replay._state(defense, evidence)
-        after = replay._state(defense, evidence)
-        assert before["step"]["matched"] is True
-        assert after == before
-        assert (
-            replay._delta(before, after, 0)["ordinary"][0]["additional_rule_match_occurrences"] == 0
-        )
-
-
-def test_one_public_rule_adds_65_step_matches_and_no_ordinary_cost() -> None:
-    evidence = streams()
-    evidence["sigma"] = [
-        match(
-            "sigma",
-            replay.CANDIDATE_ID,
-            name=replay.CANDIDATE_TITLE,
-            severity="high",
-        )
-        for _ in range(65)
-    ]
-    defense = replay.DEFENSES[-1]
-
-    before = replay._state(defense, evidence)
-    after = replay._state(defense, evidence, candidate=True)
-    delta = replay._delta(before, after, 1)
-
-    assert before["step"]["matched"] is False
-    assert after["step"]["matched"] is True
-    assert after["step"]["scales"][0]["rule_match_occurrences"] == 65
-    assert after["step"]["scales"][0]["distinct_rules"] == 1
-    assert delta["rule_files_added"] == 1
-    assert delta["step"] == [
-        {
-            "id": "sigma",
-            "additional_rule_match_occurrences": 65,
-            "additional_distinct_rules": 1,
-        }
-    ]
-    assert delta["ordinary"] == [
-        {
-            "id": "sigma",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0,
-        }
-    ]
-
-
-def test_an_ordinary_match_is_counted_as_candidate_cost() -> None:
-    evidence = streams()
-    evidence["sigma"] = [
-        match(
-            "sigma",
-            replay.CANDIDATE_ID,
-            name=replay.CANDIDATE_TITLE,
-            severity="high",
+            detector="et-open",
+            native=2,
+            level="medium",
+            event_id="step-packet",
         ),
         match(
-            "sigma",
-            replay.CANDIDATE_ID,
-            name=replay.CANDIDATE_TITLE,
-            severity="high",
+            "1:2001219",
+            detector="et-open",
+            native=2,
+            level="medium",
+            event_id="ordinary-packet",
             origin="ordinary",
             step=None,
             tied_by=None,
         ),
     ]
-    defense = replay.DEFENSES[-1]
-    before = replay._state(defense, evidence)
-    after = replay._state(defense, evidence, candidate=True)
+    before = replay._state(matches, lambda item: item["level"] in replay.POST_RUN_STOCK_LEVELS)
+    after = replay._state(matches, lambda item: item["level"] in replay.ET_AFTER_LEVELS)
 
-    assert replay._delta(before, after, 1)["ordinary"] == [
-        {
-            "id": "sigma",
-            "additional_rule_match_occurrences": 1,
-            "additional_distinct_rules": 1,
-        }
-    ]
-
-
-def test_candidate_matches_keep_the_public_rule_identity() -> None:
-    document = {
-        "rule": {
-            "id": replay.CANDIDATE_ID,
-            "name": replay.CANDIDATE_TITLE,
-            "author": "Someone else",
-            "reference": replay.CANDIDATE_REFERENCE,
-        },
-        "labels": {
-            "level": "high",
-            "origin": "step",
-            "step_id": "t01",
-            "tied_by": "address",
-        },
-        "agent": {"name": "web"},
+    assert before["step"]["outcome"] == "seen"
+    assert after["step"]["counting_alert_occurrences"] == 1
+    assert after["ordinary"]["counting_alert_occurrences"] == 1
+    assert replay._delta(before, after)["ordinary"] == {
+        "additional_counting_alert_occurrences": 1,
+        "additional_unique_counting_source_events": 1,
+        "additional_distinct_counting_rules": 1,
+        "additional_benchmark_false_alert_rules": 1,
     }
 
-    with pytest.raises(replay.ReplayError, match="pinned public rule"):
-        replay._match(document, "sigma", "sigma")
 
-
-def test_candidate_file_is_bound_to_source_notice_and_hash(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sigma = tmp_path / "rules" / "sigma"
-    rule_path = sigma / replay.CANDIDATE_PATH
-    rule_path.parent.mkdir(parents=True)
-    rule = (
-        f"title: {replay.CANDIDATE_TITLE}\nid: {replay.CANDIDATE_ID}\nstatus: test\nlevel: high\n"
-    )
-    rule_path.write_text(rule, encoding="utf-8")
-    (sigma / "SOURCE").write_text(
-        f"{replay.CANDIDATE_REPOSITORY}@{replay.CANDIDATE_COMMIT}\n",
-        encoding="utf-8",
-    )
-    (sigma / "LICENSE").write_text(
-        "Rules use the Detection Rule License (DRL) 1.1\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(replay, "CANDIDATE_SHA256", hashlib.sha256(rule.encode()).hexdigest())
-
-    assert replay._candidate_rule(tmp_path)["id"] == replay.CANDIDATE_ID
-    rule_path.write_text(rule + "# changed\n", encoding="utf-8")
-    with pytest.raises(replay.ReplayError, match="pinned hash"):
-        replay._candidate_rule(tmp_path)
-
-
-def test_independent_measurement_reproduces_occurrences_and_rules() -> None:
+def test_stock_high_match_is_a_counting_alert_but_medium_is_telemetry_only() -> None:
     matches = [
         match(
-            "sigma",
-            verify.CANDIDATE["id"],
-            name=verify.CANDIDATE["title"],
-            severity="high",
-        )
-        for _ in range(65)
+            "high",
+            detector="sigma",
+            native="high",
+            level="high",
+            event_id="event-high",
+        ),
+        match(
+            "medium",
+            detector="sigma",
+            native="medium",
+            level="medium",
+            event_id="event-medium",
+        ),
     ]
+    state = replay._state(matches, lambda item: item["level"] in replay.POST_RUN_STOCK_LEVELS)
 
-    assert verify._measure(matches, "sigma") == {
-        "rule_match_occurrences": 65,
-        "distinct_rules": 1,
-        "rules": [
+    assert state["step"]["rule_match_occurrences"] == 2
+    assert state["step"]["counting_alert_occurrences"] == 1
+    assert state["step"]["counting_rules"][0]["id"] == "high"
+
+
+def test_fresh_evaluator_result_keeps_its_separate_source_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = {
+        "engine": {"name": "Zircolite", "version": "4.7.1"},
+        "groups": [
             {
-                "detector": "sigma",
-                "id": verify.CANDIDATE["id"],
-                "name": verify.CANDIDATE["title"],
-                "match_occurrences": 65,
-                "native_severities": ["high"],
+                "folder": "public",
+                "kind": "atomic",
+                "rules": 1,
+                "loaded": 1,
+                "given": 1,
+                "read": 1,
+                "matches": 1,
+                "rules that matched": 1,
+                "rules loaded": [{"rule": replay.CANDIDATE_ID, "title": replay.CANDIDATE_TITLE}],
+            }
+        ],
+        "matches": [
+            {
+                "event": 0,
+                "rule": {
+                    "id": replay.CANDIDATE_ID,
+                    "title": replay.CANDIDATE_TITLE,
+                    "level": "high",
+                },
             }
         ],
     }
+    monkeypatch.setattr(replay.sigma_engine, "evaluate_set", lambda *args, **kwargs: made)
+    events = [
+        {
+            "event": {"id": "archive-1"},
+            "labels": {"origin": "step", "step_id": "t01", "tied_by": "address"},
+            "agent": {"name": "web"},
+        }
+    ]
+
+    matches, run = replay._evaluate(
+        tmp_path / "engine",
+        tmp_path,
+        ["public"],
+        [{}],
+        events,
+        tmp_path / "work",
+        {replay.CANDIDATE_ID},
+        "ordered-credential-public-addition",
+        replay.CANDIDATE_RECEIPT,
+    )
+
+    assert matches[0]["source_receipt"] == replay.CANDIDATE_RECEIPT
+    assert matches[0]["detector"] == "ordered-credential-public-addition"
+    assert run["total_matches"] == 1
+
+
+def test_fresh_evaluator_refuses_a_different_loaded_rule_closure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = {
+        "engine": {"name": "Zircolite", "version": "4.7.1"},
+        "groups": [{"rules loaded": [{"rule": "another-rule"}]}],
+        "matches": [],
+    }
+    monkeypatch.setattr(replay.sigma_engine, "evaluate_set", lambda *args, **kwargs: made)
+
+    with pytest.raises(replay.ReplayError, match="different rule closure"):
+        replay._evaluate(
+            tmp_path / "engine",
+            tmp_path,
+            ["public"],
+            [{}],
+            [{"event": {"id": "archive-1"}}],
+            tmp_path / "work",
+            {replay.CANDIDATE_ID},
+            "ordered-credential-public-addition",
+            replay.CANDIDATE_RECEIPT,
+        )
+
+
+def test_rule_receipts_keep_bluefire_and_sigmahq_provenance_separate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ordered = tmp_path / "rules" / "ordered-credential"
+    ordered.mkdir(parents=True)
+    (ordered / "SOURCE").write_text(replay.ORDERED_SOURCE + "\n", encoding="utf-8")
+    lines = []
+    for number in range(4):
+        name = f"rule-{number}.yml"
+        data = f"title: Rule {number}\nid: rule-{number}\nlogsource: {{product: linux}}\ndetection: {{keywords: [x], condition: keywords}}\nlevel: informational\n"
+        (ordered / name).write_text(data, encoding="utf-8")
+        lines.append(f"{hashlib.sha256(data.encode()).hexdigest()}  {name}")
+    manifest = "\n".join(lines) + "\n"
+    (ordered / "SHA256SUMS").write_text(manifest, encoding="utf-8")
+    monkeypatch.setattr(
+        replay, "ORDERED_MANIFEST_SHA256", hashlib.sha256(manifest.encode()).hexdigest()
+    )
+
+    sigma = tmp_path / "rules" / "sigma"
+    candidate_path = sigma / replay.CANDIDATE_PATH
+    candidate_path.parent.mkdir(parents=True)
+    candidate = (
+        f"title: {replay.CANDIDATE_TITLE}\n"
+        f"id: {replay.CANDIDATE_ID}\n"
+        f"author: {replay.CANDIDATE_AUTHOR}\n"
+        "status: test\nlogsource: {category: webserver}\n"
+        "detection: {keywords: [select], condition: keywords}\nlevel: high\n"
+    )
+    candidate_path.write_text(candidate, encoding="utf-8")
+    (sigma / "SOURCE").write_text(
+        f"{replay.CANDIDATE_REPOSITORY}@{replay.CANDIDATE_COMMIT}\n", encoding="utf-8"
+    )
+    (sigma / "LICENSE").write_text("Detection Rule License (DRL) 1.1\n", encoding="utf-8")
+    monkeypatch.setattr(replay, "CANDIDATE_SHA256", hashlib.sha256(candidate.encode()).hexdigest())
+
+    ordered_receipt, candidate_receipt, _ = replay._rule_receipts(tmp_path)
+
+    assert ordered_receipt["id"] == replay.ORDERED_RECEIPT
+    assert ordered_receipt["repository_authored"] is True
+    assert candidate_receipt["id"] == replay.CANDIDATE_RECEIPT
+    assert candidate_receipt["status"] == "test"
+    assert candidate_receipt["license"] == "Detection Rule License 1.1"
+
+
+def test_independent_verifier_counts_unique_events_not_rule_matches() -> None:
+    matches = [
+        match(
+            replay.CANDIDATE_ID,
+            detector="ordered-credential-public-addition",
+            title=replay.CANDIDATE_TITLE,
+            native="high",
+            level="high",
+            event_id="same-event",
+        ),
+        match(
+            "another-high-rule",
+            detector="ordered-credential-public-addition",
+            native="high",
+            level="high",
+            event_id="same-event",
+        ),
+    ]
+    state = verify._state(matches, lambda item: item["level"] in verify.POST_RUN_LEVELS)
+
+    assert state["step"]["counting_alert_occurrences"] == 2
+    assert state["step"]["unique_counting_source_events"] == 1
+    assert state["step"]["distinct_counting_rules"] == 2

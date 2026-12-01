@@ -41,11 +41,22 @@ jobs:
       SHOP_ARTIFACT_ID: "15325982168"
       SHOP_ARTIFACT_SIZE: "31681119"
       SHOP_ARTIFACT_DIGEST: sha256:368ac95e352acd9d591c34687328cb84a094fb5d7c8e480fa7902fe5ae783de6
+      ZIRCOLITE_URL: https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip
+      ZIRCOLITE_DIGEST: sha256:f09d3ba377ef0bf4899bba71b63ffca38d714f71765a716e46ad3549da5e316a
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Require the pull request base object
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -n "$BASE_SHA" ]]; then
+            git cat-file -e "$BASE_SHA^{commit}"
+          fi
 
       - name: Authenticate the source run and artifact records
         env:
@@ -130,6 +141,16 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet -e "lab[dev]"
 
+      - name: Fetch the pinned offline rule engine
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/zircolite.zip" "$ZIRCOLITE_URL"
+          echo "${ZIRCOLITE_DIGEST#sha256:}  $RUNNER_TEMP/zircolite.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/zircolite.zip" -d "$RUNNER_TEMP/zircolite"
+          engine=$(find "$RUNNER_TEMP/zircolite" -maxdepth 2 -type f -name Zircolite)
+          test -x "$engine"
+          echo "ENGINE=$engine" >> "$GITHUB_ENV"
+
       - name: Test the retained-result reducers
         run: |
           "$RUNNER_TEMP/venv/bin/pytest" -q \
@@ -157,6 +178,7 @@ jobs:
             --source-head "$SOURCE_HEAD" \
             --shop "${{ steps.retained.outputs.shop }}" \
             --baseline docs/assets/front/alert-costs.json \
+            --engine "$ENGINE" \
             --shop-artifact-id "$SHOP_ARTIFACT_ID" \
             --shop-artifact-digest "$SHOP_ARTIFACT_DIGEST" \
             --out "$RUNNER_TEMP/result/shop-sqlmap-alert-replay.json"
@@ -176,9 +198,10 @@ jobs:
 
       - name: Independently verify the shop sqlmap alert replay
         run: |
-          python3 .github/scripts/verify_sqlmap_alert_replay.py \
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/verify_sqlmap_alert_replay.py \
             --result "$RUNNER_TEMP/result/shop-sqlmap-alert-replay.json" \
             --shop "${{ steps.retained.outputs.shop }}" \
+            --engine "$ENGINE" \
             --source-run "$SOURCE_RUN" \
             --source-head "$SOURCE_HEAD" \
             --shop-artifact-id "$SHOP_ARTIFACT_ID" \

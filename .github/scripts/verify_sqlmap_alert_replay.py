@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Independently verify a paired sqlmap alert replay against retained evidence."""
+"""Independently verify the shop sqlmap alert-boundary replay."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
+import shutil
+import tempfile
 from collections import Counter
 from pathlib import Path
+from typing import Callable
 
-SCHEMA = "bluefire.sqlmap-alert-replay/1"
+import yaml
+from bluefire_lab.range import sigma as sigma_engine
+from bluefire_lab.range import wazuh
+
+SCHEMA = "bluefire.sqlmap-alert-replay/2"
 REPOSITORY = "Moneer-S/BlueFire-Nexus"
 DEFENSE_IDS = (
     "wazuh-stock",
@@ -18,75 +26,57 @@ DEFENSE_IDS = (
     "ai-tool-packs",
     "ordered-credential",
 )
-HOST_SENSORS = ("wazuh-agent-web", "wazuh-agent-db", "wazuh-agent-build")
-PACKET_SENSORS = ("packet-capture-web",)
-KNOWN_SENSORS = HOST_SENSORS + PACKET_SENSORS + ("wazuh-agent-manager",)
-LEVELS = ("informational", "low", "medium", "high", "critical")
-COUNTED_TIES = ("session", "account", "address", "content")
+COUNTED_TIES = {"session", "account", "address", "content"}
 STREAMS = {
-    "wazuh": ("alerts.ecs.ndjson", "wazuh"),
-    "sigma": ("alerts.sigma.ecs.ndjson", "sigma"),
-    "et-open": ("alerts.et-open.ecs.ndjson", "suricata"),
-    "aipt-sigma": ("alerts.aipt-sigma.ecs.ndjson", "sigma"),
-    "aipt-suricata": ("alerts.aipt-suricata.ecs.ndjson", "suricata"),
-    "agentic-sigma": ("alerts.agentic-sigma.ecs.ndjson", "sigma"),
-    "agentic-suricata": ("alerts.agentic-suricata.ecs.ndjson", "suricata"),
-    "ordered-credential": ("alerts.ordered-credential.ecs.ndjson", "sigma"),
+    "wazuh-stock": (("alerts.ecs.ndjson", "wazuh", "pinned"),),
+    "sigma-public": (("alerts.sigma.ecs.ndjson", "sigma", "sigma"),),
+    "packets-et-open": (("alerts.et-open.ecs.ndjson", "suricata", "et-open"),),
+    "ai-tool-packs": (
+        ("alerts.aipt-sigma.ecs.ndjson", "sigma", "aipt-sigma"),
+        ("alerts.aipt-suricata.ecs.ndjson", "suricata", "aipt-suricata"),
+        ("alerts.agentic-sigma.ecs.ndjson", "sigma", "agentic-sigma"),
+        ("alerts.agentic-suricata.ecs.ndjson", "suricata", "agentic-suricata"),
+    ),
+    "ordered-credential": (
+        ("alerts.ordered-credential.ecs.ndjson", "sigma", "ordered-credential"),
+    ),
 }
-DEFENSES = (
-    ("wazuh-stock", HOST_SENSORS, (("wazuh", "wazuh", ("wazuh",)),)),
-    ("sigma-public", HOST_SENSORS, (("sigma", "sigma", ("sigma",)),)),
-    (
-        "packets-et-open",
-        PACKET_SENSORS,
-        (("suricata", "suricata", ("et-open",)),),
-    ),
-    (
-        "ai-tool-packs",
-        HOST_SENSORS + PACKET_SENSORS,
-        (
-            ("sigma", "sigma", ("aipt-sigma", "agentic-sigma")),
-            ("suricata", "suricata", ("aipt-suricata", "agentic-suricata")),
-        ),
-    ),
-    (
-        "ordered-credential",
-        HOST_SENSORS,
-        (("sigma", "sigma", ("ordered-credential",)),),
-    ),
+POST_RUN_LEVELS = frozenset(sigma_engine.ALERT_LEVELS)
+ET_AFTER_LEVELS = frozenset(("medium", *sigma_engine.ALERT_LEVELS))
+
+CANDIDATE_ID = "5513deaf-f49a-46c2-a6c8-3f111b5cb453"
+CANDIDATE_TITLE = "SQL Injection Strings In URI"
+CANDIDATE_AUTHOR = (
+    "Saw Win Naung, Nasreddine Bencherchali (Nextron Systems), Thurein Oo (Yoma Bank)"
 )
-CANDIDATE = {
-    "id": "5513deaf-f49a-46c2-a6c8-3f111b5cb453",
-    "title": "SQL Injection Strings In URI",
-    "author": ("Saw Win Naung, Nasreddine Bencherchali (Nextron Systems), Thurein Oo (Yoma Bank)"),
-    "repository": "SigmaHQ/sigma",
-    "commit": "552f3fee420ef232a8e5790c4fae591847e32347",
-    "path": "rules/web/webserver_generic/web_sql_injection_in_access_logs.yml",
-    "sha256": "47fb81be3fa4b09addf9ee97cd1053c3d9007d9080e343ed0e83c4eb356a6e2e",
-    "license": "Detection Rule License 1.1",
-    "status": "test",
-    "native_severity": "high",
-}
-CANDIDATE_REFERENCE = (
-    f"https://github.com/{CANDIDATE['repository']}/blob/{CANDIDATE['commit']}/{CANDIDATE['path']}"
+CANDIDATE_COMMIT = (
+    "552f3fee420ef232a8e5790c4fae591847e32347"  # pragma: allowlist secret -- public SigmaHQ commit
 )
+CANDIDATE_PATH = "rules/web/webserver_generic/web_sql_injection_in_access_logs.yml"
+CANDIDATE_SHA256 = "47fb81be3fa4b09addf9ee97cd1053c3d9007d9080e343ed0e83c4eb356a6e2e"  # pragma: allowlist secret -- public rule hash
+CANDIDATE_RECEIPT = "sigmahq-sql-injection-uri"
+ORDERED_RECEIPT = "bluefire-ordered-credential-v1"
+ORDERED_SOURCE = "lab/rules/ordered-credential/SHA256SUMS@1"
+ORDERED_MANIFEST_SHA256 = "d489218c3a2cd098a23e04a7902f0a2353f2fca02efd37cfbda141a95ce47b41"  # pragma: allowlist secret -- public rule manifest hash
 
 
 class VerificationError(ValueError):
-    """The paired result does not follow from its retained input."""
+    """The published replay does not follow from its retained evidence."""
+
+
+def _regular(path: Path) -> Path:
+    if path.is_symlink() or not path.is_file():
+        raise VerificationError(f"{path} is not a regular file")
+    return path
 
 
 def _sha256(path: Path) -> str:
-    if path.is_symlink() or not path.is_file():
-        raise VerificationError(f"{path.name} is not a regular retained file")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(_regular(path).read_bytes()).hexdigest()
 
 
 def _json(path: Path) -> dict:
-    if path.is_symlink() or not path.is_file():
-        raise VerificationError(f"{path.name} is not a regular retained file")
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(_regular(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise VerificationError(f"{path.name} is not readable JSON: {error}") from error
     if not isinstance(value, dict):
@@ -95,306 +85,515 @@ def _json(path: Path) -> dict:
 
 
 def _documents(path: Path) -> list[dict]:
-    if path.is_symlink() or not path.is_file():
-        raise VerificationError(f"{path.name} is not a regular retained file")
     values = []
     try:
-        with path.open(encoding="utf-8") as source:
-            for number, line in enumerate(source, 1):
-                if not line.strip():
-                    continue
+        for line in _regular(path).read_text(encoding="utf-8").splitlines():
+            if line.strip():
                 value = json.loads(line)
                 if not isinstance(value, dict):
-                    raise VerificationError(f"{path.name}:{number} is not a JSON object")
+                    raise VerificationError(f"{path.name} contains a non-object line")
                 values.append(value)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise VerificationError(f"{path.name} is not readable NDJSON: {error}") from error
     return values
 
 
-def _one_match(document: dict, detector: str, kind: str) -> dict:
-    rule = document.get("rule") or {}
+def _one(document: dict, kind: str, detector: str) -> dict:
     labels = document.get("labels") or {}
-    rule_id = str(rule.get("id"))
-    name = rule.get("name") or rule.get("description")
-    if rule.get("id") is None or not isinstance(name, str):
-        raise VerificationError(f"a {detector} record has no rule identity")
+    rule = document.get("rule") or {}
+    title = rule.get("name") or rule.get("description")
+    event_id = labels.get("event_id")
+    if rule.get("id") is None or not isinstance(title, str) or not isinstance(event_id, str):
+        raise VerificationError(f"a {detector} match has no rule or source-event identity")
     if kind == "wazuh":
-        severity = (document.get("event") or {}).get("severity")
-        raw = ((document.get("wazuh") or {}).get("rule") or {}).get("level")
-        if type(severity) is not int or severity != raw:
-            raise VerificationError(f"Wazuh rule {rule_id} has inconsistent severity")
-    elif kind == "sigma":
-        severity = labels.get("level")
-        if severity not in LEVELS:
-            raise VerificationError(f"Sigma rule {rule_id} has no native severity")
-    else:
-        severity = (document.get("event") or {}).get("severity")
-        raw = ((document.get("suricata") or {}).get("alert") or {}).get("severity")
-        if type(severity) is not int or severity < 1 or severity != raw:
-            raise VerificationError(f"Suricata rule {rule_id} has inconsistent priority")
-    if kind == "suricata":
-        sensor = labels.get("sensor")
-    else:
-        host = (document.get("agent") or document.get("host") or {}).get("name")
-        sensor = f"wazuh-agent-{host}" if isinstance(host, str) and host else None
-    if sensor not in KNOWN_SENSORS:
-        raise VerificationError(f"a {detector} record has an unexpected sensor")
-    if detector == "sigma" and rule_id == CANDIDATE["id"]:
+        native = (document.get("event") or {}).get("severity")
+        if type(native) is not int or native != (
+            (document.get("wazuh") or {}).get("rule") or {}
+        ).get("level"):
+            raise VerificationError("a Wazuh match has inconsistent level")
+        level = None
+    elif kind == "suricata":
+        native = (document.get("event") or {}).get("severity")
+        level = labels.get("level")
         if (
-            name != CANDIDATE["title"]
-            or rule.get("author") != CANDIDATE["author"]
-            or rule.get("reference") != CANDIDATE_REFERENCE
+            type(native) is not int
+            or native != ((document.get("suricata") or {}).get("alert") or {}).get("severity")
+            or level not in sigma_engine.LEVELS
         ):
-            raise VerificationError("the public-rule match metadata differs")
+            raise VerificationError("a Suricata match has inconsistent priority or level")
+    else:
+        native = level = labels.get("level")
+        if level not in sigma_engine.LEVELS:
+            raise VerificationError("a Sigma match has no native level")
     return {
         "detector": detector,
-        "rule": rule_id,
-        "name": name,
-        "sensor": sensor,
-        "severity": severity,
+        "rule": str(rule["id"]),
+        "title": title,
+        "native_severity": native,
+        "level": level,
+        "event_id": event_id,
         "origin": labels.get("origin"),
         "step": labels.get("step_id"),
         "tied_by": labels.get("tied_by"),
     }
 
 
-def _read_streams(root: Path) -> dict[str, list[dict]]:
-    return {
-        detector: [_one_match(document, detector, kind) for document in _documents(root / filename)]
-        for detector, (filename, kind) in STREAMS.items()
-    }
+def _matches(root: Path, defense_id: str) -> list[dict]:
+    return [
+        _one(document, kind, detector)
+        for filename, kind, detector in STREAMS[defense_id]
+        for document in _documents(root / filename)
+    ]
 
 
-def _severity_key(kind: str, value: int | str) -> int:
-    return LEVELS.index(str(value)) if kind == "sigma" else int(value)
-
-
-def _measure(matches: list[dict], kind: str) -> dict:
-    identities = Counter((match["detector"], match["rule"], match["name"]) for match in matches)
-    rules = []
-    for detector, rule_id, name in sorted(identities):
-        identity = (detector, rule_id, name)
-        rules.append(
-            {
-                "detector": detector,
-                "id": rule_id,
-                "name": name,
-                "match_occurrences": identities[identity],
-                "native_severities": sorted(
-                    {
-                        match["severity"]
-                        for match in matches
-                        if (match["detector"], match["rule"], match["name"]) == identity
-                    },
-                    key=lambda value: _severity_key(kind, value),
-                ),
-            }
-        )
-    return {
-        "rule_match_occurrences": len(matches),
-        "distinct_rules": len(rules),
-        "rules": rules,
-    }
-
-
-def _state(
-    defense_id: str,
-    sensors: tuple[str, ...],
-    scales: tuple[tuple[str, str, tuple[str, ...]], ...],
-    streams: dict[str, list[dict]],
-    add_public_rule: bool,
-) -> dict:
-    watched = set(sensors)
-    step_scales = []
-    ordinary_scales = []
-    for scale_id, kind, detectors in scales:
-        matches = [
-            match
-            for detector in detectors
-            for match in streams[detector]
-            if match["sensor"] in watched
-        ]
-        if add_public_rule and defense_id == "ordered-credential":
-            matches.extend(
-                match
-                for match in streams["sigma"]
-                if match["sensor"] in watched and match["rule"] == CANDIDATE["id"]
-            )
-        step_matches = [
+def _measure(matches: list[dict], context: str, counts: Callable[[dict], bool]) -> dict:
+    if context == "step":
+        relevant = [
             match
             for match in matches
             if match["origin"] == "step"
             and match["step"] == "t01"
             and match["tied_by"] in COUNTED_TIES
         ]
-        ordinary_matches = [match for match in matches if match["origin"] == "ordinary"]
-        step_scales.append({"id": scale_id, "kind": kind, **_measure(step_matches, kind)})
-        ordinary_scales.append({"id": scale_id, "kind": kind, **_measure(ordinary_matches, kind)})
+    else:
+        relevant = [match for match in matches if match["origin"] == "ordinary"]
+    alerting = [match for match in relevant if counts(match)]
+    identities = sorted({(m["detector"], m["rule"], m["title"]) for m in alerting})
+    rules = []
+    for detector, rule_id, title in identities:
+        mine = [
+            match
+            for match in alerting
+            if (match["detector"], match["rule"], match["title"]) == (detector, rule_id, title)
+        ]
+        rules.append(
+            {
+                "detector": detector,
+                "id": rule_id,
+                "title": title,
+                "alert_occurrences": len(mine),
+                "unique_source_events": len({match["event_id"] for match in mine}),
+                "native_severities": sorted(
+                    {match["native_severity"] for match in mine}, key=lambda value: str(value)
+                ),
+            }
+        )
+    answer = {
+        "rule_match_occurrences": len(relevant),
+        "distinct_matched_rules": len(
+            {(match["detector"], match["rule"], match["title"]) for match in relevant}
+        ),
+        "counting_alert_occurrences": len(alerting),
+        "unique_counting_source_events": len({match["event_id"] for match in alerting}),
+        "distinct_counting_rules": len(rules),
+        "counting_rules": rules,
+    }
+    if context == "ordinary":
+        answer["benchmark_false_alert_rules"] = len(rules)
+    return answer
+
+
+def _state(matches: list[dict], counts: Callable[[dict], bool]) -> dict:
+    step = _measure(matches, "step", counts)
+    step["id"] = "t01"
+    step["outcome"] = "alerted" if step["counting_alert_occurrences"] else "seen"
+    return {"step": step, "ordinary": _measure(matches, "ordinary", counts)}
+
+
+def _delta(before: dict, after: dict) -> dict:
+    fields = (
+        "counting_alert_occurrences",
+        "unique_counting_source_events",
+        "distinct_counting_rules",
+    )
+    answer = {
+        context: {
+            f"additional_{field}": after[context][field] - before[context][field]
+            for field in fields
+        }
+        for context in ("step", "ordinary")
+    }
+    answer["ordinary"]["additional_benchmark_false_alert_rules"] = (
+        after["ordinary"]["benchmark_false_alert_rules"]
+        - before["ordinary"]["benchmark_false_alert_rules"]
+    )
+    return answer
+
+
+def _ordered_receipt(root: Path) -> tuple[dict, set[str]]:
+    folder = root / "rules" / "ordered-credential"
+    if _regular(folder / "SOURCE").read_text(encoding="utf-8").strip() != ORDERED_SOURCE:
+        raise VerificationError("the ordered source receipt differs")
+    manifest = folder / "SHA256SUMS"
+    if _sha256(manifest) != ORDERED_MANIFEST_SHA256:
+        raise VerificationError("the ordered manifest hash differs")
+    files = []
+    rule_ids = set()
+    for line in _regular(manifest).read_text(encoding="utf-8").splitlines():
+        digest, separator, relative = line.partition("  ")
+        if not separator or _sha256(folder / relative) != digest:
+            raise VerificationError("an ordered rule differs from its manifest")
+        rule = yaml.safe_load(_regular(folder / relative).read_text(encoding="utf-8"))
+        if not isinstance(rule, dict) or not isinstance(rule.get("id"), str):
+            raise VerificationError("an ordered rule has no id")
+        rule_ids.add(rule["id"])
+        files.append({"path": relative, "sha256": digest})
+    if len(files) != 4 or len(rule_ids) != 4:
+        raise VerificationError("the ordered receipt is not exactly four rules")
     return {
-        "step": {
-            "id": "t01",
-            "matched": any(scale["rule_match_occurrences"] for scale in step_scales),
-            "scales": step_scales,
+        "id": ORDERED_RECEIPT,
+        "source": ORDERED_SOURCE,
+        "repository_authored": True,
+        "manifest_sha256": ORDERED_MANIFEST_SHA256,
+        "files": sorted(files, key=lambda entry: entry["path"]),
+    }, rule_ids
+
+
+def _candidate_receipt(root: Path) -> tuple[dict, Path]:
+    folder = root / "rules" / "sigma"
+    if (
+        _regular(folder / "SOURCE").read_text(encoding="utf-8").strip()
+        != f"SigmaHQ/sigma@{CANDIDATE_COMMIT}"
+    ):
+        raise VerificationError("the candidate source receipt differs")
+    license_path = folder / "LICENSE"
+    if "Detection Rule License (DRL) 1.1" not in _regular(license_path).read_text(encoding="utf-8"):
+        raise VerificationError("the candidate license notice differs")
+    path = folder / CANDIDATE_PATH
+    if _sha256(path) != CANDIDATE_SHA256:
+        raise VerificationError("the candidate rule hash differs")
+    rule = yaml.safe_load(_regular(path).read_text(encoding="utf-8"))
+    if not isinstance(rule, dict) or (
+        rule.get("id"),
+        rule.get("title"),
+        rule.get("author"),
+        rule.get("status"),
+        rule.get("level"),
+    ) != (CANDIDATE_ID, CANDIDATE_TITLE, CANDIDATE_AUTHOR, "test", "high"):
+        raise VerificationError("the candidate rule metadata differs")
+    return {
+        "id": CANDIDATE_RECEIPT,
+        "repository": "SigmaHQ/sigma",
+        "commit": CANDIDATE_COMMIT,
+        "path": CANDIDATE_PATH,
+        "sha256": CANDIDATE_SHA256,
+        "license": "Detection Rule License 1.1",
+        "license_sha256": _sha256(license_path),
+        "status": "test",
+        "native_severity": "high",
+        "rule": {"id": CANDIDATE_ID, "title": CANDIDATE_TITLE, "author": CANDIDATE_AUTHOR},
+    }, path
+
+
+def _fresh(
+    engine: Path,
+    folder: Path,
+    folders: list[str],
+    raw: list[dict],
+    events: list[dict],
+    work: Path,
+    rule_ids: set[str],
+    detector: str,
+    receipt: str,
+) -> tuple[list[dict], dict]:
+    made = sigma_engine.evaluate_set(engine, folder, folders, raw, work)
+    if made.get("engine") != {"name": "Zircolite", "version": "4.7.1"}:
+        raise VerificationError("the fresh replay did not use Zircolite 4.7.1")
+    loaded = {
+        str(rule.get("rule"))
+        for group in made.get("groups") or []
+        for rule in group.get("rules loaded") or []
+    }
+    if loaded != rule_ids:
+        raise VerificationError("the fresh replay loaded a different rule closure")
+    matches = []
+    for match in made.get("matches") or []:
+        index = match.get("event")
+        rule = match.get("rule") or {}
+        if type(index) is not int or not 0 <= index < len(events) or rule.get("id") not in rule_ids:
+            raise VerificationError("the fresh replay returned a rule or event outside its input")
+        event = events[index]
+        labels = event.get("labels") or {}
+        event_id = (event.get("event") or {}).get("id")
+        level = rule.get("level")
+        if not isinstance(event_id, str) or level not in sigma_engine.LEVELS:
+            raise VerificationError("the fresh replay match has no canonical event id or level")
+        matches.append(
+            {
+                "detector": detector,
+                "rule": rule["id"],
+                "title": rule["title"],
+                "native_severity": level,
+                "level": level,
+                "event_id": event_id,
+                "origin": labels.get("origin"),
+                "step": labels.get("step_id"),
+                "tied_by": labels.get("tied_by"),
+                "source_receipt": receipt,
+            }
+        )
+    groups = [
+        {
+            key: group.get(key)
+            for key in (
+                "folder",
+                "kind",
+                "rules",
+                "loaded",
+                "given",
+                "read",
+                "matches",
+                "rules that matched",
+            )
+        }
+        for group in made.get("groups") or []
+    ]
+    return matches, {"engine": made["engine"], "groups": groups, "total_matches": len(matches)}
+
+
+def _fresh_ordered(
+    root: Path, engine: Path, retained: list[dict]
+) -> tuple[list[dict], list[dict], dict]:
+    ordered_receipt, ordered_ids = _ordered_receipt(root)
+    candidate_receipt, candidate_path = _candidate_receipt(root)
+    archive = root / "raw" / "hosts" / "manager" / "var" / "ossec" / "logs" / "archives"
+    raw = wazuh.events(wazuh.daily_files(archive))
+    events = _documents(root / "events.ecs.ndjson")
+    if len(raw) != len(events) or not raw:
+        raise VerificationError("raw and canonical retained event counts differ")
+    event_ids = [(event.get("event") or {}).get("id") for event in events]
+    if any(not isinstance(item, str) for item in event_ids) or len(set(event_ids)) != len(
+        event_ids
+    ):
+        raise VerificationError("canonical retained event ids are missing or duplicated")
+    with tempfile.TemporaryDirectory(prefix="bluefire-sqlmap-verify-") as temporary:
+        work = Path(temporary)
+        existing, existing_run = _fresh(
+            engine,
+            root / "rules" / "ordered-credential",
+            ["."],
+            raw,
+            events,
+            work / "existing",
+            ordered_ids,
+            "ordered-credential",
+            ORDERED_RECEIPT,
+        )
+        public = work / "candidate" / "public"
+        public.mkdir(parents=True)
+        copied = public / candidate_path.name
+        shutil.copyfile(candidate_path, copied)
+        if _sha256(copied) != CANDIDATE_SHA256:
+            raise VerificationError("the evaluator copy of the candidate changed")
+        added, added_run = _fresh(
+            engine,
+            work / "candidate",
+            ["public"],
+            raw,
+            events,
+            work / "added",
+            {CANDIDATE_ID},
+            "ordered-credential-public-addition",
+            CANDIDATE_RECEIPT,
+        )
+
+    def signature(match: dict) -> tuple:
+        return (
+            match["rule"],
+            match["event_id"],
+            match["native_severity"],
+            match["origin"],
+            match["step"],
+            match["tied_by"],
+        )
+
+    if Counter(map(signature, existing)) != Counter(map(signature, retained)):
+        raise VerificationError(
+            "the fresh ordered pass does not reproduce retained ordered matches"
+        )
+    replay = {
+        "input": {
+            "raw_archive_events": len(raw),
+            "canonical_event_ids": len(events),
+            "same_retained_input": True,
         },
-        "ordinary": {"scales": ordinary_scales},
+        "sets": [
+            {"source_receipt": ORDERED_RECEIPT, **existing_run},
+            {"source_receipt": CANDIDATE_RECEIPT, **added_run},
+        ],
+        "combined_only_at_defense_measurement": True,
+        "total_matches": len(existing) + len(added),
+    }
+    return [ordered_receipt, candidate_receipt], [*existing, *added], replay
+
+
+def _wazuh_accounting(root: Path) -> dict:
+    archive = []
+    for document in _documents(root / "events.ecs.ndjson"):
+        labels = document.get("labels") or {}
+        rule = document.get("rule") or {}
+        level = ((document.get("wazuh") or {}).get("rule") or {}).get("level")
+        if labels.get("origin") == "ordinary" and rule.get("id") is not None and type(level) is int:
+            archive.append((str(rule["id"]), level))
+    emitted = []
+    for document in _documents(root / "alerts.ecs.ndjson"):
+        labels = document.get("labels") or {}
+        rule = document.get("rule") or {}
+        level = (document.get("event") or {}).get("severity")
+        if labels.get("origin") == "ordinary" and rule.get("id") is not None and type(level) is int:
+            emitted.append((str(rule["id"]), level))
+    below = Counter((rule, level) for rule, level in archive if level < 3)
+    return {
+        "archive_rule_match_occurrences": len(archive),
+        "archive_distinct_rules": len({rule for rule, _ in archive}),
+        "emitted_manager_alert_occurrences": len(emitted),
+        "emitted_manager_distinct_rules": len({rule for rule, _ in emitted}),
+        "below_emission_floor": [
+            {"rule": rule, "level": level, "occurrences": occurrences}
+            for (rule, level), occurrences in sorted(below.items())
+        ],
     }
 
 
-def _delta(before: dict, after: dict, files_added: int) -> dict:
-    result = {"rule_files_added": files_added}
-    for context in ("step", "ordinary"):
-        old = {scale["id"]: scale for scale in before[context]["scales"]}
-        new = {scale["id"]: scale for scale in after[context]["scales"]}
-        result[context] = [
-            {
-                "id": scale_id,
-                "additional_rule_match_occurrences": new[scale_id]["rule_match_occurrences"]
-                - scale["rule_match_occurrences"],
-                "additional_distinct_rules": new[scale_id]["distinct_rules"]
-                - scale["distinct_rules"],
-            }
-            for scale_id, scale in old.items()
-        ]
-    return result
-
-
-def _rule_source(root: Path) -> None:
-    source = (root / "rules" / "sigma" / "SOURCE").read_text(encoding="utf-8").strip()
-    notice = (root / "rules" / "sigma" / "LICENSE").read_text(encoding="utf-8")
-    rule = root / "rules" / "sigma" / CANDIDATE["path"]
+def verify(result: dict, root: Path, engine: Path, args: argparse.Namespace) -> None:
+    if engine.is_symlink() or not engine.is_file() or not os.access(engine, os.X_OK):
+        raise VerificationError("the supplied evaluator is not one executable regular file")
     if (
-        source != f"{CANDIDATE['repository']}@{CANDIDATE['commit']}"
-        or "Detection Rule License (DRL) 1.1" not in notice
-        or _sha256(rule) != CANDIDATE["sha256"]
+        result.get("schema") != SCHEMA
+        or tuple(entry.get("id") for entry in result.get("defenses") or []) != DEFENSE_IDS
     ):
-        raise VerificationError("the public rule source, notice or hash differs")
-
-
-def verify(
-    result_path: Path,
-    root: Path,
-    source_run: int,
-    source_head: str,
-    artifact_id: int,
-    artifact_digest: str,
-) -> None:
-    made = _json(result_path)
-    manifest = _json(root / "manifest.json")
-    recording = _json(root / "recording.json")
-    if set(made) != {"schema", "source", "defenses"} or made.get("schema") != SCHEMA:
-        raise VerificationError("the paired result has an unexpected shape")
-    expected_url = f"https://github.com/{REPOSITORY}/actions/runs/{source_run}"
-    if (
-        manifest.get("run_url") != expected_url
-        or (recording.get("source") or {}).get("run_url") != expected_url
-        or manifest.get("result") != "sealed"
-        or manifest.get("exit_code") != 0
-        or (manifest.get("path") or {}).get("route") != "shop"
-    ):
-        raise VerificationError("the source is not the successful retained shop run")
-    recorded_step = next(
-        (step for step in recording.get("steps") or [] if step.get("id") == "t01"),
-        None,
-    )
-    if not isinstance(recorded_step, dict) or recorded_step.get("tool") != {
-        "name": "sqlmap",
-        "version": "1.8.4-1",
-    }:
-        raise VerificationError("the recording has no published sqlmap step")
-    jobs = (manifest.get("activity") or {}).get("jobs") or {}
+        raise VerificationError("the result schema or defense order differs")
+    source = result.get("source") or {}
     expected_source = {
         "repository": REPOSITORY,
-        "workflow_run": source_run,
-        "workflow_head": source_head,
+        "workflow_run": args.source_run,
+        "workflow_head": args.source_head,
         "artifact": {
-            "id": artifact_id,
+            "id": args.shop_artifact_id,
             "name": "range-one-shop-run",
-            "api_digest": artifact_digest,
+            "api_digest": args.shop_artifact_digest,
         },
         "manifest_sha256": _sha256(root / "manifest.json"),
         "recording_sha256": _sha256(root / "recording.json"),
-        "run_id": manifest["run_id"],
-        "same_retained_input": True,
-        "ordinary": {
-            "minutes": manifest["activity"]["minutes"],
-            "job_runs": sum(entry["runs"] for entry in jobs.values()),
-            "archived_job_runs": sum(entry["archived runs"] for entry in jobs.values()),
-        },
-        "step": {
-            "id": "t01",
-            "title": recorded_step["title"],
-            "tool": recorded_step["tool"],
-        },
     }
-    if made.get("source") != expected_source:
-        raise VerificationError("the paired result is not bound to the exact retained input")
-    _rule_source(root)
-    streams = _read_streams(root)
-    judged = (manifest.get("score") or {}).get("defenses") or []
-    names = {entry.get("id"): entry.get("name") for entry in judged}
-    entries = made.get("defenses")
-    if not isinstance(entries, list) or tuple(entry.get("id") for entry in entries) != DEFENSE_IDS:
-        raise VerificationError("the paired result does not contain the exact five defenses")
-    for index, (defense_id, sensors, scales) in enumerate(DEFENSES):
-        before = _state(defense_id, sensors, scales, streams, False)
-        changed = defense_id == "ordered-credential"
-        after = _state(defense_id, sensors, scales, streams, changed)
-        if changed:
-            change = {"status": "applied", "kind": "one_public_rule", "rule": CANDIDATE}
-        else:
-            change = {
-                "status": "not_needed",
-                "kind": "stock",
-                "reason": "The stock defense already has a rule match tied to t01.",
-            }
-        expected = {
-            "id": defense_id,
-            "name": names[defense_id],
-            "change": change,
-            "before": before,
-            "after": after,
-            "delta": _delta(before, after, 1 if changed else 0),
-        }
-        if entries[index] != expected:
-            raise VerificationError(f"the {defense_id} before/after result differs")
-    ordered = entries[-1]
-    step_delta = ordered["delta"]["step"][0]
-    ordinary_delta = ordered["delta"]["ordinary"][0]
+    if any(source.get(key) != value for key, value in expected_source.items()):
+        raise VerificationError("the result source identity differs from the retained artifact")
+    manifest = _json(root / "manifest.json")
     if (
-        step_delta["additional_rule_match_occurrences"] != 65
-        or step_delta["additional_distinct_rules"] != 1
-        or ordinary_delta["additional_rule_match_occurrences"] != 0
-        or ordinary_delta["additional_distinct_rules"] != 0
+        source.get("run_id") != manifest.get("run_id")
+        or source.get("same_retained_input") is not True
     ):
-        raise VerificationError("the public rule does not reproduce 65 t01 and 0 ordinary matches")
+        raise VerificationError("the result does not bind one retained run id")
+    if source.get("ordinary") != {"minutes": 12.17, "job_runs": 126, "archived_job_runs": 126}:
+        raise VerificationError("the result ordinary window differs")
+    if source.get("published_step") != {"id": "t01", "tool": "sqlmap", "version": "1.8.4-1"}:
+        raise VerificationError("the result published-step identity differs")
+    if source.get("wazuh_ordinary_input") != _wazuh_accounting(root):
+        raise VerificationError("the result Wazuh archive/emitted accounting differs")
+
+    existing = {defense_id: _matches(root, defense_id) for defense_id in DEFENSE_IDS}
+    receipts, fresh_ordered, replay = _fresh_ordered(root, engine, existing["ordered-credential"])
+    if (
+        result.get("source_receipts") != receipts
+        or result.get("ordered_after_evaluator_replay") != replay
+    ):
+        raise VerificationError("the result evaluator receipts or fresh replay record differs")
+
+    def stock(match: dict) -> bool:
+        return match["level"] in POST_RUN_LEVELS
+
+    policies = {
+        "wazuh-stock": (
+            lambda match: type(match["native_severity"]) is int and match["native_severity"] >= 12,
+            lambda match: type(match["native_severity"]) is int and match["native_severity"] >= 6,
+        ),
+        "sigma-public": (stock, stock),
+        "packets-et-open": (stock, lambda match: match["level"] in ET_AFTER_LEVELS),
+        "ai-tool-packs": (stock, stock),
+        "ordered-credential": (stock, stock),
+    }
+    for entry in result["defenses"]:
+        defense_id = entry["id"]
+        before = _state(existing[defense_id], policies[defense_id][0])
+        after_input = fresh_ordered if defense_id == "ordered-credential" else existing[defense_id]
+        after = _state(after_input, policies[defense_id][1])
+        if entry.get("before") != before or entry.get("after") != after:
+            raise VerificationError(f"the {defense_id} before/after counts differ")
+        if entry.get("delta") != _delta(before, after):
+            raise VerificationError(f"the {defense_id} delta differs")
+        change = entry.get("change") or {}
+        if defense_id in ("sigma-public", "ai-tool-packs"):
+            valid = change.get("status") == "not_needed" and before["step"]["outcome"] == "alerted"
+        elif defense_id == "wazuh-stock":
+            valid = (
+                change.get("kind") == "lower_counting_cutoff"
+                and change.get("from", {}).get("at_least") == 12
+                and change.get("to", {}).get("at_least") == 6
+                and change.get("evaluator_rerun") is False
+            )
+        elif defense_id == "packets-et-open":
+            valid = (
+                change.get("status") == "measured_counterfactual"
+                and change.get("kind") == "lower_counting_policy"
+                and "no per-defense ET threshold knob" in change.get("deployment_note", "")
+            )
+        else:
+            scored = next(
+                defense
+                for defense in manifest["score"]["defenses"]
+                if defense["id"] == "ordered-credential"
+            )
+            first_existing = next(
+                step["id"] for step in scored["steps"] if step.get("first_alert") is not None
+            )
+            valid = (
+                change.get("kind") == "one_public_rule"
+                and change.get("rule_files_added") == 1
+                and change.get("source_receipt") == CANDIDATE_RECEIPT
+                and change.get("evaluator_rerun") is True
+                and change.get("existing_first_counting_alert_step") == first_existing == "t08"
+                and change.get("after_first_counting_alert_step") == "t01"
+            )
+        if not valid:
+            raise VerificationError(f"the {defense_id} change label differs from what was measured")
+
+    if result["defenses"][0]["delta"]["ordinary"] != {
+        "additional_counting_alert_occurrences": 35,
+        "additional_unique_counting_source_events": 35,
+        "additional_distinct_counting_rules": 2,
+        "additional_benchmark_false_alert_rules": 2,
+    }:
+        raise VerificationError("the Wazuh ordinary cost differs")
+    if result["defenses"][2]["delta"]["ordinary"] != {
+        "additional_counting_alert_occurrences": 2,
+        "additional_unique_counting_source_events": 2,
+        "additional_distinct_counting_rules": 1,
+        "additional_benchmark_false_alert_rules": 1,
+    }:
+        raise VerificationError("the ET ordinary cost differs")
+    if result["defenses"][4]["delta"]["ordinary"] != {
+        "additional_counting_alert_occurrences": 0,
+        "additional_unique_counting_source_events": 0,
+        "additional_distinct_counting_rules": 0,
+        "additional_benchmark_false_alert_rules": 0,
+    }:
+        raise VerificationError("the ordered ordinary cost differs")
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main() -> int:
+    parser = argparse.ArgumentParser()
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--shop", type=Path, required=True)
+    parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--source-run", type=int, required=True)
     parser.add_argument("--source-head", required=True)
     parser.add_argument("--shop-artifact-id", type=int, required=True)
     parser.add_argument("--shop-artifact-digest", required=True)
-    return parser
-
-
-def main(argv: list[str] | None = None) -> int:
-    arguments = _parser().parse_args(argv)
+    args = parser.parse_args()
     try:
-        verify(
-            arguments.result,
-            arguments.shop,
-            arguments.source_run,
-            arguments.source_head,
-            arguments.shop_artifact_id,
-            arguments.shop_artifact_digest,
-        )
-    except (KeyError, OSError, TypeError, VerificationError) as error:
-        raise SystemExit(f"sqlmap alert replay verification: {error}") from error
-    print("verified sqlmap alert replay")
+        verify(_json(args.result), args.shop, args.engine, args)
+    except (OSError, sigma_engine.EngineError, VerificationError) as error:
+        parser.error(str(error))
     return 0
 
 

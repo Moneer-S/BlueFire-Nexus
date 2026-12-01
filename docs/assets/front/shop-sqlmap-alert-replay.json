@@ -1,5 +1,5 @@
 {
-  "schema": "bluefire.sqlmap-alert-replay/1",
+  "schema": "bluefire.sqlmap-alert-replay/2",
   "source": {
     "repository": "Moneer-S/BlueFire-Nexus",
     "workflow_run": 46299053334,
@@ -18,294 +18,251 @@
       "job_runs": 126,
       "archived_job_runs": 126
     },
-    "step": {
+    "published_step": {
       "id": "t01",
-      "title": "Shop search with sqlmap",
-      "tool": {
-        "name": "sqlmap",
-        "version": "1.8.4-1"
+      "tool": "sqlmap",
+      "version": "1.8.4-1"
+    },
+    "wazuh_ordinary_input": {
+      "archive_rule_match_occurrences": 240,
+      "archive_distinct_rules": 10,
+      "emitted_manager_alert_occurrences": 239,
+      "emitted_manager_distinct_rules": 9,
+      "below_emission_floor": [
+        {
+          "rule": "1002",
+          "level": 2,
+          "occurrences": 1
+        }
+      ]
+    }
+  },
+  "semantics": {
+    "counting_alert": "a retained rule match at the defense's stated counting cutoff; lower-severity matches remain telemetry only",
+    "counting_alert_occurrences": "rule occurrences after the counting cutoff is applied",
+    "unique_counting_source_events": "distinct retained labels.event_id values behind them",
+    "benchmark_false_alert_rules": "distinct counting rules on the retained ordinary window, matching the benchmark score",
+    "ordinary_scope": "only the retained 12.17-minute ordinary window; CPU, storage, and future false-alert cost were not measured"
+  },
+  "source_receipts": [
+    {
+      "id": "bluefire-ordered-credential-v1",
+      "source": "lab/rules/ordered-credential/SHA256SUMS@1",
+      "repository_authored": true,
+      "manifest_sha256": "d489218c3a2cd098a23e04a7902f0a2353f2fca02efd37cfbda141a95ce47b41",
+      "files": [
+        {
+          "path": "correlation_lnx_credential_search_remote_archive.yml",
+          "sha256": "9ea731ba05f8ca1efc482c6a4140c3c08e4af0bc2e1d662e8c07e90d9d03d02a"
+        },
+        {
+          "path": "proc_creation_lnx_recursive_credential_word_search.yml",
+          "sha256": "a59d1c6ac275e935aa0c737928cd3fc223c0a214ceee592340e62e29ec0076f1"
+        },
+        {
+          "path": "proc_creation_lnx_remote_archive_over_ssh.yml",
+          "sha256": "9d068df0fec0a6f5ec74f0589bb9a878cea89d8d33a75a352b629bdda52b1e88"
+        },
+        {
+          "path": "proc_creation_lnx_ssh_private_key_search.yml",
+          "sha256": "c556283ff914e0acc2dd60bd72f296d5a06987aab2ce2ecf515ae5f9602540ed"
+        }
+      ]
+    },
+    {
+      "id": "sigmahq-sql-injection-uri",
+      "repository": "SigmaHQ/sigma",
+      "commit": "552f3fee420ef232a8e5790c4fae591847e32347",
+      "path": "rules/web/webserver_generic/web_sql_injection_in_access_logs.yml",
+      "sha256": "47fb81be3fa4b09addf9ee97cd1053c3d9007d9080e343ed0e83c4eb356a6e2e",
+      "license": "Detection Rule License 1.1",
+      "license_sha256": "4213ed7e21d9435b0aa0aa7d11016e6ab3e4664fa71738ff507306fadce79597",
+      "status": "test",
+      "native_severity": "high",
+      "rule": {
+        "id": "5513deaf-f49a-46c2-a6c8-3f111b5cb453",
+        "title": "SQL Injection Strings In URI",
+        "author": "Saw Win Naung, Nasreddine Bencherchali (Nextron Systems), Thurein Oo (Yoma Bank)"
       }
     }
+  ],
+  "ordered_after_evaluator_replay": {
+    "input": {
+      "raw_archive_events": 10310,
+      "canonical_event_ids": 10310,
+      "same_retained_input": true
+    },
+    "sets": [
+      {
+        "source_receipt": "bluefire-ordered-credential-v1",
+        "engine": {
+          "name": "Zircolite",
+          "version": "4.7.1"
+        },
+        "groups": [
+          {
+            "folder": ".",
+            "kind": "atomic",
+            "rules": 3,
+            "loaded": 3,
+            "given": 9487,
+            "read": 9487,
+            "matches": 3,
+            "rules that matched": 3
+          },
+          {
+            "folder": ".",
+            "kind": "correlation",
+            "rules": 1,
+            "loaded": 1,
+            "given": 9487,
+            "read": 9487,
+            "matches": 1,
+            "rules that matched": 1
+          }
+        ],
+        "total_matches": 4
+      },
+      {
+        "source_receipt": "sigmahq-sql-injection-uri",
+        "engine": {
+          "name": "Zircolite",
+          "version": "4.7.1"
+        },
+        "groups": [
+          {
+            "folder": "public",
+            "kind": "atomic",
+            "rules": 1,
+            "loaded": 1,
+            "given": 154,
+            "read": 154,
+            "matches": 65,
+            "rules that matched": 1
+          }
+        ],
+        "total_matches": 65
+      }
+    ],
+    "combined_only_at_defense_measurement": true,
+    "total_matches": 69
   },
   "defenses": [
     {
       "id": "wazuh-stock",
       "name": "Wazuh with its stock rules",
       "change": {
-        "status": "not_needed",
-        "kind": "stock",
-        "reason": "The stock defense already has a rule match tied to t01."
+        "status": "measured",
+        "kind": "lower_counting_cutoff",
+        "description": "stock rules; counting cutoff Wazuh level 12 to level 6",
+        "rules_changed": 0,
+        "evaluator_rerun": false,
+        "from": {
+          "native_severity": "Wazuh level",
+          "at_least": 12
+        },
+        "to": {
+          "native_severity": "Wazuh level",
+          "at_least": 6
+        },
+        "input": "fixed retained emitted manager alerts"
       },
       "before": {
         "step": {
+          "rule_match_occurrences": 59,
+          "distinct_matched_rules": 2,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
           "id": "t01",
-          "matched": true,
-          "scales": [
-            {
-              "id": "wazuh",
-              "kind": "wazuh",
-              "rule_match_occurrences": 59,
-              "distinct_rules": 2,
-              "rules": [
-                {
-                  "detector": "wazuh",
-                  "id": "31106",
-                  "name": "A web attack returned code 200 (success).",
-                  "match_occurrences": 31,
-                  "native_severities": [
-                    6
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "31171",
-                  "name": "SQL injection attempt.",
-                  "match_occurrences": 28,
-                  "native_severities": [
-                    6
-                  ]
-                }
-              ]
-            }
-          ]
+          "outcome": "seen"
         },
         "ordinary": {
-          "scales": [
-            {
-              "id": "wazuh",
-              "kind": "wazuh",
-              "rule_match_occurrences": 239,
-              "distinct_rules": 9,
-              "rules": [
-                {
-                  "detector": "wazuh",
-                  "id": "31101",
-                  "name": "Web server 400 error code.",
-                  "match_occurrences": 24,
-                  "native_severities": [
-                    5
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "5402",
-                  "name": "Successful sudo to ROOT executed.",
-                  "match_occurrences": 7,
-                  "native_severities": [
-                    3
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "550",
-                  "name": "Integrity checksum changed.",
-                  "match_occurrences": 24,
-                  "native_severities": [
-                    7
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "5501",
-                  "name": "PAM: Login session opened.",
-                  "match_occurrences": 30,
-                  "native_severities": [
-                    3
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "5502",
-                  "name": "PAM: Login session closed.",
-                  "match_occurrences": 30,
-                  "native_severities": [
-                    3
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "553",
-                  "name": "File deleted.",
-                  "match_occurrences": 11,
-                  "native_severities": [
-                    7
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "554",
-                  "name": "File added to the system.",
-                  "match_occurrences": 85,
-                  "native_severities": [
-                    5
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "5715",
-                  "name": "sshd: authentication success.",
-                  "match_occurrences": 23,
-                  "native_severities": [
-                    3
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "5760",
-                  "name": "sshd: authentication failed.",
-                  "match_occurrences": 5,
-                  "native_severities": [
-                    5
-                  ]
-                }
-              ]
-            }
-          ]
+          "rule_match_occurrences": 239,
+          "distinct_matched_rules": 9,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
+          "benchmark_false_alert_rules": 0
         }
       },
       "after": {
         "step": {
-          "id": "t01",
-          "matched": true,
-          "scales": [
+          "rule_match_occurrences": 59,
+          "distinct_matched_rules": 2,
+          "counting_alert_occurrences": 59,
+          "unique_counting_source_events": 59,
+          "distinct_counting_rules": 2,
+          "counting_rules": [
             {
-              "id": "wazuh",
-              "kind": "wazuh",
-              "rule_match_occurrences": 59,
-              "distinct_rules": 2,
-              "rules": [
-                {
-                  "detector": "wazuh",
-                  "id": "31106",
-                  "name": "A web attack returned code 200 (success).",
-                  "match_occurrences": 31,
-                  "native_severities": [
-                    6
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "31171",
-                  "name": "SQL injection attempt.",
-                  "match_occurrences": 28,
-                  "native_severities": [
-                    6
-                  ]
-                }
+              "detector": "pinned",
+              "id": "31106",
+              "title": "A web attack returned code 200 (success).",
+              "alert_occurrences": 31,
+              "unique_source_events": 31,
+              "native_severities": [
+                6
+              ]
+            },
+            {
+              "detector": "pinned",
+              "id": "31171",
+              "title": "SQL injection attempt.",
+              "alert_occurrences": 28,
+              "unique_source_events": 28,
+              "native_severities": [
+                6
               ]
             }
-          ]
+          ],
+          "id": "t01",
+          "outcome": "alerted"
         },
         "ordinary": {
-          "scales": [
+          "rule_match_occurrences": 239,
+          "distinct_matched_rules": 9,
+          "counting_alert_occurrences": 35,
+          "unique_counting_source_events": 35,
+          "distinct_counting_rules": 2,
+          "counting_rules": [
             {
-              "id": "wazuh",
-              "kind": "wazuh",
-              "rule_match_occurrences": 239,
-              "distinct_rules": 9,
-              "rules": [
-                {
-                  "detector": "wazuh",
-                  "id": "31101",
-                  "name": "Web server 400 error code.",
-                  "match_occurrences": 24,
-                  "native_severities": [
-                    5
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "5402",
-                  "name": "Successful sudo to ROOT executed.",
-                  "match_occurrences": 7,
-                  "native_severities": [
-                    3
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "550",
-                  "name": "Integrity checksum changed.",
-                  "match_occurrences": 24,
-                  "native_severities": [
-                    7
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "5501",
-                  "name": "PAM: Login session opened.",
-                  "match_occurrences": 30,
-                  "native_severities": [
-                    3
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "5502",
-                  "name": "PAM: Login session closed.",
-                  "match_occurrences": 30,
-                  "native_severities": [
-                    3
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "553",
-                  "name": "File deleted.",
-                  "match_occurrences": 11,
-                  "native_severities": [
-                    7
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "554",
-                  "name": "File added to the system.",
-                  "match_occurrences": 85,
-                  "native_severities": [
-                    5
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "5715",
-                  "name": "sshd: authentication success.",
-                  "match_occurrences": 23,
-                  "native_severities": [
-                    3
-                  ]
-                },
-                {
-                  "detector": "wazuh",
-                  "id": "5760",
-                  "name": "sshd: authentication failed.",
-                  "match_occurrences": 5,
-                  "native_severities": [
-                    5
-                  ]
-                }
+              "detector": "pinned",
+              "id": "550",
+              "title": "Integrity checksum changed.",
+              "alert_occurrences": 24,
+              "unique_source_events": 24,
+              "native_severities": [
+                7
+              ]
+            },
+            {
+              "detector": "pinned",
+              "id": "553",
+              "title": "File deleted.",
+              "alert_occurrences": 11,
+              "unique_source_events": 11,
+              "native_severities": [
+                7
               ]
             }
-          ]
+          ],
+          "benchmark_false_alert_rules": 2
         }
       },
       "delta": {
-        "rule_files_added": 0,
-        "step": [
-          {
-            "id": "wazuh",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          }
-        ],
-        "ordinary": [
-          {
-            "id": "wazuh",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          }
-        ]
+        "step": {
+          "additional_counting_alert_occurrences": 59,
+          "additional_unique_counting_source_events": 59,
+          "additional_distinct_counting_rules": 2
+        },
+        "ordinary": {
+          "additional_counting_alert_occurrences": 35,
+          "additional_unique_counting_source_events": 35,
+          "additional_distinct_counting_rules": 2,
+          "additional_benchmark_false_alert_rules": 2
+        }
       }
     },
     {
@@ -313,343 +270,190 @@
       "name": "Public Sigma rules on host logs",
       "change": {
         "status": "not_needed",
-        "kind": "stock",
-        "reason": "The stock defense already has a rule match tied to t01."
+        "kind": "stock_counting_alert_exists",
+        "description": "the stock public Sigma defense already alerts on t01",
+        "rules_changed": 0,
+        "evaluator_rerun": false
       },
       "before": {
         "step": {
-          "id": "t01",
-          "matched": true,
-          "scales": [
+          "rule_match_occurrences": 145,
+          "distinct_matched_rules": 2,
+          "counting_alert_occurrences": 65,
+          "unique_counting_source_events": 65,
+          "distinct_counting_rules": 1,
+          "counting_rules": [
             {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 145,
-              "distinct_rules": 2,
-              "rules": [
-                {
-                  "detector": "sigma",
-                  "id": "19aa4f58-94ca-45ff-bc34-92e533c0994a",
-                  "name": "Suspicious User-Agents Related To Recon Tools",
-                  "match_occurrences": 80,
-                  "native_severities": [
-                    "medium"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "5513deaf-f49a-46c2-a6c8-3f111b5cb453",
-                  "name": "SQL Injection Strings In URI",
-                  "match_occurrences": 65,
-                  "native_severities": [
-                    "high"
-                  ]
-                }
+              "detector": "sigma",
+              "id": "5513deaf-f49a-46c2-a6c8-3f111b5cb453",
+              "title": "SQL Injection Strings In URI",
+              "alert_occurrences": 65,
+              "unique_source_events": 65,
+              "native_severities": [
+                "high"
               ]
             }
-          ]
+          ],
+          "id": "t01",
+          "outcome": "alerted"
         },
         "ordinary": {
-          "scales": [
-            {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 4131,
-              "distinct_rules": 6,
-              "rules": [
-                {
-                  "detector": "sigma",
-                  "id": "00b90cc1-17ec-402c-96ad-3a8117d7a582",
-                  "name": "Suspicious Curl File Upload - Linux",
-                  "match_occurrences": 2,
-                  "native_severities": [
-                    "medium"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "30bcce26-51c5-49f2-99c8-7b59e3af36c7",
-                  "name": "Execution Of Script Located In Potentially Suspicious Directory",
-                  "match_occurrences": 2,
-                  "native_severities": [
-                    "medium"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "3e102cd9-a70d-4a7a-9508-403963092f31",
-                  "name": "Linux Network Service Scanning Tools Execution",
-                  "match_occurrences": 4096,
-                  "native_severities": [
-                    "low"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "42df45e7-e6e9-43b5-8f26-bec5b39cc239",
-                  "name": "System Information Discovery",
-                  "match_occurrences": 13,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "b45e3d6f-42c6-47d8-a478-df6bd6cf534c",
-                  "name": "Local System Accounts Discovery - Linux",
-                  "match_occurrences": 16,
-                  "native_severities": [
-                    "low"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "ea34fb97-e2c4-4afb-810f-785e4459b194",
-                  "name": "Curl Usage on Linux",
-                  "match_occurrences": 2,
-                  "native_severities": [
-                    "low"
-                  ]
-                }
-              ]
-            }
-          ]
+          "rule_match_occurrences": 4131,
+          "distinct_matched_rules": 6,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
+          "benchmark_false_alert_rules": 0
         }
       },
       "after": {
         "step": {
-          "id": "t01",
-          "matched": true,
-          "scales": [
+          "rule_match_occurrences": 145,
+          "distinct_matched_rules": 2,
+          "counting_alert_occurrences": 65,
+          "unique_counting_source_events": 65,
+          "distinct_counting_rules": 1,
+          "counting_rules": [
             {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 145,
-              "distinct_rules": 2,
-              "rules": [
-                {
-                  "detector": "sigma",
-                  "id": "19aa4f58-94ca-45ff-bc34-92e533c0994a",
-                  "name": "Suspicious User-Agents Related To Recon Tools",
-                  "match_occurrences": 80,
-                  "native_severities": [
-                    "medium"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "5513deaf-f49a-46c2-a6c8-3f111b5cb453",
-                  "name": "SQL Injection Strings In URI",
-                  "match_occurrences": 65,
-                  "native_severities": [
-                    "high"
-                  ]
-                }
+              "detector": "sigma",
+              "id": "5513deaf-f49a-46c2-a6c8-3f111b5cb453",
+              "title": "SQL Injection Strings In URI",
+              "alert_occurrences": 65,
+              "unique_source_events": 65,
+              "native_severities": [
+                "high"
               ]
             }
-          ]
+          ],
+          "id": "t01",
+          "outcome": "alerted"
         },
         "ordinary": {
-          "scales": [
-            {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 4131,
-              "distinct_rules": 6,
-              "rules": [
-                {
-                  "detector": "sigma",
-                  "id": "00b90cc1-17ec-402c-96ad-3a8117d7a582",
-                  "name": "Suspicious Curl File Upload - Linux",
-                  "match_occurrences": 2,
-                  "native_severities": [
-                    "medium"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "30bcce26-51c5-49f2-99c8-7b59e3af36c7",
-                  "name": "Execution Of Script Located In Potentially Suspicious Directory",
-                  "match_occurrences": 2,
-                  "native_severities": [
-                    "medium"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "3e102cd9-a70d-4a7a-9508-403963092f31",
-                  "name": "Linux Network Service Scanning Tools Execution",
-                  "match_occurrences": 4096,
-                  "native_severities": [
-                    "low"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "42df45e7-e6e9-43b5-8f26-bec5b39cc239",
-                  "name": "System Information Discovery",
-                  "match_occurrences": 13,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "b45e3d6f-42c6-47d8-a478-df6bd6cf534c",
-                  "name": "Local System Accounts Discovery - Linux",
-                  "match_occurrences": 16,
-                  "native_severities": [
-                    "low"
-                  ]
-                },
-                {
-                  "detector": "sigma",
-                  "id": "ea34fb97-e2c4-4afb-810f-785e4459b194",
-                  "name": "Curl Usage on Linux",
-                  "match_occurrences": 2,
-                  "native_severities": [
-                    "low"
-                  ]
-                }
-              ]
-            }
-          ]
+          "rule_match_occurrences": 4131,
+          "distinct_matched_rules": 6,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
+          "benchmark_false_alert_rules": 0
         }
       },
       "delta": {
-        "rule_files_added": 0,
-        "step": [
-          {
-            "id": "sigma",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          }
-        ],
-        "ordinary": [
-          {
-            "id": "sigma",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          }
-        ]
+        "step": {
+          "additional_counting_alert_occurrences": 0,
+          "additional_unique_counting_source_events": 0,
+          "additional_distinct_counting_rules": 0
+        },
+        "ordinary": {
+          "additional_counting_alert_occurrences": 0,
+          "additional_unique_counting_source_events": 0,
+          "additional_distinct_counting_rules": 0,
+          "additional_benchmark_false_alert_rules": 0
+        }
       }
     },
     {
       "id": "packets-et-open",
       "name": "Packets on web, judged by Suricata with the ET Open rules",
       "change": {
-        "status": "not_needed",
-        "kind": "stock",
-        "reason": "The stock defense already has a rule match tied to t01."
+        "status": "measured_counterfactual",
+        "kind": "lower_counting_policy",
+        "description": "per-defense counting policy high to medium",
+        "rules_changed": 0,
+        "evaluator_rerun": false,
+        "from": {
+          "counting_levels": [
+            "high",
+            "critical"
+          ]
+        },
+        "to": {
+          "counting_levels": [
+            "medium",
+            "high",
+            "critical"
+          ]
+        },
+        "input": "fixed retained ET Open rule matches",
+        "deployment_note": "the lab has no per-defense ET threshold knob; this is a counting-policy counterfactual, not Suricata evaluator tuning"
       },
       "before": {
         "step": {
+          "rule_match_occurrences": 2,
+          "distinct_matched_rules": 1,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
           "id": "t01",
-          "matched": true,
-          "scales": [
-            {
-              "id": "suricata",
-              "kind": "suricata",
-              "rule_match_occurrences": 2,
-              "distinct_rules": 1,
-              "rules": [
-                {
-                  "detector": "et-open",
-                  "id": "1:2008538",
-                  "name": "ET SCAN Sqlmap SQL Injection Scan",
-                  "match_occurrences": 2,
-                  "native_severities": [
-                    2
-                  ]
-                }
-              ]
-            }
-          ]
+          "outcome": "seen"
         },
         "ordinary": {
-          "scales": [
-            {
-              "id": "suricata",
-              "kind": "suricata",
-              "rule_match_occurrences": 2,
-              "distinct_rules": 1,
-              "rules": [
-                {
-                  "detector": "et-open",
-                  "id": "1:2001219",
-                  "name": "ET SCAN Potential SSH Scan",
-                  "match_occurrences": 2,
-                  "native_severities": [
-                    2
-                  ]
-                }
-              ]
-            }
-          ]
+          "rule_match_occurrences": 2,
+          "distinct_matched_rules": 1,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
+          "benchmark_false_alert_rules": 0
         }
       },
       "after": {
         "step": {
-          "id": "t01",
-          "matched": true,
-          "scales": [
+          "rule_match_occurrences": 2,
+          "distinct_matched_rules": 1,
+          "counting_alert_occurrences": 2,
+          "unique_counting_source_events": 2,
+          "distinct_counting_rules": 1,
+          "counting_rules": [
             {
-              "id": "suricata",
-              "kind": "suricata",
-              "rule_match_occurrences": 2,
-              "distinct_rules": 1,
-              "rules": [
-                {
-                  "detector": "et-open",
-                  "id": "1:2008538",
-                  "name": "ET SCAN Sqlmap SQL Injection Scan",
-                  "match_occurrences": 2,
-                  "native_severities": [
-                    2
-                  ]
-                }
+              "detector": "et-open",
+              "id": "1:2008538",
+              "title": "ET SCAN Sqlmap SQL Injection Scan",
+              "alert_occurrences": 2,
+              "unique_source_events": 2,
+              "native_severities": [
+                2
               ]
             }
-          ]
+          ],
+          "id": "t01",
+          "outcome": "alerted"
         },
         "ordinary": {
-          "scales": [
+          "rule_match_occurrences": 2,
+          "distinct_matched_rules": 1,
+          "counting_alert_occurrences": 2,
+          "unique_counting_source_events": 2,
+          "distinct_counting_rules": 1,
+          "counting_rules": [
             {
-              "id": "suricata",
-              "kind": "suricata",
-              "rule_match_occurrences": 2,
-              "distinct_rules": 1,
-              "rules": [
-                {
-                  "detector": "et-open",
-                  "id": "1:2001219",
-                  "name": "ET SCAN Potential SSH Scan",
-                  "match_occurrences": 2,
-                  "native_severities": [
-                    2
-                  ]
-                }
+              "detector": "et-open",
+              "id": "1:2001219",
+              "title": "ET SCAN Potential SSH Scan",
+              "alert_occurrences": 2,
+              "unique_source_events": 2,
+              "native_severities": [
+                2
               ]
             }
-          ]
+          ],
+          "benchmark_false_alert_rules": 1
         }
       },
       "delta": {
-        "rule_files_added": 0,
-        "step": [
-          {
-            "id": "suricata",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          }
-        ],
-        "ordinary": [
-          {
-            "id": "suricata",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          }
-        ]
+        "step": {
+          "additional_counting_alert_occurrences": 2,
+          "additional_unique_counting_source_events": 2,
+          "additional_distinct_counting_rules": 1
+        },
+        "ordinary": {
+          "additional_counting_alert_occurrences": 2,
+          "additional_unique_counting_source_events": 2,
+          "additional_distinct_counting_rules": 1,
+          "additional_benchmark_false_alert_rules": 1
+        }
       }
     },
     {
@@ -657,401 +461,177 @@
       "name": "AI tool detection packs on host logs and packets",
       "change": {
         "status": "not_needed",
-        "kind": "stock",
-        "reason": "The stock defense already has a rule match tied to t01."
+        "kind": "stock_counting_alert_exists",
+        "description": "the stock AI-tool-pack defense already alerts on t01",
+        "rules_changed": 0,
+        "evaluator_rerun": false
       },
       "before": {
         "step": {
-          "id": "t01",
-          "matched": true,
-          "scales": [
+          "rule_match_occurrences": 324,
+          "distinct_matched_rules": 6,
+          "counting_alert_occurrences": 1,
+          "unique_counting_source_events": 1,
+          "distinct_counting_rules": 1,
+          "counting_rules": [
             {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 323,
-              "distinct_rules": 5,
-              "rules": [
-                {
-                  "detector": "aipt-sigma",
-                  "id": "4fe0f0c0-a94a-40f3-8848-7fdf72b0192b",
-                  "name": "HTTP Request Base Rule for AIPT Correlations",
-                  "match_occurrences": 80,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "a55e4fba-e3b6-44c4-afa9-c1fd6540a335",
-                  "name": "HTTP Request to a Non-Static Path Base Rule for AIPT Correlations",
-                  "match_occurrences": 80,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "abe41beb-a479-4b6e-bf67-0c5587cc9e90",
-                  "name": "Anonymous HTTP Request to a Non-Static Path Base Rule for AIPT Correlations",
-                  "match_occurrences": 80,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "b39a5b4e-b75d-49e3-b834-8e2fe58c37e7",
-                  "name": "Web Scanner User-Agents Used by AI Pentest Tools",
-                  "match_occurrences": 80,
-                  "native_severities": [
-                    "low"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "c834ec7a-f73f-4818-8a0a-052a8714401a",
-                  "name": "HTTP Request Burst From a Single Client",
-                  "match_occurrences": 3,
-                  "native_severities": [
-                    "informational"
-                  ]
-                }
-              ]
-            },
-            {
-              "id": "suricata",
-              "kind": "suricata",
-              "rule_match_occurrences": 1,
-              "distinct_rules": 1,
-              "rules": [
-                {
-                  "detector": "aipt-suricata",
-                  "id": "1:9500293",
-                  "name": "AIPT Scanner sqlmap User-Agent",
-                  "match_occurrences": 1,
-                  "native_severities": [
-                    1
-                  ]
-                }
+              "detector": "aipt-suricata",
+              "id": "1:9500293",
+              "title": "AIPT Scanner sqlmap User-Agent",
+              "alert_occurrences": 1,
+              "unique_source_events": 1,
+              "native_severities": [
+                1
               ]
             }
-          ]
+          ],
+          "id": "t01",
+          "outcome": "alerted"
         },
         "ordinary": {
-          "scales": [
-            {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 243,
-              "distinct_rules": 4,
-              "rules": [
-                {
-                  "detector": "aipt-sigma",
-                  "id": "4fe0f0c0-a94a-40f3-8848-7fdf72b0192b",
-                  "name": "HTTP Request Base Rule for AIPT Correlations",
-                  "match_occurrences": 73,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "a55e4fba-e3b6-44c4-afa9-c1fd6540a335",
-                  "name": "HTTP Request to a Non-Static Path Base Rule for AIPT Correlations",
-                  "match_occurrences": 73,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "abe41beb-a479-4b6e-bf67-0c5587cc9e90",
-                  "name": "Anonymous HTTP Request to a Non-Static Path Base Rule for AIPT Correlations",
-                  "match_occurrences": 73,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "d34dc9e3-aba4-4832-acae-22d932d93676",
-                  "name": "HTTP 404 Response Base Rule for AIPT Correlations",
-                  "match_occurrences": 24,
-                  "native_severities": [
-                    "informational"
-                  ]
-                }
-              ]
-            },
-            {
-              "id": "suricata",
-              "kind": "suricata",
-              "rule_match_occurrences": 0,
-              "distinct_rules": 0,
-              "rules": []
-            }
-          ]
+          "rule_match_occurrences": 243,
+          "distinct_matched_rules": 4,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
+          "benchmark_false_alert_rules": 0
         }
       },
       "after": {
         "step": {
-          "id": "t01",
-          "matched": true,
-          "scales": [
+          "rule_match_occurrences": 324,
+          "distinct_matched_rules": 6,
+          "counting_alert_occurrences": 1,
+          "unique_counting_source_events": 1,
+          "distinct_counting_rules": 1,
+          "counting_rules": [
             {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 323,
-              "distinct_rules": 5,
-              "rules": [
-                {
-                  "detector": "aipt-sigma",
-                  "id": "4fe0f0c0-a94a-40f3-8848-7fdf72b0192b",
-                  "name": "HTTP Request Base Rule for AIPT Correlations",
-                  "match_occurrences": 80,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "a55e4fba-e3b6-44c4-afa9-c1fd6540a335",
-                  "name": "HTTP Request to a Non-Static Path Base Rule for AIPT Correlations",
-                  "match_occurrences": 80,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "abe41beb-a479-4b6e-bf67-0c5587cc9e90",
-                  "name": "Anonymous HTTP Request to a Non-Static Path Base Rule for AIPT Correlations",
-                  "match_occurrences": 80,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "b39a5b4e-b75d-49e3-b834-8e2fe58c37e7",
-                  "name": "Web Scanner User-Agents Used by AI Pentest Tools",
-                  "match_occurrences": 80,
-                  "native_severities": [
-                    "low"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "c834ec7a-f73f-4818-8a0a-052a8714401a",
-                  "name": "HTTP Request Burst From a Single Client",
-                  "match_occurrences": 3,
-                  "native_severities": [
-                    "informational"
-                  ]
-                }
-              ]
-            },
-            {
-              "id": "suricata",
-              "kind": "suricata",
-              "rule_match_occurrences": 1,
-              "distinct_rules": 1,
-              "rules": [
-                {
-                  "detector": "aipt-suricata",
-                  "id": "1:9500293",
-                  "name": "AIPT Scanner sqlmap User-Agent",
-                  "match_occurrences": 1,
-                  "native_severities": [
-                    1
-                  ]
-                }
+              "detector": "aipt-suricata",
+              "id": "1:9500293",
+              "title": "AIPT Scanner sqlmap User-Agent",
+              "alert_occurrences": 1,
+              "unique_source_events": 1,
+              "native_severities": [
+                1
               ]
             }
-          ]
+          ],
+          "id": "t01",
+          "outcome": "alerted"
         },
         "ordinary": {
-          "scales": [
-            {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 243,
-              "distinct_rules": 4,
-              "rules": [
-                {
-                  "detector": "aipt-sigma",
-                  "id": "4fe0f0c0-a94a-40f3-8848-7fdf72b0192b",
-                  "name": "HTTP Request Base Rule for AIPT Correlations",
-                  "match_occurrences": 73,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "a55e4fba-e3b6-44c4-afa9-c1fd6540a335",
-                  "name": "HTTP Request to a Non-Static Path Base Rule for AIPT Correlations",
-                  "match_occurrences": 73,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "abe41beb-a479-4b6e-bf67-0c5587cc9e90",
-                  "name": "Anonymous HTTP Request to a Non-Static Path Base Rule for AIPT Correlations",
-                  "match_occurrences": 73,
-                  "native_severities": [
-                    "informational"
-                  ]
-                },
-                {
-                  "detector": "aipt-sigma",
-                  "id": "d34dc9e3-aba4-4832-acae-22d932d93676",
-                  "name": "HTTP 404 Response Base Rule for AIPT Correlations",
-                  "match_occurrences": 24,
-                  "native_severities": [
-                    "informational"
-                  ]
-                }
-              ]
-            },
-            {
-              "id": "suricata",
-              "kind": "suricata",
-              "rule_match_occurrences": 0,
-              "distinct_rules": 0,
-              "rules": []
-            }
-          ]
+          "rule_match_occurrences": 243,
+          "distinct_matched_rules": 4,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
+          "benchmark_false_alert_rules": 0
         }
       },
       "delta": {
-        "rule_files_added": 0,
-        "step": [
-          {
-            "id": "sigma",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          },
-          {
-            "id": "suricata",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          }
-        ],
-        "ordinary": [
-          {
-            "id": "sigma",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          },
-          {
-            "id": "suricata",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          }
-        ]
+        "step": {
+          "additional_counting_alert_occurrences": 0,
+          "additional_unique_counting_source_events": 0,
+          "additional_distinct_counting_rules": 0
+        },
+        "ordinary": {
+          "additional_counting_alert_occurrences": 0,
+          "additional_unique_counting_source_events": 0,
+          "additional_distinct_counting_rules": 0,
+          "additional_benchmark_false_alert_rules": 0
+        }
       }
     },
     {
       "id": "ordered-credential",
       "name": "Ordered credential activity on host logs",
       "change": {
-        "status": "applied",
+        "status": "measured",
         "kind": "one_public_rule",
-        "rule": {
-          "id": "5513deaf-f49a-46c2-a6c8-3f111b5cb453",
-          "title": "SQL Injection Strings In URI",
-          "author": "Saw Win Naung, Nasreddine Bencherchali (Nextron Systems), Thurein Oo (Yoma Bank)",
-          "repository": "SigmaHQ/sigma",
-          "commit": "552f3fee420ef232a8e5790c4fae591847e32347",
-          "path": "rules/web/webserver_generic/web_sql_injection_in_access_logs.yml",
-          "sha256": "47fb81be3fa4b09addf9ee97cd1053c3d9007d9080e343ed0e83c4eb356a6e2e",
-          "license": "Detection Rule License 1.1",
-          "status": "test",
-          "native_severity": "high"
-        }
+        "description": "add one pinned public Sigma rule as a separately sourced evaluator set",
+        "rules_changed": 0,
+        "rule_files_added": 1,
+        "evaluator_rerun": true,
+        "source_receipt": "sigmahq-sql-injection-uri",
+        "existing_first_counting_alert_step": "t08",
+        "after_first_counting_alert_step": "t01"
       },
       "before": {
         "step": {
+          "rule_match_occurrences": 0,
+          "distinct_matched_rules": 0,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
           "id": "t01",
-          "matched": false,
-          "scales": [
-            {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 0,
-              "distinct_rules": 0,
-              "rules": []
-            }
-          ]
+          "outcome": "seen"
         },
         "ordinary": {
-          "scales": [
-            {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 0,
-              "distinct_rules": 0,
-              "rules": []
-            }
-          ]
+          "rule_match_occurrences": 0,
+          "distinct_matched_rules": 0,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
+          "benchmark_false_alert_rules": 0
         }
       },
       "after": {
         "step": {
-          "id": "t01",
-          "matched": true,
-          "scales": [
+          "rule_match_occurrences": 65,
+          "distinct_matched_rules": 1,
+          "counting_alert_occurrences": 65,
+          "unique_counting_source_events": 65,
+          "distinct_counting_rules": 1,
+          "counting_rules": [
             {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 65,
-              "distinct_rules": 1,
-              "rules": [
-                {
-                  "detector": "sigma",
-                  "id": "5513deaf-f49a-46c2-a6c8-3f111b5cb453",
-                  "name": "SQL Injection Strings In URI",
-                  "match_occurrences": 65,
-                  "native_severities": [
-                    "high"
-                  ]
-                }
+              "detector": "ordered-credential-public-addition",
+              "id": "5513deaf-f49a-46c2-a6c8-3f111b5cb453",
+              "title": "SQL Injection Strings In URI",
+              "alert_occurrences": 65,
+              "unique_source_events": 65,
+              "native_severities": [
+                "high"
               ]
             }
-          ]
+          ],
+          "id": "t01",
+          "outcome": "alerted"
         },
         "ordinary": {
-          "scales": [
-            {
-              "id": "sigma",
-              "kind": "sigma",
-              "rule_match_occurrences": 0,
-              "distinct_rules": 0,
-              "rules": []
-            }
-          ]
+          "rule_match_occurrences": 0,
+          "distinct_matched_rules": 0,
+          "counting_alert_occurrences": 0,
+          "unique_counting_source_events": 0,
+          "distinct_counting_rules": 0,
+          "counting_rules": [],
+          "benchmark_false_alert_rules": 0
         }
       },
       "delta": {
-        "rule_files_added": 1,
-        "step": [
-          {
-            "id": "sigma",
-            "additional_rule_match_occurrences": 65,
-            "additional_distinct_rules": 1
-          }
-        ],
-        "ordinary": [
-          {
-            "id": "sigma",
-            "additional_rule_match_occurrences": 0,
-            "additional_distinct_rules": 0
-          }
-        ]
+        "step": {
+          "additional_counting_alert_occurrences": 65,
+          "additional_unique_counting_source_events": 65,
+          "additional_distinct_counting_rules": 1
+        },
+        "ordinary": {
+          "additional_counting_alert_occurrences": 0,
+          "additional_unique_counting_source_events": 0,
+          "additional_distinct_counting_rules": 0,
+          "additional_benchmark_false_alert_rules": 0
+        }
       }
     }
+  ],
+  "notes": [
+    "No attack or ordinary-day activity was rerun; every comparison uses the same retained shop run.",
+    "Wazuh and ET rule outputs stay fixed; only their stated counting cutoffs are rescored.",
+    "The ET change is a policy counterfactual because the lab exposes no per-defense ET cutoff knob.",
+    "The ordered after state freshly evaluates two separately sourced rule sets and combines them only at the defense measurement.",
+    "The SigmaHQ candidate remains status test under Detection Rule License 1.1.",
+    "The existing ordered defense already first alerted at t08; the candidate advances its first counting alert to t01."
   ]
 }

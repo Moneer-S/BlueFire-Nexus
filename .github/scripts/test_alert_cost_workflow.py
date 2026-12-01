@@ -20,10 +20,14 @@ def step(job: dict, name: str) -> dict:
 def test_retained_alert_costs_are_pinned_to_the_exact_successful_source() -> None:
     document = workflow()
     job = document["jobs"]["retained-alert-costs"]
+    checkout = step(job, "Checkout")
+    base = step(job, "Require the pull request base object")
 
     assert document["permissions"] == {"actions": "read", "contents": "read"}
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["timeout-minutes"] == "15"
+    assert checkout["with"] == {"persist-credentials": "false", "fetch-depth": "0"}
+    assert 'git cat-file -e "$BASE_SHA^{commit}"' in base["run"]
     assert job["env"] == {
         "SOURCE_RUN": "46299053334",
         "SOURCE_HEAD": "405e12fa6b19392864ceff078733e99e49da6ead",  # pragma: allowlist secret
@@ -33,6 +37,8 @@ def test_retained_alert_costs_are_pinned_to_the_exact_successful_source() -> Non
         "SHOP_ARTIFACT_ID": "15325982168",
         "SHOP_ARTIFACT_SIZE": "31681119",
         "SHOP_ARTIFACT_DIGEST": "sha256:368ac95e352acd9d591c34687328cb84a094fb5d7c8e480fa7902fe5ae783de6",
+        "ZIRCOLITE_URL": "https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip",
+        "ZIRCOLITE_DIGEST": "sha256:f09d3ba377ef0bf4899bba71b63ffca38d714f71765a716e46ad3549da5e316a",
     }
 
     authenticate = step(job, "Authenticate the source run and artifact records")["run"]
@@ -92,6 +98,7 @@ def test_shop_sqlmap_replay_uses_one_retained_input_and_an_independent_verifier(
     assert '--shop "${{ steps.retained.outputs.shop }}"' in verify
     assert "--ssh " not in derive and "--ssh " not in verify
     assert "--baseline docs/assets/front/alert-costs.json" in derive
+    assert '--engine "$ENGINE"' in derive and '--engine "$ENGINE"' in verify
     assert 'cmp "$tracked" "$RUNNER_TEMP/result/shop-sqlmap-alert-replay.json"' in compare
     assert "docs/assets/front/shop-sqlmap-alert-replay.json" in compare
     assert upload["uses"] == "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
@@ -100,6 +107,9 @@ def test_shop_sqlmap_replay_uses_one_retained_input_and_an_independent_verifier(
     assert names.index("Derive the shop sqlmap alert replay") < names.index(
         "Independently verify the shop sqlmap alert replay"
     )
+    assert names.index("Fetch the pinned offline rule engine") < names.index(
+        "Derive the shop sqlmap alert replay"
+    )
     assert names.index("Independently verify the shop sqlmap alert replay") < names.index(
         "The tracked sqlmap replay is the exact hosted result"
     )
@@ -107,5 +117,9 @@ def test_shop_sqlmap_replay_uses_one_retained_input_and_an_independent_verifier(
     builder = REPLAY_BUILDER.read_text(encoding="utf-8")
     verifier = REPLAY_VERIFIER.read_text(encoding="utf-8")
     assert "same_retained_input" in builder
+    assert "sigma_engine.evaluate_set" in builder
+    assert "sigma_engine.evaluate_set" in verifier
+    assert "combined_only_at_defense_measurement" in builder
+    assert "measured_counterfactual" in builder
     assert "def _measure(" in verifier
     assert "build_sqlmap_alert_replay" not in verifier
