@@ -24,6 +24,8 @@ def test_retained_alert_costs_are_pinned_to_the_exact_successful_source() -> Non
     base = step(job, "Require the pull request base object")
 
     assert document["permissions"] == {"actions": "read", "contents": "read"}
+    assert "lab/bluefire_lab/**" in document["on"]["pull_request"]["paths"]
+    assert "lab/pyproject.toml" in document["on"]["pull_request"]["paths"]
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["timeout-minutes"] == "15"
     assert checkout["with"] == {"persist-credentials": "false", "fetch-depth": "0"}

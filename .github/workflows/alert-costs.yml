@@ -13,6 +13,8 @@ on:
       - .github/scripts/verify_sqlmap_alert_replay.py
       - docs/assets/front/alert-costs.json
       - docs/assets/front/shop-sqlmap-alert-replay.json
+      - lab/bluefire_lab/**
+      - lab/pyproject.toml
   workflow_dispatch:
 
 permissions:
