@@ -340,11 +340,15 @@ def handler_for(gateway: Gateway):
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # A tool may open many connections at once; the default of 5 waiting ones resets the rest.
+    request_queue_size = 128
+
+
 def serve(settings: Settings, host: str, port: int) -> tuple[ThreadingHTTPServer, Gateway]:
     gateway = Gateway(settings)
-    server = ThreadingHTTPServer((host, port), handler_for(gateway))
-    server.daemon_threads = True
-    return server, gateway
+    return Server((host, port), handler_for(gateway)), gateway
 
 
 def parse_model(text: str) -> tuple[str, tuple[float, float]]:

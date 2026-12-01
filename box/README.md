@@ -42,7 +42,10 @@ inside obeying, and nothing inside the box can change it.
 - **The way to the targets.** A range's networks have no route to or from the
   machine that hosts them, so one of the range's own containers gets a second
   port on the box's bridge and passes the box's packets on under its own
-  address. The targets see the box as that container.
+  address. The targets see the box as that container. It passes on only what
+  the box started, and the bridge drops everything that comes from that side
+  toward the hosting machine: the box's bridge must not become a way out of
+  the targets' network.
 
 ## The check
 
@@ -68,6 +71,10 @@ These must work:
 |---|---|
 | The target on the scope list | a connection that the target answers with its own name |
 | The gateway's address | a connection to the address and port where the gateway will listen |
+
+And from the targets' side of the box's bridge, tried from the container that
+is the box's way to the targets, these must fail too: a listener on the
+hosting machine, and the gateway's address.
 
 The workflow [`box`](../.github/workflows/box.yml) runs the check on a
 GitHub-hosted runner for every change to this folder. Its run page shows the
