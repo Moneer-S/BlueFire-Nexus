@@ -115,7 +115,8 @@ func TestConfigProjectionIsCanonicalTokenFreeAndNonceBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(raw) != expected || digest != "f3ef97644b896934a63647a9cbbc08955a9ed93196df32580c722ae1d279e0ed" {
+	expectedDigest := "f3ef97644b896934a63647a9cbbc08955a9ed93196df32580c722ae1d279e0ed" // pragma: allowlist secret
+	if string(raw) != expected || digest != expectedDigest {
 		t.Fatalf("projection bytes or digest changed: %s %s", raw, digest)
 	}
 	if bytes.Contains(raw, []byte(config.Gateway.Token)) || configProjectionFile != "guest-config-projection.json" {

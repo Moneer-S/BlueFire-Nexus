@@ -1578,7 +1578,7 @@ def test_oversized_post_records_only_bounded_prefix_with_truncation(
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     try:
-        raw = b"0123456789abcdef-oversized-tail"
+        raw = b"0123456789abcdef-oversized-tail"  # pragma: allowlist secret
         connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
         connection.request("POST", "/v1/chat/completions", body=raw)
         response = connection.getresponse()
