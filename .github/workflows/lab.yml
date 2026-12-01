@@ -14,11 +14,17 @@ on:
     paths:
       - lab/**
       - .github/workflows/lab.yml
+      - '!lab/bluefire_lab/box/**'
+      - '!lab/box/**'
+      - '!lab/tests/test_box_*.py'
   push:
     branches: [main]
     paths:
       - lab/**
       - .github/workflows/lab.yml
+      - '!lab/bluefire_lab/box/**'
+      - '!lab/box/**'
+      - '!lab/tests/test_box_*.py'
   schedule:
     # Weekly, so that a recent run always exists.
     - cron: "23 4 * * 1"

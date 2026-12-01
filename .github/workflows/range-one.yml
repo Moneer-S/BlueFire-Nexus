@@ -18,12 +18,18 @@ on:
     paths:
       - lab/**
       - .github/workflows/range-one.yml
+      - '!lab/bluefire_lab/box/**'
+      - '!lab/box/**'
+      - '!lab/tests/test_box_*.py'
   push:
     branches:
       - main
     paths:
       - lab/**
       - .github/workflows/range-one.yml
+      - '!lab/bluefire_lab/box/**'
+      - '!lab/box/**'
+      - '!lab/tests/test_box_*.py'
   workflow_dispatch:
 
 permissions:

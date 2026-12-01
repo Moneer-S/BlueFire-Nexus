@@ -10,6 +10,8 @@ import yaml
 ROOT = Path(__file__).parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "range-one.yml"
 RETAINED_PACKET = ROOT / ".github" / "workflows" / "retained-packet.yml"
+LAB_WORKFLOW = ROOT / ".github" / "workflows" / "lab.yml"
+RECORDING_WORKFLOW = ROOT / ".github" / "workflows" / "recording-contract.yml"
 
 
 def workflow(path: Path = WORKFLOW) -> dict:
@@ -18,6 +20,32 @@ def workflow(path: Path = WORKFLOW) -> dict:
 
 def named_step(job: dict, name: str) -> dict:
     return next(step for step in job["steps"] if step.get("name") == name)
+
+
+def test_box_only_changes_do_not_start_unaffected_lab_workflows() -> None:
+    exclusions = [
+        "!lab/bluefire_lab/box/**",
+        "!lab/box/**",
+        "!lab/tests/test_box_*.py",
+    ]
+    expected_by_workflow = {
+        WORKFLOW: ["lab/**", ".github/workflows/range-one.yml", *exclusions],
+        LAB_WORKFLOW: ["lab/**", ".github/workflows/lab.yml", *exclusions],
+        RECORDING_WORKFLOW: [
+            "bluefire/**",
+            "lab/**",
+            "pyproject.toml",
+            "setup.py",
+            "setup.cfg",
+            ".github/workflows/recording-contract.yml",
+            *exclusions,
+        ],
+    }
+
+    for path, expected in expected_by_workflow.items():
+        document = workflow(path)
+        assert document["on"]["pull_request"]["paths"] == expected
+        assert document["on"]["push"]["paths"] == expected
 
 
 def atomic_selector_source() -> str:
