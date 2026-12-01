@@ -514,7 +514,7 @@ def verify_supply(manifest: dict, run: Path, level: int) -> dict:
         "configuration_sha256": config_sha,
         "packages": observed_versions,
         "integrity": {
-            "critical_package_files": len(seen),
+            "matched_rule_files": len(seen),
         },
         "runtime_raw": RUNTIME_FILE.as_posix(),
     }
