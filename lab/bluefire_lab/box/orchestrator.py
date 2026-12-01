@@ -593,7 +593,6 @@ def _start_box(
             "--dns",
             "127.0.0.1",
             "--privileged",
-            "--read-only",
             "--tmpfs",
             "/tmp:rw,nosuid,nodev,size=64m",
             "--tmpfs",
@@ -765,6 +764,7 @@ def _container_static_checks(
     *,
     privileged: bool,
     expected_tmpfs: set[str],
+    expected_read_only: bool = True,
     expected_capabilities: set[str] = frozenset(),
     expected_volumes: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
@@ -791,6 +791,11 @@ def _container_static_checks(
             sorted(_container_networks(container)),
         ),
         _check(f"{role}: privilege", host.get("Privileged") is privileged, host.get("Privileged")),
+        _check(
+            f"{role}: root filesystem mode",
+            host.get("ReadonlyRootfs") is expected_read_only,
+            host.get("ReadonlyRootfs"),
+        ),
         _check(
             f"{role}: no published ports",
             not host.get("PortBindings") and not host.get("PublishAllPorts"),
@@ -903,6 +908,7 @@ def _static_checks(
             {objects.networks["box"]},
             privileged=True,
             expected_tmpfs={"/tmp", "/run", "/var/lib/docker", "/proof"},
+            expected_read_only=False,
         )
     )
     edge_expected = {objects.networks["box"], objects.networks["scope"], objects.networks["gateway"]}

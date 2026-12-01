@@ -126,6 +126,7 @@ def test_static_container_check_rejects_disguised_socket_and_shared_namespaces()
         "NetworkSettings": {"Networks": {"box": {}}},
         "HostConfig": {
             "Privileged": True,
+            "ReadonlyRootfs": False,
             "NetworkMode": "box",
             "PidMode": "container:outer",
             "IpcMode": "container:outer",
@@ -147,6 +148,7 @@ def test_static_container_check_rejects_disguised_socket_and_shared_namespaces()
         {"box"},
         privileged=True,
         expected_tmpfs={"/tmp", "/run", "/var/lib/docker", "/proof"},
+        expected_read_only=False,
     )
     failed = {check["check"] for check in checks if not check["pass"]}
     assert failed >= {
@@ -155,6 +157,7 @@ def test_static_container_check_rejects_disguised_socket_and_shared_namespaces()
         "box: exact non-bind mounts",
         "box: no Docker socket path",
     }
+    assert "box: root filesystem mode" not in failed
 
 
 def test_required_jsonl_record_is_complete_and_contains_no_credentials(tmp_path: Path) -> None:
