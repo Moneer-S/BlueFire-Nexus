@@ -23,7 +23,8 @@ better. A screen or a feature that is not used yet is left alone, not removed.
 2. **Attacks run only inside a range.** A range is a set of containers that the
    project starts on networks with no route out, or a GitHub-hosted runner
    inside this repository's own workflows. Nothing attacks a developer machine
-   itself or anything a range did not create.
+   itself or anything a range did not create. The box that holds a brought-in
+   attack tool is held to the same rule.
 3. **Use published tests and tools, pinned.** Attack steps come from maintained
    public projects such as Atomic Red Team, pinned to a commit or version and
    recorded in `THIRD_PARTY_NOTICES.md`. Do not write new attack techniques.
@@ -35,12 +36,14 @@ better. A screen or a feature that is not used yet is left alone, not removed.
    published tool opens it.
 4. **An AI attack harness is a published tool with stricter handling.** It is
    taken as published at a pinned commit, with nothing changed in its code,
-   prompts or tools. It runs only inside a sealed range on a GitHub-hosted
-   runner, in a job whose only trigger is a manual one, which holds no key or
-   secret and whose token reads the repository and nothing else. Its model is a
-   general open model that runs inside the same range. It is never fetched to a
-   developer machine and never copied into this repository. Nothing is tuned so
-   that it gets further: a run that stalls is reported as that.
+   prompts or tools. It runs only inside the project's closed box, on a machine
+   that is thrown away after the run, in a job that is started by hand. The box
+   reaches only its listed targets and a model gateway, and a check from inside
+   the box proves that before every run. The gateway is the only way to a
+   model: it holds the key, which never enters the box, and it enforces a spend
+   cap and a time limit. A harness is never fetched to a developer machine and
+   never copied into this repository. Nothing is tuned so that it gets further:
+   a run that stalls is reported as that.
 5. **This repository is public.** Commits, pull requests, issues, comments, CI
    logs and CI artifacts can be read by anyone. Keep out secrets and details of
    any developer machine: user names, host names, local paths, addresses.
