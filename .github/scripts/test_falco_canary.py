@@ -26,16 +26,23 @@ class FalcoCanaryTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.supply = canary.load_supply(SUPPLY)
 
-    def metric(self, *, events: int = 12, drops: int = 0, matches: int = 1) -> dict:
+    def metric(
+        self,
+        *,
+        sample: int = 1,
+        events: int = 12,
+        drops: int = 0,
+        matches: int = 1,
+    ) -> dict:
         return {
-            "rule": "Falco internal: metrics snapshot",
-            "source": "internal",
+            "sample": sample,
             "output_fields": {
                 "falco.version": "0.45.2",
                 "scap.engine_name": "modern_bpf",
                 "falco.sha256_rules_file.falco_rules_yaml": (
                     "30a1a60263ab97650c851011468da03b17fc0096a7cfa3b6686eba5de73b865b"
                 ),
+                "falco.num_evts": events,
                 "scap.n_evts": events,
                 "scap.n_drops": drops,
                 "scap.n_drops_buffer_total": drops,
@@ -85,11 +92,25 @@ class FalcoCanaryTests(unittest.TestCase):
         )
 
     def test_metrics_require_modern_bpf_exact_rules_and_zero_loss(self) -> None:
-        first = self.metric(events=10, matches=0)
-        final = self.metric(events=14, matches=1)
+        first = self.metric(sample=1, events=10, matches=0)
+        final = self.metric(sample=2, events=14, matches=1)
         summary = canary.metrics_summary([first, final], self.supply)
         self.assertEqual(summary["snapshots"], 2)
+        self.assertEqual(
+            summary["record_shapes"],
+            {
+                "documents": 2,
+                "shapes": [
+                    {
+                        "count": 2,
+                        "keys": ["output_fields", "sample"],
+                        "types": {"output_fields": "object", "sample": "integer"},
+                    }
+                ],
+            },
+        )
         self.assertEqual(summary["captured_events"], 14)
+        self.assertEqual(summary["processed_events"], 14)
         self.assertEqual(summary["target_rule_matches"], 1)
         self.assertTrue(all(value == 0 for value in summary["drop_counters"].values()))
 
@@ -99,6 +120,14 @@ class FalcoCanaryTests(unittest.TestCase):
             canary.metrics_summary([lost], self.supply)
         self.assertEqual(
             (caught.exception.stage, caught.exception.code), ("metrics", "nonzero-drop-counter")
+        )
+
+        wrapped = copy.deepcopy(final)
+        wrapped["rule"] = "Falco internal: metrics snapshot"
+        with self.assertRaises(canary.CanaryError) as caught:
+            canary.metrics_summary([wrapped], self.supply)
+        self.assertEqual(
+            (caught.exception.stage, caught.exception.code), ("metrics", "wrong-record")
         )
 
     def test_real_event_is_bound_to_exact_container_argument_tag_and_time(self) -> None:

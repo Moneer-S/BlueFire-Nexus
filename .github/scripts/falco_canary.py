@@ -227,19 +227,59 @@ def _number(value: Any) -> bool:
     return type(value) in (int, float) and value >= 0
 
 
+def _json_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if type(value) is bool:
+        return "boolean"
+    if type(value) is int:
+        return "integer"
+    if type(value) is float:
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "invalid"
+
+
+def metrics_shape_receipt(documents: list[dict[str, Any]]) -> dict[str, Any]:
+    shapes: dict[tuple[tuple[str, ...], tuple[tuple[str, str], ...]], int] = {}
+    for document in documents:
+        require(
+            all(isinstance(key, str) for key in document), "metrics", "invalid-top-level-key"
+        )
+        keys = tuple(sorted(document))
+        types = tuple((key, _json_type(document[key])) for key in keys)
+        shapes[(keys, types)] = shapes.get((keys, types), 0) + 1
+    return {
+        "documents": len(documents),
+        "shapes": [
+            {"count": count, "keys": list(keys), "types": dict(types)}
+            for (keys, types), count in sorted(shapes.items())
+        ],
+    }
+
+
 def metrics_summary(documents: list[dict[str, Any]], supply: dict[str, Any]) -> dict[str, Any]:
     require(bool(documents), "metrics", "no-snapshots")
     snapshots: list[dict[str, Any]] = []
     drop_counters: dict[str, int | float] = {}
+    record_shapes = metrics_shape_receipt(documents)
+    previous_sample = -1
     health_keys: set[str] = set()
+    previous_processed = -1
     previous_events = -1
     rules_hash_key = "falco.sha256_rules_file.falco_rules_yaml"
     target_key = "falco.rules." + supply["canary"]["rule"].replace(" ", "_")
     for document in documents:
-        require(
-            document.get("rule") == "Falco internal: metrics snapshot", "metrics", "wrong-record"
-        )
-        require(document.get("source") == "internal", "metrics", "wrong-source")
+        require(set(document) == {"sample", "output_fields"}, "metrics", "wrong-record")
+        sample = document.get("sample")
+        require(type(sample) is int and sample >= 0, "metrics", "bad-sample")
+        require(sample >= previous_sample, "metrics", "sample-regressed")
+        previous_sample = sample
         fields = document.get("output_fields")
         require(isinstance(fields, dict), "metrics", "missing-fields")
         require(
@@ -262,6 +302,12 @@ def metrics_summary(documents: list[dict[str, Any]], supply: dict[str, Any]) -> 
         require(type(events) is int and events >= 0, "metrics", "bad-event-counter")
         require(events >= previous_events, "metrics", "event-counter-regressed")
         previous_events = events
+        processed = fields.get("falco.num_evts")
+        require(type(processed) is int and processed >= 0, "metrics", "bad-processed-counter")
+        require(
+            processed >= previous_processed, "metrics", "processed-counter-regressed"
+        )
+        previous_processed = processed
         for key, value in fields.items():
             if "drop" in key.lower():
                 require(_number(value), "metrics", "bad-drop-counter")
@@ -271,6 +317,7 @@ def metrics_summary(documents: list[dict[str, Any]], supply: dict[str, Any]) -> 
                 key
                 in {
                     "falco.version",
+                    "falco.num_evts",
                     "scap.engine_name",
                     "scap.n_evts",
                     "falco.outputs_queue_num_drops",
@@ -291,9 +338,12 @@ def metrics_summary(documents: list[dict[str, Any]], supply: dict[str, Any]) -> 
         "snapshots": len(snapshots),
         "first_events": snapshots[0]["scap.n_evts"],
         "captured_events": final["scap.n_evts"],
+        "first_processed_events": snapshots[0]["falco.num_evts"],
+        "processed_events": final["falco.num_evts"],
         "target_rule_matches": final.get(target_key),
         "drop_counters": dict(sorted(drop_counters.items())),
         "observed_keys": sorted(health_keys),
+        "record_shapes": record_shapes,
     }
 
 
@@ -1183,6 +1233,7 @@ def wait_ready(
     runner: CommandRunner,
     sensor_dir: Path,
     supply: dict[str, Any],
+    report: dict[str, Any],
     *,
     timeout: int = 45,
 ) -> tuple[dict[str, Any], bytes]:
@@ -1199,9 +1250,11 @@ def wait_ready(
         )
         if metrics_data and all(markers.values()):
             try:
-                summary = metrics_summary(
-                    json_documents(metrics_data, "metrics", "invalid-json"), supply
-                )
+                documents = json_documents(metrics_data, "metrics", "invalid-json")
+                report["health"] = {
+                    "metrics_record_shapes": metrics_shape_receipt(documents)
+                }
+                summary = metrics_summary(documents, supply)
             except CanaryError as error:
                 if error.code == "no-snapshots":
                     time.sleep(1)
@@ -1595,7 +1648,7 @@ def run_hosted(supply_path: Path, private_arg: Path, result_arg: Path) -> int:
         )
         inspect = _docker_inspect(runner, SENSOR_NAME, "sensor-boundary", "boundary")
         report["boundary"] = verify_boundary(inspect, sensor_dir, tracefs)
-        readiness, operational = wait_ready(runner, sensor_dir, supply)
+        readiness, operational = wait_ready(runner, sensor_dir, supply, report)
         during = snapshot_bpf(runner, bpftool, "during")
 
         (
@@ -1662,8 +1715,10 @@ def run_hosted(supply_path: Path, private_arg: Path, result_arg: Path) -> int:
         )
         report["health"] = {
             "metrics_snapshots": final_health["snapshots"],
+            "metrics_record_shapes": final_health["record_shapes"],
             "captured_events": final_health["captured_events"],
             "captured_events_increased": True,
+            "processed_events": final_health["processed_events"],
             "target_rule_matches": final_health["target_rule_matches"],
             "drop_counters": final_health["drop_counters"],
             "observed_metric_keys": final_health["observed_keys"],
