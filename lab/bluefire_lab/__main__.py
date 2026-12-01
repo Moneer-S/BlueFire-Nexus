@@ -97,7 +97,7 @@ def main(arguments: list[str] | None = None) -> int:
 
     boxing = commands.add_parser(
         "box",
-        help="build and prove the network boundary for a brought-in harness and the containers it starts",
+        help="validate the KVM-only box foundation; normal hosted proof is not integrated yet",
     )
     box_actions = boxing.add_subparsers(dest="box_action", required=True)
     box_validating = box_actions.add_parser(
@@ -108,9 +108,10 @@ def main(arguments: list[str] | None = None) -> int:
     )
     box_proving = box_actions.add_parser(
         "prove",
-        help=(
-            "on an explicitly authorized throwaway host, create the box and prove from it and its child "
-            "containers that only scope targets and the gateway are reachable"
+        help="disabled KVM foundation seam; only the planted pre-mutation check is available",
+        description=(
+            "Normal KVM boundary proof is disabled pending hosted runtime proof. "
+            "Only --plant extra-forward runs the pre-mutation static policy check."
         ),
     )
     box_proving.add_argument(

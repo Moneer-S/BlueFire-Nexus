@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from bluefire_lab import __main__ as cli
 
 
@@ -64,6 +66,17 @@ def test_box_prove_passes_explicit_hosted_acknowledgement(monkeypatch, tmp_path:
         == 3
     )
     assert called == [(scope, out, cache, guest_agent, True, "extra-forward")]
+
+
+def test_box_prove_help_states_that_normal_hosted_proof_is_disabled(capsys) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["box", "prove", "--help"])
+
+    assert stopped.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "Normal KVM boundary proof is disabled pending hosted runtime proof." in help_text
+    assert "Only --plant extra-forward runs the pre-mutation static policy check." in help_text
+    assert "create the box and prove" not in help_text
 
 
 def test_box_verify_dispatches_expected_failure(monkeypatch, tmp_path: Path, capsys) -> None:
