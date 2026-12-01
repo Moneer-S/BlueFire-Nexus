@@ -49,7 +49,9 @@ def transaction(mode: str, **changes) -> dict:
             "modsecurity": "ModSecurity v3.0.12 (Linux)",
             "connector": "ModSecurity-nginx v1.0.3",
             "secrules_engine": modsecurity.OBSERVED_ENGINE[mode],
-            "components": ["OWASP_CRS/3.3.5"],
+            # Exact stock ModSecurity 3.0.12 JSON value, including its literal
+            # trailing quote.
+            "components": ['OWASP_CRS/3.3.5"'],
         },
         "messages": [
             {"message": "scanner", "details": {"ruleId": modsecurity.SCANNER_RULE}},
@@ -576,7 +578,7 @@ def test_activation_canary_evidence_distinguishes_stock_pl1_and_pl2() -> None:
     assert proof["transaction_id"] == request_id
     assert proof["status"] == 403
     assert proof["engine"] == "Enabled"
-    assert proof["components"] == ["OWASP_CRS/3.3.5"]
+    assert proof["components"] == ['OWASP_CRS/3.3.5"']
     assert proof["rule_ids"] == ["913101", "949110"]
 
     assert (

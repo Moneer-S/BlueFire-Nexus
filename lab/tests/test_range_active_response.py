@@ -767,6 +767,28 @@ def test_hosted_gate_requires_raw_t03_stock_lock_and_post_cursor_refusal(tmp_pat
     assert continued["t03"]["stock_action_alert_id"] == t03_action_id
 
 
+@pytest.mark.parametrize(
+    "case",
+    ("ssh-waf-pl1", "shop-waf-pl1", "ssh-waf-pl2", "shop-waf-pl2"),
+)
+def test_hosted_gate_accepts_waf_cases_with_the_declared_off_response(tmp_path: Path, case: str) -> None:
+    manifest = {"response": {"ssh": active_response.initial(RESPONSE, "web", active_response.OFF)}}
+
+    result = response_gate.validate(case, manifest, tmp_path)
+
+    assert result == {
+        "mode": "off",
+        "actions": 0,
+        "ordinary_actions": 0,
+        "ordinary_disrupted": False,
+        "configured_programs": [],
+        "selected_programs": [],
+        "unobserved_programs": [],
+        "session_action_observed": False,
+        "session_result_observed": False,
+    }
+
+
 def test_block_proof_retains_split_ids_and_fresh_effect_evidence(monkeypatch) -> None:
     class BlockProof:
         def __init__(self, result, basis, evidence):

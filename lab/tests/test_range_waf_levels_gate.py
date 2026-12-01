@@ -109,14 +109,22 @@ def audit_transaction(*, stopped: bool, scanner_only: bool = False) -> dict:
     messages = [
         {
             "message": "scanner",
-            "details": {"ruleId": gate.SCANNER_RULE, "tags": ["paranoia-level/1"]},
+            "details": {
+                "ruleId": gate.SCANNER_RULE,
+                "severity": "2",
+                "tags": ["paranoia-level/1"],
+            },
         }
     ]
     if stopped and not scanner_only:
         messages.append(
             {
                 "message": "threshold",
-                "details": {"ruleId": gate.BLOCK_RULE, "tags": ["blocking-evaluation"]},
+                "details": {
+                    "ruleId": gate.BLOCK_RULE,
+                    "severity": "2",
+                    "tags": ["blocking-evaluation"],
+                },
             }
         )
     return {
@@ -151,7 +159,7 @@ def activation_transaction(request_id: str) -> dict:
             "secrules_engine": "Enabled",
             "modsecurity": "ModSecurity v3.0.12 (Linux)",
             "connector": "ModSecurity-nginx v1.0.3",
-            "components": [gate.ACTIVATION_COMPONENT],
+            "components": ['OWASP_CRS/3.3.5"'],
         },
         "messages": [
             {
@@ -468,7 +476,13 @@ def add_ordinary(manifest: dict, run: Path, *, level: int) -> None:
     for name in gate.CRON_JOBS:
         host = gate.JOB_CONTRACTS[name][0]
         command = declared[name]["run"]
-        snoopy[host].append(f"{when} {host} snoopy[1]: [uid:1 tag:job:{name}]: /bin/bash -c {command}\n")
+        snoopy[host].extend(
+            [
+                f"{when} {host} snoopy[1]: [uid:1 tag:job:{name}]: /usr/local/lib/bluefire/job-{name}\n",
+                f"{when} {host} snoopy[2]: [uid:1 tag:job:{name}]: /bin/bash -c {command}\n",
+                f"{when} {host} snoopy[2]: [uid:1 tag:job:{name}]: {command}\n",
+            ]
+        )
     for host, lines in snoopy.items():
         write(run, f"raw/hosts/{host}/var/log/snoopy.log", "".join(lines).encode())
 
@@ -849,6 +863,8 @@ def test_complete_gate_reports_raw_path_and_ordinary_costs(
     ]
     assert ordinary["waf_audit"]["excluded_activation_canary_transactions"] == (level == 2)
     assert ordinary["waf_audit"]["absence_is_zero_matches"] is False
+    if stopped is not None:
+        assert {message["severity"] for message in result["path"]["shop_request"]["messages"]} == {"2"}
 
 
 def complete_fixture(tmp_path: Path, monkeypatch, *, level: int = 2) -> tuple[dict, Path]:
@@ -856,6 +872,30 @@ def complete_fixture(tmp_path: Path, monkeypatch, *, level: int = 2) -> tuple[di
     add_ssh_path(manifest, run)
     add_ordinary(manifest, run, level=level)
     return manifest, run
+
+
+def test_gate_binds_the_retained_spec_basename(tmp_path: Path, monkeypatch) -> None:
+    manifest, run = complete_fixture(tmp_path, monkeypatch, level=1)
+    manifest["spec"]["file"] = "lab/range/range-one.yaml"
+
+    with pytest.raises(ValueError, match="retained range spec differs"):
+        gate.validate("ssh-waf-pl1", manifest, run)
+
+
+def test_launch_start_requires_the_exact_bash_executor_among_tagged_processes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    manifest, run = complete_fixture(tmp_path, monkeypatch, level=1)
+    snoopy = run / "raw/hosts/web/var/log/snoopy.log"
+    text = snoopy.read_text(encoding="utf-8")
+    text = text.replace(
+        "/bin/bash -c php /var/www/app/cron.php",
+        "/bin/bash -c php /var/www/app/cron.php --changed",
+    )
+    snoopy.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="cache snoopy start changed its command"):
+        gate.validate("ssh-waf-pl1", manifest, run)
 
 
 def test_activation_gate_rejects_self_consistent_retry_argv(tmp_path: Path, monkeypatch) -> None:

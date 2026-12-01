@@ -89,7 +89,7 @@ SQLMAP_TOOL_RECORD = {
     "snapshot": SNAPSHOT,
 }
 SPEC_SHA256 = "439276ff79892ca6ac34aae965c58d411d2a06b7c4fcc460acf1980664e82bcb"  # pragma: allowlist secret
-SPEC_FILE = "lab/range/range-one.yaml"
+SPEC_FILE = "range-one.yaml"
 ORDINARY_PROBE_FILE = Path("raw/response/web-firewall/ordinary-request-probe.json")
 ORDINARY_PROBE_BOUNDS = {
     "stdout_bytes": 32 * 1024,
@@ -141,7 +141,6 @@ ACTIVATION_ARGV = (
     "http://web/",
 )
 ACTIVATION_REQUEST_ID = re.compile(r"[0-9a-f]{32}")
-ACTIVATION_COMPONENT = "OWASP_CRS/3.3.5"
 ACTIVATION_RULE = "913101"
 ACTIVATION_RULE_MESSAGE = "Found User-Agent associated with scripting/generic HTTP client"
 ACTIVATION_TAG = "paranoia-level/2"
@@ -580,7 +579,17 @@ def transaction_summary(transaction: object) -> dict:
         )
         if rule_id not in rule_ids:
             rule_ids.append(rule_id)
-        message_summaries.append({"rule_id": rule_id, "tags": tags, "message": message_text})
+        severity = details.get("severity")
+        if isinstance(severity, int) and not isinstance(severity, bool):
+            severity = str(severity)
+        need(
+            severity is None or isinstance(severity, str) and severity.isdecimal() and len(severity) <= 3,
+            "an audit message has invalid severity",
+        )
+        summary = {"rule_id": rule_id, "tags": tags, "message": message_text}
+        if severity is not None:
+            summary["severity"] = severity
+        message_summaries.append(summary)
     status = response.get("http_code")
     if isinstance(status, str) and status.isdecimal():
         status = int(status)
@@ -642,20 +651,6 @@ def canary_transaction_summary(transaction: object) -> dict:
             and all(ord(character) >= 32 for character in value),
             f"the activation canary producer {name} is malformed",
         )
-    messages = []
-    for raw, observed in zip(raw_messages, summary["messages"], strict=True):
-        message = dict(observed)
-        details = raw["details"]
-        severity = details.get("severity")
-        if isinstance(severity, int) and not isinstance(severity, bool):
-            severity = str(severity)
-        need(
-            severity is None or isinstance(severity, str) and severity.isdecimal() and len(severity) <= 3,
-            "an activation canary message has invalid severity",
-        )
-        if severity is not None:
-            message["severity"] = severity
-        messages.append(message)
     return {
         "transaction_id": summary["transaction_id"],
         "source_ip": summary["source_ip"],
@@ -670,7 +665,7 @@ def canary_transaction_summary(transaction: object) -> dict:
         "connector": producer["connector"],
         "components": components,
         "rule_ids": summary["rule_ids"],
-        "messages": messages,
+        "messages": summary["messages"],
     }
 
 
@@ -942,6 +937,10 @@ def activation_canary(
             canary.get("transaction") == proof,
             "the activation canary manifest summary differs from the raw audit transaction",
         )
+        # Package versions and the six retained CRS/config files establish
+        # stock provenance. Keep producer.components bounded and retained,
+        # but do not treat its malformed trailing-quote spelling as level
+        # evidence; the exact rule, tag, score, status and config prove PL2.
         need(
             ACTIVATION_REQUEST_ID.fullmatch(proof["transaction_id"]) is not None
             and proof["source_ip"] == source_ip
@@ -951,8 +950,7 @@ def activation_canary(
             and proof["user_agent"] == ACTIVATION_REQUEST["user_agent"]
             and proof["accept"] == ACTIVATION_REQUEST["accept"]
             and proof["status"] == 403
-            and proof["engine"] == "Enabled"
-            and ACTIVATION_COMPONENT in proof["components"],
+            and proof["engine"] == "Enabled",
             "the stock PL2 activation canary transaction is contradictory",
         )
         scanner = [message for message in proof["messages"] if message["rule_id"] == ACTIVATION_RULE]
@@ -1431,15 +1429,20 @@ def snoopy_starts(
     start, end = window
     count = 0
     marker = f"tag:job:{name}"
+    expected = f"/bin/bash -c {command}"
     for number, line in enumerate(text.splitlines(), start=1):
         if marker not in line:
             continue
         found = SNOOPY.fullmatch(line)
         need(found is not None, f"the {name} snoopy line {number} is malformed")
-        need(
-            found.group("tag") == f"job:{name}" and found.group("command") == f"/bin/bash -c {command}",
-            f"the {name} snoopy start changed its command",
-        )
+        need(found.group("tag") == f"job:{name}", f"the {name} snoopy start changed its tag")
+        # Snoopy propagates the job tag to the launcher and descendants. The
+        # exact bash executor is the start receipt; bounded wrapper/child lines
+        # are retained context rather than additional launches.
+        observed = found.group("command")
+        if not observed.startswith("/bin/bash -c "):
+            continue
+        need(observed == expected, f"the {name} snoopy start changed its command")
         when = iso_time(found.group("when"), f"the {name} snoopy time is invalid")
         if start <= when <= end:
             count += 1

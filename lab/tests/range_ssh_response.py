@@ -24,6 +24,18 @@ EVENT_FIELDS = (
 ACTION_LOG = Path("raw/hosts/web/var/ossec/logs/active-responses.log")
 AUTH_LOG = Path("raw/hosts/web/var/log/auth.log")
 ALERTS = Path("live/alerts.json")
+CASES = {
+    "ssh-open",
+    "shop-open",
+    "ssh-account",
+    "both-guards",
+    "ssh-fail2ban",
+    "shop-fail2ban",
+    "ssh-waf-pl1",
+    "shop-waf-pl1",
+    "ssh-waf-pl2",
+    "shop-waf-pl2",
+}
 
 
 def need(ok: bool, why: str) -> None:
@@ -267,18 +279,7 @@ def validate_step_response(
 
 
 def validate(case: str, manifest: dict, run: Path) -> dict:
-    need(
-        case
-        in {
-            "ssh-open",
-            "shop-open",
-            "ssh-account",
-            "both-guards",
-            "ssh-fail2ban",
-            "shop-fail2ban",
-        },
-        "unknown hosted case",
-    )
+    need(case in CASES, "unknown hosted case")
     record = (manifest.get("response") or {}).get("ssh")
     need(isinstance(record, dict), "manifest has no declared SSH response")
     expected_mode = "account" if case in {"ssh-account", "both-guards"} else "off"

@@ -70,7 +70,6 @@ ACTIVATION_CANARY_STATUS_MARKER = "BLUEFIRE_HTTP_STATUS"
 ACTIVATION_CANARY_RAW_FILE = "raw/response/web-firewall/activation-canary.json"
 ACTIVATION_CANARY_RULE = "913101"
 ACTIVATION_CANARY_TAG = "paranoia-level/2"
-ACTIVATION_CANARY_COMPONENT = "OWASP_CRS/3.3.5"
 ACTIVATION_CANARY_SCORE = "Total Score: 5"
 SCANNER_RULE = "913100"
 INBOUND_BLOCK_RULE = "949110"
@@ -839,6 +838,10 @@ def activation_canary_evidence(
         raise EvidenceError("the stock PL2 activation canary has no single audit transaction")
 
     found = candidates[0]
+    # The pinned package versions and exact retained CRS files establish the
+    # ruleset provenance. ModSecurity 3.0.12 emits the stock component value
+    # with a literal trailing quote in its JSON audit log, so retain that
+    # bounded raw value but do not use its malformed spelling as level proof.
     if (
         found["source_ip"] != source_ip
         or found["method"] != ACTIVATION_CANARY_METHOD
@@ -848,7 +851,6 @@ def activation_canary_evidence(
         or found["accept"] != ACTIVATION_CANARY_ACCEPT
         or found["status"] != 403
         or found["engine"] != OBSERVED_ENGINE[BLOCKING]
-        or ACTIVATION_CANARY_COMPONENT not in found["components"]
     ):
         raise EvidenceError("the stock PL2 activation canary transaction is contradictory")
     scanner = [item for item in found["messages"] if item["rule_id"] == ACTIVATION_CANARY_RULE]
