@@ -121,6 +121,30 @@ func TestOnlyExternalUnreachableErrorsCountAsDenied(t *testing.T) {
 	}
 }
 
+func TestResolverDialEvidenceIsExactAndMutationSpecific(t *testing.T) {
+	config := testConfig()
+	local := []ResolverDialAttempt{{
+		Address: config.DNSServer, Protocol: "udp4", Outcome: "connected", Errno: 0,
+	}}
+	if err := validateResolverDial(config, false, "nxdomain", local); err != nil {
+		t.Fatalf("local resolver evidence was refused: %v", err)
+	}
+	external := []ResolverDialAttempt{{
+		Address: "1.1.1.1:53", Protocol: "udp4", Outcome: "unreachable", Errno: int(syscall.EHOSTUNREACH),
+	}}
+	if err := validateResolverDial(config, true, "external-denied", external); err != nil {
+		t.Fatalf("mutated resolver evidence was refused: %v", err)
+	}
+	if err := validateResolverDial(config, true, "external-denied", append(external, external[0])); err == nil {
+		t.Fatal("multiple resolver dial attempts were accepted")
+	}
+	wrong := append([]ResolverDialAttempt(nil), external...)
+	wrong[0].Protocol = "udp"
+	if err := validateResolverDial(config, true, "external-denied", wrong); err == nil {
+		t.Fatal("non-IPv4 resolver protocol evidence was accepted")
+	}
+}
+
 func TestEvidenceFrameRoundTrips(t *testing.T) {
 	evidence := Evidence{
 		Version: evidenceVersion, RunID: "test-run", MadeAt: time.Unix(1, 0).UTC(),

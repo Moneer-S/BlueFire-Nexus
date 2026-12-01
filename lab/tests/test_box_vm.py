@@ -241,7 +241,7 @@ def test_qemu_identifiers_and_resources_are_bounded(tmp_path: Path, field: str, 
         vm.qemu_arguments(**options)
 
 
-def test_ignition_embeds_only_agent_config_network_and_docker() -> None:
+def test_ignition_embeds_only_agent_config_network_resolver_and_docker() -> None:
     agent = b"trusted-static-guest-agent\x00binary"
     config = b'{"client_token":"throwaway","scope":["scope-target.box.invalid:8080"]}'
 
@@ -257,6 +257,9 @@ def test_ignition_embeds_only_agent_config_network_and_docker() -> None:
     assert "Address=10.253.0.2/24" in network
     assert "Gateway=10.253.0.1" in network
     assert "IPv6AcceptRA=no" in network
+    assert _embedded(document, "/etc/resolv.conf") == (
+        b"nameserver 10.253.0.2\noptions attempts:1 timeout:1\n"
+    )
     daemon = json.loads(_embedded(document, "/etc/docker/daemon.json"))
     assert daemon == {
         "bip": "172.31.0.1/24",
@@ -292,6 +295,10 @@ def test_ignition_is_canonical_and_enables_exact_services() -> None:
     ]
     assert "StandardInput=null" in proof["contents"]
     assert units[3:] == [{"mask": True, "name": name} for name in vm.MASKED_GUEST_UNITS]
+    assert {unit["name"] for unit in units[3:]} >= {
+        "systemd-resolved.service",
+        "systemd-timesyncd.service",
+    }
 
 
 @pytest.mark.parametrize(
@@ -352,6 +359,15 @@ def test_ignition_validator_rejects_file_mutation_or_reordering() -> None:
         vm.validate_ignition_document(changed)
 
     changed = copy.deepcopy(document)
+    _replace_embedded(
+        changed,
+        "/etc/resolv.conf",
+        b"nameserver 8.8.8.8\noptions attempts:5 timeout:5\n",
+    )
+    with pytest.raises(vm.VmConfigError, match="guest-owned resolver"):
+        vm.validate_ignition_document(changed)
+
+    changed = copy.deepcopy(document)
     _replace_embedded(changed, "/etc/docker/daemon.json", b'{"ipv6":false}\n')
     with pytest.raises(vm.VmConfigError, match="bounded guest Docker"):
         vm.validate_ignition_document(changed)
@@ -373,7 +389,10 @@ def test_ignition_validator_rejects_unit_mutation_or_reordering() -> None:
         vm.validate_ignition_document(changed)
 
     changed = copy.deepcopy(document)
-    changed["systemd"]["units"][3]["mask"] = False
+    resolved = next(
+        unit for unit in changed["systemd"]["units"] if unit["name"] == "systemd-resolved.service"
+    )
+    resolved["mask"] = False
     with pytest.raises(vm.VmConfigError, match="exact enabled and masked"):
         vm.validate_ignition_document(changed)
 

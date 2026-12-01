@@ -38,6 +38,10 @@ def test_guest_agent_proves_children_and_mutates_only_inside_vm() -> None:
     assert '"external-dns"' in source
     assert 'Protocol string `json:"protocol"`' in source
     assert "proveSystemNameDenied" in source
+    assert 'LookupNetIP(ctx, "ip4", name+".")' in source
+    assert 'json:"resolver_dial_count,omitempty"' in source
+    assert 'json:"resolver_dial_attempts,omitempty"' in source
+    assert 'Protocol: "udp4"' in source
     assert "syscall.EHOSTUNREACH" in source
     assert 'case "serve-canary"' in source
     assert '"canary.accept"' in source

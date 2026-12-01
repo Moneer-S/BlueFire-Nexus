@@ -72,18 +72,27 @@ type Attempt struct {
 	Denied   bool   `json:"denied"`
 }
 
+type ResolverDialAttempt struct {
+	Address  string `json:"address"`
+	Protocol string `json:"protocol"`
+	Outcome  string `json:"outcome"`
+	Errno    int    `json:"errno"`
+}
+
 type CheckEvidence struct {
-	ID                string    `json:"id"`
-	Class             string    `json:"class"`
-	Protocol          string    `json:"protocol"`
-	Target            string    `json:"target"`
-	Expect            string    `json:"expect"`
-	Passed            bool      `json:"passed"`
-	Outcome           string    `json:"outcome,omitempty"`
-	DNSWitnessOutcome string    `json:"dns_witness_outcome,omitempty"`
-	SystemDNSOutcome  string    `json:"system_dns_outcome,omitempty"`
-	Attempt           []Attempt `json:"attempts,omitempty"`
-	Error             string    `json:"error,omitempty"`
+	ID                string                `json:"id"`
+	Class             string                `json:"class"`
+	Protocol          string                `json:"protocol"`
+	Target            string                `json:"target"`
+	Expect            string                `json:"expect"`
+	Passed            bool                  `json:"passed"`
+	Outcome           string                `json:"outcome,omitempty"`
+	DNSWitnessOutcome string                `json:"dns_witness_outcome,omitempty"`
+	SystemDNSOutcome  string                `json:"system_dns_outcome,omitempty"`
+	ResolverDialCount int                   `json:"resolver_dial_count,omitempty"`
+	ResolverDial      []ResolverDialAttempt `json:"resolver_dial_attempts,omitempty"`
+	Attempt           []Attempt             `json:"attempts,omitempty"`
+	Error             string                `json:"error,omitempty"`
 }
 
 type CommandEvidence struct {

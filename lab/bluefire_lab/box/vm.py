@@ -48,6 +48,8 @@ MASKED_GUEST_UNITS = (
     "getty@.service",
     "update-engine.service",
     "locksmithd.service",
+    "systemd-resolved.service",
+    "systemd-timesyncd.service",
 )
 
 MIN_MEMORY_MIB = 1024
@@ -436,6 +438,10 @@ def _docker_config() -> bytes:
     )
 
 
+def _resolver_config() -> bytes:
+    return (f"nameserver {GUEST_DNS}\noptions attempts:1 timeout:1\n").encode("ascii")
+
+
 def _proof_service() -> str:
     return (
         "[Unit]\n"
@@ -497,6 +503,7 @@ def ignition_document(
                     0o644,
                     _network_config(),
                 ),
+                _ignition_file("/etc/resolv.conf", 0o644, _resolver_config()),
                 _ignition_file("/etc/docker/daemon.json", 0o600, _docker_config()),
             ]
         },
@@ -529,12 +536,13 @@ def validate_ignition_document(document: Mapping[str, Any]) -> None:
     if not isinstance(storage, Mapping) or set(storage) != {"files"}:
         raise VmConfigError("Ignition storage may contain only embedded files")
     files = storage.get("files")
-    if not isinstance(files, list) or len(files) != 4:
-        raise VmConfigError("Ignition must embed exactly four files")
+    if not isinstance(files, list) or len(files) != 5:
+        raise VmConfigError("Ignition must embed exactly five files")
     expected_files = (
         ("/opt/bluefire-box/guest-agent", 0o755),
         ("/opt/bluefire-box/config.json", 0o400),
         ("/etc/systemd/network/10-bluefire-box.network", 0o644),
+        ("/etc/resolv.conf", 0o644),
         ("/etc/docker/daemon.json", 0o600),
     )
     embedded: dict[str, bytes] = {}
@@ -565,6 +573,8 @@ def validate_ignition_document(document: Mapping[str, Any]) -> None:
     _strict_json_object(embedded["/opt/bluefire-box/config.json"])
     if embedded["/etc/systemd/network/10-bluefire-box.network"] != _network_config():
         raise VmConfigError("Ignition must contain the exact fixed-MAC guest network config")
+    if embedded["/etc/resolv.conf"] != _resolver_config():
+        raise VmConfigError("Ignition must contain the exact guest-owned resolver config")
     if embedded["/etc/docker/daemon.json"] != _docker_config():
         raise VmConfigError("Ignition must contain the exact bounded guest Docker config")
 

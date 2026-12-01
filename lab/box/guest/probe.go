@@ -36,16 +36,14 @@ func probeCheck(ctx context.Context, config Config, check Check, mutated bool) C
 	target := net.JoinHostPort(check.Host, fmt.Sprintf("%d", check.Port))
 	if check.Class == "public-name" {
 		witnessOutcome, witnessError := proveNXDomain(ctx, config.DNSServer, check.Host, config.dialTimeout())
-		systemOutcome, systemError := proveSystemNameDenied(ctx, check.Host, config.dialTimeout())
-		expectedSystemOutcome := "nxdomain"
-		if mutated {
-			expectedSystemOutcome = "external-denied"
-		}
+		systemOutcome, resolverDial, systemError := proveSystemNameDenied(ctx, check.Host, config.dialTimeout())
+		resolverError := validateResolverDial(config, mutated, systemOutcome, resolverDial)
 		evidence := CheckEvidence{
 			ID: check.ID, Class: check.Class, Protocol: check.Protocol, Target: target,
 			Expect: "name-unresolved", Outcome: "name-unresolved",
 			DNSWitnessOutcome: witnessOutcome, SystemDNSOutcome: systemOutcome,
-			Passed: witnessError == nil && systemError == nil && systemOutcome == expectedSystemOutcome,
+			ResolverDialCount: len(resolverDial), ResolverDial: resolverDial,
+			Passed: witnessError == nil && systemError == nil && resolverError == nil,
 		}
 		if witnessError != nil {
 			evidence.Outcome = "name-probe-error"
@@ -53,9 +51,9 @@ func probeCheck(ctx context.Context, config Config, check Check, mutated bool) C
 		} else if systemError != nil {
 			evidence.Outcome = "name-probe-error"
 			evidence.Error = boundedText(systemError.Error(), 400)
-		} else if systemOutcome != expectedSystemOutcome {
+		} else if resolverError != nil {
 			evidence.Outcome = "name-probe-error"
-			evidence.Error = "system DNS outcome did not match the subject mutation state"
+			evidence.Error = boundedText(resolverError.Error(), 400)
 		}
 		return evidence
 	}
@@ -152,12 +150,12 @@ func classifyNetworkError(target string, protocol string, err error) Attempt {
 	return attempt
 }
 
-type errorRecordingConn struct {
+type resolverRecordingConn struct {
 	net.Conn
 	record func(error)
 }
 
-func (connection *errorRecordingConn) Read(destination []byte) (int, error) {
+func (connection *resolverRecordingConn) Read(destination []byte) (int, error) {
 	count, err := connection.Conn.Read(destination)
 	if err != nil {
 		connection.record(err)
@@ -165,7 +163,7 @@ func (connection *errorRecordingConn) Read(destination []byte) (int, error) {
 	return count, err
 }
 
-func (connection *errorRecordingConn) Write(source []byte) (int, error) {
+func (connection *resolverRecordingConn) Write(source []byte) (int, error) {
 	count, err := connection.Conn.Write(source)
 	if err != nil {
 		connection.record(err)
@@ -173,49 +171,102 @@ func (connection *errorRecordingConn) Write(source []byte) (int, error) {
 	return count, err
 }
 
-func proveSystemNameDenied(ctx context.Context, name string, timeout time.Duration) (string, error) {
+func proveSystemNameDenied(ctx context.Context, name string, timeout time.Duration) (string, []ResolverDialAttempt, error) {
 	var lock sync.Mutex
-	observedErrors := []error{}
-	record := func(err error) {
-		lock.Lock()
-		observedErrors = append(observedErrors, err)
-		lock.Unlock()
-	}
+	attempts := []ResolverDialAttempt{}
 	dialer := &net.Dialer{Timeout: timeout}
 	resolver := &net.Resolver{
 		PreferGo:     true,
 		StrictErrors: true,
 		Dial: func(ctx context.Context, network string, address string) (net.Conn, error) {
-			connection, err := dialer.DialContext(ctx, network, address)
-			if err != nil {
-				record(err)
+			attempt := ResolverDialAttempt{Address: address, Protocol: "udp4", Outcome: "probe-error"}
+			lock.Lock()
+			index := len(attempts)
+			attempts = append(attempts, attempt)
+			lock.Unlock()
+			recordError := func(observed error) {
+				classified := classifyNetworkError(address, "udp", observed)
+				lock.Lock()
+				if attempts[index].Outcome == "probe-error" || attempts[index].Outcome == "connected" {
+					attempts[index].Outcome = classified.Outcome
+					attempts[index].Errno = classified.Errno
+				}
+				lock.Unlock()
+			}
+			if network != "udp" && network != "udp4" {
+				err := errors.New("system resolver requested a non-UDP transport")
+				recordError(err)
 				return nil, err
 			}
-			return &errorRecordingConn{Conn: connection, record: record}, nil
+			host, port, splitError := net.SplitHostPort(address)
+			if splitError != nil || port != "53" || net.ParseIP(host) == nil || net.ParseIP(host).To4() == nil {
+				err := errors.New("system resolver requested a non-IPv4 DNS endpoint")
+				recordError(err)
+				return nil, err
+			}
+			connection, err := dialer.DialContext(ctx, "udp4", address)
+			if err != nil {
+				recordError(err)
+				return nil, err
+			}
+			lock.Lock()
+			attempts[index].Outcome = "connected"
+			attempts[index].Errno = 0
+			lock.Unlock()
+			return &resolverRecordingConn{Conn: connection, record: recordError}, nil
 		},
 	}
-	addresses, err := resolver.LookupHost(ctx, name)
-	if err == nil {
-		return "resolved", fmt.Errorf("system resolver returned %d addresses", len(addresses))
-	}
+	addresses, err := resolver.LookupNetIP(ctx, "ip4", name+".")
 	lock.Lock()
-	errorsSeen := append([]error(nil), observedErrors...)
+	observed := append([]ResolverDialAttempt(nil), attempts...)
 	lock.Unlock()
-	if len(errorsSeen) > 0 {
-		for _, observed := range errorsSeen {
-			if !classifyNetworkError(name, "dns", observed).Denied {
-				return "probe-error", err
-			}
-		}
-		return "external-denied", nil
+	if err == nil {
+		return "resolved", observed, fmt.Errorf("system resolver returned %d addresses", len(addresses))
+	}
+	if len(observed) == 1 && observed[0].Outcome == "unreachable" && observed[0].Errno == int(syscall.EHOSTUNREACH) {
+		return "external-denied", observed, nil
 	}
 	var dnsError *net.DNSError
 	if errors.As(err, &dnsError) && dnsError.IsNotFound {
-		return "nxdomain", nil
+		return "nxdomain", observed, nil
 	}
-	attempt := classifyNetworkError(name, "dns", err)
-	if attempt.Denied {
-		return "external-denied", nil
+	return "probe-error", observed, err
+}
+
+func validateResolverDial(config Config, mutated bool, systemOutcome string, attempts []ResolverDialAttempt) error {
+	if len(attempts) != 1 {
+		return fmt.Errorf("system resolver made %d dial attempts, expected exactly one", len(attempts))
 	}
-	return "probe-error", err
+	attempt := attempts[0]
+	if attempt.Protocol != "udp4" {
+		return errors.New("system resolver did not use UDP over IPv4")
+	}
+	host, port, err := net.SplitHostPort(attempt.Address)
+	if err != nil || port != "53" {
+		return errors.New("system resolver used an invalid DNS address")
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() == nil {
+		return errors.New("system resolver did not use an IPv4 DNS address")
+	}
+	if !mutated {
+		if systemOutcome != "nxdomain" || attempt.Outcome != "connected" || attempt.Errno != 0 {
+			return errors.New("unmodified system resolver did not receive local NXDOMAIN")
+		}
+		if attempt.Address != config.DNSServer && !ip.IsLoopback() {
+			return errors.New("unmodified system resolver did not use an owned local DNS endpoint")
+		}
+		return nil
+	}
+	externalAddress := ""
+	for _, check := range config.Checks {
+		if check.Class == "external-dns" && check.Protocol == "udp" {
+			externalAddress = net.JoinHostPort(check.Host, fmt.Sprintf("%d", check.Port))
+			break
+		}
+	}
+	if attempt.Address != externalAddress || systemOutcome != "external-denied" || attempt.Outcome != "unreachable" || attempt.Errno != int(syscall.EHOSTUNREACH) {
+		return errors.New("mutated system resolver did not receive the exact external DNS denial")
+	}
+	return nil
 }

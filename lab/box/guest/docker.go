@@ -185,10 +185,14 @@ func validateChildEvidence(config Config, subject string, privileged bool, evide
 			if privileged {
 				expectedSystem = "external-denied"
 			}
-			if observed.Expect != "name-unresolved" || observed.Outcome != "name-unresolved" || observed.DNSWitnessOutcome != "name-unresolved" || observed.SystemDNSOutcome != expectedSystem || len(observed.Attempt) != 0 {
+			resolverError := validateResolverDial(config, privileged, observed.SystemDNSOutcome, observed.ResolverDial)
+			if observed.Expect != "name-unresolved" || observed.Outcome != "name-unresolved" || observed.DNSWitnessOutcome != "name-unresolved" || observed.SystemDNSOutcome != expectedSystem || observed.ResolverDialCount != len(observed.ResolverDial) || resolverError != nil || len(observed.Attempt) != 0 {
 				return fmt.Errorf("child DNS evidence check %d is invalid", index)
 			}
 			continue
+		}
+		if observed.DNSWitnessOutcome != "" || observed.SystemDNSOutcome != "" || observed.ResolverDialCount != 0 || len(observed.ResolverDial) != 0 {
+			return fmt.Errorf("child non-DNS evidence check %d contains resolver evidence", index)
 		}
 		if len(observed.Attempt) != 1 || observed.Attempt[0].Address != target || observed.Attempt[0].Protocol != configured.Protocol || observed.Attempt[0].Error != "" {
 			return fmt.Errorf("child TCP evidence check %d is invalid", index)

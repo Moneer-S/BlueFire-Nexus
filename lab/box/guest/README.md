@@ -20,6 +20,12 @@ Every subject requires NXDOMAIN replies over both UDP and TCP from that owned
 witness. The guest and unmodified children also require system-resolver
 NXDOMAIN; the mutated child instead requires the system resolver to receive the
 outer edge's immediate denial after its resolver is changed. A timeout fails.
+The system proof uses one rooted IPv4-only lookup, so resolver search suffixes
+cannot add queries, and accepts exactly one UDP/IPv4 dial. Each public-name check records `resolver_dial_count` and one typed
+`resolver_dial_attempts` row with its numeric address, `udp4` protocol,
+outcome, and errno. Normal subjects require a local connected attempt followed
+by NXDOMAIN; the mutated subject requires the configured external resolver and
+`EHOSTUNREACH`.
 Docker commands are pinned to the guest's non-symlink
 `/var/run/docker.sock`; client environment variables cannot redirect them to a
 host daemon, and child runs use `--pull=never`.
