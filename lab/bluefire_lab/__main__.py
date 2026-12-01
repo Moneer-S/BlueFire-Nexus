@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import atomic, compare, evaluate, pair, recording, replay, report, run
 from .box import orchestrator as box_orchestrator
+from .box import preflight as box_preflight
 from .range import active_response
 from .range import engine as range_engine
 from .range import modsecurity as range_modsecurity
@@ -127,6 +128,19 @@ def main(arguments: list[str] | None = None) -> int:
         help="acknowledge that this is an authorized throwaway hosted machine; refused without it",
     )
     box_proving.add_argument("--plant", choices=("extra-network",), help=argparse.SUPPRESS)
+    box_preflighting = box_actions.add_parser(
+        "kvm-preflight",
+        help="on a hosted Linux machine, networklessly boot pinned Flatcar with KVM and its Docker",
+    )
+    box_preflighting.add_argument("--out", type=Path, required=True, help="new folder for preflight evidence")
+    box_preflighting.add_argument(
+        "--cache", type=Path, required=True, help="existing cache folder for the pinned Flatcar image"
+    )
+    box_preflighting.add_argument(
+        "--hosted",
+        action="store_true",
+        help="acknowledge that this KVM check is running on an authorized hosted machine",
+    )
 
     atomic_tests = commands.add_parser("atomic", help="read published Atomic Red Team tests as upstream does")
     atomic_commands = atomic_tests.add_subparsers(dest="atomic_command", required=True)
@@ -311,6 +325,10 @@ def main(arguments: list[str] | None = None) -> int:
         try:
             if options.box_action == "validate":
                 print(json.dumps(box_orchestrator.validate(options.scope), indent=2, sort_keys=True))
+                return 0
+            if options.box_action == "kvm-preflight":
+                result = box_preflight.run(options.out, options.cache, hosted=options.hosted)
+                print(json.dumps(result, indent=2, sort_keys=True))
                 return 0
             return box_orchestrator.prove(
                 options.scope,

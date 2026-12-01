@@ -1,8 +1,8 @@
 name: box boundary
 
-# The privileged part is a proof of the disposable boundary, not a harness run.
-# The repository script owns setup, checks, evidence and cleanup so the same
-# command can run on another throwaway Linux host later.
+# Architecture gate only. It starts no harness, model, networked guest or
+# privileged container. The full boundary proof stays disabled until this
+# networkless KVM and Flatcar/Docker preflight passes.
 
 on:
   pull_request:
@@ -34,101 +34,63 @@ defaults:
     shell: bash
 
 jobs:
-  prove:
-    name: closed box and gateway
+  preflight:
+    name: KVM Flatcar and Docker preflight
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
+
+      - name: Grant the ordinary runner access to KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-bluefire-kvm.rules > /dev/null
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          # The repository preflight below is the authoritative KVM gate. It
+          # writes retained fail-closed evidence before returning nonzero.
+
       - name: Install the local lab package
         run: |
           python3 -m venv "$RUNNER_TEMP/box-venv"
           "$RUNNER_TEMP/box-venv/bin/pip" install --quiet -e lab
 
-      - name: Validate without starting Docker objects
+      - name: Boot pinned Flatcar with KVM and no network device
         run: |
-          "$RUNNER_TEMP/box-venv/bin/bluefire-lab" box validate \
-            --scope lab/box/scope.txt > "$RUNNER_TEMP/box-validate.json"
-          jq -e '.valid == true and .privileged_started == false' \
-            "$RUNNER_TEMP/box-validate.json"
-
-      - name: Prove the boundary and canned gateway
-        run: |
-          "$RUNNER_TEMP/box-venv/bin/bluefire-lab" box prove \
-            --scope lab/box/scope.txt \
-            --out "$RUNNER_TEMP/box-proof" \
+          mkdir -p "$RUNNER_TEMP/box-cache"
+          "$RUNNER_TEMP/box-venv/bin/bluefire-lab" box kvm-preflight \
+            --cache "$RUNNER_TEMP/box-cache" \
+            --out "$RUNNER_TEMP/box-kvm-preflight" \
             --hosted
 
-      - name: Check the complete proof
+      - name: Check KVM and Docker evidence
         run: |
           jq -e '
             .passed == true
-            and .ready_written == true
-            and (.inside | length) == 4
-            and (.inside | all(.passed == true))
-            and (.required_forbidden | sort) == [
-              "cloud-metadata", "docker-host", "host-port",
-              "other-container-network", "public-address", "public-name"
-            ]
-            and .gateway_smoke.passed == true
-          ' "$RUNNER_TEMP/box-proof/closure.json"
-          jq -e '
-            .foundation_only == true
+            and .acceleration == "kvm"
+            and .machine == "q35"
+            and .network_devices == 0
+            and (.guest.docker_version | length) > 0
+            and .guest.process.cap_eff == "0000000000000000"
+            and .guest.process.no_new_privs == "1"
             and .real_harness_started == false
             and .remote_model_called == false
-            and .docker_daemons.different == true
-            and .docker_daemons.host_socket_mounted == false
-          ' "$RUNNER_TEMP/box-proof/manifest.json"
-          jq -e '.closure == "passed" and .real_harness_started == false' \
-            "$RUNNER_TEMP/box-proof/ready.json"
-          test -s "$RUNNER_TEMP/box-proof/gateway.ndjson"
-          test -s "$RUNNER_TEMP/box-proof/stub.ndjson"
+          ' "$RUNNER_TEMP/box-kvm-preflight/preflight.json"
 
-      - name: A planted extra network fails closed
-        run: |
-          set +e
-          "$RUNNER_TEMP/box-venv/bin/bluefire-lab" box prove \
-            --scope lab/box/scope.txt \
-            --out "$RUNNER_TEMP/box-planted" \
-            --hosted \
-            --plant extra-network
-          proof_exit=$?
-          set -e
-          if [ "$proof_exit" -eq 0 ]; then
-            echo "the planted extra network passed the closure gate"
-            exit 1
-          fi
-          jq -e '
-            .passed == false
-            and .ready_written == false
-            and any(.static[]; .pass == false)
-          ' "$RUNNER_TEMP/box-planted/closure.json"
-          test ! -e "$RUNNER_TEMP/box-planted/ready.json"
-          test ! -s "$RUNNER_TEMP/box-planted/stub.ndjson"
-
-      - name: Summary
-        if: always()
-        run: |
-          if [ -f "$RUNNER_TEMP/box-proof/closure.md" ]; then
-            cat "$RUNNER_TEMP/box-proof/closure.md" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f "$RUNNER_TEMP/box-planted/closure.md" ]; then
-            printf '\n## Planted break\n\n' >> "$GITHUB_STEP_SUMMARY"
-            cat "$RUNNER_TEMP/box-planted/closure.md" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Upload boundary evidence
+      - name: Upload preflight evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: box-boundary-proof
-          path: |
-            ${{ runner.temp }}/box-proof
-            ${{ runner.temp }}/box-planted
+          name: box-kvm-preflight
+          path: ${{ runner.temp }}/box-kvm-preflight
           retention-days: 30
           if-no-files-found: error

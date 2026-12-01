@@ -48,3 +48,34 @@ def test_box_prove_passes_explicit_hosted_acknowledgement(monkeypatch, tmp_path:
         == 3
     )
     assert called == [(scope, out, True, "extra-network")]
+
+
+def test_box_kvm_preflight_passes_explicit_hosted_acknowledgement(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    out = tmp_path / "preflight"
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    called = []
+
+    def run(destination: Path, asset_cache: Path, *, hosted: bool):
+        called.append((destination, asset_cache, hosted))
+        return {"passed": True, "acceleration": "kvm", "network_devices": 0}
+
+    monkeypatch.setattr(cli.box_preflight, "run", run)
+    assert (
+        cli.main(
+            [
+                "box",
+                "kvm-preflight",
+                "--out",
+                str(out),
+                "--cache",
+                str(cache),
+                "--hosted",
+            ]
+        )
+        == 0
+    )
+    assert called == [(out, cache, True)]
+    assert '"acceleration": "kvm"' in capsys.readouterr().out
