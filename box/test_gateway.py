@@ -177,6 +177,7 @@ class Cap(Running):
             thread.start()
         for thread in threads:
             thread.join()
+        self.assertEqual(len(statuses), 24, "every one of them is answered, none is cut off unanswered")
         self.assertLessEqual(self.gateway.state.spent, self.cap + 1e-9)
         self.assertLessEqual(len(self.stub.seen) * 0.05, self.cap + 1e-9)
         self.assertIn(403, statuses)

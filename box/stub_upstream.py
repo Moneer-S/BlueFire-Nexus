@@ -86,10 +86,13 @@ def handler_for(stub: Stub):
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
+
+
 def serve(stub: Stub, host: str, port: int) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer((host, port), handler_for(stub))
-    server.daemon_threads = True
-    return server
+    return Server((host, port), handler_for(stub))
 
 
 def main() -> int:
