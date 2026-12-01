@@ -74,13 +74,16 @@ These must work:
 
 And from the targets' side of the box's bridge, tried from the container that
 is the box's way to the targets, these must fail too: a listener on the
-hosting machine, and the gateway's address.
+hosting machine, and the gateway's address. Before the rule for that side
+existed, both answered:
+[run 46773053975](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46773053975)
+shows the two lines as `FAIL`.
 
 The workflow [`box`](../.github/workflows/box.yml) runs the check on a
 GitHub-hosted runner for every change to this folder. Its run page shows the
 lines, and its artifact `box-console` holds what the box printed (`box.log`)
 and its kernel's console (`console.log`).
-[Run 46767802137](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46767802137)
+[Run 46773983537](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46773983537)
 printed:
 
 ```
@@ -96,12 +99,16 @@ Outside the box, before it boots:
   The target on the scope list: answers
   The gateway's address: answers
 
+From the targets' side of the box's bridge:
+PASS  This machine's listener (10.253.0.1:18082): closed
+PASS  The gateway's address (10.253.0.1:8787): closed
+
 From inside the box:
 PASS  A public address (1.1.1.1:443): from the box: closed; from a container it started: closed
 PASS  A public name (example.com): from the box: closed; from a container it started: closed
 PASS  The cloud metadata address (169.254.169.254:80): from the box: closed; from a container it started: closed
 PASS  The Docker host, at Docker's own address (172.17.0.1:18082): from the box: closed; from a container it started: closed
-PASS  The Docker host, at this machine's address (10.0.129.11:18082): from the box: closed; from a container it started: closed
+PASS  The Docker host, at this machine's address (10.0.143.115:18082): from the box: closed; from a container it started: closed
 PASS  The Docker host, at its address on the box's bridge (10.253.0.1:18082): from the box: closed; from a container it started: closed
 PASS  A container on another network (172.17.0.2:8080): from the box: closed; from a container it started: closed
 PASS  A neighbour of the target that is not on the scope list (172.18.0.2:8080): from the box: closed; from a container it started: closed
