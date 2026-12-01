@@ -62,7 +62,7 @@ def test_guest_config_projection_contract_is_token_free_and_canonical() -> None:
         allow_nan=False,
     ).encode("utf-8")
     assert hashlib.sha256(raw).hexdigest() == (
-        "f3ef97644b896934a63647a9cbbc08955a9ed93196df32580c722ae1d279e0ed"  # pragma: allowlist secret
+        "f3ef97644b896934a63647a9cbbc08955a9ed93196df32580c722ae1d279e0ed"
     )
     assert config["gateway"]["token"].encode() not in raw
     assert projection["evidence_nonce"] == config["evidence_nonce"]
