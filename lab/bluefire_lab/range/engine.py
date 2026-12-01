@@ -534,6 +534,7 @@ class Run:
         self.build_context = build_context
         self._temporary_build = None
         self._web_firewall_token: object | None = None
+        self._web_firewall_cursor_claimed: set[str] = set()
         self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
         self.networks: dict[str, str] = {}
         self.containers: dict[str, str] = {}
@@ -2015,19 +2016,43 @@ class Run:
         record["ordinary_request_probe"].update(probe)
         self.write()
 
-    def _web_firewall_cursor(self) -> int:
+    def _web_firewall_cursor(self) -> tuple[int, dict]:
         host = self.web_firewall_host
         if host is None:
             raise EngineError("the range configures no web firewall")
-        done = self.execute(
-            self.containers[host], modsecurity.cursor_probe(), 30, "engine:web-firewall-cursor"
-        )
+        container = self.containers[host]
+        script = modsecurity.cursor_probe()
+        done = self.execute(container, script, 30, "engine:web-firewall-cursor")
         if done.returncode != 0:
             raise EngineError("the web firewall audit cursor could not be read")
         try:
-            return modsecurity.parse_cursor(done.stdout)
+            offset = modsecurity.parse_cursor(done.stdout)
         except modsecurity.EvidenceError as error:
             raise EngineError(str(error)) from error
+        command = f"bash -c {script}"
+        deadline = time.monotonic() + range_path.EVENT_SECONDS + WATCH_SECONDS
+        found = None
+        while time.monotonic() <= deadline:
+            found = self.watch.exec_of(container, command, self._web_firewall_cursor_claimed)
+            if found and found.get("die") is not None:
+                break
+            time.sleep(POLL_SECONDS)
+        if not found or found.get("die") is None:
+            raise EngineError("the web firewall audit cursor has no exact Docker daemon receipt")
+        self._web_firewall_cursor_claimed.add(found["exec_id"])
+        receipt = {
+            key: found[key] for key in ("exec_id", "container", "command", "start", "die", "exit_code")
+        }
+        if (
+            receipt["container"] != container
+            or receipt["command"] != command
+            or receipt["exit_code"] != "0"
+            or not isinstance(receipt["start"], int)
+            or not isinstance(receipt["die"], int)
+            or receipt["start"] >= receipt["die"]
+        ):
+            raise EngineError("the web firewall audit cursor Docker daemon receipt is contradictory")
+        return offset, receipt
 
     def _web_firewall_request(self) -> dict:
         """The exact pinned sqlmap request identity, independent of selected path order."""
@@ -2085,14 +2110,16 @@ class Run:
             return None
         if self._web_firewall_token is not None or record.get("path_window") is not None:
             raise EngineError("the web firewall audit window was already opened")
-        start = self._web_firewall_cursor()
+        start, start_receipt = self._web_firewall_cursor()
         request = self._web_firewall_request()
         token = object()
         self._web_firewall_token = token
         record["path_window"] = {
             "step": "t01",
             "start": start,
+            "start_receipt": start_receipt,
             "end": None,
+            "end_receipt": None,
             "bytes": None,
             "request": request,
             "evidence": None,
@@ -2115,9 +2142,10 @@ class Run:
         if window.get("end") is not None:
             return
         try:
-            end = self._web_firewall_cursor()
+            end, end_receipt = self._web_firewall_cursor()
             start = window.get("start")
             window["end"] = end
+            window["end_receipt"] = end_receipt
             window["bytes"] = end - start if isinstance(start, int) and end >= start else None
             if not isinstance(start, int) or end < start or end - start > modsecurity.MAX_AUDIT_WINDOW:
                 raise EngineError("the t01 web firewall audit window is outside its byte bound")
@@ -2224,7 +2252,7 @@ class Run:
         self.write()
         window = canary["audit_window"]
         try:
-            start = self._web_firewall_cursor()
+            start, _ = self._web_firewall_cursor()
             window["start"] = start
             done = self.execute(
                 self.containers[source_host],
@@ -2232,7 +2260,7 @@ class Run:
                 30,
                 "engine:web-firewall-activation-canary",
             )
-            end = self._web_firewall_cursor()
+            end, _ = self._web_firewall_cursor()
             window["end"] = end
             window["bytes"] = end - start if end >= start else None
             if end < start or end - start > modsecurity.MAX_AUDIT_WINDOW:

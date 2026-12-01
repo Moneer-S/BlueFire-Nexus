@@ -24,26 +24,31 @@ tied to it by its session, an account only the path uses, the address of the
 host it ran on or a path it was given (`score`); one that only falls inside
 its window is not the step's, and is not in the recording. A step that went to
 another host (`to` in the spec) is on that host, and comes `from` its own.
-A run whose race the score's clock check does not back as a result has no
-recording, and neither has one the app's check would refuse: a counting alert
-whose archived line is not in the archive, or a spec whose alert level is not
-the level the format's words count from.
+A run whose race the score's clock check does not back as a result normally has
+no recording. The one exception is an exact terminal web-firewall stop: its
+daemon-bracketed, cursor-bounded positive response can record the stopped path,
+while the recording says that cross-clock timing was not verified and makes no
+alert/goal timing comparison. Neither path relaxes a check the app would refuse:
+a counting alert whose archived line is not in the archive, or a spec whose
+alert level is not the level the format's words count from.
 """
 
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import re
 import shlex
+import stat
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
 from .. import recording as lab
-from . import block_proof, ecs, score, sigma, sqlmap_step, tool_pins
+from . import block_proof, ecs, modsecurity, score, sigma, sqlmap_step, tool_pins
 from . import path as range_path
-from .spec import PACKET_CAPTURE, WAZUH_AGENT, executor_commit, read
+from .spec import PACKET_CAPTURE, WAZUH_AGENT, WEB_FIREWALL_RESPONSE, executor_commit, read
 
 FILE = "recording.json"
 NETWORK_EVENTS_FILE = score.NETWORK_EVENTS_FILE
@@ -57,6 +62,12 @@ KINDS = {"creation": "file created", "change": "file changed", "deletion": "file
 DATABASE_LINE = "database error log line"
 # Only these response components may positively prove that an executed step was blocked.
 BLOCK_RESPONSE_IDS = frozenset({"ssh-account", "web-firewall", "fail2ban-sshd"})
+MAX_WAF_ERROR_LOG = 8 * 1024 * 1024
+TERMINAL_WAF_TIMING_NOTE = (
+    "This terminal web-firewall stop is recorded from its exact daemon-bracketed response proof. "
+    "Cross-clock race timing was not established, so the recording makes no before/after timing "
+    "comparison and omits alert and goal seconds."
+)
 
 
 def level_word(level: object) -> str:
@@ -857,6 +868,367 @@ def selected_path_steps(spec: dict, path: dict) -> list[dict]:
     return resolved
 
 
+def _regular_bytes(path: Path, maximum: int) -> bytes:
+    """Read one bounded, single-link regular file without following a final symlink."""
+
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > maximum:
+        raise ValueError(f"{path} is not a bounded single-link regular file")
+    data = path.read_bytes()
+    after = path.lstat()
+    before_identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+    after_identity = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+    if len(data) != before.st_size or before_identity != after_identity:
+        raise ValueError(f"{path} changed while it was read")
+    return data
+
+
+def _one_header(headers: object, name: str) -> str | None:
+    if not isinstance(headers, dict):
+        return None
+    found = [value for key, value in headers.items() if isinstance(key, str) and key.lower() == name.lower()]
+    return found[0] if len(found) == 1 and isinstance(found[0], str) else None
+
+
+def _waf_cursor_brackets(
+    folder: Path,
+    manifest: dict,
+    target: str,
+    window: dict,
+    started_ns: int,
+    ended_ns: int,
+) -> bool:
+    """Whether exact audit-cursor execs on the target's daemon strictly bracket the step."""
+
+    container = (manifest.get("containers") or {}).get(target)
+    container_id = container.get("id") if isinstance(container, dict) else None
+    if not isinstance(container_id, str) or not container_id:
+        return False
+    events = lines(folder / "docker-events.ndjson")
+    command = f"bash -c {modsecurity.cursor_probe()}"
+
+    def checked(receipt: object) -> tuple[int, int, str] | None:
+        if (
+            not isinstance(receipt, dict)
+            or set(receipt) != {"exec_id", "container", "command", "start", "die", "exit_code"}
+            or not isinstance(receipt.get("exec_id"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", receipt["exec_id"]) is None
+            or receipt.get("container") != container_id
+            or receipt.get("command") != command
+            or receipt.get("exit_code") != "0"
+            or not isinstance(receipt.get("start"), int)
+            or isinstance(receipt.get("start"), bool)
+            or not isinstance(receipt.get("die"), int)
+            or isinstance(receipt.get("die"), bool)
+            or receipt["start"] >= receipt["die"]
+        ):
+            return None
+        action = f"exec_start: {command}"
+        starts, deaths = [], []
+        for event in events:
+            actor = event.get("Actor") or {}
+            attributes = actor.get("Attributes") or {}
+            if (
+                event.get("Type") == "container"
+                and actor.get("ID") == container_id
+                and attributes.get("execID") == receipt["exec_id"]
+            ):
+                if (
+                    event.get("Action") == action
+                    and event.get("status") == action
+                    and event.get("timeNano") == receipt["start"]
+                ):
+                    starts.append(event)
+                if (
+                    event.get("Action") == "exec_die"
+                    and event.get("status") == "exec_die"
+                    and attributes.get("exitCode") == receipt["exit_code"]
+                    and event.get("timeNano") == receipt["die"]
+                ):
+                    deaths.append(event)
+        if len(starts) != 1 or len(deaths) != 1:
+            return None
+        return receipt["start"], receipt["die"], receipt["exec_id"]
+
+    opening = checked(window.get("start_receipt"))
+    closing = checked(window.get("end_receipt"))
+    if opening is None or closing is None or opening[2] == closing[2]:
+        return False
+    return opening[0] < opening[1] < started_ns < ended_ns < closing[0] < closing[1]
+
+
+def _waf_raw_response(
+    folder: Path,
+    target: str,
+    source_ip: str,
+    transaction: dict,
+    transaction_id: str,
+) -> bool:
+    """Bind the selected audit transaction to the web server's one raw 403 line."""
+
+    response = transaction.get("response")
+    stamp = transaction.get("time_stamp")
+    headers = response.get("headers") if isinstance(response, dict) else None
+    date = _one_header(headers, "Date")
+    request_id = _one_header(headers, "X-Request-ID")
+    if not isinstance(stamp, str) or not isinstance(date, str) or request_id != transaction_id:
+        return False
+    audit_moment = datetime.strptime(stamp, "%a %b %d %H:%M:%S %Y")
+    response_moment = datetime.strptime(date, "%a, %d %b %Y %H:%M:%S GMT")
+    if audit_moment != response_moment:
+        return False
+
+    error_data = _regular_bytes(folder / f"raw/hosts/{target}/var/log/nginx/error.log", MAX_WAF_ERROR_LOG)
+    if not error_data.endswith(b"\n") or b"\r" in error_data:
+        return False
+    marker = f'[unique_id "{transaction_id}"]'
+    matched = [line for line in error_data.decode("utf-8").splitlines() if marker in line]
+    if len(matched) != 1:
+        return False
+    raw_line = matched[0]
+    prefix = re.fullmatch(
+        r"([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) "
+        r"\[error\] [0-9]+#[0-9]+: \*[0-9]+ \[client "
+        + re.escape(source_ip)
+        + r"\] ModSecurity: Access denied with code 403 \(phase 2\)\. .+",
+        raw_line,
+    )
+    required = (
+        '[id "949110"]',
+        f'[uri "{modsecurity.PROBE_PATH}"]',
+        marker,
+        f"client: {source_ip}",
+        f'request: "{modsecurity.PROBE_METHOD} {modsecurity.PROBE_URI} HTTP/1.1"',
+        f'host: "{target}"',
+    )
+    if prefix is None or any(part not in raw_line for part in required):
+        return False
+    log_moment = datetime.strptime(prefix.group(1), "%Y/%m/%d %H:%M:%S")
+    # These whole-second values bind identity only; neither is used as a cross-clock anchor.
+    return log_moment == audit_moment
+
+
+def terminal_waf_recording(
+    folder: Path,
+    manifest: dict,
+    path: dict,
+    scored: dict,
+    declared_steps: list[dict],
+) -> bool:
+    """Prove the one false-race path that can still be recorded: a terminal WAF stop.
+
+    This is physical response proof, not clock agreement. It deliberately keeps
+    ``score.path.clock.agree`` and ``score.path.race.result`` false.
+    """
+
+    try:
+        records = path.get("steps")
+        if (
+            manifest.get("result") != "sealed"
+            or type(manifest.get("exit_code")) is not int
+            or manifest["exit_code"] != 0
+            or manifest.get("teardown_complete") is not True
+            or path.get("route") != "shop"
+            or not isinstance(records, list)
+            or len(records) != 1
+            or not declared_steps
+            or declared_steps[0].get("id") != "t01"
+            or WEB_FIREWALL_RESPONSE not in blocked_response_candidates(declared_steps[0])
+            or path.get("turns", []) != []
+        ):
+            return False
+        record = records[0]
+        block = record.get("block")
+        evidence = block.get("evidence") if isinstance(block, dict) else None
+        started_ns, ended_ns = record.get("started_ns"), record.get("ended_ns")
+        if (
+            record.get("id") != "t01"
+            or record.get("host") != "attacker"
+            or record.get("to") != ["web"]
+            or record.get("tool") != "sqlmap"
+            or record.get("happened") != "blocked"
+            or (record.get("check") or {}).get("result") != "fail"
+            or record.get("turn") is not None
+            or record.get("why") != "a fresh ModSecurity transaction interrupted this attacker-origin request"
+            or ecs.step_clock(record) != "daemon"
+            or not isinstance(started_ns, int)
+            or isinstance(started_ns, bool)
+            or not isinstance(ended_ns, int)
+            or isinstance(ended_ns, bool)
+            or started_ns >= ended_ns
+            or record.get("started") != range_path.iso(started_ns)
+            or record.get("ended") != range_path.iso(ended_ns)
+            or not isinstance(block, dict)
+            or block.get("response") != WEB_FIREWALL_RESPONSE
+            or block.get("result") != "pass"
+            or block.get("basis") != record.get("why")
+            or not isinstance(evidence, list)
+            or len(evidence) != 1
+            or not isinstance(evidence[0], dict)
+        ):
+            return False
+
+        goal = path.get("goal")
+        if (
+            not isinstance(goal, dict)
+            or "passed" not in goal
+            or goal["passed"] is not None
+            or goal.get("after") == "t01"
+            or goal.get("why") != "not checked because step t01 was blocked by a proved response"
+        ):
+            return False
+        score_steps = scored.get("steps")
+        entry = score_steps[0] if isinstance(score_steps, list) and len(score_steps) == 1 else None
+        expected_outcomes = {
+            "stopped": 1,
+            "alerted": 0,
+            "seen": 0,
+            "unseen": 0,
+            "no effect": 0,
+            "inconclusive": 0,
+        }
+        if (
+            not isinstance(entry, dict)
+            or entry.get("id") != "t01"
+            or entry.get("happened") != "blocked"
+            or entry.get("outcome") != "stopped"
+            or entry.get("time_source") != "daemon"
+            or entry.get("started") != record["started"]
+            or entry.get("ended") != record["ended"]
+            or entry.get("first_alert") is not None
+            or scored.get("outcomes") != expected_outcomes
+            or any(type(value) is not int for value in scored["outcomes"].values())
+        ):
+            return False
+        race = scored.get("race")
+        expected_race = {
+            "start": record["started"],
+            "started by": "t01",
+            "result": False,
+            "not reached": "the goal was not reached",
+            "says": "not a result, the clocks are not shown to agree: no alert; the goal was not reached",
+        }
+        clock = scored.get("clock")
+        manager_lag = clock.get("manager's time against the line's") if isinstance(clock, dict) else None
+
+        def zero_integer(value: object) -> bool:
+            return type(value) is int and value == 0
+
+        def zero_number(value: object) -> bool:
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0
+
+        if (
+            race != expected_race
+            or not isinstance(clock, dict)
+            or clock.get("agree") is not False
+            or not zero_integer(clock.get("program starts checked"))
+            or not zero_integer(clock.get("outside their step"))
+            or not zero_integer(clock.get("response auth lines checked"))
+            or not zero_integer(clock.get("response auth lines outside their step"))
+            or not zero_integer(clock.get("response auth lines without exact raw and archive match"))
+            or not zero_number(clock.get("most seconds before a step's start"))
+            or not zero_number(clock.get("most seconds after a step's end"))
+            or clock.get("steps on the engine's clock") != []
+            or not isinstance(manager_lag, dict)
+            or not zero_integer(manager_lag.get("earlier than the line"))
+        ):
+            return False
+
+        firewall = manifest.get("web_firewall")
+        window = firewall.get("path_window") if isinstance(firewall, dict) else None
+        audit = firewall.get("audit") if isinstance(firewall, dict) else None
+        proof = evidence[0]
+        target = record["to"][0]
+        expected_request = {
+            "source_host": record["host"],
+            "source_ip": proof.get("source_ip"),
+            "method": modsecurity.PROBE_METHOD,
+            "uri": modsecurity.PROBE_URI,
+            "user_agent": modsecurity.PROBE_USER_AGENT,
+        }
+        if (
+            not isinstance(firewall, dict)
+            or firewall.get("verified") is not True
+            or "error" not in firewall
+            or firewall["error"] is not None
+            or firewall.get("host") != target
+            or firewall.get("mode") != modsecurity.BLOCKING
+            or not isinstance(window, dict)
+            or window.get("step") != record["id"]
+            or "error" not in window
+            or window["error"] is not None
+            or window.get("request") != expected_request
+            or window.get("evidence") != proof
+            or proof.get("status") != 403
+            or proof.get("interrupted") is not True
+            or proof.get("engine") != modsecurity.OBSERVED_ENGINE[modsecurity.BLOCKING]
+            or proof.get("rule_ids") != ["913100", "949110"]
+            or not isinstance(audit, dict)
+        ):
+            return False
+        start, end = window.get("start"), window.get("end")
+        relative = f"raw/hosts/{target}{modsecurity.AUDIT_LOG}"
+        if (
+            not isinstance(start, int)
+            or isinstance(start, bool)
+            or not isinstance(end, int)
+            or isinstance(end, bool)
+            or start < 0
+            or end < start
+            or window.get("bytes") != end - start
+            or audit.get("file") != modsecurity.AUDIT_LOG
+            or audit.get("raw_file") != relative
+            or audit.get("copy") != {"copied": True}
+        ):
+            return False
+        audit_data = _regular_bytes(folder / relative, modsecurity.MAX_AUDIT_FILE)
+        if (
+            audit.get("bytes") != len(audit_data)
+            or audit.get("sha256") != hashlib.sha256(audit_data).hexdigest()
+        ):
+            return False
+        audit_text = modsecurity.audit_window(audit_data, start, end)
+        rebuilt = modsecurity.evidence(
+            audit_text,
+            start=start,
+            end=end,
+            mode=modsecurity.BLOCKING,
+            source_ip=expected_request["source_ip"],
+            uri=modsecurity.PROBE_URI,
+            method=modsecurity.PROBE_METHOD,
+            user_agent=modsecurity.PROBE_USER_AGENT,
+        )
+        if rebuilt != proof:
+            return False
+        transaction_id = proof.get("transaction_id")
+        if not isinstance(transaction_id, str) or re.fullmatch(r"[0-9a-f]{32}", transaction_id) is None:
+            return False
+        transactions = [
+            transaction
+            for transaction in modsecurity.parse_window(audit_text)
+            if transaction.get("unique_id") == transaction_id
+        ]
+        if len(transactions) != 1:
+            return False
+        return _waf_raw_response(
+            folder,
+            target,
+            expected_request["source_ip"],
+            transactions[0],
+            transaction_id,
+        ) and _waf_cursor_brackets(folder, manifest, target, window, started_ns, ended_ns)
+    except (
+        KeyError,
+        OSError,
+        TypeError,
+        UnicodeDecodeError,
+        ValueError,
+        json.JSONDecodeError,
+        modsecurity.EvidenceError,
+    ):
+        return False
+
+
 def build(folder: Path) -> dict:
     """The recording of a range run's folder, after `score` has written its ECS lines and score."""
 
@@ -874,7 +1246,9 @@ def build(folder: Path) -> dict:
         raise ValueError(
             f"an attack path's recording needs its first step's daemon start: {race.get('says')}"
         )
-    if not race.get("result"):
+    declared_steps = selected_path_steps(spec, path)
+    timing_verified = race.get("result") is True
+    if not timing_verified and not terminal_waf_recording(folder, manifest, path, scored, declared_steps):
         # A step on the engine's clock, or a program start outside its step: the times are not shown to agree.
         raise ValueError(f"the run's race is not a result, so no recording is written: {race.get('says')}")
     alert_level = scored["alert_level"]
@@ -932,7 +1306,6 @@ def build(folder: Path) -> dict:
         for _, document in documents
         for event_id in ecs.evidence_ids(document)
     }
-    declared_steps = selected_path_steps(spec, path)
     declared_by_id = {step["id"]: step for step in declared_steps}
     named_route = isinstance(path.get("route"), str)
     databases = error_logs(spec)
@@ -1043,7 +1416,18 @@ def build(folder: Path) -> dict:
     topology = network(manifest, spec, found)
     when = {entry["id"]: entry["when"] for entry in found}
     views = [
-        view(entry, steps, path, kept_events, kept_alerts, alerts, when, alert_level) for entry in judged
+        view(
+            entry,
+            steps,
+            path,
+            kept_events,
+            kept_alerts,
+            alerts,
+            when,
+            alert_level,
+            timing_verified=timing_verified,
+        )
+        for entry in judged
     ]
     # The top level is the recording as its first defense sees it.
     first = views[0]
@@ -1123,6 +1507,7 @@ def build(folder: Path) -> dict:
                 atomic_commit=atomic.get("commit"),
                 images={host: str(image.get("id")) for host, image in (manifest.get("images") or {}).items()}
                 or None,
+                time_comparison="unverified" if not timing_verified else None,
             ),
         ),
         network=topology,
@@ -1151,7 +1536,7 @@ def build(folder: Path) -> dict:
         score=first["score"],
         # Only a spec that names its defenses gets them in its recording: one that names none is as before.
         defenses=views if (manifest.get("score") or {}).get("defenses named") else None,
-        notes=notes(manifest, scored, path, spec, cut, late_cut),
+        notes=notes(manifest, scored, path, spec, cut, late_cut, timing_verified=timing_verified),
     )
     return lab.visible(made)
 
@@ -1165,6 +1550,8 @@ def view(
     lines_of: dict[str, list[dict]],
     when: dict[str, str],
     alert_level: int,
+    *,
+    timing_verified: bool = True,
 ) -> dict:
     """One defense's part of a recording: for every step its own visibility, outcome, first event and first
     alert, then its ordinary day and its score.
@@ -1246,7 +1633,7 @@ def view(
     totals["stopped"] = sum(1 for step in steps if answers[step["id"]]["outcome"] == "stopped")
     goal = path.get("goal") or {}
     start = steps[0].get("started") if steps else None
-    if start:
+    if start and timing_verified:
         alerted = [
             answers[step["id"]]["first_alert"] for step in tests if "first_alert" in answers[step["id"]]
         ]
@@ -1268,7 +1655,16 @@ def view(
     }
 
 
-def notes(manifest: dict, scored: dict, path: dict, spec: dict, cut: int, behind: int) -> list[str]:
+def notes(
+    manifest: dict,
+    scored: dict,
+    path: dict,
+    spec: dict,
+    cut: int,
+    behind: int,
+    *,
+    timing_verified: bool = True,
+) -> list[str]:
     said = []
     if manifest.get("result") != "sealed":
         said.append(
@@ -1288,16 +1684,18 @@ def notes(manifest: dict, scored: dict, path: dict, spec: dict, cut: int, behind
     said += list(path.get("notes") or [])
     said += list(scored.get("notes") or [])
     check = scored.get("clock") or {}
-    said.append(
-        "The steps' times are the Docker daemon's and the alerts' the manager container's: "
-        f"{check.get('program starts checked')} program starts snoopy logged in the steps' sessions, at their "
-        "containers' time, all fall inside their step's "
-        "daemon times."
-    )
-    said.append(
-        "An alert's time is the time of the event it was raised on, and raised is the manager's time of it: "
-        "the race counts to raised."
-    )
+    if timing_verified:
+        said.append(
+            "The steps' times are the Docker daemon's and the alerts' the manager container's: "
+            f"{check.get('program starts checked')} program starts snoopy logged in the steps' sessions, at "
+            "their containers' time, all fall inside their step's daemon times."
+        )
+        said.append(
+            "An alert's time is the time of the event it was raised on, and raised is the manager's time of "
+            "it: the race counts to raised."
+        )
+    else:
+        said.append(TERMINAL_WAF_TIMING_NOTE)
     if behind:
         said.append(
             f"By the manager's own time, {lab.count(behind, 'alert')} on the steps would come before the line "
@@ -1519,4 +1917,10 @@ def write(folder: Path) -> dict:
 
     made = build(folder)
     (folder / FILE).write_text(json.dumps(made, indent=1) + "\n", encoding="utf-8")
-    return {"steps": len(made["steps"]), "events": len(made["events"]), "alerts": len(made["alerts"])}
+    comparison = ((made.get("source") or {}).get("setup") or {}).get("time_comparison")
+    return {
+        "steps": len(made["steps"]),
+        "events": len(made["events"]),
+        "alerts": len(made["alerts"]),
+        **({"time_comparison": comparison} if comparison is not None else {}),
+    }

@@ -898,8 +898,9 @@ jobs:
 
       # What the defense made of each step is scored, and recording.json, the run in the format the
       # app's live view plays, was written; the single replay page is made from it, and says this run
-      # made it because the command reads this run from GitHub's own variables. The clock check must
-      # pass, or the race is not a result and the job fails rather than show it.
+      # made it because the command reads this run from GitHub's own variables. A normal recording's
+      # clock check must pass. The one exact terminal-WAF recording keeps its race and clock false and
+      # explicitly says that the time comparison is unverified.
       - name: Every step is scored, and the recording plays
         run: |
           if ! jq -e --slurpfile recording "$OUT/run/recording.json" '
@@ -910,7 +911,43 @@ jobs:
             and ([$recording[0].steps[] | select(.happened.answer == "blocked" and .outcome == "stopped") | .id]
               == [.path.steps[] | select(.happened == "blocked") | .id])
             and (.score.path.race | has("says"))
-            and .score.path.clock.agree == true
+            and (if (.recording | has("time_comparison")) then
+              if .recording.time_comparison == "unverified" then
+                .path.route == "shop"
+                and (.path.steps | length) == 1
+                and (.path.turns // []) == []
+                and (.path.steps[0] |
+                  .id == "t01"
+                  and .happened == "blocked"
+                  and (has("turn") | not)
+                  and .time_source == "daemon"
+                  and .block.response == "web-firewall"
+                  and .block.result == "pass"
+                  and (.block.evidence | length) == 1)
+                and (.path.goal | has("passed"))
+                and .path.goal.passed == null
+                and .score.path.race.result == false
+                and .score.path.clock.agree == false
+                and .score.path.clock."program starts checked" == 0
+                and .score.path.clock."outside their step" == 0
+                and .score.path.clock."response auth lines checked" == 0
+                and .score.path.clock."response auth lines outside their step" == 0
+                and .score.path.clock."response auth lines without exact raw and archive match" == 0
+                and .score.path.clock."steps on the engine's clock" == []
+                and $recording[0].source.setup.time_comparison == "unverified"
+                and ($recording[0].steps[0] | has("turn") | not)
+                and ($recording[0].score | has("first_alert_seconds") | not)
+                and ($recording[0].score | has("goal_seconds") | not)
+                and ($recording[0].defenses | all(
+                  (.score | has("first_alert_seconds") | not)
+                  and (.score | has("goal_seconds") | not)))
+              else false
+              end
+            else
+              .score.path.clock.agree == true
+              and .score.path.race.result == true
+              and ($recording[0].source.setup | has("time_comparison") | not)
+            end)
             and .recording.error == null
             and .score.scored == true
             and (.score.defenses | map(select(.judged)) | all(.ordinary.scored == true))

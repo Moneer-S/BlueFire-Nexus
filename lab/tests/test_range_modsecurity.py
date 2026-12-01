@@ -753,6 +753,22 @@ def test_runtime_probe_pins_versions_and_six_rule_files_without_whole_package_ve
     assert 'printf "verified\\t' not in script
 
 
+def retain_cursor_receipts(run: engine.Run, count: int = 2) -> None:
+    command = f"bash -c {modsecurity.cursor_probe()}"
+    receipts = iter(
+        {
+            "exec_id": f"{number:064x}",
+            "container": "web-id",
+            "command": command,
+            "start": number * 10,
+            "die": number * 10 + 1,
+            "exit_code": "0",
+        }
+        for number in range(1, count + 1)
+    )
+    run.watch.exec_of = lambda *_args: next(receipts)
+
+
 def test_path_adapter_takes_and_proves_a_window_at_the_actual_stock_tool_boundary(
     tmp_path: Path,
 ) -> None:
@@ -782,6 +798,7 @@ def test_path_adapter_takes_and_proves_a_window_at_the_actual_stock_tool_boundar
         return subprocess.CompletedProcess([], 0, base64.b64encode(fresh).decode() + "\n", "")
 
     run.execute = execute
+    retain_cursor_receipts(run)
 
     cursor = run.web_firewall_cursor()
     run.web_firewall_finish(cursor)
@@ -842,6 +859,7 @@ def test_path_adapter_retains_but_does_not_turn_a_non_intervention_into_a_block(
         return subprocess.CompletedProcess([], 0, base64.b64encode(fresh).decode() + "\n", "")
 
     run.execute = execute
+    retain_cursor_receipts(run)
 
     cursor = run.web_firewall_cursor()
     run.web_firewall_finish(cursor)
@@ -890,6 +908,7 @@ def test_activation_adapter_runs_one_pl2_request_and_binds_final_raw_evidence(
         return subprocess.CompletedProcess([], 0, base64.b64encode(fresh).decode() + "\n", "")
 
     run.execute = execute
+    retain_cursor_receipts(run)
     run.verify_web_firewall_activation()
 
     assert calls == [
@@ -970,6 +989,7 @@ def test_activation_adapter_accepts_pl1_only_without_a_same_id_audit_transaction
         return subprocess.CompletedProcess([], 0, "\n", "")
 
     run.execute = execute
+    retain_cursor_receipts(run)
     run.verify_web_firewall_activation()
 
     canary = run.manifest["web_firewall"]["activation_canary"]
@@ -1014,6 +1034,7 @@ def test_activation_adapter_skips_detection_and_fails_closed_on_wrong_pl2_status
         return subprocess.CompletedProcess([], 0, activation_response(200), "")
 
     blocking.execute = execute
+    retain_cursor_receipts(blocking)
     with pytest.raises(engine.EngineError, match="stock PL expectation"):
         blocking.verify_web_firewall_activation()
 
