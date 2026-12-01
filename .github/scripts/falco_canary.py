@@ -1136,6 +1136,65 @@ def _operational_error_count(log: bytes) -> int:
     return sum(1 for line in text.splitlines() if any(needle in line for needle in needles))
 
 
+def _operational_error_categories(log: bytes) -> dict[str, int]:
+    text = log.decode("utf-8", errors="replace").lower()
+    categories = {
+        "bpf-load": (
+            "bpf program load failed",
+            "failed to load bpf",
+            "failed loading bpf",
+        ),
+        "bpf-attach": ("failed to attach",),
+        "permission": ("operation not permitted", "permission denied"),
+        "unsupported": ("not supported", "unsupported"),
+        "resource": (
+            "cannot allocate memory",
+            "out of memory",
+            "resource temporarily unavailable",
+        ),
+        "event-source": ("an error occurred in an event source",),
+        "metrics-queue": ("stats queue reached maximum capacity",),
+        "forced-termination": ("forcing termination",),
+    }
+    lines = text.splitlines()
+    counts = {
+        category: sum(1 for line in lines if any(needle in line for needle in needles))
+        for category, needles in categories.items()
+    }
+    return {category: count for category, count in counts.items() if count}
+
+
+def _startup_exit_receipt(
+    inspected: dict[str, Any], log: bytes, version: str
+) -> dict[str, Any]:
+    state_value = inspected.get("State")
+    state = state_value if isinstance(state_value, dict) else {}
+    restart_value = inspected.get("RestartCount")
+    restart_count = restart_value if type(restart_value) is int and restart_value >= 0 else None
+    error_lines = _operational_error_count(log)
+    categories = _operational_error_categories(log)
+    if categories:
+        classification = sorted(categories)
+    elif error_lines:
+        classification = ["unclassified-error"]
+    else:
+        classification = ["no-matched-error"]
+    return {
+        "container_state": {
+            "dead": state.get("Dead") is True,
+            "exit_code": state.get("ExitCode") if type(state.get("ExitCode")) is int else None,
+            "oom_killed": state.get("OOMKilled") is True,
+            "restarting": state.get("Restarting") is True,
+            "restart_count": restart_count,
+            "runtime_error_present": bool(state.get("Error")),
+        },
+        "markers": _startup_markers(log, version),
+        "operational_error_lines": error_lines,
+        "operational_error_categories": categories,
+        "classification": classification,
+    }
+
+
 def sensor_command(reference: str, rule: str, sensor_dir: Path, tracefs: Path) -> list[str]:
     appended_fields = json.dumps(
         {
@@ -1241,8 +1300,20 @@ def wait_ready(
     last_log = b""
     while time.monotonic() < deadline:
         state = _sensor_state(runner)
-        require(state is not None, "startup", "container-missing")
-        require(state.get("Running") is True, "startup", "sensor-exited")
+        if state is None:
+            raise CanaryError("startup", "container-missing")
+        if state.get("Running") is not True:
+            last_log = _docker_logs(runner)
+            inspected = _docker_inspect(
+                runner,
+                SENSOR_NAME,
+                "sensor-exit-inspect",
+                "startup",
+            )
+            report["startup"] = _startup_exit_receipt(
+                inspected, last_log, supply["falco"]["version"]
+            )
+            raise CanaryError("startup", "sensor-exited")
         last_log = _docker_logs(runner)
         markers = _startup_markers(last_log, supply["falco"]["version"])
         metrics_data = _read_root_file(

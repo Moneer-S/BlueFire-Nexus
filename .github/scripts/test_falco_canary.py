@@ -130,6 +130,42 @@ class FalcoCanaryTests(unittest.TestCase):
             (caught.exception.stage, caught.exception.code), ("metrics", "wrong-record")
         )
 
+    def test_startup_exit_receipt_is_bounded_and_contains_no_raw_log(self) -> None:
+        receipt = canary._startup_exit_receipt(
+            {
+                "RestartCount": 0,
+                "State": {
+                    "Dead": False,
+                    "Error": "/private/runner/runtime detail",
+                    "ExitCode": 1,
+                    "OOMKilled": False,
+                    "Restarting": False,
+                },
+            },
+            (
+                b"Falco version: 0.45.2\n"
+                b"Opening 'syscall' source with modern BPF probe.\n"
+                b"BPF program load failed: Operation not permitted at /private/runner\n"
+            ),
+            "0.45.2",
+        )
+        self.assertEqual(
+            receipt["container_state"],
+            {
+                "dead": False,
+                "exit_code": 1,
+                "oom_killed": False,
+                "restarting": False,
+                "restart_count": 0,
+                "runtime_error_present": True,
+            },
+        )
+        self.assertEqual(receipt["classification"], ["bpf-load", "permission"])
+        self.assertEqual(
+            receipt["operational_error_categories"], {"bpf-load": 1, "permission": 1}
+        )
+        self.assertNotIn("/private/runner", str(receipt))
+
     def test_real_event_is_bound_to_exact_container_argument_tag_and_time(self) -> None:
         event_time = "2026-11-30T12:00:00.123456789Z"
         instant = canary.timestamp_ns(event_time)
