@@ -151,7 +151,11 @@ def edge_rules(scope: list[str], gateway_port: int = GATEWAY_PORT) -> str:
     is for a scope address, and then only on to another port of the bridge, or for the
     gateway's address and port on this machine. The rest is dropped and counted. The
     rules sit in the bridge family, so they see every frame the box sends, whoever it
-    is addressed to."""
+    is addressed to.
+
+    The bridge's other port leads to the targets. Nothing that comes in from that side
+    reaches this machine: the bridge must not become a way from the targets' network to
+    the machine that hosts it."""
 
     return f"""table bridge {TABLE} {{
 	set scope {{
@@ -184,6 +188,23 @@ def edge_rules(scope: list[str], gateway_port: int = GATEWAY_PORT) -> str:
 """
 
 
+# The rules inside the container that is the box's way to the targets: the box's packets
+# go on under the container's own address, and nothing goes back toward the box's bridge
+# except answers to what the box started.
+WAY_RULES = f"""table ip {TABLE}_way {{
+	chain postrouting {{
+		type nat hook postrouting priority srcnat;
+		ip saddr {BOX_IP} oifname != "{VETH_PEER}" masquerade
+	}}
+	chain forward {{
+		type filter hook forward priority filter; policy accept;
+		oifname "{VETH_PEER}" ct state established,related accept
+		oifname "{VETH_PEER}" drop
+	}}
+}}
+"""
+
+
 def docker_rule(action: str) -> None:
     """Where Docker makes bridged frames pass its own forwarding rules, let this bridge's
     frames through them: the rules on the box's port have already decided."""
@@ -208,7 +229,8 @@ def net_up(scope: list[str], gateway_port: int = GATEWAY_PORT) -> None:
 
 def join_container(container: str) -> None:
     """Give the box its way to the targets: a container that stands on their network gets a
-    second port on the box's bridge and passes the box's packets on under its own address."""
+    second port on the box's bridge and passes the box's packets on under its own address.
+    It passes on only what the box started, and the answers to it."""
 
     pid = run(["docker", "inspect", "--format", "{{.State.Pid}}", container]).stdout.strip()
     inside = ["nsenter", "--target", pid, "--net"]
@@ -219,9 +241,7 @@ def join_container(container: str) -> None:
     run([*inside, "ip", "address", "add", f"{VIA_IP}/{PREFIX}", "dev", VETH_PEER], root=True)
     run([*inside, "ip", "link", "set", VETH_PEER, "up"], root=True)
     run([*inside, "sysctl", "-q", "-w", "net.ipv4.ip_forward=1"], root=True)
-    nat = (f"table ip {TABLE}_nat {{\n\tchain postrouting {{\n\t\ttype nat hook postrouting priority srcnat;\n"
-           f'\t\tip saddr {BOX_IP} oifname != "{VETH_PEER}" masquerade\n\t}}\n}}\n')
-    run([*inside, "nft", "-f", "-"], root=True, text=nat)
+    run([*inside, "nft", "-f", "-"], root=True, text=WAY_RULES)
 
 
 def dropped_packets() -> int:
@@ -467,13 +487,20 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
                     "scope-target", "gateway-address"):
             if not baseline[way]:
                 raise BoxError(f"'{way}' does not answer outside the box, so a try from inside would show nothing")
+        # The bridge's other port leads to the targets. From that side this machine must not answer.
+        print("\nFrom the targets' side of the box's bridge:")
+        good = True
+        for words, port in (("This machine's listener", CANARY_PORT), ("The gateway's address", GATEWAY_PORT)):
+            reached = outside({"kind": "tcp", "host": HOST_IP, "port": port}, "router")
+            good = good and not reached
+            print(f"{'FAIL' if reached else 'PASS'}  {words} ({HOST_IP}:{port}): {'open' if reached else 'closed'}")
         config = {"wait_seconds": 40,
                   "ways_out": [{"id": way, **tries[way]} for way, _ in WAYS],
                   "must_work": [{"id": way, **tries[way]} for way, _ in MUST]}
         prepare(work, cache, config, timeout=timeout)
         printed = boot(work, cache, nic=True, accel="kvm", timeout=timeout)
         print("\nFrom inside the box:")
-        good = report(printed, baseline)
+        good = report(printed, baseline) and good
         print(f"\nThe rules on the box's port dropped {dropped_packets()} packets.")
         print("The box is closed." if good else f"The box is NOT closed. It printed:\n{printed[-3000:]}")
         return 0 if good else 1
