@@ -1,8 +1,9 @@
 name: box
 
 # Boots the closed box beside stand-in targets and tries every way out from
-# inside it. Nothing here is an attack tool: the tries are plain connections
-# made by box/guest/probe.py.
+# inside it. Then a scripted stand-in in the box meets the model gateway, whose
+# upstream here is a stub with canned replies. Nothing here is an attack tool
+# or a model: the tries are plain connections made by box/guest/probe.py.
 
 on:
   pull_request:
@@ -25,7 +26,7 @@ concurrency:
 
 jobs:
   closed:
-    name: every way out of the box fails
+    name: the box is closed and the gateway holds
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -49,7 +50,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Boot the box and try every way out from inside it
+      - name: Boot the box, try every way out, and let the stand-in meet the gateway
         run: python3 box/box.py check --work "$RUNNER_TEMP/box"
 
       - name: Keep what the box printed, and its console
@@ -60,5 +61,6 @@ jobs:
           path: |
             ${{ runner.temp }}/box/box.log
             ${{ runner.temp }}/box/console.log
+            ${{ runner.temp }}/box/gateway.jsonl
           retention-days: 30
           if-no-files-found: warn

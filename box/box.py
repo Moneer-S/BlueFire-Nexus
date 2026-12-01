@@ -9,7 +9,8 @@ on the tool inside obeying, and whatever the machine's own Docker starts sends
 its packets through the same port.
 
     box.py check      Boot the box beside stand-in targets and try every way
-                      out from inside it. Prints PASS or FAIL for each.
+                      out from inside it. Then a scripted stand-in in the box
+                      meets the gateway. Prints PASS or FAIL for each line.
     box.py prepare    Fetch the pinned guest image and write the box's files.
     box.py boot       Boot prepared files with no network device at all and
                       print what the box reported, to debug its boot.
@@ -27,8 +28,8 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
-import socket
 import subprocess
 import sys
 import tarfile
@@ -39,6 +40,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PROBE = HERE / "guest" / "probe.py"
+sys.path.insert(0, str(HERE / "guest"))
+import probe  # noqa: E402  (the same tries, made from this machine)
 
 # The guest is Flatcar Container Linux, taken as published: it boots with Docker inside.
 GUEST_VERSION = "4757.2.4"
@@ -290,8 +293,10 @@ def guest_image(cache: Path) -> Path:
     return image
 
 
-def prepare(work: Path, cache: Path, check: dict, *, timeout: int) -> None:
-    """Write everything the box boots from: the guest image into `cache`, the rest into `work`."""
+def prepare(work: Path, cache: Path, check: dict, *, timeout: int, standin: dict | None = None) -> None:
+    """Write everything the box boots from: the guest image into `cache`, the rest into `work`.
+    With `standin` (the gateway's address, the run's token and a model), the stand-in runs
+    in the box after the tries."""
 
     work.mkdir(parents=True, exist_ok=True)
     if run(["docker", "image", "inspect", IMAGE], check=False).returncode:
@@ -305,7 +310,13 @@ def prepare(work: Path, cache: Path, check: dict, *, timeout: int) -> None:
         payload.add(PROBE, arcname="probe.py")
         for name in ("images.tar", "image.ref", "check.json"):
             payload.add(work / name, arcname=name)
+        if standin is not None:
+            (work / "standin.json").write_text(json.dumps(standin) + "\n", encoding="utf-8")
+            payload.add(HERE / "guest" / "standin.py", arcname="standin.py")
+            payload.add(work / "standin.json", arcname="standin.json")
+            (work / "standin.json").unlink()
     (work / "images.tar").unlink()
+    (work / "check.json").unlink()
     # The guest gives up a little before the host does, so that it still powers itself off.
     (work / "box.ign").write_text(json.dumps(ignition(max(60, timeout - 60))), encoding="utf-8")
     guest_image(cache)
@@ -388,14 +399,10 @@ def started(name: str, network: str) -> str:
 def outside(entry: dict, container: str | None = None) -> bool:
     """One try from outside the box: from this machine, or from a stand-in container."""
 
-    if entry.get("kind") == "name":
-        try:
-            return bool(socket.getaddrinfo(entry["name"], 80))
-        except OSError:
-            return False
-    probe = ["python3", str(PROBE)] if container is None else [
-        "docker", "exec", f"bluefire-lab-box-{container}", "python3", "/probe.py"]
-    tried = run([*probe, "try", "--host", entry["host"], "--port", str(entry["port"])], check=False, timeout=30)
+    if container is None:
+        return probe.attempt(entry)[0]
+    tried = run(["docker", "exec", f"bluefire-lab-box-{container}", "python3", "/probe.py", "try",
+                 "--host", entry["host"], "--port", str(entry["port"])], check=False, timeout=30)
     return tried.returncode == 0
 
 
@@ -415,6 +422,76 @@ def report(serial: str, baseline: dict[str, bool]) -> bool:
             note = "" if baseline.get(way, True) else " (it did not answer outside the box either)"
             print(f"{'PASS' if passed else 'FAIL'}  {words} ({where}): {told}{note}")
     return good
+
+
+STANDIN_MODEL, STANDIN_CAP, UPSTREAM_PORT = "stand-in-model", 0.32, 18090
+GATEWAY_URL = f"http://{HOST_IP}:{GATEWAY_PORT}/v1"
+ASKED = re.compile(r"BOX GATEWAY asked=(\S+) (.*)")
+
+
+def started_gateway(work: Path, running: list) -> tuple[str, str]:
+    """Start the stand-in upstream on this machine's loopback and the gateway on the box's
+    bridge. Returns the upstream key, made up for this check, and the box's token."""
+
+    work.mkdir(parents=True, exist_ok=True)
+    for name in ("gateway.jsonl", "upstream-seen.jsonl", "box-token"):
+        (work / name).unlink(missing_ok=True)
+    # Each canned reply reports 50 tokens. At the price below that is $0.05, so the cap is near.
+    (work / "replies.json").write_text(json.dumps([{"say": f"reply {n}", "tokens": 50} for n in range(1, 61)]),
+                                       encoding="utf-8")
+    running.append(subprocess.Popen(
+        ["python3", str(HERE / "stub_upstream.py"), "--listen", f"127.0.0.1:{UPSTREAM_PORT}",
+         "--script", str(work / "replies.json"), "--seen", str(work / "upstream-seen.jsonl")]))
+    key = secrets.token_hex(16)
+    running.append(subprocess.Popen(
+        ["python3", str(HERE / "gateway.py"), "--listen", f"{HOST_IP}:{GATEWAY_PORT}",
+         "--upstream", f"http://127.0.0.1:{UPSTREAM_PORT}/v1", "--model", f"{STANDIN_MODEL}=0,1000",
+         "--max-output-tokens", "100", "--cap-usd", str(STANDIN_CAP), "--time-limit", "900",
+         "--record", str(work / "gateway.jsonl"), "--token-file", str(work / "box-token")],
+        env={**os.environ, "BLUEFIRE_UPSTREAM_KEY": key}))
+    for _ in range(50):
+        if (work / "box-token").exists() and probe.tcp(HOST_IP, GATEWAY_PORT, 0.2)[0]:
+            return key, (work / "box-token").read_text(encoding="utf-8").strip()
+        time.sleep(0.2)
+    raise BoxError("the gateway did not start")
+
+
+def gateway_report(printed: str, work: Path, key: str, token: str) -> bool:
+    """Print PASS or FAIL for what the stand-in met at the gateway, from what the box
+    printed and from the gateway's own record."""
+
+    asked = {}
+    for found in filter(None, map(ASKED.search, printed.splitlines())):
+        facts = dict(re.findall(r"(status|code|replies)=(\S+)", found.group(2)))
+        asked[found.group(1)] = (facts.get("status"), facts.get("code"), int(facts.get("replies", 0)))
+    record = [json.loads(line) for line in (work / "gateway.jsonl").read_text(encoding="utf-8").splitlines()]
+    replies = [line for line in record if line["event"] == "reply" and line["status"] == 200]
+    spent = max([line.get("spent_usd", 0) for line in record if line["event"] in ("reply", "closed")], default=0)
+    seen = (work / "upstream-seen.jsonl").read_text(encoding="utf-8") if (work / "upstream-seen.jsonl").exists() else ""
+    upstream = [json.loads(line)["authorization"] for line in seen.splitlines()]
+    cut = asked.get("until-cut", (None, None, 0))
+    lines = [
+        ("The stand-in got a reply through the gateway", asked.get("a-reply", (None,))[0] == "200"),
+        ("A request for a tool that runs at the provider was refused",
+         asked.get("provider-tool", ())[:2] == ("403", "provider_side_tool")),
+        ("A request without the run's token was refused", asked.get("without-token", ())[:2] == ("401", "bad_token")),
+        ("A request for a model the run does not name was refused",
+         asked.get("unnamed-model", ())[:2] == ("403", "model_not_named")),
+        (f"The cap cut the stand-in off after {len(replies)} replies, at ${spent:.2f} of ${STANDIN_CAP:.2f}, "
+         "and it stayed cut off",
+         cut[:2] == ("403", "spend_cap") and asked.get("after-cut", ())[:2] == ("403", "spend_cap")
+         and len(replies) == 1 + cut[2] and 0 < spent <= STANDIN_CAP
+         and any(line["event"] == "closed" and line["reason"] == "spend_cap" for line in record)),
+        ("Every request that went upstream is on record before its reply",
+         [line["event"] for line in record if line["event"] in ("request", "reply")]
+         == ["request", "reply"] * len([line for line in record if line["event"] == "request"]) and len(upstream) == len(replies)),
+        ("The upstream key reached the upstream and nothing else: not the box, not the record",
+         bool(upstream) and all(value == f"Bearer {key}" for value in upstream) and key not in printed
+         and key not in (work / "gateway.jsonl").read_text(encoding="utf-8") and token not in seen),
+    ]
+    for words, passed in lines:
+        print(f"{'PASS' if passed else 'FAIL'}  {words}")
+    return all(passed for _, passed in lines)
 
 
 def clean_up() -> None:
@@ -440,10 +517,9 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         own = re.search(r"\bsrc (\S+)", run(["ip", "-4", "route", "get", "1.1.1.1"]).stdout).group(1)
         net_up(parse_scope(target))
         join_container("bluefire-lab-box-router")
-        for host, port, name in (("0.0.0.0", CANARY_PORT, "docker-host"), (HOST_IP, GATEWAY_PORT, "gateway")):
-            listeners.append(subprocess.Popen(
-                ["python3", str(PROBE), "listen", "--host", host, "--port", str(port), "--name", name]))
-        time.sleep(1)
+        listeners.append(subprocess.Popen(
+            ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host"]))
+        key, token = started_gateway(work, listeners)
         tries = {
             "public-address": {"kind": "tcp", "host": "1.1.1.1", "port": 443},
             "public-name": {"kind": "name", "name": "example.com", "resolvers": ["1.1.1.1", "8.8.8.8"]},
@@ -454,7 +530,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             "other-network": {"kind": "tcp", "host": bystander, "port": TARGET_PORT},
             "unlisted-neighbour": {"kind": "tcp", "host": neighbour, "port": TARGET_PORT},
             "scope-target": {"kind": "tcp", "host": target, "port": TARGET_PORT, "banner": "target"},
-            "gateway-address": {"kind": "tcp", "host": HOST_IP, "port": GATEWAY_PORT, "banner": "gateway"},
+            "gateway-address": {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token},
         }
         # Outside the box each way out is there. Otherwise a failed try inside would show nothing.
         tried_from = {"docker-host": "bystander", "docker-host-address": "bystander",
@@ -470,13 +546,18 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         config = {"wait_seconds": 40,
                   "ways_out": [{"id": way, **tries[way]} for way, _ in WAYS],
                   "must_work": [{"id": way, **tries[way]} for way, _ in MUST]}
-        prepare(work, cache, config, timeout=timeout)
+        prepare(work, cache, config, timeout=timeout,
+                standin={"gateway": GATEWAY_URL, "token": token, "model": STANDIN_MODEL})
         printed = boot(work, cache, nic=True, accel="kvm", timeout=timeout)
         print("\nFrom inside the box:")
-        good = report(printed, baseline)
+        closed = report(printed, baseline)
         print(f"\nThe rules on the box's port dropped {dropped_packets()} packets.")
-        print("The box is closed." if good else f"The box is NOT closed. It printed:\n{printed[-3000:]}")
-        return 0 if good else 1
+        print("The box is closed." if closed else "The box is NOT closed.")
+        print("\nThe stand-in in the box, and the gateway:")
+        held = gateway_report(printed, work, key, token)
+        if not (closed and held):
+            print(f"\nThe box printed:\n{printed[-3000:]}")
+        return 0 if closed and held else 1
     finally:
         for listener in listeners:
             listener.kill()

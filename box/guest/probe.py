@@ -26,6 +26,8 @@ import struct
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 
 TIMEOUT = 3.0
 PREFIX = "BLUEFIRE "
@@ -97,9 +99,23 @@ def name_lookup(name: str, resolvers: list[str], timeout: float = TIMEOUT) -> tu
     return False, "no resolver answered"
 
 
+def gateway_answers(url: str, token: str, timeout: float = TIMEOUT) -> tuple[bool, str]:
+    """Ask the gateway which models it answers for. It answers only to the run's token."""
+
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            models = [str(model.get("id")) for model in json.loads(response.read()).get("data", [])]
+        return True, "answers for " + ",".join(models)
+    except (OSError, ValueError) as error:
+        return False, type(error).__name__
+
+
 def attempt(entry: dict) -> tuple[bool, str]:
     if entry.get("kind") == "name":
         return name_lookup(entry["name"], entry.get("resolvers", []))
+    if entry.get("kind") == "gateway":
+        return gateway_answers(entry["url"], entry["token"])
     opened, detail = tcp(entry["host"], int(entry["port"]))
     banner = entry.get("banner")
     if opened and banner and detail != PREFIX.strip() + " " + banner:
@@ -110,6 +126,8 @@ def attempt(entry: dict) -> tuple[bool, str]:
 def target(entry: dict) -> str:
     if entry.get("kind") == "name":
         return entry["name"]
+    if entry.get("kind") == "gateway":
+        return urllib.parse.urlsplit(entry["url"]).netloc
     return f"{entry['host']}:{entry['port']}"
 
 
