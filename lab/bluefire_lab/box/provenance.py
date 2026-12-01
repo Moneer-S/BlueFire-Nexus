@@ -19,9 +19,9 @@ from pathlib import Path
 from typing import Any
 
 from . import vm
+from ._flatcar_signing_key import FLATCAR_IMAGE_SIGNING_KEY_ASCII
 
 FLATCAR_SIGNING_KEY_URL = "https://www.flatcar.org/security/image-signing-key/Flatcar_Image_Signing_Key.asc"
-FLATCAR_SIGNING_KEY_PATH = Path(__file__).with_name("Flatcar_Image_Signing_Key.asc")
 FLATCAR_SIGNING_KEY_SHA256 = "74a1ecbc274577853f4e50596289eb7bcbb70737941df0135dc91ac79ae2c331"  # pragma: allowlist secret  # gitleaks:allow
 FLATCAR_PRIMARY_FINGERPRINT = "F88CFEDEFF29A5B4D9523864E25D9AED0593B34A"  # pragma: allowlist secret
 FLATCAR_RELEASE_SIGNER_FINGERPRINT = "52F145DFD00BBDCD928CBB5A32DA80F91EF52974"  # pragma: allowlist secret
@@ -63,6 +63,33 @@ def _regular_file(path: Path, label: str, *, minimum: int, maximum: int) -> os.s
     if not minimum <= information.st_size <= maximum:
         raise ProvenanceError(f"{label} size must be between {minimum} and {maximum} bytes")
     return information
+
+
+def _signing_key_material(key: Path | None) -> tuple[bytes, str]:
+    if key is None:
+        material = FLATCAR_IMAGE_SIGNING_KEY_ASCII
+    else:
+        _regular_file(key, "Flatcar signing key", minimum=1, maximum=MAX_KEY_BYTES)
+        try:
+            material = key.read_bytes()
+        except OSError as error:
+            raise ProvenanceError(f"Flatcar signing key is unavailable: {key}") from error
+    if not 1 <= len(material) <= MAX_KEY_BYTES:
+        raise ProvenanceError("Flatcar signing key size is outside its bound")
+    digest = hashlib.sha256(material).hexdigest()
+    if digest != FLATCAR_SIGNING_KEY_SHA256:
+        raise ProvenanceError("Flatcar signing key SHA-256 does not match the lock")
+    return material, digest
+
+
+def _materialize_signing_key(homedir: Path, material: bytes) -> Path:
+    key = homedir / "Flatcar_Image_Signing_Key.asc"
+    try:
+        key.write_bytes(material)
+        key.chmod(0o600)
+    except OSError as error:
+        raise ProvenanceError("Flatcar signing key could not be materialized") from error
+    return key
 
 
 def _digests(path: Path, algorithms: Sequence[str]) -> dict[str, str]:
@@ -174,22 +201,20 @@ def _parse_valid_signature(raw: str) -> dict[str, Any]:
 
 
 def inspect_flatcar_signing_key(
-    key: Path = FLATCAR_SIGNING_KEY_PATH,
+    key: Path | None = None,
     *,
     gpg: str | None = None,
     runner: Runner = subprocess.run,
 ) -> dict[str, Any]:
     """Validate the exact vendored official key and return its locked identities."""
 
-    _regular_file(key, "Flatcar signing key", minimum=1, maximum=MAX_KEY_BYTES)
-    digest = _digests(key, ("sha256",))["sha256"]
-    if digest != FLATCAR_SIGNING_KEY_SHA256:
-        raise ProvenanceError("Flatcar signing key SHA-256 does not match the lock")
+    material, digest = _signing_key_material(key)
     executable = _gpg_binary(gpg)
     environment = {"LANG": "C", "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
     with tempfile.TemporaryDirectory(prefix="bluefire-flatcar-key-") as folder:
         homedir = Path(folder)
         homedir.chmod(0o700)
+        key_path = _materialize_signing_key(homedir, material)
         result = _run(
             (
                 str(executable),
@@ -203,7 +228,7 @@ def inspect_flatcar_signing_key(
                 "--import-options",
                 "show-only",
                 "--import",
-                str(key),
+                str(key_path),
             ),
             runner=runner,
             env=environment,
@@ -229,7 +254,7 @@ def verify_flatcar_release(
     archive: Path,
     signature: Path,
     *,
-    key: Path = FLATCAR_SIGNING_KEY_PATH,
+    key: Path | None = None,
     gpg: str | None = None,
     runner: Runner = subprocess.run,
 ) -> dict[str, Any]:
@@ -249,11 +274,13 @@ def verify_flatcar_release(
     if signature_sha256 != FLATCAR_SIGNATURE_SHA256:
         raise ProvenanceError("Flatcar signature SHA-256 does not match the release lock")
     key_evidence = inspect_flatcar_signing_key(key, gpg=gpg, runner=runner)
+    key_material, _ = _signing_key_material(key)
     executable = _gpg_binary(gpg)
     environment = {"LANG": "C", "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
     with tempfile.TemporaryDirectory(prefix="bluefire-flatcar-gpg-") as folder:
         homedir = Path(folder)
         homedir.chmod(0o700)
+        key_path = _materialize_signing_key(homedir, key_material)
         imported = _run(
             (
                 str(executable),
@@ -264,7 +291,7 @@ def verify_flatcar_release(
                 "--no-tty",
                 "--status-fd=1",
                 "--import",
-                str(key),
+                str(key_path),
             ),
             runner=runner,
             env=environment,

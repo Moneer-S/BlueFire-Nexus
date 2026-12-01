@@ -10,11 +10,12 @@ import pytest
 from bluefire_lab.box import provenance
 
 
-def test_vendored_flatcar_key_matches_exact_lock() -> None:
-    key = provenance.FLATCAR_SIGNING_KEY_PATH
+def test_embedded_flatcar_key_matches_exact_lock() -> None:
+    key = provenance.FLATCAR_IMAGE_SIGNING_KEY_ASCII
 
-    assert key.is_file()
-    assert hashlib.sha256(key.read_bytes()).hexdigest() == provenance.FLATCAR_SIGNING_KEY_SHA256
+    assert key.startswith(b"-----BEGIN PGP PUBLIC KEY BLOCK-----\n")
+    assert key.endswith(b"-----END PGP PUBLIC KEY BLOCK-----\n")
+    assert hashlib.sha256(key).hexdigest() == provenance.FLATCAR_SIGNING_KEY_SHA256
     assert (
         provenance.FLATCAR_PRIMARY_FINGERPRINT
         == "F88CFEDEFF29A5B4D9523864E25D9AED0593B34A"  # pragma: allowlist secret
@@ -25,7 +26,7 @@ def test_vendored_flatcar_key_matches_exact_lock() -> None:
 
 
 @pytest.mark.skipif(shutil.which("gpg") is None, reason="gpg is not installed")
-def test_vendored_flatcar_key_contains_locked_primary_and_release_subkey() -> None:
+def test_embedded_flatcar_key_contains_locked_primary_and_release_subkey() -> None:
     evidence = provenance.inspect_flatcar_signing_key(gpg=shutil.which("gpg"))
 
     assert evidence["primary_fingerprint"] == provenance.FLATCAR_PRIMARY_FINGERPRINT
@@ -35,6 +36,7 @@ def test_vendored_flatcar_key_contains_locked_primary_and_release_subkey() -> No
 
 def test_key_inspection_uses_fresh_homedir_and_ignores_user_options() -> None:
     calls: list[list[str]] = []
+    materialized: dict[str, object] = {}
     listing = (
         "pub:-:4096:1:E25D9AED0593B34A:0:::-:::scSC::::::23::0:\n"
         f"fpr:::::::::{provenance.FLATCAR_PRIMARY_FINGERPRINT}:\n"
@@ -45,6 +47,13 @@ def test_key_inspection_uses_fresh_homedir_and_ignores_user_options() -> None:
 
     def run(arguments, **_kwargs):
         calls.append(arguments)
+        homedir = Path(arguments[arguments.index("--homedir") + 1])
+        key = Path(arguments[-1])
+        materialized.update(
+            parent_is_homedir=key.parent == homedir,
+            mode=key.stat().st_mode & 0o777,
+            sha256=hashlib.sha256(key.read_bytes()).hexdigest(),
+        )
         return subprocess.CompletedProcess(arguments, 0, listing, "")
 
     provenance.inspect_flatcar_signing_key(gpg="/usr/bin/gpg", runner=run)
@@ -54,6 +63,19 @@ def test_key_inspection_uses_fresh_homedir_and_ignores_user_options() -> None:
     homedir = calls[0][calls[0].index("--homedir") + 1]
     assert "bluefire-flatcar-key-" in homedir
     assert homedir != str(Path.home() / ".gnupg")
+    assert materialized == {
+        "parent_is_homedir": True,
+        "mode": 0o600,
+        "sha256": provenance.FLATCAR_SIGNING_KEY_SHA256,
+    }
+
+
+def test_external_key_override_must_match_exact_lock(tmp_path: Path) -> None:
+    key = tmp_path / "untrusted.asc"
+    key.write_bytes(b"not the official Flatcar key")
+
+    with pytest.raises(provenance.ProvenanceError, match="SHA-256"):
+        provenance.inspect_flatcar_signing_key(key, gpg="/usr/bin/gpg")
 
 
 def _valid_status() -> str:

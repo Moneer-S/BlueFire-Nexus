@@ -21,7 +21,7 @@ bluefire-lab = "bluefire_lab.__main__:main"
 include = ["bluefire_lab*"]
 
 [tool.setuptools.package-data]
-bluefire_lab = ["report.css", "report.js", "box/Flatcar_Image_Signing_Key.asc"]
+bluefire_lab = ["report.css", "report.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

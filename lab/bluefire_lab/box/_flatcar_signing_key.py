@@ -1,4 +1,10 @@
------BEGIN PGP PUBLIC KEY BLOCK-----
+"""Exact official Flatcar image-signing public key used by the release lock.
+
+Keeping the armored bytes in a Python module makes the key part of normal
+package discovery without broad package-data configuration.
+"""
+
+FLATCAR_IMAGE_SIGNING_KEY_ASCII = b"""-----BEGIN PGP PUBLIC KEY BLOCK-----
 
 mQINBFqUFawBEACdnSVBBSx3negnGv7Ppf2D6fbIQAHSzUQ+BA5zEG02BS6EKbJh
 t5TzEKCRw6hpPC4vAHbiO8B36Y884sSU5Wc4WMiuJ0Z4XZiZ/DAOl5TFfWwhwU0l
@@ -364,3 +370,4 @@ WXo7A5nj0plrH9Jn23wzGSTpf0QCApG55iOsKtrnvWTEGihjLFD9ccnMHb9AGQmG
 +Vzp0X5kD9HTHWbOgl4aeXY=
 =MRwu
 -----END PGP PUBLIC KEY BLOCK-----
+"""
