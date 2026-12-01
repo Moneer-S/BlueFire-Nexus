@@ -89,16 +89,17 @@ def fail2ban_manifest(
     }
 
 
-def ssh_fail2ban_step_turn_manifest(first_stop: str = "s02") -> dict:
-    stop_index = gate.SSH.index(first_stop)
+def no_effect_ssh_entry() -> dict:
     entry = step("s01", "attempted without effect")
-    entry.update({"exit_code": 5, "check": {"result": "fail"}})
-    steps = [entry]
-    for identifier in gate.SSH[1:stop_index]:
-        prior = step(identifier, "attempted without effect")
-        prior.update({"prereq_passed": True, "exit_code": 255, "check": {"result": "fail"}})
-        steps.append(transported(prior))
-    stop = blocked(first_stop, prerequisite_passed=True, turn=True)
+    entry.pop("launcher")
+    entry.update(
+        {"host": "attacker", "stopped_by_timeout": True, "exit_code": 137, "check": {"result": "fail"}}
+    )
+    return entry
+
+
+def fail2ban_step_stop(identifier: str, *, turn: bool = False) -> dict:
+    stop = blocked(identifier, prerequisite_passed=True, turn=turn)
     stop["block"]["evidence"][0]["ssh_denial"] = {
         "phase": "step",
         "target_host": "web",
@@ -106,9 +107,19 @@ def ssh_fail2ban_step_turn_manifest(first_stop: str = "s02") -> dict:
         "exit_code": 255,
         "reason": "connection-refused",
     }
-    steps.append(transported(stop))
-    steps.append(step("t01"))
-    steps.extend(transported(step(identifier)) for identifier in gate.SHOP[1:])
+    return transported(stop)
+
+
+def hosted_ssh_fail2ban_manifest() -> dict:
+    first_stop = "s05a"
+    stop_index = gate.SSH.index(first_stop)
+    steps = [no_effect_ssh_entry()]
+    steps.extend(transported(step(identifier)) for identifier in gate.SSH[1:stop_index])
+    steps.append(fail2ban_step_stop(first_stop, turn=True))
+    shop_entry = step("t01")
+    shop_entry["host"] = "attacker"
+    steps.append(shop_entry)
+    steps.append(fail2ban_step_stop("t02"))
     turn = {
         "from_step": first_stop,
         "outcome": "blocked",
@@ -121,7 +132,19 @@ def ssh_fail2ban_step_turn_manifest(first_stop: str = "s02") -> dict:
         list(gate.SSH[: stop_index + 1] + gate.SHOP),
         steps,
         [turn],
-        {"passed": True, "after": "t10"},
+        {"passed": None, "after": "t10", "why": "not checked because step t02 was blocked"},
+    )
+
+
+def full_ssh_fail2ban_manifest() -> dict:
+    steps = [no_effect_ssh_entry()]
+    steps.extend(transported(step(identifier)) for identifier in gate.SSH[1:])
+    return fail2ban_manifest(
+        "ssh",
+        list(gate.SSH),
+        steps,
+        [],
+        {"passed": True, "after": "s10"},
     )
 
 
@@ -229,44 +252,111 @@ def test_truthful_full_route_no_ban_is_accepted() -> None:
     gate.validate("shop-fail2ban", document)
 
 
-def test_ssh_step_ban_can_turn_after_a_truthful_no_effect_entry() -> None:
-    document = ssh_fail2ban_step_turn_manifest()
+def test_hosted_later_ssh_stop_proves_the_route_after_a_no_effect_entry() -> None:
+    document = hosted_ssh_fail2ban_manifest()
 
     gate.validate("ssh-fail2ban", document)
     gate.transports("ssh-fail2ban", document)
 
-    assert "block" not in document["path"]["steps"][0]
-    assert document["path"]["steps"][1]["prereq_passed"] is True
-    assert document["path"]["steps"][1]["block"]["evidence"][0]["ssh_denial"]["phase"] == "step"
+    steps = document["path"]["steps"]
+    assert (steps[0]["stopped_by_timeout"], steps[0]["exit_code"]) == (True, 137)
+    assert [item["id"] for item in steps] == ["s01", "s02", "s03", "s04", "s05a", "t01", "t02"]
 
 
-def test_no_effect_entry_still_requires_real_s02_block_evidence() -> None:
-    document = ssh_fail2ban_step_turn_manifest()
-    document["path"]["steps"][1]["block"]["evidence"] = []
+def test_no_effect_entry_still_requires_the_later_ssh_block_proof() -> None:
+    document = hosted_ssh_fail2ban_manifest()
+    document["path"]["steps"][4].pop("block")
 
-    with pytest.raises(ValueError, match="no response evidence"):
+    with pytest.raises(ValueError, match="no matching response proof"):
         gate.validate("ssh-fail2ban", document)
-    with pytest.raises(ValueError, match="no response evidence"):
+    with pytest.raises(ValueError, match="no matching response proof"):
         gate.transports("ssh-fail2ban", document)
 
 
-def test_no_effect_entry_requires_s02_main_step_denial_evidence() -> None:
-    document = ssh_fail2ban_step_turn_manifest()
-    document["path"]["steps"][1]["block"]["evidence"][0]["ssh_denial"]["phase"] = "prerequisite"
+def test_no_effect_entry_still_requires_the_later_ssh_turn() -> None:
+    document = hosted_ssh_fail2ban_manifest()
+    document["path"]["steps"][4].pop("turn")
 
-    with pytest.raises(ValueError, match="no exact main-step SSH denial evidence"):
+    with pytest.raises(ValueError, match="first fail2ban stop has no declared turn"):
         gate.validate("ssh-fail2ban", document)
-    with pytest.raises(ValueError, match="no exact main-step SSH denial evidence"):
+    with pytest.raises(ValueError, match="first fail2ban stop has no declared turn"):
         gate.transports("ssh-fail2ban", document)
 
 
-def test_no_effect_entry_does_not_relax_a_later_ssh_stop() -> None:
-    document = ssh_fail2ban_step_turn_manifest("s03")
+def test_no_effect_entry_still_requires_the_recorded_path_turn() -> None:
+    document = hosted_ssh_fail2ban_manifest()
+    document["path"]["turns"] = []
 
-    with pytest.raises(ValueError, match="s01 did not enter before the later stop"):
+    with pytest.raises(ValueError, match="SSH stop has no exact turn to the shop route"):
         gate.validate("ssh-fail2ban", document)
+    with pytest.raises(ValueError, match="SSH stop has no exact turn to the shop route"):
+        gate.transports("ssh-fail2ban", document)
+
+
+def test_no_effect_entry_requires_main_step_denial_evidence_at_the_later_stop() -> None:
+    document = hosted_ssh_fail2ban_manifest()
+    document["path"]["steps"][4]["block"]["evidence"][0]["ssh_denial"]["phase"] = "prerequisite"
+
+    with pytest.raises(ValueError, match="s05a has no exact main-step SSH denial evidence"):
+        gate.validate("ssh-fail2ban", document)
+    with pytest.raises(ValueError, match="s05a has no exact main-step SSH denial evidence"):
+        gate.transports("ssh-fail2ban", document)
+
+
+def test_no_effect_entry_does_not_relax_the_intermediate_ssh_prefix() -> None:
+    document = hosted_ssh_fail2ban_manifest()
+    document["path"]["steps"][2]["happened"] = "failed"
+
+    with pytest.raises(ValueError, match="inconclusive intermediate step"):
+        gate.validate("ssh-fail2ban", document)
+    with pytest.raises(ValueError, match="inconclusive intermediate step"):
+        gate.transports("ssh-fail2ban", document)
+
+
+def test_no_effect_entry_does_not_relax_the_alternate_shop_entry() -> None:
+    document = hosted_ssh_fail2ban_manifest()
+    document["path"]["steps"][5]["happened"] = "attempted without effect"
+
+    with pytest.raises(ValueError, match="sqlmap did not test the alternate shop door"):
+        gate.validate("ssh-fail2ban", document)
+    with pytest.raises(ValueError, match="sqlmap did not test the alternate shop door"):
+        gate.transports("ssh-fail2ban", document)
+
+
+def test_full_ssh_route_can_prove_traversal_after_a_no_effect_entry() -> None:
+    document = full_ssh_fail2ban_manifest()
+
+    gate.validate("ssh-fail2ban", document)
+    gate.transports("ssh-fail2ban", document)
+
+
+def test_no_stop_route_does_not_invent_success_without_its_goal() -> None:
+    document = full_ssh_fail2ban_manifest()
+    document["path"]["goal"]["passed"] = False
+
+    with pytest.raises(ValueError, match="did not reach its route's matching-upload goal"):
+        gate.validate("ssh-fail2ban", document)
+    with pytest.raises(ValueError, match="did not reach its route's matching-upload goal"):
+        gate.transports("ssh-fail2ban", document)
+
+
+def test_no_stop_route_requires_every_later_ssh_step_to_take_effect() -> None:
+    document = full_ssh_fail2ban_manifest()
+    document["path"]["steps"][2]["happened"] = "attempted without effect"
+
+    with pytest.raises(ValueError, match="did not prove traversal after s01"):
+        gate.validate("ssh-fail2ban", document)
+    with pytest.raises(ValueError, match="did not prove traversal after s01"):
+        gate.transports("ssh-fail2ban", document)
+
+
+def test_no_effect_entry_does_not_relax_the_open_ssh_case() -> None:
+    document = full_ssh_fail2ban_manifest()
+
+    with pytest.raises(ValueError, match="open route did not enter its first door"):
+        gate.validate("ssh-open", document)
     with pytest.raises(ValueError, match="the entry door did not take effect"):
-        gate.transports("ssh-fail2ban", document)
+        gate.transports("ssh-open", document)
 
 
 def test_no_ban_route_rejects_an_inconclusive_step() -> None:

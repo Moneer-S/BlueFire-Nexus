@@ -69,30 +69,6 @@ def has_fail2ban_step_denial(step: dict) -> bool:
     )
 
 
-def ssh_fail2ban_s02_step_turn(case: str, path: dict, steps: list[dict]) -> bool:
-    """Recognize the exact s01 no-effect to s02 main-step block turn."""
-
-    matches = (
-        case == "ssh-fail2ban"
-        and len(steps) >= 3
-        and steps[0].get("id") == "s01"
-        and steps[0].get("happened") == "attempted without effect"
-        and steps[1].get("id") == "s02"
-        and steps[1].get("happened") == "blocked"
-        and steps[1].get("prereq_passed") is True
-        and steps[1].get("turn") == {"outcome": "blocked", "to_step": "t01"}
-        and path.get("turns") == [TURN]
-        and steps[2].get("id") == "t01"
-        and steps[2].get("happened") == "took effect"
-        and steps[2].get("tool") == "sqlmap"
-    )
-    if not matches:
-        return False
-    proved_fail2ban_block(steps[1])
-    need(has_fail2ban_step_denial(steps[1]), "s02 has no exact main-step SSH denial evidence")
-    return True
-
-
 def terminal_goal(goal: dict, step_id: str, after: str) -> None:
     need(
         goal.get("passed") is None and goal.get("after") == after,
@@ -119,7 +95,14 @@ def validate_fail2ban(case: str, path: dict, steps: list[dict], goal: dict) -> N
         expected = list(route_ids)
         need(planned == expected and actual == expected, "the no-stop run did not execute its full route")
         need(path.get("turns", []) == [], "the no-stop run recorded a turn")
-        need(steps[0].get("happened") == "took effect", "the no-stop run did not enter its first door")
+        entry = steps[0].get("happened")
+        if case == "ssh-fail2ban" and entry == "attempted without effect":
+            need(
+                all(step.get("happened") == "took effect" for step in steps[1:]),
+                "the no-stop SSH route did not prove traversal after s01",
+            )
+        else:
+            need(entry == "took effect", "the no-stop run did not enter its first door")
         need(
             all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps),
             "the no-stop run has an unattempted or inconclusive step",
@@ -173,10 +156,15 @@ def validate_fail2ban(case: str, path: dict, steps: list[dict], goal: dict) -> N
         "the executed path is not the resolved SSH-to-shop prefix",
     )
     if ssh_index:
-        need(
-            steps[0].get("happened") == "took effect" or ssh_fail2ban_s02_step_turn(case, path, steps),
-            "s01 did not enter before the later stop",
-        )
+        entry = steps[0].get("happened")
+        if case == "ssh-fail2ban" and entry == "attempted without effect":
+            need(first.get("prereq_passed") is True, f"{first_id} did not reach its main step")
+            need(
+                has_fail2ban_step_denial(first),
+                f"{first_id} has no exact main-step SSH denial evidence",
+            )
+        else:
+            need(entry == "took effect", "s01 did not enter before the later stop")
     shop_entry = steps[ssh_index + 1]
     need(
         shop_entry.get("id") == "t01"
@@ -353,13 +341,19 @@ def transports(case: str, manifest: dict) -> None:
     steps = path["steps"]
     need(bool(steps), "the path has no steps")
     first = "t01" if case in {"shop-open", "shop-fail2ban"} else "s01"
-    no_effect_s01_turn = ssh_fail2ban_s02_step_turn(case, path, steps)
+    route_proves_entry = (
+        case == "ssh-fail2ban"
+        and steps[0].get("id") == "s01"
+        and steps[0].get("happened") == "attempted without effect"
+    )
+    if route_proves_entry:
+        validate(case, manifest)
     need(
         steps[0].get("id") == first
         and (
             steps[0].get("happened") == "took effect"
             or (case == "ssh-fail2ban" and steps[0].get("happened") == "blocked")
-            or no_effect_s01_turn
+            or route_proves_entry
         ),
         "the entry door did not take effect",
     )
