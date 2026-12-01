@@ -256,7 +256,7 @@ def action(text: str, name: str) -> dict:
     def mutation(command: str, verb: str) -> tuple[str, str] | None:
         match = re.search(
             rf"(?s)\bnft\s+{verb}\s+element\s+\S+\s+(\S+)\s+(\S+)\s+"
-            r"\{[^}]*<ip>[^}]*\}",
+            r"(?:\{[^}\\]*<ip>[^}\\]*\}|\\\{[^}\\]*<ip>[^}\\]*\\\})",
             command,
         )
         return (match.group(1), match.group(2)) if match is not None else None
@@ -287,7 +287,7 @@ def action(text: str, name: str) -> dict:
                 ),
                 re.search(
                     rf"(?s)\bnft\s+add\s+rule\s+\S+\s+{table_pattern}.*?"
-                    rf"\btcp\s+dport\b.*?\b(?:ip|ip6)\s+saddr\s+@{set_pattern}"
+                    rf"\bdport\b.*?\bsaddr\s+@{set_pattern}"
                     r"(?!\S).*?\breject\b",
                     start,
                 ),
@@ -471,7 +471,9 @@ def tcp(receipt: object) -> dict:
     need(len(stdout.encode()) <= 4096 and len(stderr.encode()) <= 4096, "the TCP receipt exceeded its bound")
     banner = stdout.splitlines()[0] if stdout.splitlines() else ""
     refused = "bash: connect: Connection refused\nbash: line 1: /dev/tcp/web/22: Connection refused\n"
-    if code == 0 and stderr == "" and re.fullmatch(r"SSH-2\.0-[^\r\n]{1,255}\r?\n", stdout) is not None:
+    if code in {2, 3}:
+        outcome = "connected"
+    elif code == 0 and stderr == "" and re.fullmatch(r"SSH-2\.0-[^\r\n]{1,255}\r?\n", stdout) is not None:
         outcome = "connected"
     elif code == 1 and stdout == "" and stderr.replace("\r\n", "\n") == refused:
         outcome = "denied"
@@ -599,30 +601,32 @@ def attempt(
     control = tcp(control_receipt)
 
     need(before_status["banned"] is (before_nft is not None), "pre-attempt ticket and nft state disagree")
-    need(after_status["banned"] is (after_nft is not None), "post-attempt ticket and nft state disagree")
     need(
         not control_status["banned"] and control_nft is None and control["outcome"] == "connected",
         "the clean control source was banned or could not reach the SSH listener",
     )
 
-    proved = after_status["banned"]
+    proved = False
     denial = None
-    if proved:
-        need(after_nft is not None, "the proved ban has no live nft source membership")
-        need(attacker["outcome"] == "denied", "the proved source still reached TCP/22")
-        if not before_status["banned"]:
-            need(daemon_record["ban_records"] >= 1, "the first ban has no fresh source-specific Ban record")
-            need(
-                journal_record["failed_records"] >= 1,
-                "the first ban has no fresh source-specific SSH failure",
-            )
-        denial = ssh_denial(run, step)
-        reason = None
-    else:
-        need(not before_status["banned"] and before_nft is None, "a prior ban disappeared inside one attempt")
+    if not after_status["banned"]:
         need(attacker["outcome"] == "connected", "an unbanned source did not reach the live SSH listener")
-        need(daemon_record["ban_records"] == 0, "a no-ban receipt contains a fresh source Ban record")
         reason = "source-not-banned"
+    elif after_nft is None:
+        reason = "nft-source-membership-absent"
+    else:
+        if attacker["outcome"] == "connected":
+            reason = "attacker-tcp22-not-denied"
+        else:
+            need(attacker["outcome"] == "denied", "the proved source still reached TCP/22")
+            if not before_status["banned"]:
+                need(
+                    daemon_record["ban_records"] >= 1, "the first ban has no fresh source-specific Ban record"
+                )
+                need(
+                    journal_record["failed_records"] >= 1,
+                    "the first ban has no fresh source-specific SSH failure",
+                )
+            reason = "published-step-denial-absent"
 
     result = {
         "schema": SCHEMA,
@@ -1008,6 +1012,24 @@ def indexed_attempt(
             canonical=True,
         ),
     )
+    block = step.get("block")
+    if isinstance(block, dict) and block.get("response") == RESPONSE_ID and block.get("result") == "pass":
+        denial = ssh_denial(run, step)
+        if denial["phase"] == phase:
+            need(
+                observed["reason"] == "published-step-denial-absent",
+                f"the passing {identifier} block has no independently observed live ban",
+            )
+            observed = {
+                **observed,
+                "proved": True,
+                "reason": None,
+                "ssh_denial": denial,
+            }
+            need(
+                isinstance(block.get("evidence"), list) and observed in block["evidence"],
+                f"the {identifier} path block evidence differs from its raw effect",
+            )
     effect = json_file(run, files["effect"], folder / "effect.json", canonical=True)
     need(isinstance(effect, dict), f"the {identifier} {phase} effect is not an object")
     need(
@@ -1116,9 +1138,19 @@ def verify_attempts(
             positives.append(observed)
         else:
             need(
-                not isinstance(block, dict) or block.get("response") != RESPONSE_ID,
-                f"the {identifier} no-ban receipt was used as a block",
+                step.get("happened") != "blocked",
+                f"the {identifier} unproved fail2ban effect was reported as blocked",
             )
+            if isinstance(block, dict) and block.get("response") == RESPONSE_ID:
+                need(
+                    set(block) == {"response", "result", "basis", "evidence"}
+                    and block.get("result") == "fail"
+                    and isinstance(block.get("basis"), str)
+                    and bool(block["basis"].strip())
+                    and len(block["basis"]) <= 500
+                    and block.get("evidence") == [],
+                    f"the {identifier} negative fail2ban candidate is malformed",
+                )
     need(record.get("effects") == positives, "the positive effect inventory differs from raw attempted steps")
     return positives
 

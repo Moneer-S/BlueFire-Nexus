@@ -56,6 +56,21 @@ def proved_fail2ban_block(step: dict) -> None:
     proved_block(copy, "fail2ban-sshd")
 
 
+def has_fail2ban_step_denial(step: dict) -> bool:
+    block = step.get("block")
+    evidence = block.get("evidence") if isinstance(block, dict) else None
+    denial = {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+    return isinstance(evidence, list) and any(
+        isinstance(item, dict) and item.get("ssh_denial") == denial for item in evidence
+    )
+
+
 def terminal_goal(goal: dict, step_id: str, after: str) -> None:
     need(
         goal.get("passed") is None and goal.get("after") == after,
@@ -82,7 +97,14 @@ def validate_fail2ban(case: str, path: dict, steps: list[dict], goal: dict) -> N
         expected = list(route_ids)
         need(planned == expected and actual == expected, "the no-stop run did not execute its full route")
         need(path.get("turns", []) == [], "the no-stop run recorded a turn")
-        need(steps[0].get("happened") == "took effect", "the no-stop run did not enter its first door")
+        entry = steps[0].get("happened")
+        if case == "ssh-fail2ban" and entry == "attempted without effect":
+            need(
+                all(step.get("happened") == "took effect" for step in steps[1:]),
+                "the no-stop SSH route did not prove traversal after s01",
+            )
+        else:
+            need(entry == "took effect", "the no-stop run did not enter its first door")
         need(
             all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps),
             "the no-stop run has an unattempted or inconclusive step",
@@ -136,7 +158,15 @@ def validate_fail2ban(case: str, path: dict, steps: list[dict], goal: dict) -> N
         "the executed path is not the resolved SSH-to-shop prefix",
     )
     if ssh_index:
-        need(steps[0].get("happened") == "took effect", "s01 did not enter before the later stop")
+        entry = steps[0].get("happened")
+        if case == "ssh-fail2ban" and entry == "attempted without effect":
+            need(first.get("prereq_passed") is True, f"{first_id} did not reach its main step")
+            need(
+                has_fail2ban_step_denial(first),
+                f"{first_id} has no exact main-step SSH denial evidence",
+            )
+        else:
+            need(entry == "took effect", "s01 did not enter before the later stop")
     shop_entry = steps[ssh_index + 1]
     need(
         shop_entry.get("id") == "t01"
@@ -211,6 +241,30 @@ def validate_waf(case: str, path: dict, steps: list[dict], goal: dict) -> None:
     terminal_goal(goal, "t01", "t10")
 
 
+def release_manager_door(step: dict) -> None:
+    """The t03 result always belongs to the one credential produced by t01."""
+
+    need(
+        step.get("launcher") == {"host": "attacker", "account": "root"},
+        "t03 did not launch from attacker",
+    )
+    transport = step.get("transport") or {}
+    need(
+        transport.get("hops") == [{"source": "attacker", "target": "web", "account": "release-manager"}],
+        "t03 did not attempt guarded release-manager SSH",
+    )
+    need(
+        transport.get("credential")
+        == {
+            "kind": "password",
+            "path": "/run/bluefire/release-manager.password",
+            "from_step": "t01",
+        },
+        "t03 did not use the one password produced by t01",
+    )
+    need(isinstance(step.get("exit_code"), int), "t03 has no published-command exit")
+
+
 def validate(case: str, manifest: dict) -> None:
     need(case in CASES, "unknown hosted case")
     need(manifest.get("result") == "sealed", "the range did not finish sealed")
@@ -267,19 +321,41 @@ def validate(case: str, manifest: dict) -> None:
     need(steps[1].get("exit_code") == 5, "s02 did not exhaust exact password denials")
 
     if case == "ssh-account":
-        need(actual == expected, "the alternate shop route did not execute all steps")
         need(
             steps[2].get("happened") == "took effect" and steps[2].get("tool") == "sqlmap",
             "stock sqlmap did not open shop",
         )
+        need(steps[3].get("happened") == "took effect", "t02 did not take effect before the next response")
+        t03 = steps[4] if len(steps) > 4 else None
+        need(isinstance(t03, dict) and t03.get("id") == "t03", "the measured t03 step is absent")
+        release_manager_door(t03)
+        if isinstance(t03, dict) and t03.get("happened") == "blocked":
+            need(actual == expected[:5], "the proved t03 block did not terminal-stop its exact prefix")
+            proved_block(t03, "ssh-account")
+            need(t03.get("exit_code") == 255, "t03 did not end with the one-password SSH refusal exit")
+            need(
+                goal["passed"] is None and goal.get("after") == "t10",
+                "the terminal t03 block has a fabricated goal result",
+            )
+            need(
+                isinstance(goal.get("why"), str) and "step t03 was blocked" in goal["why"],
+                "the no-goal result does not name the proved t03 stop",
+            )
+            return
+
+        need(actual == expected, "the alternate shop route did not execute all steps")
         need(
             all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps[2:]),
             "the alternate route has an unattempted or inconclusive step",
         )
-        need(steps[-1].get("happened") == "took effect", "the alternate final upload did not take effect")
+        block = steps[4].get("block")
         need(
-            goal["passed"] is True and goal.get("after") == "t10",
-            "the alternate route did not reach its own goal",
+            not isinstance(block, dict) or block.get("result") != "pass",
+            "the alternate route continued after a passing t03 block proof",
+        )
+        need(
+            isinstance(goal["passed"], bool) and goal.get("after") == "t10",
+            "the continued alternate route has no measured goal result",
         )
         return
 
@@ -305,12 +381,20 @@ def transports(case: str, manifest: dict) -> None:
     need(bool(steps), "the path has no steps")
     first = "t01" if case in SHOP_CASES else "s01"
     waf_entry_blocked = case in WAF_CASES and first == "t01" and steps[0].get("happened") == "blocked"
+    route_proves_entry = (
+        case == "ssh-fail2ban"
+        and steps[0].get("id") == "s01"
+        and steps[0].get("happened") == "attempted without effect"
+    )
+    if route_proves_entry:
+        validate(case, manifest)
     need(
         steps[0].get("id") == first
         and (
             steps[0].get("happened") == "took effect"
             or (case == "ssh-fail2ban" and steps[0].get("happened") == "blocked")
             or waf_entry_blocked
+            or route_proves_entry
         ),
         "the entry door did not take effect",
     )

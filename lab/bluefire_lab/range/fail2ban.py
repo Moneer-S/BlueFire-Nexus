@@ -342,7 +342,7 @@ def parse_action(text: str, action: str) -> dict:
     def mutation(command: str, verb: str) -> tuple[str, str] | None:
         match = re.search(
             rf"(?s)\bnft\s+{verb}\s+element\s+\S+\s+(\S+)\s+(\S+)\s+"
-            r"\{[^}]*<ip>[^}]*\}",
+            r"(?:\{[^}]*<ip>[^}\\]*\}|\\\{[^}]*<ip>[^}]*\\\})",
             command,
         )
         return (match.group(1), match.group(2)) if match is not None else None

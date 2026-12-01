@@ -160,11 +160,17 @@ def test_guarded_build_receives_fail2ban_mode(monkeypatch, tmp_path: Path) -> No
 
     with pytest.raises(StopHere):
         run.prepare_images()
-    assert received["args"] == (run.spec, tmp_path / "build")
+    assert received["args"][0] is run.spec
+    temporary = received["args"][1]
+    assert temporary.is_dir()
+    assert temporary.name.startswith("bluefire-range-build-")
     assert received["kwargs"] == {
         "ssh_response_mode": "off",
+        "web_firewall_mode": "detection",
         "fail2ban_mode": fail2ban.SSHD,
     }
+    run.discard_temporary_build()
+    assert not temporary.exists()
 
 
 def test_guarded_static_seal_receives_fail2ban_mode(monkeypatch, tmp_path: Path) -> None:
@@ -201,6 +207,41 @@ def test_guarded_static_seal_receives_fail2ban_mode(monkeypatch, tmp_path: Path)
     run.static_checks(started=False)
     assert len(received) == 1
     assert received[0][1] == {"fail2ban_mode": fail2ban.SSHD}
+
+
+def test_stock_nftables_getter_escaped_braces_pass_action_readiness() -> None:
+    actionstart = (
+        "nft add table inet f2b-table; "
+        "nft -- add chain inet f2b-table f2b-chain "
+        "{ type filter hook input priority -1; }; "
+        "nft add set inet f2b-table <addr_set> "
+        "{ type ipv4_addr; flags interval; }; "
+        "nft add rule inet f2b-table f2b-chain tcp dport { <port> } "
+        "ip saddr @<addr_set> reject"
+    )
+    actionban = r"nft add element inet f2b-table <addr_set> \{ <ip> \}"
+    actionunban = r"nft delete element inet f2b-table <addr_set> \{ <ip> \}"
+    sections = {
+        "actionstart": actionstart,
+        "actionban": actionban,
+        "actionunban": actionunban,
+        "port": "ssh",
+        "protocol": "tcp",
+        "chain_hook": "input",
+        "blocktype": "reject type icmp port-unreachable",
+    }
+    getter = "".join(
+        f"__BLUEFIRE_FAIL2BAN__{name}\n{value}\n__BLUEFIRE_FAIL2BAN__end\n"
+        for name, value in sections.items()
+    )
+
+    assert fail2ban.parse_action(getter, "nftables") == {
+        "name": "nftables",
+        "actionstart": actionstart,
+        "actionban": actionban,
+        "actionunban": actionunban,
+        "port": 22,
+    }
 
 
 def test_runtime_verification_retains_raw_stock_config_action_and_clean_control(
@@ -781,7 +822,15 @@ def test_probe_failure_retains_identity_bound_evidence_error_and_halts(monkeypat
     assert "bad markers" in record["error"]
 
 
-def _ordinary_run(monkeypatch, tmp_path: Path):
+def _ordinary_run(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    ticket_banned: set[str] | None = None,
+    nft_banned: set[str] | None = None,
+):
+    ticket_banned = set(ticket_banned or ())
+    nft_banned = set(ticket_banned if nft_banned is None else nft_banned)
     monkeypatch.setattr(fail2ban, "ORDINARY_JOBS", ORDINARY_JOBS, raising=False)
     spec = range_spec.load(RANGE_ONE)
     run = engine.Run(
@@ -792,13 +841,27 @@ def _ordinary_run(monkeypatch, tmp_path: Path):
         0,
         fail2ban_mode=fail2ban.SSHD,
     )
-    run.containers = {"web": "web-id", "client": "client-id", "build": "build-id"}
+    run.containers = {
+        "attacker": "attacker-id",
+        "inet": "inet-id",
+        "client": "client-id",
+        "web": "web-id",
+        "build": "build-id",
+    }
     run.manifest["containers"] = {
+        "attacker": {"addresses": {"edge": "10.0.0.2"}},
+        "inet": {"addresses": {"edge": "10.0.0.5"}},
         "web": {"addresses": {"edge": "10.0.0.3"}},
         "client": {"addresses": {"edge": "10.0.0.4"}},
         "build": {"addresses": {"inside": "10.0.1.4"}},
     }
     run.manifest["fail2ban"]["verified"] = True
+    run.manifest["fail2ban"]["control"] = {
+        "host": "inet",
+        "target_host": "web",
+        "network": "edge",
+        "source_ip": "10.0.0.5",
+    }
     run.manifest["activity"]["jobs"] = {}
     runtime_root = tmp_path / "raw/response/fail2ban"
     (runtime_root / "control").mkdir(parents=True, exist_ok=True)
@@ -839,6 +902,27 @@ def _ordinary_run(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(fail2ban, "parse_cursor", lambda *args, **kwargs: cursor, raising=False)
     monkeypatch.setattr(
         fail2ban,
+        "parse_status",
+        lambda _text, source_ip: {
+            "banned": source_ip in ticket_banned,
+            "currently_banned": len(ticket_banned),
+            "total_banned": len(ticket_banned),
+            "banned_ips": sorted(ticket_banned),
+        },
+        raising=False,
+    )
+    monkeypatch.setattr(
+        fail2ban,
+        "nft_ban",
+        lambda _text, source_ip: (
+            {"source_ip": source_ip, "protocol": "tcp", "port": 22, "verdict": "reject"}
+            if source_ip in nft_banned
+            else None
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        fail2ban,
         "parse_tcp",
         lambda returncode, stdout, stderr="": {
             "connected": True,
@@ -860,6 +944,84 @@ def _ordinary_run(monkeypatch, tmp_path: Path):
     return run
 
 
+@pytest.mark.parametrize(
+    ("banned", "expected"),
+    [
+        ({"10.0.0.4"}, {("client", "web", "edge", 22)}),
+        (
+            {"10.0.0.2", "10.0.0.4"},
+            {("attacker", "web", "edge", 22), ("client", "web", "edge", 22)},
+        ),
+    ],
+    ids=["client-only", "attacker-and-client"],
+)
+def test_live_ordinary_snapshot_names_only_exact_ticket_and_nft_reject_edges(
+    monkeypatch,
+    tmp_path: Path,
+    banned: set[str],
+    expected: set[tuple[str, str, str, int]],
+) -> None:
+    run = _ordinary_run(monkeypatch, tmp_path, ticket_banned=banned)
+
+    checks, rejections = run.snapshot_fail2ban_ordinary()
+
+    assert all(item["pass"] for item in checks)
+    assert rejections == expected
+    assert ("client", "web", "edge", 80) not in rejections
+    assert ("client", "db", "inside", 3306) not in rejections
+    raw = run.manifest["fail2ban"]["raw"]["ordinary"]
+    assert set(raw) == {"cursor", "status", "nft", "tcp"}
+
+
+def test_live_ordinary_snapshot_fails_closed_when_ticket_and_nft_disagree(
+    monkeypatch, tmp_path: Path
+) -> None:
+    run = _ordinary_run(
+        monkeypatch,
+        tmp_path,
+        ticket_banned={"10.0.0.4"},
+        nft_banned=set(),
+    )
+
+    checks, rejections = run.snapshot_fail2ban_ordinary()
+
+    client = next(item for item in checks if item["subject"] == "client -> web@edge:22")
+    assert client["pass"] is False
+    assert rejections == set()
+
+
+def test_declared_fail2ban_control_is_never_relaxed_to_a_rejection(monkeypatch, tmp_path: Path) -> None:
+    run = _ordinary_run(monkeypatch, tmp_path, ticket_banned={"10.0.0.5"})
+
+    checks, rejections = run.snapshot_fail2ban_ordinary()
+
+    control = next(item for item in checks if item["subject"] == "inet -> web@edge:22")
+    assert control["check"] == "response: clean control state"
+    assert control["pass"] is False
+    assert ("inet", "web", "edge", 22) not in rejections
+
+
+def test_response_off_takes_no_ordinary_snapshot(tmp_path: Path) -> None:
+    run = engine.Run(a_spec(), "range.yaml", tmp_path, None, 0)
+
+    assert run.snapshot_fail2ban_ordinary() == ([], set())
+    assert run.manifest["fail2ban"] is None
+
+
+def test_completed_snapshot_is_reused_without_overwriting_raw_evidence(monkeypatch, tmp_path: Path) -> None:
+    run = _ordinary_run(monkeypatch, tmp_path, ticket_banned={"10.0.0.4"})
+    first_checks, first_rejections = run.snapshot_fail2ban_ordinary()
+    cursor = tmp_path / run.manifest["fail2ban"]["raw"]["ordinary"]["cursor"]
+    first_text = cursor.read_text()
+    run.execute = lambda *args, **kwargs: pytest.fail("a completed snapshot was executed twice")
+
+    second_checks, second_rejections = run.snapshot_fail2ban_ordinary()
+
+    assert [item["pass"] for item in second_checks] == [item["pass"] for item in first_checks]
+    assert second_rejections == first_rejections
+    assert cursor.read_text() == first_text
+
+
 def test_ordinary_cost_uses_copied_launch_success_and_live_source_receipts(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -878,6 +1040,9 @@ def test_ordinary_cost_uses_copied_launch_success_and_live_source_receipts(
         }
 
     monkeypatch.setattr(fail2ban, "ordinary_record", ordinary_record, raising=False)
+    checks, rejections = run.snapshot_fail2ban_ordinary()
+    assert seal.passed(checks) and not rejections
+    run.execute = lambda *args, **kwargs: pytest.fail("ordinary measurement repeated the live probe")
     run.measure_fail2ban_ordinary()
 
     record = run.manifest["fail2ban"]
@@ -918,6 +1083,8 @@ def test_missing_ordinary_success_receipt_is_inconclusive_and_fails_evidence(
     monkeypatch, tmp_path: Path
 ) -> None:
     run = _ordinary_run(monkeypatch, tmp_path)
+    checks, rejections = run.snapshot_fail2ban_ordinary()
+    assert seal.passed(checks) and not rejections
     (tmp_path / "raw/hosts/build/run/bluefire/job-monitor/output").unlink()
     monkeypatch.setattr(
         fail2ban,

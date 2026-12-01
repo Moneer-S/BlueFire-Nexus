@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -105,10 +106,11 @@ ALL_CASES = [
 ]
 FAIL2BAN_CASES = [item for item in ALL_CASES if item["case"] in {"ssh-fail2ban", "shop-fail2ban"}]
 WAF_CASES = [item for item in ALL_CASES if item["waf_comparison"]]
+RETAINED_PACKET = ROOT / ".github" / "workflows" / "retained-packet.yml"
 
 
-def workflow() -> dict:
-    return yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+def workflow(path: Path = WORKFLOW) -> dict:
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 
 def named_step(job: dict, name: str) -> dict:
@@ -144,12 +146,15 @@ def git(repo: Path, *arguments: str) -> str:
 
 def run_case_selector(
     tmp_path: Path,
-    changed_path: str | None,
+    changed_paths: str | list[str] | None,
     *,
     action: str = "synchronize",
     event_name: str = "pull_request",
     message: str = "change",
     prior_changed_path: str | None = None,
+    payload_case: str | None = None,
+    force_push: bool = False,
+    fail_git_diff: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -167,14 +172,25 @@ def run_case_selector(
         prior.write_text("prior shared change\n", encoding="utf-8")
         git(repo, "add", prior_changed_path)
         git(repo, "commit", "--quiet", "-m", "prior shared change")
+    if force_push:
+        old = repo / "old-head.txt"
+        old.write_text("old head\n", encoding="utf-8")
+        git(repo, "add", "old-head.txt")
+        git(repo, "commit", "--quiet", "-m", "old head")
     before = git(repo, "rev-parse", "HEAD")
+    if force_push:
+        git(repo, "switch", "--quiet", "-c", "replacement", base)
     after = before
-    if changed_path is not None:
-        changed = repo / changed_path
-        changed.parent.mkdir(parents=True, exist_ok=True)
-        changed.write_text("changed\n", encoding="utf-8")
-        git(repo, "add", changed_path)
+    paths = [changed_paths] if isinstance(changed_paths, str) else (changed_paths or [])
+    if paths:
+        for changed_path in paths:
+            changed = repo / changed_path
+            changed.parent.mkdir(parents=True, exist_ok=True)
+            changed.write_text("changed\n", encoding="utf-8")
+        git(repo, "add", "--", *paths)
         git(repo, "commit", "--quiet", "-m", message)
+        after = git(repo, "rev-parse", "HEAD")
+    elif force_push:
         after = git(repo, "rev-parse", "HEAD")
 
     event = tmp_path / "event.json"
@@ -190,9 +206,38 @@ def run_case_selector(
         if event_name == "pull_request"
         else {}
     )
+    if payload_case is not None:
+        assert event_name == "pull_request"
+    if payload_case == "missing":
+        payload.pop("before")
+    elif payload_case == "malformed":
+        payload["before"] = "not-a-sha"
+    elif payload_case == "head-mismatch":
+        payload["pull_request"]["head"]["sha"] = "0" * 39 + "1"
+    elif payload_case == "unresolvable":
+        payload["before"] = "e" * 40
+        payload["after"] = "f" * 40
+        payload["pull_request"]["head"]["sha"] = "f" * 40
     event.write_text(json.dumps(payload), encoding="utf-8")
     environment = os.environ.copy()
     environment["EVENT_NAME"] = event_name
+    if fail_git_diff:
+        real_git = shutil.which("git")
+        assert real_git is not None
+        shim_directory = tmp_path / "shim"
+        shim_directory.mkdir()
+        shim = shim_directory / "git"
+        shim.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os\n"
+            "import sys\n"
+            "if sys.argv[1:2] == ['diff']:\n"
+            "    raise SystemExit(2)\n"
+            f"os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n",
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        environment["PATH"] = f"{shim_directory}{os.pathsep}{environment['PATH']}"
     return subprocess.run(
         [sys.executable, "-", str(event), str(output), str(summary)],
         cwd=repo,
@@ -241,11 +286,13 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert job["env"]["FAIL2BAN"] == "${{ matrix.fail2ban }}"
 
     install = named_step(job, "Install the lab")["run"]
+    render = named_step(job, "Render the images")["run"]
     run = named_step(job, "Run the range")["run"]
     path_gate = named_step(job, "The path followed its declared route and recorded each stop")["run"]
     delivery_gate = named_step(job, "The defense saw every mark and every line, and every plant is in place")[
         "run"
     ]
+    defense_gate = named_step(job, "Every defense has a complete or measured incomplete result")["run"]
     recording_gate = named_step(job, "Every step is scored, and the recording plays")["run"]
     fail2ban_gate = named_step(job, "The stock fail2ban result and ordinary cost were observed")
     legacy_waf_gate = named_step(job, "The web firewall and its audit evidence were observed")
@@ -253,6 +300,10 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     upload = named_step(job, "Upload the run")["with"]
 
     assert 'echo "OUT=$RUNNER_TEMP/range-one-$CASE"' in install
+    assert 'range render "$SPEC" --out range-build' in render
+    assert '--ssh-response-mode "$SSH_RESPONSE"' in render
+    assert '--web-firewall-mode "$WEB_FIREWALL"' in render
+    assert '--fail2ban-mode "$FAIL2BAN"' in render
     assert 'range run "$SPEC" --route "$ROUTE" --out "$OUT/run"' in run
     assert '--ssh-response-mode "$SSH_RESPONSE"' in run
     assert '--web-firewall-mode "$WEB_FIREWALL"' in run
@@ -265,9 +316,17 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert waf_gate["if"] == "matrix.waf_comparison == true"
     assert "range_waf_levels.py \\" in waf_gate["run"]
     assert '"$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/waf-level-cost.json"' in waf_gate["run"]
+    assert "--build-context range-build" in run
     assert 'range_path_case.py "$CASE" "$OUT/run/manifest.json"' in path_gate
     assert '.result == "sealed"' in delivery_gate
     assert ".plants.passed == true" in delivery_gate
+    assert ".judged == false" in defense_gate
+    assert '.incomplete."packet delivery gaps" == $packet_delivery_gaps' in defense_gate
+    assert '.judged == true and (has("incomplete") | not)' in defense_gate
+    assert "[input.score.defenses[] | select(.judged) | .id]" in defense_gate
+    assert r'kernel dropped \(."dropped by kernel"), unaccounted \(.unaccounted)' in defense_gate
+    assert 'contains("packet-capture was incomplete")' in defense_gate
+    assert '"packet drops"' not in defense_gate
     assert '{name: "sqlmap", version: "1.8.4-1", role: "executor"}' in recording_gate
     assert upload["name"] == "range-one-${{ matrix.case }}-run"
     assert upload["path"] == "${{ runner.temp }}/range-one-${{ matrix.case }}"
@@ -279,7 +338,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "Later tests reached web through their opened SSH door",
         "The published tool version is declared and observed",
         "The defense saw every mark and every line, and every plant is in place",
-        "Every packet reached a bounded capture artifact",
+        "Every packet capture is reconciled and bounded",
         "Every job of the ordinary activity ran and reached the archive",
         "The SSH response and ordinary cost were observed",
         "The stock fail2ban result and ordinary cost were observed",
@@ -288,7 +347,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "Ordinary browsing responses and refusals were measured",
         "Every archived event and alert is an ECS line, and the ordinary day is scored",
         "Every step is scored, and the recording plays",
-        "Every defense of the spec judged the run",
+        "Every defense has a complete or measured incomplete result",
         "The complete run artifact stays bounded",
     } <= gate_names
 
@@ -300,9 +359,35 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     } <= seal_names
 
 
+def test_pr_triggers_and_concurrency_keep_each_head_push_independent() -> None:
+    document = workflow()
+
+    assert document["on"]["pull_request"]["types"] == [
+        "opened",
+        "synchronize",
+        "reopened",
+        "ready_for_review",
+    ]
+    assert document["concurrency"]["group"] == (
+        "${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}"
+    )
+
+
 @pytest.mark.parametrize("event_name", ["push", "workflow_dispatch"])
 def test_main_and_manual_runs_select_the_full_ten_case_grid(tmp_path: Path, event_name: str) -> None:
     result = run_case_selector(tmp_path, None, event_name=event_name)
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+@pytest.mark.parametrize("action", ["opened", "reopened", "ready_for_review"])
+def test_pr_lifecycle_runs_select_the_full_ten_case_grid(tmp_path: Path, action: str) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/bluefire_lab/range/fail2ban.py",
+        action=action,
+    )
 
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {"include": ALL_CASES}
@@ -315,6 +400,7 @@ def test_main_and_manual_runs_select_the_full_ten_case_grid(tmp_path: Path, even
         "lab/tests/range_fail2ban.py",
         "lab/tests/test_range_fail2ban_gate.py",
         "lab/tests/test_range_fail2ban.py",
+        "lab/tests/test_range_fail2ban_engine.py",
     ],
 )
 def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, changed_path: str) -> None:
@@ -342,7 +428,7 @@ def test_waf_gate_only_push_selects_only_the_four_waf_cases(tmp_path: Path, chan
     assert selected_matrix(tmp_path) == {"include": WAF_CASES}
 
 
-def test_provider_followup_cannot_hide_an_earlier_shared_pr_change(tmp_path: Path) -> None:
+def test_provider_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
         "lab/tests/range_fail2ban.py",
@@ -350,10 +436,25 @@ def test_provider_followup_cannot_hide_an_earlier_shared_pr_change(tmp_path: Pat
     )
 
     assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
+
+
+def test_first_integrated_push_with_shared_and_provider_changes_selects_all_cases(
+    tmp_path: Path,
+) -> None:
+    result = run_case_selector(
+        tmp_path,
+        [
+            "lab/bluefire_lab/range/fail2ban.py",
+            "lab/bluefire_lab/range/build.py",
+        ],
+    )
+
+    assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {"include": ALL_CASES}
 
 
-def test_waf_gate_followup_cannot_hide_an_earlier_shared_pr_change(tmp_path: Path) -> None:
+def test_waf_gate_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
         "lab/tests/range_waf_levels.py",
@@ -361,14 +462,16 @@ def test_waf_gate_followup_cannot_hide_an_earlier_shared_pr_change(tmp_path: Pat
     )
 
     assert result.returncode == 0, result.stderr
-    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+    assert selected_matrix(tmp_path) == {"include": WAF_CASES}
 
 
 def test_mixed_provider_groups_select_the_full_grid(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
-        "lab/tests/range_waf_levels.py",
-        prior_changed_path="lab/bluefire_lab/range/fail2ban.py",
+        [
+            "lab/tests/range_waf_levels.py",
+            "lab/bluefire_lab/range/fail2ban.py",
+        ],
     )
 
     assert result.returncode == 0, result.stderr
@@ -394,11 +497,96 @@ def test_shared_integration_changes_select_all_ten_cases(tmp_path: Path, changed
     assert selected_matrix(tmp_path) == {"include": ALL_CASES}
 
 
-def test_case_selection_fails_instead_of_emitting_an_empty_matrix(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "payload_case",
+    ["missing", "malformed", "head-mismatch", "unresolvable"],
+)
+def test_invalid_synchronize_payload_fails_safe_to_all_cases(tmp_path: Path, payload_case: str) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/bluefire_lab/range/fail2ban.py",
+        payload_case=payload_case,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+def test_force_push_fails_safe_to_all_cases(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/bluefire_lab/range/fail2ban.py",
+        force_push=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+def test_empty_synchronize_delta_fails_safe_to_all_cases(tmp_path: Path) -> None:
     result = run_case_selector(tmp_path, None)
 
-    assert result.returncode != 0
-    assert not (tmp_path / "output.txt").exists()
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+def test_git_diff_error_fails_safe_to_all_cases(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/bluefire_lab/range/fail2ban.py",
+        fail_git_diff=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
+def test_both_packet_gates_require_exact_reconciled_delivery_gaps() -> None:
+    packet_gates = [
+        named_step(workflow()["jobs"]["range-one"], "Every packet capture is reconciled and bounded")["run"],
+        named_step(
+            workflow(RETAINED_PACKET)["jobs"]["make-fixture"],
+            "Check the packet closure and network events",
+        )["run"],
+    ]
+
+    for gate in packet_gates:
+        assert "sort_by(.host, .interface)) as $packet_delivery_gaps" in gate
+        assert "captured: $tcpdump.captured" in gate
+        assert '"received by filter": $tcpdump."received by filter"' in gate
+        assert '"dropped by kernel": $tcpdump."dropped by kernel"' in gate
+        assert 'unaccounted: ($tcpdump."received by filter" - $tcpdump.captured' in gate
+        assert ".delivery_gap == (($packet_delivery_gaps | length) > 0)" in gate
+        assert "$capture.delivery_findings == $gap_findings" in gate
+        assert "tcpdump received" in gate and "packets by the filter, captured" in gate
+        assert "packets dropped by the kernel" in gate
+        assert '.tcpdump."received by filter"' in gate
+        assert '>= (.tcpdump.captured + .tcpdump."dropped by kernel")' in gate
+
+
+def test_both_hosted_bakes_are_reused_by_their_matching_range_run() -> None:
+    main_steps = workflow()["jobs"]["range-one"]["steps"]
+    retained_steps = workflow(RETAINED_PACKET)["jobs"]["make-fixture"]["steps"]
+
+    assert (
+        [step["name"] for step in main_steps].index("Render the images")
+        < [step["name"] for step in main_steps].index("Build the images")
+        < [step["name"] for step in main_steps].index("Run the range")
+    )
+    retained_render = named_step(workflow(RETAINED_PACKET)["jobs"]["make-fixture"], "Render the host images")[
+        "run"
+    ]
+    retained_run = named_step(workflow(RETAINED_PACKET)["jobs"]["make-fixture"], "Run the sealed range")[
+        "run"
+    ]
+    assert "--ssh-response-mode off --web-firewall-mode detection" in retained_render
+    assert "--ssh-response-mode off --web-firewall-mode detection" in retained_run
+    assert "--build-context range-build" in retained_run
+    assert (
+        [step["name"] for step in retained_steps].index("Render the host images")
+        < [step["name"] for step in retained_steps].index("Build the images")
+        < [step["name"] for step in retained_steps].index("Run the sealed range")
+    )
 
 
 def test_the_published_tool_probe_is_exact_and_observed() -> None:

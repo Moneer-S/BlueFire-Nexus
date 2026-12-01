@@ -52,8 +52,8 @@ def action_text(**changes: str) -> str:
             "nft add rule inet f2b-table f2b-chain tcp dport { <port> } "
             "ip saddr @<addr_set> reject"
         ),
-        "actionban": "nft add element inet f2b-table <addr_set> { <ip> }",
-        "actionunban": "nft delete element inet f2b-table <addr_set> { <ip> }",
+        "actionban": r"nft add element inet f2b-table <addr_set> \{ <ip> \}",
+        "actionunban": r"nft delete element inet f2b-table <addr_set> \{ <ip> \}",
         "port": "ssh",
         "protocol": "tcp",
         "chain_hook": "input",

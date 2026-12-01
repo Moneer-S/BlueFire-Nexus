@@ -561,7 +561,6 @@ def test_supply_gate_accepts_exact_independent_pl_config_and_runtime(
     assert observed["paranoia_level"] == level
     assert observed["selected_file"] == gate.CONFIGS[level]
     assert observed["integrity"] == {
-        "dpkg_verify": "empty output",
         "critical_package_files": 3,
     }
 

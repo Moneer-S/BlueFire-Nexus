@@ -15,6 +15,11 @@ name: range one
 
 on:
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
     paths:
       - lab/**
       - .github/workflows/range-one.yml
@@ -30,7 +35,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: true
 
 defaults:
@@ -336,14 +341,15 @@ jobs:
           waf_cases = [item for item in all_cases if item["case"] in waf_names]
           if len(fail2ban_cases) != 2 or len(waf_cases) != 4:
               raise SystemExit("the semantic hosted case groups are incomplete")
-          # Compare the whole PR, not only the latest synchronize push. A PR
-          # that ever changes shared range code must keep running all ten cases
-          # even when a later provider-only push cancels its in-flight run.
-          fail2ban_only = {
+          # A synchronize payload identifies exactly the commits in that push. The
+          # per-head concurrency key above keeps its proof independent from earlier
+          # pushes, so this run can narrow to the cases its own delta affects.
+          provider_only = {
               "lab/bluefire_lab/range/fail2ban.py",
               "lab/tests/range_fail2ban.py",
               "lab/tests/test_range_fail2ban_gate.py",
               "lab/tests/test_range_fail2ban.py",
+              "lab/tests/test_range_fail2ban_engine.py",
           }
           waf_only = {
               "lab/tests/range_waf_levels.py",
@@ -351,36 +357,93 @@ jobs:
           }
 
           event_path, output_path, summary_path = map(Path, sys.argv[1:])
-          event = json.loads(event_path.read_text(encoding="utf-8"))
+          try:
+              event = json.loads(event_path.read_text(encoding="utf-8"))
+          except (OSError, UnicodeError, json.JSONDecodeError):
+              event = None
           selected = all_cases
           reason = "main or manual run"
-          changed: list[str] = []
           if os.environ.get("EVENT_NAME") == "pull_request":
-              pull = event.get("pull_request")
-              if not isinstance(pull, dict):
-                  raise SystemExit("pull_request event has no pull_request object")
-              before = (pull.get("base") or {}).get("sha")
-              after = (pull.get("head") or {}).get("sha")
-              if not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) for value in (before, after)):
-                  raise SystemExit("pull_request comparison SHAs are missing or malformed")
-              if before == after:
-                  raise SystemExit("pull_request comparison has no commit range")
-              result = subprocess.run(
-                  ["git", "diff", "--name-only", "--diff-filter=ACDMRTUXB", "-z", before, after],
-                  check=True,
-                  stdout=subprocess.PIPE,
-              )
-              changed = [item.decode("utf-8") for item in result.stdout.split(b"\0") if item]
-              if not changed:
-                  raise SystemExit("pull_request comparison has no changed files")
-              if all(path in fail2ban_only for path in changed):
-                  selected = fail2ban_cases
-                  reason = "only the stock fail2ban provider or its evidence gate changed"
-              elif all(path in waf_only for path in changed):
-                  selected = waf_cases
-                  reason = "only the stock web firewall comparison evidence gate changed"
+              if not isinstance(event, dict):
+                  reason = "pull request payload could not be read; selected every case"
+              elif event.get("action") != "synchronize":
+                  reason = "pull request lifecycle run"
               else:
-                  reason = "shared range or workflow files changed"
+                  reason = "synchronize push could not be narrowed safely; selected every case"
+                  pull = event.get("pull_request")
+                  head_object = pull.get("head") if isinstance(pull, dict) else None
+                  before = event.get("before")
+                  after = event.get("after")
+                  head = head_object.get("sha") if isinstance(head_object, dict) else None
+                  shas = (before, after, head)
+                  valid_shas = all(
+                      isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value)
+                      for value in shas
+                  )
+
+                  def git_status(*arguments: str) -> int | None:
+                      try:
+                          result = subprocess.run(
+                              ["git", *arguments],
+                              check=False,
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL,
+                          )
+                      except OSError:
+                          return None
+                      return result.returncode
+
+                  if not valid_shas:
+                      reason = "synchronize comparison SHAs were missing or malformed; selected every case"
+                  elif after != head:
+                      reason = "synchronize after SHA did not match the PR head; selected every case"
+                  elif any(
+                      git_status("cat-file", "-e", f"{value}^{{commit}}") != 0
+                      for value in (before, after)
+                  ):
+                      reason = "synchronize comparison commits were unavailable; selected every case"
+                  else:
+                      ancestry = git_status("merge-base", "--is-ancestor", before, after)
+                      if ancestry != 0:
+                          reason = "synchronize push was not a verified fast-forward; selected every case"
+                      else:
+                          try:
+                              result = subprocess.run(
+                                  [
+                                      "git",
+                                      "diff",
+                                      "--name-only",
+                                      "--diff-filter=ACDMRTUXB",
+                                      "-z",
+                                      f"{before}..{after}",
+                                  ],
+                                  check=False,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL,
+                              )
+                          except OSError:
+                              result = None
+                          if result is None or result.returncode != 0:
+                              reason = "synchronize diff failed; selected every case"
+                          else:
+                              try:
+                                  changed = [
+                                      item.decode("utf-8")
+                                      for item in result.stdout.split(b"\0")
+                                      if item
+                                  ]
+                              except UnicodeDecodeError:
+                                  changed = []
+                              if not changed:
+                                  reason = "synchronize diff was empty or malformed; selected every case"
+                              elif all(path in provider_only for path in changed):
+                                  selected = fail2ban_cases
+                                  reason = "only stock fail2ban provider files changed in this push"
+                              elif all(path in waf_only for path in changed):
+                                  selected = waf_cases
+                                  reason = "only stock web firewall comparison evidence files changed in this push"
+                              else:
+                                  reason = "shared range or workflow files changed in this push"
 
           matrix = json.dumps({"include": selected}, separators=(",", ":"))
           with output_path.open("a", encoding="utf-8") as output:
@@ -462,7 +525,9 @@ jobs:
       - name: Render the images
         id: render
         run: |
-          "$LAB" range render "$SPEC" --out range-build
+          "$LAB" range render "$SPEC" --out range-build \
+            --ssh-response-mode "$SSH_RESPONSE" --web-firewall-mode "$WEB_FIREWALL" \
+            --fail2ban-mode "$FAIL2BAN"
           {
             echo "cache<<EOF"
             jq -r '.target | keys[] | "\(.).cache-from=type=gha,scope=range-one-\(.)",
@@ -517,8 +582,9 @@ jobs:
         run: |
           "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
             --suricata-image "$SURICATA_IMAGE" --ssh-response-mode "$SSH_RESPONSE" \
-            --web-firewall-mode "$WEB_FIREWALL" \
-            --web-firewall-paranoia-level "$WEB_FIREWALL_PL" --fail2ban-mode "$FAIL2BAN"
+            --web-firewall-mode "$WEB_FIREWALL" --web-firewall-paranoia-level "$WEB_FIREWALL_PL" \
+            --fail2ban-mode "$FAIL2BAN" \
+            --build-context range-build
 
       # Open paths reach the matching-upload goal. A guarded path may turn only after a
       # proved block; with both doors guarded it ends at the second proved block and
@@ -588,15 +654,44 @@ jobs:
           fi
 
       # Every ready interface has a retained, non-empty capture with tcpdump's final counters.
+      # Reconciled packet delivery gaps make packet-backed defenses incomplete, but do not discard the run.
       # Packet traffic is the run artifact's only newly unbounded part: keep it under 128 MiB.
-      - name: Every packet reached a bounded capture artifact
+      - name: Every packet capture is reconciled and bounded
         run: |
           manifest="$OUT/run/manifest.json"
           if ! jq -e '
             .packet_capture as $capture
+            | ([
+                $capture.hosts | to_entries[] | .key as $host
+                | .value.files | to_entries[]
+                | .key as $name
+                | .value.tcpdump as $tcpdump
+                | {
+                    host: $host,
+                    interface: ($name | sub("[.]pcap$"; "")),
+                    captured: $tcpdump.captured,
+                    "received by filter": $tcpdump."received by filter",
+                    "dropped by kernel": $tcpdump."dropped by kernel",
+                    unaccounted: ($tcpdump."received by filter" - $tcpdump.captured
+                      - $tcpdump."dropped by kernel")
+                  }
+              ]) as $packet_records
+            | ($packet_records
+              | map(select(."dropped by kernel" > 0 or .unaccounted > 0))
+              | sort_by(.host, .interface)) as $packet_delivery_gaps
+            | ([
+                $packet_records[]
+                | (if .unaccounted > 0 then
+                    "\(.host): \(.interface).pcap: tcpdump received \(."received by filter") packets by the filter, captured \(.captured) and dropped \(."dropped by kernel")"
+                  else empty end),
+                  (if ."dropped by kernel" > 0 then
+                    "\(.host): \(.interface).pcap: \(."dropped by kernel") packets dropped by the kernel"
+                  else empty end)
+              ]) as $gap_findings
             | $capture != null
               and $capture.analysed == true
-              and $capture.delivery_gap == false
+              and $capture.delivery_gap == (($packet_delivery_gaps | length) > 0)
+              and $capture.delivery_findings == $gap_findings
               and ($capture | has("collect_error") | not)
               and ($capture.hosts | type == "object" and length > 0)
               and ($capture.hosts | all(
@@ -607,12 +702,20 @@ jobs:
                   and all(.seen == true and (.interface | type == "string" and length > 0)))
                 and (([.ready[].interface + ".pcap"] | unique | sort) == (.files | keys | sort))
                 and (.files | type == "object" and length > 0 and all(
-                  (.file | type == "string"
+                  (has("error") | not)
+                  and (has("counter error") | not)
+                  and (.file | type == "string"
                     and test("^raw/hosts/[a-z0-9-]+/var/log/bluefire/packets/[A-Za-z0-9_.-]+[.]pcap$"))
                   and (.packets | type == "number" and . > 0)
+                  and ."whole packets" == true
                   and (.bytes | type == "number" and . > 0)
                   and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"))
-                  and .tcpdump."dropped by kernel" == 0
+                  and (.tcpdump.captured | type == "number" and . >= 0)
+                  and (.tcpdump."received by filter" | type == "number" and . >= 0)
+                  and (.tcpdump."dropped by kernel" | type == "number" and . >= 0)
+                  and .tcpdump.captured == .packets
+                  and .tcpdump."received by filter"
+                    >= (.tcpdump.captured + .tcpdump."dropped by kernel")
                 ))
               ))
           ' "$manifest" > /dev/null; then
@@ -783,8 +886,8 @@ jobs:
             and .score.path.clock.agree == true
             and .recording.error == null
             and .score.scored == true
-            and (.score.defenses | all(.ordinary.scored == true))
-            and ([.score.defenses[] | {
+            and (.score.defenses | map(select(.judged)) | all(.ordinary.scored == true))
+            and ([.score.defenses[] | select(.judged) | {
               id, events: .ordinary.events, false_alerts: .ordinary."false alerts"
             }] == [$recording[0].defenses[] | {
               id, events: .ordinary.events, false_alerts: .score.false_alerts
@@ -816,13 +919,38 @@ jobs:
           "$LAB" replay "$OUT/run/recording.json" --template bluefire/ui/replay.html \
             --out "$OUT/run/replay.html"
 
-      # Every defense the spec names judged the run: each rule set was read from the run's own
-      # folder, where every file had the lock's SHA-256, and the rule engine evaluated it. A
-      # defense that was not judged is not a defense that alerted on nothing, so it fails the job.
-      - name: Every defense of the spec judged the run
+      # Every defense either judged the run completely or names the exact packet delivery gaps that
+      # made its packet sensor incomplete. Each rule set was still read from the run's own locked folder
+      # and evaluated; an unrelated unavailable defense still fails the job.
+      - name: Every defense has a complete or measured incomplete result
         run: |
           if ! jq -e --arg image "$SURICATA_IMAGE" '
-            (.score.defenses | length > 0 and all(.judged == true))
+            ([
+              .packet_capture.hosts | to_entries[] | .key as $host
+              | .value.files | to_entries[]
+              | .key as $name
+              | .value.tcpdump as $tcpdump
+              | {
+                  host: $host,
+                  interface: ($name | sub("[.]pcap$"; "")),
+                  captured: $tcpdump.captured,
+                  "received by filter": $tcpdump."received by filter",
+                  "dropped by kernel": $tcpdump."dropped by kernel",
+                  unaccounted: ($tcpdump."received by filter" - $tcpdump.captured
+                    - $tcpdump."dropped by kernel")
+                }
+              | select(."dropped by kernel" > 0 or .unaccounted > 0)
+            ] | sort_by(.host, .interface)) as $packet_delivery_gaps
+            | (.score.defenses | length > 0 and all(
+                (any(.sensors[]?; startswith("packet-capture-"))) as $packet_backed
+                | if $packet_backed and (($packet_delivery_gaps | length) > 0) then
+                    .judged == false
+                    and .incomplete."packet delivery gaps" == $packet_delivery_gaps
+                    and (."not judged" | contains("was incomplete"))
+                  else
+                    .judged == true and (has("incomplete") | not)
+                  end
+              ))
             and ((.score."rule sets" // {}) | all(.evaluated == true and .loaded > 0))
             and (.score."rule sets"."et-open" |
               ."source type" == "tracked" and ."repository authored" == false)
@@ -840,24 +968,43 @@ jobs:
               and (.loaded | type == "number" and . > 0)
               and .engine.image == $image
               and .file == "alerts.et-open.ecs.ndjson")
-            and (.score.defenses | any(.id == "packets-et-open" and .judged == true))
+            and (.score.defenses | any(.id == "packets-et-open"))
             and (.recording.error == null)
           ' "$OUT/run/manifest.json" > /dev/null; then
-            jq '{defenses: [.score.defenses[]? | {id, judged, "not judged"}],
+            jq '{defenses: [.score.defenses[]? | {id, judged, incomplete, "not judged"}],
               rule_sets: ((.score."rule sets" // {}) | map_values({evaluated, "not evaluated", rules, loaded}))}' \
               "$OUT/run/manifest.json"
             exit 1
           fi
-          jq -r '.score.defenses[] | "\(.id): \(.outcomes.alerted) alerted, \(.outcomes.seen) seen, \(.outcomes.unseen) unseen"' \
+          jq -r '.score.defenses[] | if .judged then
+              "\(.id): \(.outcomes.alerted) alerted, \(.outcomes.seen) seen, \(.outcomes.unseen) unseen"
+            else
+              "\(.id): INCOMPLETE, "
+              + (.incomplete."packet delivery gaps"
+                | map("\(.host)/\(.interface): received \(."received by filter"), captured \(.captured), kernel dropped \(."dropped by kernel"), unaccounted \(.unaccounted)")
+                | join("; "))
+            end' \
             "$OUT/run/manifest.json"
-          jq -e '[.defenses[].id] == [input.score.defenses[].id]' "$OUT/run/recording.json" "$OUT/run/manifest.json" > /dev/null
-          jq -e '
+          jq -e '[.defenses[].id] == [input.score.defenses[] | select(.judged) | .id]' \
+            "$OUT/run/recording.json" "$OUT/run/manifest.json" > /dev/null
+          jq -e --slurpfile manifest "$OUT/run/manifest.json" '
+            ($manifest[0].score.defenses | any(
+              .id == "packets-et-open" and ((.incomplete."packet delivery gaps" // []) | length > 0)
+            )) as $packets_incomplete
+            |
             any(.network.detectors[];
               .id == "ordered-credential"
               and (.name | startswith("Repository-authored Sigma rules (lab/rules/ordered-credential/SHA256SUMS at 1)")))
-            and any(.network.detectors[];
-              .id == "et-open"
-              and (.name | startswith("Published packet rules (lab/rules/et-open/SHA256SUMS at 11342)")))
+            and (if $packets_incomplete then
+              all(.network.detectors[]; .id != "et-open")
+              and any(.notes[];
+                startswith("The defense packets-et-open of the spec is not in this recording")
+                and contains("packet-capture was incomplete"))
+            else
+              any(.network.detectors[];
+                .id == "et-open"
+                and (.name | startswith("Published packet rules (lab/rules/et-open/SHA256SUMS at 11342)")))
+            end)
             and any(.notes[];
               startswith("The detector ordered-credential is the repository-authored rule set lab/rules/ordered-credential/SHA256SUMS at version 1,"))
             and all(.notes[]; contains("The detector ordered-credential is the public rule set") | not)

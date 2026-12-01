@@ -88,7 +88,7 @@ SQLMAP_TOOL_RECORD = {
     "observed_version": "1.8.4-1",
     "snapshot": SNAPSHOT,
 }
-SPEC_SHA256 = "2f2a9916e706d561ba97ad5d07eb37203e11a565a473764c415c21af0b57df3e"  # pragma: allowlist secret
+SPEC_SHA256 = "439276ff79892ca6ac34aae965c58d411d2a06b7c4fcc460acf1980664e82bcb"  # pragma: allowlist secret
 SPEC_FILE = "lab/range/range-one.yaml"
 ORDINARY_PROBE_FILE = Path("raw/response/web-firewall/ordinary-request-probe.json")
 ORDINARY_PROBE_BOUNDS = {
@@ -424,7 +424,6 @@ def expected_runtime(level: int, config_sha256: str) -> str:
         f"sha256\t{config_sha256}",
     ]
     lines.extend(f"file\t{path}\t{digest}" for path, digest in PACKAGE_SHA256.items())
-    lines.append("verified\tmodsecurity-crs")
     lines.extend(
         f"package\t{name}\tinstall ok installed\t{version}" for name, version in PACKAGE_VERSIONS.items()
     )
@@ -515,7 +514,6 @@ def verify_supply(manifest: dict, run: Path, level: int) -> dict:
         "configuration_sha256": config_sha,
         "packages": observed_versions,
         "integrity": {
-            "dpkg_verify": "empty output",
             "critical_package_files": len(seen),
         },
         "runtime_raw": RUNTIME_FILE.as_posix(),

@@ -151,6 +151,59 @@ def sensor_id(kind: str, host: str) -> str:
     return f"{kind}-{host}"
 
 
+def packet_delivery_gaps(capture: dict | None) -> list[dict]:
+    """Exact structurally valid tcpdump delivery gaps, by capture host and interface."""
+
+    if not isinstance(capture, dict):
+        return []
+    hosts = capture.get("hosts")
+    if not isinstance(hosts, dict):
+        return []
+    found = []
+    for host in sorted(hosts):
+        entry = hosts[host]
+        files = entry.get("files") if isinstance(entry, dict) else None
+        if not isinstance(files, dict):
+            continue
+        for name in sorted(files):
+            record = files[name]
+            counters = record.get("tcpdump") if isinstance(record, dict) else None
+            if not isinstance(counters, dict):
+                continue
+            captured = counters.get("captured")
+            received = counters.get("received by filter")
+            dropped = counters.get("dropped by kernel")
+            if not all(type(value) is int and value >= 0 for value in (captured, received, dropped)):
+                continue
+            unaccounted = received - captured - dropped
+            if unaccounted < 0:
+                continue
+            if dropped or unaccounted:
+                found.append(
+                    {
+                        "host": host,
+                        "interface": name.removesuffix(".pcap"),
+                        "received by filter": received,
+                        "captured": captured,
+                        "dropped by kernel": dropped,
+                        "unaccounted": unaccounted,
+                    }
+                )
+    return found
+
+
+def packet_gap_reason(gaps: list[dict]) -> str:
+    """A short exact reason that a packet-backed defense is incomplete."""
+
+    detail = "; ".join(
+        f"{gap['host']}/{gap['interface']}: {gap['received by filter']} received by filter, "
+        f"{gap['captured']} captured, {gap['dropped by kernel']} dropped by kernel, "
+        f"{gap['unaccounted']} unaccounted"
+        for gap in gaps
+    )
+    return f"packet capture has {count(len(gaps), 'delivery gap')} ({detail})"
+
+
 def detector_id(rules: str) -> str:
     """The id of a defense's rules as a recording's detector: `pinned` for the manager's live rules, as before."""
 
@@ -1254,7 +1307,8 @@ def response_clock_lines(
         number = ref.get("line") if isinstance(ref, dict) else None
         if (
             effect.get("source") != "attacker"
-            or effect.get("exit_code") != 5
+            or (record.get("id"), account, effect.get("exit_code"))
+            not in (("s02", "webadmin", 5), ("t03", "release-manager", 255))
             or not isinstance(target, str)
             or HOST_TOKEN.fullmatch(target) is None
             or not isinstance(account, str)
@@ -2096,8 +2150,9 @@ def not_judged(
     hosts: dict[str, list[str]],
     sets: dict[str, dict],
     sensor_errors: dict[str, str] | None = None,
+    sensor_incomplete: dict[str, str] | None = None,
 ) -> dict:
-    """A defense that did not judge the run, with unavailable sensors and rule sets named."""
+    """A defense that did not judge the run, with unavailable or incomplete inputs named."""
 
     why = [
         f"its rule set {rules} was not evaluated: {sets[rules].get('not evaluated')}"
@@ -2108,6 +2163,11 @@ def not_judged(
         f"its sensor {kind} was unavailable: {(sensor_errors or {})[kind]}"
         for kind in defense.sensors
         if kind in (sensor_errors or {})
+    ]
+    why += [
+        f"its sensor {kind} was incomplete: {(sensor_incomplete or {})[kind]}"
+        for kind in defense.sensors
+        if kind in (sensor_incomplete or {})
     ]
     return {
         "id": defense.id,
@@ -2324,7 +2384,7 @@ def record(
                     shutil.rmtree(stale_network)
                 section["network"] = {"evaluated": False, "not evaluated": network_error}
 
-        # Every defense judges the same run: live manager alerts plus matches from the evaluator
+        # Every complete defense judges the same run: live manager alerts plus matches from the evaluator
         # appropriate to each retained rule-set kind.
         matches = {PINNED: live_matches(alerts, picked, places, alert_level)}
         sets: dict[str, dict] = {}
@@ -2358,6 +2418,8 @@ def record(
             PACKET_CAPTURE: packet_hosts,
         }
         sensor_errors = {PACKET_CAPTURE: network_error} if network_error else {}
+        gaps = packet_delivery_gaps(packet_capture)
+        sensor_incomplete = {PACKET_CAPTURE: packet_gap_reason(gaps)} if gaps else {}
         agree = result["path"]["clock"]["agree"] if "path" in result else True
         all_events = [*events, *network_documents]
         all_ties = [*found, *network_ties]
@@ -2372,10 +2434,10 @@ def record(
                 }
             )
             ready = all(detector_id(rules) in matches for rules in defense.rules) and not any(
-                kind in unavailable for kind in defense.sensors
+                kind in unavailable or kind in sensor_incomplete for kind in defense.sensors
             )
-            judged.append(
-                judge(
+            if ready:
+                defense_result = judge(
                     defense,
                     hosts,
                     matches,
@@ -2386,9 +2448,17 @@ def record(
                     agree,
                     result,
                 )
-                if ready
-                else not_judged(defense, hosts, sets, unavailable)
-            )
+            else:
+                defense_result = not_judged(
+                    defense,
+                    hosts,
+                    sets,
+                    unavailable,
+                    sensor_incomplete,
+                )
+                if gaps and PACKET_CAPTURE in defense.sensors:
+                    defense_result["incomplete"] = {"packet delivery gaps": gaps}
+            judged.append(defense_result)
         result["defenses"] = judged
         # A spec that names no defense has the one above, and its recording is written as before.
         result["defenses named"] = bool(defenses)
@@ -2580,21 +2650,32 @@ def _rule(match: dict) -> str:
     return f"{_cell(match['title'])} (level {match['level']})"
 
 
+def _defense_result(defense: dict) -> str:
+    """A complete, unavailable or packet-delivery-incomplete defense result in table words."""
+
+    incomplete = defense.get("incomplete") or {}
+    gaps = incomplete.get("packet delivery gaps") or []
+    if gaps:
+        return "INCOMPLETE: " + packet_gap_reason(gaps)
+    return "complete" if defense.get("judged") else "not judged"
+
+
 def defenses_table(manifest: dict) -> list[str]:
     """One row for each defense: its sensors, its rules, how many steps it alerted on, saw and did not see,
-    its first alert against the goal, and its false alerts on the ordinary day."""
+    whether that result is complete, its first alert against the goal, and its false alerts on the ordinary
+    day."""
 
     judged = (manifest.get("score") or {}).get("defenses") or []
     if not judged:
         return []
     lines = [
-        "| Defense | Sensors | Rules | Steps stopped | Steps alerted on | Steps seen, no alert | Steps not seen | First alert "
+        "| Defense | Sensors | Rules | Result | Steps stopped | Steps alerted on | Steps seen, no alert | Steps not seen | First alert "
         "| False alerts on the ordinary day |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for defense in judged:
         start = f"| {_cell(defense['name'])} (`{defense['id']}`) | {_sensors(defense['sensors'])} | "
-        start += f"{_cell(_rule_words(manifest, defense))} | "
+        start += f"{_cell(_rule_words(manifest, defense))} | {_cell(_defense_result(defense))} | "
         if not defense["judged"]:
             lines.append(
                 start + "not judged | not judged | not judged | not judged | not judged | not judged |"
@@ -2628,7 +2709,7 @@ def defenses_table(manifest: dict) -> list[str]:
         if not defense["judged"]:
             lines += [f"The defense `{defense['id']}` was not judged: {_cell(defense['not judged'])}.", ""]
     lines += [
-        "Every defense judges the same run and counts only what its own sensors recorded and its own rules "
+        "Every complete defense judges the same run and counts only what its own sensors recorded and its own rules "
         "matched. A match counts as an alert at level high or critical, which for Wazuh's rules is level 12 "
         "or higher; a rule that ran after the run counts from the time of the event it matched. A false "
         "alert is a rule that counts and matched ordinary work, whatever the number of its matches.",
