@@ -24,10 +24,22 @@ def test_box_prove_passes_explicit_hosted_acknowledgement(monkeypatch, tmp_path:
     scope = tmp_path / "scope.txt"
     scope.write_text("shop.box.invalid\n", encoding="utf-8")
     out = tmp_path / "proof"
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    guest_agent = tmp_path / "guest-agent"
+    guest_agent.write_bytes(b"static-agent")
     called = []
 
-    def prove(path: Path, destination: Path, *, hosted: bool, plant: str | None):
-        called.append((path, destination, hosted, plant))
+    def prove(
+        path: Path,
+        destination: Path,
+        *,
+        cache: Path,
+        guest_agent: Path,
+        hosted: bool,
+        plant: str | None,
+    ):
+        called.append((path, destination, cache, guest_agent, hosted, plant))
         return 3
 
     monkeypatch.setattr(cli.box_orchestrator, "prove", prove)
@@ -40,14 +52,44 @@ def test_box_prove_passes_explicit_hosted_acknowledgement(monkeypatch, tmp_path:
                 str(scope),
                 "--out",
                 str(out),
+                "--cache",
+                str(cache),
+                "--guest-agent",
+                str(guest_agent),
                 "--hosted",
                 "--plant",
-                "extra-network",
+                "extra-forward",
             ]
         )
         == 3
     )
-    assert called == [(scope, out, True, "extra-network")]
+    assert called == [(scope, out, cache, guest_agent, True, "extra-forward")]
+
+
+def test_box_verify_dispatches_expected_failure(monkeypatch, tmp_path: Path, capsys) -> None:
+    proof = tmp_path / "proof"
+    proof.mkdir()
+    called = []
+
+    def verify(path: Path, *, expect_failure: bool):
+        called.append((path, expect_failure))
+        return {"valid": True, "expected_failure": True}
+
+    monkeypatch.setattr(cli.box_orchestrator, "verify", verify)
+    assert (
+        cli.main(
+            [
+                "box",
+                "verify",
+                "--proof",
+                str(proof),
+                "--expect-failure",
+            ]
+        )
+        == 0
+    )
+    assert called == [(proof, True)]
+    assert '"expected_failure": true' in capsys.readouterr().out
 
 
 def test_box_kvm_preflight_passes_explicit_hosted_acknowledgement(

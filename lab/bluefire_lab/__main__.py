@@ -123,11 +123,33 @@ def main(arguments: list[str] | None = None) -> int:
         help="new folder for closure, policy, gateway and manifest evidence",
     )
     box_proving.add_argument(
+        "--cache",
+        type=Path,
+        required=True,
+        help="existing cache folder for the pinned Flatcar image",
+    )
+    box_proving.add_argument(
+        "--guest-agent",
+        type=Path,
+        required=True,
+        help="static guest proof agent built from lab/box/guest",
+    )
+    box_proving.add_argument(
         "--hosted",
         action="store_true",
         help="acknowledge that this is an authorized throwaway hosted machine; refused without it",
     )
-    box_proving.add_argument("--plant", choices=("extra-network",), help=argparse.SUPPRESS)
+    box_proving.add_argument("--plant", choices=("extra-forward",), help=argparse.SUPPRESS)
+    box_verifying = box_actions.add_parser(
+        "verify",
+        help="independently verify one retained KVM boundary proof",
+    )
+    box_verifying.add_argument("--proof", type=Path, required=True, help="retained proof folder")
+    box_verifying.add_argument(
+        "--expect-failure",
+        action="store_true",
+        help="require a strict planted-break failure with no ready file or upstream request",
+    )
     box_preflighting = box_actions.add_parser(
         "kvm-preflight",
         help="on a hosted Linux machine, networklessly boot pinned Flatcar with KVM and its Docker",
@@ -330,9 +352,18 @@ def main(arguments: list[str] | None = None) -> int:
                 result = box_preflight.run(options.out, options.cache, hosted=options.hosted)
                 print(json.dumps(result, indent=2, sort_keys=True))
                 return 0
+            if options.box_action == "verify":
+                result = box_orchestrator.verify(
+                    options.proof,
+                    expect_failure=options.expect_failure,
+                )
+                print(json.dumps(result, indent=2, sort_keys=True))
+                return 0
             return box_orchestrator.prove(
                 options.scope,
                 options.out,
+                cache=options.cache,
+                guest_agent=options.guest_agent,
                 hosted=options.hosted,
                 plant=options.plant,
             )
