@@ -193,10 +193,10 @@ def add_activation_canary(manifest: dict, run: Path, *, level: int) -> None:
     status = 200 if level == 1 else 403
     reason = "OK" if status == 200 else "Forbidden"
     stdout = (
-        f"HTTP/1.1 {status} {reason}\r\n"
-        f"X-Request-ID: {request_id}\r\n"
-        "Content-Type: text/plain\r\n"
-        "\r\n"
+        f"HTTP/1.1 {status} {reason}\n"
+        f"X-Request-ID: {request_id}\n"
+        "Content-Type: text/plain\n"
+        "\n"
         f"\nBLUEFIRE_HTTP_STATUS\t{status}\n"
     )
     raw = {
@@ -884,6 +884,23 @@ def test_activation_gate_binds_response_id_to_raw_audit_transaction(tmp_path: Pa
     canary["raw_receipt"] = write_receipt(run, gate.ACTIVATION_FILE, raw, gate.ACTIVATION_BOUNDS)
 
     with pytest.raises(ValueError, match="no single matching audit transaction"):
+        gate.validate("ssh-waf-pl2", manifest, run)
+
+
+def test_activation_gate_requires_the_retained_lf_normalized_header_block(
+    tmp_path: Path, monkeypatch
+) -> None:
+    manifest, run = complete_fixture(tmp_path, monkeypatch)
+    raw_path = run / gate.ACTIVATION_FILE
+    raw = json.loads(raw_path.read_text(encoding="utf-8"))
+    marker = "\nBLUEFIRE_HTTP_STATUS\t403\n"
+    header_block = raw["stdout"].removesuffix(marker)
+    raw["stdout"] = header_block.replace("\n", "\r\n") + marker
+    manifest["web_firewall"]["activation_canary"]["raw_receipt"] = write_receipt(
+        run, gate.ACTIVATION_FILE, raw, gate.ACTIVATION_BOUNDS
+    )
+
+    with pytest.raises(ValueError, match="normalized header block"):
         gate.validate("ssh-waf-pl2", manifest, run)
 
 

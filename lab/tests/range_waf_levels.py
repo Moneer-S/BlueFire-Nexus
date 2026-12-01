@@ -326,8 +326,14 @@ def activation_response(text: object) -> dict:
         len(status_text) == 3 and status_text.isdigit() and 100 <= int(status_text) <= 599,
         "the activation canary status is invalid",
     )
-    need(header_block.endswith("\r\n\r\n"), "the activation canary response is not one raw header block")
-    lines = header_block[:-4].split("\r\n")
+    # The range records the subprocess in text mode, so Python has already
+    # normalized curl's CRLF headers to LF before writing this JSON receipt.
+    # Accept exactly that retained shape and reject CRLF or mixed framing.
+    need(
+        "\r" not in header_block and header_block.endswith("\n\n"),
+        "the activation canary response is not one normalized header block",
+    )
+    lines = header_block[:-2].split("\n")
     status = re.fullmatch(r"HTTP/1\.1 ([1-5][0-9]{2}) [^\r\n]+", lines[0] if lines else "")
     need(
         status is not None and int(status.group(1)) == int(status_text),
