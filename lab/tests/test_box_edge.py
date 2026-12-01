@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from bluefire_lab.box.edge import (
+    POSITIVE_COUNTER_PHASES,
     AllowedEndpoint,
     EdgeError,
     EdgePlan,
@@ -16,6 +17,7 @@ from bluefire_lab.box.edge import (
     compile_edge,
     nftables_text,
     parse_counter_json,
+    positive_counter_key,
     validate_plan,
 )
 
@@ -50,17 +52,17 @@ def test_policy_allows_only_scope_gateway_and_established_return() -> None:
     assert 'iifname "bfboxe" oifname "bfscopee" ip saddr 10.253.0.2 ip daddr 10.253.1.10' in text
     assert 'iifname "bfboxe" oifname "bfscopee" ip saddr 10.253.0.2 ip daddr 10.253.1.11' in text
     assert 'iifname "bfboxe" oifname "bfgwe" ip saddr 10.253.0.2 ip daddr 10.253.2.10' in text
-    assert "ct state new counter name bf_scope_1 accept" in text
+    assert "ct state new counter name bf_scope_1_new accept" in text
     assert text.count("ct state established counter name") == 6
     assert (
         'iifname "bfboxe" oifname "bfgwe" ip saddr 10.253.0.2 '
         "ip daddr 10.253.2.10 tcp dport 8000 "
-        "ct state established counter name bf_gateway accept"
+        "ct state established counter name bf_gateway_established_out accept"
     ) in text
     assert (
         'iifname "bfgwe" oifname "bfboxe" ip saddr 10.253.2.10 '
         "ip daddr 10.253.0.2 tcp sport 8000 "
-        "ct state established counter name bf_gateway accept"
+        "ct state established counter name bf_gateway_established_return accept"
     ) in text
     forward = text.split("  chain forward {", maxsplit=1)[1]
     assert "related" not in forward
@@ -72,9 +74,11 @@ def test_policy_allows_only_scope_gateway_and_established_return() -> None:
     assert 'iifname "bfboxe" meta nfproto ipv4 counter name bf_default' in text
     assert "reject with icmp type host-unreachable" in text
     assert "reject with icmpv6 type addr-unreachable" in text
-    assert counters["scope-1"] == "bf_scope_1"
-    assert counters["scope-2"] == "bf_scope_2"
-    assert counters["gateway"] == "bf_gateway"
+    assert counters["scope-1-new"] == "bf_scope_1_new"
+    assert counters["scope-1-established-out"] == "bf_scope_1_established_out"
+    assert counters["scope-1-established-return"] == "bf_scope_1_established_return"
+    assert counters["scope-2-new"] == "bf_scope_2_new"
+    assert counters["gateway-new"] == "bf_gateway_new"
     assert counters["external-dns-tcp"] != counters["external-dns-udp"]
 
 
@@ -423,6 +427,9 @@ def test_counter_evidence_is_strict_complete_and_non_negative() -> None:
 
     assert parsed["host-port"]["packets"] > 0
     assert parsed["default"]["bytes"] > 0
+    for identifier in ("scope-1", "scope-2", "gateway"):
+        for phase in POSITIVE_COUNTER_PHASES:
+            assert parsed[positive_counter_key(identifier, phase)]["packets"] > 0
 
     rows[0]["counter"]["handle"] = None
     with pytest.raises(EdgeError, match="non-negative integers"):
@@ -480,6 +487,10 @@ def test_internal_counter_names_cannot_be_shadowed() -> None:
     allowed_shadow = replace(plan.scope_targets[0], identifier="ipv6")
     with pytest.raises(EdgeError, match="reserved"):
         validate_plan(replace(plan, scope_targets=(allowed_shadow, *plan.scope_targets[1:])))
+
+    derived_shadow = replace(plan.forbidden[0], identifier="scope-1-new")
+    with pytest.raises(EdgeError, match="collides with an allow counter"):
+        validate_plan(replace(plan, forbidden=(derived_shadow, *plan.forbidden[1:])))
 
 
 def test_counter_evidence_rejects_duplicate_keys_nonfinite_and_oversize() -> None:

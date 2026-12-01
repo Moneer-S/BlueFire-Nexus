@@ -18,6 +18,13 @@ from typing import Any, Literal
 Command = tuple[str, ...]
 Protocol = Literal["tcp", "udp"]
 Egress = Literal["scope", "gateway", "uplink"]
+PositiveCounterPhase = Literal["new", "established-out", "established-return"]
+
+POSITIVE_COUNTER_PHASES: tuple[PositiveCounterPhase, ...] = (
+    "new",
+    "established-out",
+    "established-return",
+)
 
 REQUIRED_FORBIDDEN_CLASSES = frozenset(
     {
@@ -381,12 +388,37 @@ def validate_plan(plan: EdgePlan) -> None:
     if dns_protocols != {"tcp", "udp"}:
         raise EdgeError("external DNS needs separate TCP and UDP denial witnesses")
 
+    positive_keys = {
+        positive_counter_key(endpoint.identifier, phase)
+        for endpoint in expected_forwards
+        for phase in POSITIVE_COUNTER_PHASES
+    }
+    collisions = positive_keys & forbidden_ids
+    if collisions:
+        raise EdgeError(f"forbidden identifier collides with an allow counter: {sorted(collisions)}")
+
 
 def counter_name(identifier: str) -> str:
     """Map one validated evidence identifier to a stable nft counter name."""
 
     _plain(identifier, _IDENTIFIER, "counter identifier")
     return f"bf_{identifier.replace('-', '_')}"
+
+
+def positive_counter_key(identifier: str, phase: PositiveCounterPhase) -> str:
+    """Return the stable evidence key for one positive endpoint rule."""
+
+    _plain(identifier, _IDENTIFIER, "positive counter identifier")
+    if phase not in POSITIVE_COUNTER_PHASES:
+        raise EdgeError("positive counter phase is invalid")
+    return f"{identifier}-{phase}"
+
+
+def positive_counter_name(identifier: str, phase: PositiveCounterPhase) -> str:
+    """Return the nft object name for one positive endpoint rule."""
+
+    key = positive_counter_key(identifier, phase)
+    return f"bf_{key.replace('-', '_')}"
 
 
 def _quote(value: str) -> str:
@@ -402,8 +434,13 @@ def nftables_text(plan: EdgePlan) -> tuple[str, dict[str, str]]:
     topology = plan.topology
     networks = _topology(topology)
     guest = str(_host(networks["box"], 2))
-    named_endpoints = (*plan.scope_targets, plan.gateway, *plan.forbidden)
-    names = {endpoint.identifier: counter_name(endpoint.identifier) for endpoint in named_endpoints}
+    allowed_endpoints = (*plan.scope_targets, plan.gateway)
+    names = {
+        positive_counter_key(endpoint.identifier, phase): positive_counter_name(endpoint.identifier, phase)
+        for endpoint in allowed_endpoints
+        for phase in POSITIVE_COUNTER_PHASES
+    }
+    names.update({endpoint.identifier: counter_name(endpoint.identifier) for endpoint in plan.forbidden})
     internal = {
         "edge-input": "bf_edge_input",
         "ipv6": "bf_ipv6",
@@ -433,22 +470,25 @@ def nftables_text(plan: EdgePlan) -> tuple[str, dict[str, str]]:
             "    type filter hook forward priority filter; policy drop;",
         ]
     )
-    for endpoint in (*plan.scope_targets, plan.gateway):
+    for endpoint in allowed_endpoints:
         egress = _egress_interface(topology, endpoint)
+        new_counter = names[positive_counter_key(endpoint.identifier, "new")]
+        established_out = names[positive_counter_key(endpoint.identifier, "established-out")]
+        established_return = names[positive_counter_key(endpoint.identifier, "established-return")]
         lines.append(
             f"    iifname {_quote(topology.box_edge_if)} oifname {_quote(egress)} "
             f"ip saddr {guest} ip daddr {endpoint.address} tcp dport {endpoint.port} "
-            f"ct state new counter name {names[endpoint.identifier]} accept"
+            f"ct state new counter name {new_counter} accept"
         )
         lines.append(
             f"    iifname {_quote(topology.box_edge_if)} oifname {_quote(egress)} "
             f"ip saddr {guest} ip daddr {endpoint.address} tcp dport {endpoint.port} "
-            f"ct state established counter name {names[endpoint.identifier]} accept"
+            f"ct state established counter name {established_out} accept"
         )
         lines.append(
             f"    iifname {_quote(egress)} oifname {_quote(topology.box_edge_if)} "
             f"ip saddr {endpoint.address} ip daddr {guest} tcp sport {endpoint.port} "
-            f"ct state established counter name {names[endpoint.identifier]} accept"
+            f"ct state established counter name {established_return} accept"
         )
     for endpoint in plan.forbidden:
         lines.append(
