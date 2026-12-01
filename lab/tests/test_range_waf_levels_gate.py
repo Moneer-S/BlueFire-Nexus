@@ -182,6 +182,15 @@ def activation_transaction(request_id: str) -> dict:
     }
 
 
+@pytest.mark.parametrize("severity", (True, "high", "1234"))
+def test_transaction_summary_rejects_malformed_retained_severity(severity: object) -> None:
+    transaction = audit_transaction(stopped=True)
+    transaction["messages"][0]["details"]["severity"] = severity
+
+    with pytest.raises(ValueError, match="invalid severity"):
+        gate.transaction_summary(transaction)
+
+
 def add_activation_canary(manifest: dict, run: Path, *, level: int) -> None:
     record = manifest["web_firewall"]
     audit = record["audit"]
