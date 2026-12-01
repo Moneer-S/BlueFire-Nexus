@@ -398,7 +398,8 @@ def container(
             command,
             aliases,
             f"{host} and {hostname} on every network",
-            bool(aliases) and all(set(names) == {host, hostname} for names in aliases.values()),
+            bool(aliases)
+            and all(len(names) == 2 and set(names) == {host, hostname} for names in aliases.values()),
         ),
         check(
             "container: published ports",

@@ -63,6 +63,14 @@ def test_the_static_seal_refuses_an_extra_public_dns_alias() -> None:
     assert failed(static(objects, started=True)) == {"container: aliases"}
 
 
+def test_the_static_seal_refuses_a_duplicate_alias() -> None:
+    objects = fixture("seal-check-started.json")
+    aliases = objects["containers"]["left"]["NetworkSettings"]["Networks"]["bluefire-lab-sc-west"]["Aliases"]
+    aliases.append("left.seal-check.test")
+
+    assert failed(static(objects, started=True)) == {"container: aliases"}
+
+
 def test_after_start_a_network_must_list_exactly_its_spec_members() -> None:
     objects = fixture("seal-check-started.json")
     objects["networks"]["west"]["Containers"]["f" * 64] = {"Name": "someone-else"}
