@@ -771,11 +771,35 @@ def _docker_inspect(runner: CommandRunner, name: str, slug: str, stage: str) -> 
 
 
 def _remove_container(runner: CommandRunner, name: str, slug: str) -> bool:
-    inspect = runner.run(["docker", "inspect", name], f"{slug}-inspect", "cleanup", check=False)
+    inspect = runner.run(
+        ["docker", "container", "inspect", name],
+        f"{slug}-inspect",
+        "cleanup",
+        check=False,
+    )
     if inspect.returncode == 0:
         runner.run(["docker", "rm", "--force", name], f"{slug}-remove", "cleanup", check=False)
-    final = runner.run(["docker", "inspect", name], f"{slug}-verify", "cleanup", check=False)
-    return final.returncode != 0
+    final = runner.run(
+        ["docker", "container", "inspect", name],
+        f"{slug}-verify",
+        "cleanup",
+        check=False,
+    )
+    if final.returncode == 0:
+        return False
+    listed = runner.run(
+        ["docker", "container", "ls", "--all", "--no-trunc", "--format", "{{json .Names}}"],
+        f"{slug}-list",
+        "cleanup",
+        check=False,
+    )
+    if listed.returncode != 0:
+        return False
+    try:
+        names = {json.loads(line) for line in listed.stdout.decode("utf-8").splitlines()}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return name not in names
 
 
 def verify_image_and_rules(

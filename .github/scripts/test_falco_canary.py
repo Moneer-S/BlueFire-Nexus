@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import platform
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -278,6 +279,49 @@ class FalcoCanaryTests(unittest.TestCase):
                 {"programs": {1, 10}, "maps": set(), "links": set()},
                 {"programs": {1, 10}, "maps": set(), "links": set()},
             )
+
+    def test_cleanup_requires_a_healthy_daemon_to_confirm_absence(self) -> None:
+        def done(returncode: int, stdout: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess([], returncode, stdout=stdout, stderr=b"")
+
+        class Runner:
+            def __init__(self, results: list[subprocess.CompletedProcess[bytes]]) -> None:
+                self.results = iter(results)
+
+            def run(self, *args, **kwargs) -> subprocess.CompletedProcess[bytes]:
+                return next(self.results)
+
+        removed = Runner(
+            [
+                done(0),
+                done(0),
+                done(1),
+                done(0, b'"another-container"\n'),
+            ]
+        )
+        self.assertTrue(canary._remove_container(removed, canary.SENSOR_NAME, "sensor"))
+
+        daemon_error = Runner(
+            [
+                done(1),
+                done(1),
+                done(1),
+            ]
+        )
+        self.assertFalse(
+            canary._remove_container(daemon_error, canary.SENSOR_NAME, "sensor")
+        )
+
+        still_present = Runner(
+            [
+                done(0),
+                done(1),
+                done(0),
+            ]
+        )
+        self.assertFalse(
+            canary._remove_container(still_present, canary.SENSOR_NAME, "sensor")
+        )
 
     def test_sensor_command_has_no_broad_fallback(self) -> None:
         command = canary.sensor_command(
