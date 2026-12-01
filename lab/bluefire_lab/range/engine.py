@@ -3948,9 +3948,11 @@ def scored(
         host: list((entry.get("addresses") or {}).values())
         for host, entry in (manifest.get("containers") or {}).items()
     }
-    uses, _ = activity.path_uses(
-        range_path.section(spec, (manifest.get("path") or {}).get("route")), spec.hosts
-    )
+    path = manifest.get("path") or {}
+    uses, _ = activity.path_uses(range_path.section(spec, path.get("route")), spec.hosts)
+    # A proved block can turn into another route while path.route remains the initial choice.
+    executed, _ = activity.path_uses(path, spec.hosts)
+    uses.update(executed)
     named = judged_by or spec
     # The hashes each rule set's files had when they were fetched into the run's folder, by the run
     # itself, or, for the rule sets of another spec, by the lock beside that spec.
