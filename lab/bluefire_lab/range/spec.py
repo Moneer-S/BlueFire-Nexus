@@ -531,6 +531,16 @@ class Spec:
     def container_name(self, host: str) -> str:
         return f"{self.prefix}-{host}"
 
+    def hostname(self, host: str) -> str:
+        """The range-local DNS name used as a container's canonical hostname.
+
+        ``.test`` is reserved for private testing and cannot become a name on
+        the public DNS. The short host id remains a network alias so existing
+        published steps keep their command lines and behavior.
+        """
+
+        return f"{host}.{self.range}.test"
+
     def members(self, network: str) -> list[str]:
         return [host.name for host in self.hosts.values() if network in host.networks]
 

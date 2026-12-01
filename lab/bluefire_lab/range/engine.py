@@ -102,6 +102,9 @@ READY_SECONDS = 30
 DEFENSE_READY_SECONDS = 180
 MARK_SECONDS = 60
 POLL_SECONDS = 1.0
+# A UDP connect performs route selection without sending a packet. TEST-NET-1
+# is standards-reserved, so this lookup never names an Internet service.
+HOST_ROUTE_TARGET = ("192.0.2.1", 9)
 # A cron-started monitor may still be doing its first scheduled scan when a short path ends.
 # Keep its existing schedule and command, but bound how long the engine waits for that real run.
 ACTIVITY_FINISH_SECONDS = 600
@@ -134,6 +137,26 @@ class NotReady(RuntimeError):
 
 def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def routed_host_ipv4() -> str | None:
+    """The IPv4 address this host would use for an ordinary routed packet.
+
+    UDP ``connect`` only selects a route and local address; it sends no packet.
+    Invalid and loopback-only answers are rejected by the seal's validator.
+    """
+
+    route: socket.socket | None = None
+    try:
+        route = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        route.connect(HOST_ROUTE_TARGET)
+        candidate = route.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        if route is not None:
+            route.close()
+    return seal.host_ipv4(candidate)
 
 
 def docker(*arguments: str, timeout: float = 300, check: bool = True) -> subprocess.CompletedProcess:
@@ -926,6 +949,7 @@ class Run:
         first = next(iter(self.spec.hosts))
         for host in self.spec.hosts.values():
             name = self.spec.container_name(host.name)
+            hostname = self.spec.hostname(host.name)
             image_id = self.images[host.name]["id"]
             # Hosts built from base run a plain start script, so a small init reaps their processes.
             # The manager keeps its image's own init.
@@ -952,12 +976,14 @@ class Run:
                 "--name",
                 name,
                 "--hostname",
-                host.name,
+                hostname,
                 *self.labels(),
                 "--network",
                 self.networks[host.networks[0]],
                 "--network-alias",
                 host.name,
+                "--network-alias",
+                hostname,
                 "--dns-search",
                 ".",
                 "--sysctl",
@@ -975,7 +1001,16 @@ class Run:
             self.containers[host.name] = identifier
             self.watch.containers.add(identifier)
             for network in host.networks[1:]:
-                docker("network", "connect", "--alias", host.name, self.networks[network], identifier)
+                docker(
+                    "network",
+                    "connect",
+                    "--alias",
+                    host.name,
+                    "--alias",
+                    hostname,
+                    self.networks[network],
+                    identifier,
+                )
             self.manifest["containers"][host.name] = {"name": name, "id": identifier, "image_id": image_id}
         self.write()
 
@@ -3264,8 +3299,9 @@ class Run:
         daemon_networks = inspect_present("network", "inspect", *all_networks) if all_networks else []
         range_subnets = [subnet for found in subnets.values() for subnet in found]
         held = {address for found in by_host.values() for address in found.values()}
+        host_address = routed_host_ipv4()
         canary = Canary()
-        checks: list[dict] = []
+        checks: list[dict] = [seal.host_address_check(host_address)]
         try:
             targets = seal.canary_targets(daemon_networks, range_subnets, held, self.rootless)
             plans = {
@@ -3277,6 +3313,7 @@ class Run:
                     (targets, canary.port),
                     services_up,
                     response_rejections=response_rejections,
+                    host_address=host_address,
                 )
                 for host in spec.hosts
             }
