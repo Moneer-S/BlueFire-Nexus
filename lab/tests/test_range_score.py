@@ -209,6 +209,32 @@ def small_spec_text(step_ids: tuple[str, ...] = ("s01", "s03")) -> str:
     return yaml.safe_dump(document, sort_keys=False)
 
 
+def turned_spec_text() -> str:
+    """Range one's SSH route turning into two fixture-local shop steps."""
+
+    document = range_spec.read(RANGE_ONE.read_text(encoding="utf-8"))
+    ssh = next(route for route in document["path"]["routes"] if route["name"] == "ssh")
+    by_id = {step["id"]: step for step in ssh["steps"]}
+    t01 = copy.deepcopy(by_id["s01"])
+    t01["id"] = "t01"
+    t01.pop("blocked_by", None)
+    t02 = copy.deepcopy(by_id["s03"])
+    t02.update(id="t02", account="release-manager")
+    t02.pop("transport", None)
+    t02.pop("blocked_by", None)
+    document["path"] = {
+        "start": {"host": "attacker", "note": "the attacker has only an address on the internet"},
+        "default_route": "ssh",
+        "edges": [{"from_step": "s01", "outcome": "blocked", "to_step": "t01"}],
+        "routes": [
+            {"name": "ssh", "steps": [by_id["s01"]]},
+            {"name": "shop", "steps": [t01, t02]},
+        ],
+    }
+    document.pop("tools", None)
+    return yaml.safe_dump(document, sort_keys=False)
+
+
 def small_run(folder: Path, lines: list[dict] | None = None, alerts: list[dict] | None = None) -> Path:
     """A run folder of range one with two steps, as `bluefire-lab range run` leaves one, built by hand."""
 
@@ -333,6 +359,127 @@ def test_each_event_is_the_engines_a_cleanups_a_jobs_a_steps_or_unattributed(tmp
     for (name, (_, expected)), document in zip(LINES.items(), written, strict=True):
         labels = document["labels"]
         assert (labels["origin"], labels.get("step_id"), labels.get("tied_by")) == expected, name
+
+
+def test_a_turned_route_uses_its_executed_account_before_a_shared_source_address(tmp_path: Path) -> None:
+    t02_started = T0 + 17.471937
+    accepted = T0 + 17.657814
+    t02_ended = T0 + 17.718935
+    wrapper_time = T0 + 18
+    accepted_log = (
+        f"{iso(accepted)} web sshd[1953]: Accepted password for release-manager from 10.9.0.2 port 51498 ssh2"
+    )
+    alert = {
+        "timestamp": manager_time(T0 + 18.525),
+        "agent": {"name": "web"},
+        "location": "/var/log/auth.log",
+        "full_log": accepted_log,
+        "predecoder": {"timestamp": iso(accepted), "hostname": "web", "program_name": "sshd"},
+        "data": {"srcip": "10.9.0.2", "srcport": "51498", "dstuser": "release-manager"},
+    }
+    message = {
+        "version": 1,
+        "origin": {"name": "manager", "module": "wazuh-execd"},
+        "command": "add",
+        "parameters": {"program": "active-response/bin/disable-account", "alert": alert},
+    }
+    wrapper = {
+        "timestamp": manager_time(T0 + 20.525),
+        "agent": {"id": "002", "name": "web", "ip": ADDRESSES["web"]["mgmt"]},
+        "manager": {"name": "manager"},
+        "id": "1796089160.944600",
+        "location": "/var/ossec/logs/active-responses.log",
+        "decoder": {"parent": "ar_log_json", "name": "ar_log_json"},
+        "data": {
+            "srcip": "10.9.0.2",
+            "dstuser": "release-manager",
+            "version": "1",
+            "command": "add",
+        },
+        "full_log": (
+            datetime.fromtimestamp(wrapper_time, tz=timezone.utc).strftime("%Y/%m/%d %H:%M:%S")
+            + " active-response/bin/disable-account: "
+            + json.dumps(message, separators=(",", ":"))
+        ),
+    }
+    folder = small_run(
+        tmp_path,
+        [wrapper, snoopy("web", accepted + 0.01, "step:t02", "uname -a", login="release-manager")],
+        [],
+    )
+
+    def turn(manifest: dict) -> None:
+        s01 = step_record(
+            "s01",
+            "attacker",
+            T0,
+            T0 + 1,
+            to=["web"],
+            account="root",
+            technique="T1110.004",
+            guid="4f08197a-2a8a-472d-9589-cd2895ef22ad",
+            name="SSH Credential Stuffing From Linux",
+            happened="blocked",
+            why="the response stopped the step",
+            exit_code=1,
+            check={"result": "fail", "parts": []},
+            block={
+                "response": "fail2ban-sshd",
+                "result": "pass",
+                "basis": "the response stopped the step",
+                "evidence": [{"raw_ref": "auth.log:1"}],
+            },
+            turn={"outcome": "blocked", "to_step": "t01"},
+        )
+        t01 = step_record(
+            "t01",
+            "attacker",
+            T0 + 10,
+            T0 + 12.133632,
+            to=["web"],
+            account="root",
+            technique="T1110.004",
+            guid="4f08197a-2a8a-472d-9589-cd2895ef22ad",
+            name="SSH Credential Stuffing From Linux",
+        )
+        t02 = step_record("t02", "web", t02_started, t02_ended, account="release-manager")
+        manifest["spec"]["text"] = turned_spec_text()
+        manifest["path"] = {
+            "route": "ssh",
+            "planned": ["s01", "t01", "t02"],
+            "steps": [s01, t01, t02],
+            "turns": [
+                {
+                    "from_step": "s01",
+                    "outcome": "blocked",
+                    "to_step": "t01",
+                    "from_route": "ssh",
+                    "to_route": "shop",
+                }
+            ],
+            "goal": {"plain": "the system's name is written down", "after": "t02", "passed": True},
+            "notes": [],
+        }
+
+    rewrite(folder, turn)
+    manifest = scored(folder)
+
+    event = next(
+        line
+        for line in ecs_lines(folder, score.EVENTS_FILE)
+        if line["log"]["file"]["path"] == "/var/ossec/logs/active-responses.log"
+    )
+    assert (event["labels"]["step_id"], event["labels"]["tied_by"]) == ("t02", "account")
+    made = json.loads((folder / recording.FILE).read_text())
+    assert manifest["recording"]["error"] is None
+    recorded = next(
+        line
+        for line in made["events"]
+        if line["fields"]["location"] == "/var/ossec/logs/active-responses.log"
+    )
+    assert (recorded["step"], recorded["tied_by"]) == ("t02", "account")
+    steps = {step["id"]: step for step in made["steps"]}
+    assert steps["t01"]["ended"] < steps["t02"]["started"] <= recorded["time"]
 
 
 def test_the_counts_of_each_origin_add_up_to_the_raw_lines(tmp_path: Path) -> None:
