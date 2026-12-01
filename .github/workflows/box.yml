@@ -37,10 +37,26 @@ jobs:
       - name: Checks that need no virtual machine
         run: python3 -m unittest discover -s box
 
+      # The runner's package mirror is sometimes very slow (18 MB took five minutes, and
+      # once more than fifteen), so the downloaded packages are kept from week to week.
+      - name: Name this week's package cache
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the downloaded packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/box-packages/*.deb
+          key: box-packages-${{ steps.week.outputs.week }}
+          restore-keys: box-packages-
+
       - name: Install QEMU and nftables
         run: |
+          mkdir -p "$HOME/box-packages"
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils nftables
+          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/box-packages" \
+            qemu-system-x86 qemu-utils nftables
+          sudo chmod -R a+rX "$HOME/box-packages"
 
       - name: Let this user start virtual machines
         run: |
