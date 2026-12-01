@@ -51,13 +51,16 @@ def test_emits_one_canonical_versioned_credential_free_artifact() -> None:
     compiled = compile_foundation_scope(SCOPE)
     raw = encode_scope_bindings(compiled)
 
-    assert raw == (
-        b'{"bindings":[{"address":"10.253.1.10","egress":"scope",'
-        b'"identifier":"scope-1","port":8080,"protocol":"tcp",'
-        b'"source":"scope-target.box.invalid:8080"}],'
-        b'"kind":"bluefire-foundation-local-scope-bindings",'
-        b'"scope_sha256":"a76824683edf6718d1faa143e8be0c18623f27d509d841785e734450ba2e41c9",'
-        b'"version":1}\n'
+    assert (
+        raw
+        == (
+            b'{"bindings":[{"address":"10.253.1.10","egress":"scope",'
+            b'"identifier":"scope-1","port":8080,"protocol":"tcp",'
+            b'"source":"scope-target.box.invalid:8080"}],'
+            b'"kind":"bluefire-foundation-local-scope-bindings",'
+            b'"scope_sha256":"a76824683edf6718d1faa143e8be0c18623f27d509d841785e734450ba2e41c9",'  # pragma: allowlist secret
+            b'"version":1}\n'
+        )
     )
     assert compiled.sha256 == hashlib.sha256(raw).hexdigest()
     assert parse_scope_bindings(raw) == compiled
