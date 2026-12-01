@@ -649,18 +649,20 @@ def _start_box(
 
 
 def _interfaces_by_address(docker: Docker, container: str) -> dict[str, str]:
-    result = docker.run(["exec", container, "ip", "-json", "address", "show"])
+    result = docker.run(["exec", container, "python3", "-m", "bluefire_lab.box.interfaces"])
     try:
-        rows = json.loads(result.stdout)
+        value = json.loads(result.stdout)
     except json.JSONDecodeError as error:
         raise BoundaryError("the policy edge returned invalid interface JSON") from error
-    found: dict[str, str] = {}
-    for row in rows:
-        interface = row.get("ifname")
-        for address in row.get("addr_info") or []:
-            if address.get("family") == "inet" and isinstance(address.get("local"), str):
-                found[address["local"]] = interface
-    return found
+    if (
+        not isinstance(value, dict)
+        or not value
+        or not all(
+            isinstance(address, str) and isinstance(interface, str) for address, interface in value.items()
+        )
+    ):
+        raise BoundaryError("the policy edge returned an invalid interface inventory")
+    return value
 
 
 def _policy_text(

@@ -7,7 +7,7 @@ COPY --from=python-runtime /usr/local/ /usr/local/
 COPY --from=python-runtime /lib/ /lib/
 COPY --from=python-runtime /usr/lib/ /usr/lib/
 COPY --from=python-runtime /etc/ssl/certs/ /etc/ssl/certs/
-RUN python3 -c 'import argparse, base64, hashlib, http.client, ipaddress, json, pathlib, socket, ssl, threading' \
+RUN python3 -c 'import argparse, base64, fcntl, hashlib, http.client, ipaddress, json, pathlib, socket, ssl, struct, threading' \
     && dockerd --version \
     && iptables-restore --version
 

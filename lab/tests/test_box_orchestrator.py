@@ -6,9 +6,16 @@ from pathlib import Path
 import pytest
 
 from bluefire_lab.box import orchestrator
+from bluefire_lab.box.interfaces import ipv4_by_address
 from bluefire_lab.box.scope import parse_scope
 
 LAB = Path(__file__).parents[1]
+
+
+def test_kernel_interface_inventory_needs_no_iproute2_json() -> None:
+    interfaces = ipv4_by_address()
+
+    assert interfaces["127.0.0.1"]
 
 
 def test_validate_starts_nothing_and_records_scope_and_pins() -> None:
