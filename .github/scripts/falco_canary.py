@@ -367,9 +367,16 @@ def verify_boundary(document: dict[str, Any], sensor_dir: Path, tracefs: Path) -
     require(host.get("PidMode") in ("", "private"), "boundary", "pid-mode")
     require(host.get("IpcMode") in ("", "private"), "boundary", "ipc-mode")
     require(host.get("ReadonlyRootfs") is True, "boundary", "root-writable")
-    require(sorted(host.get("CapAdd") or []) == sorted(EXPECTED_CAPS), "boundary", "capabilities")
+    cap_add = host.get("CapAdd") or []
+    require(all(isinstance(item, str) for item in cap_add), "boundary", "capabilities")
+    capabilities = [item.upper().removeprefix("CAP_") for item in cap_add]
+    require(sorted(capabilities) == sorted(EXPECTED_CAPS), "boundary", "capabilities")
+    cap_drop = host.get("CapDrop") or []
+    require(all(isinstance(item, str) for item in cap_drop), "boundary", "cap-drop")
     require(
-        [item.upper() for item in (host.get("CapDrop") or [])] == ["ALL"], "boundary", "cap-drop"
+        [item.upper().removeprefix("CAP_") for item in cap_drop] == ["ALL"],
+        "boundary",
+        "cap-drop",
     )
     require(host.get("Devices") in (None, []), "boundary", "devices")
     require(not host.get("PortBindings"), "boundary", "ports")
@@ -460,8 +467,10 @@ def verify_event_container(
     require(host.get("IpcMode") in ("", "private"), "event", "container-ipc-mode")
     require(host.get("ReadonlyRootfs") is True, "event", "container-root-writable")
     require(not (host.get("CapAdd") or []), "event", "container-cap-add")
+    cap_drop = host.get("CapDrop") or []
+    require(all(isinstance(item, str) for item in cap_drop), "event", "container-cap-drop")
     require(
-        [item.upper() for item in (host.get("CapDrop") or [])] == ["ALL"],
+        [item.upper().removeprefix("CAP_") for item in cap_drop] == ["ALL"],
         "event",
         "container-cap-drop",
     )
