@@ -104,9 +104,18 @@ ALL_CASES = [
         "waf_comparison": True,
     },
 ]
-FAIL2BAN_CASES = [item for item in ALL_CASES if item["case"] in {"ssh-fail2ban", "shop-fail2ban"}]
-WAF_CASES = [item for item in ALL_CASES if item["waf_comparison"]]
 RETAINED_PACKET = ROOT / ".github" / "workflows" / "retained-packet.yml"
+
+
+def cases(*names: str) -> list[dict]:
+    return [item for item in ALL_CASES if item["case"] in names]
+
+
+FAIL2BAN_CASES = cases("ssh-fail2ban", "shop-fail2ban")
+ACCOUNT_CASES = cases("ssh-account", "both-guards")
+# The four cases that a response ends early, and the two of them that a shared change starts.
+SHORT_CASES = cases("ssh-account", "both-guards", "shop-waf-pl1", "shop-waf-pl2")
+PAIR_CASES = cases("ssh-account", "shop-waf-pl1")
 
 
 def workflow(path: Path = WORKFLOW) -> dict:
@@ -152,6 +161,7 @@ def run_case_selector(
     event_name: str = "pull_request",
     message: str = "change",
     prior_changed_path: str | None = None,
+    moved_to: str | None = None,
     payload_case: str | None = None,
     force_push: bool = False,
     fail_git_diff: bool = False,
@@ -182,12 +192,17 @@ def run_case_selector(
         git(repo, "switch", "--quiet", "-c", "replacement", base)
     after = before
     paths = [changed_paths] if isinstance(changed_paths, str) else (changed_paths or [])
+    for changed_path in paths:
+        changed = repo / changed_path
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_text("changed\n", encoding="utf-8")
     if paths:
-        for changed_path in paths:
-            changed = repo / changed_path
-            changed.parent.mkdir(parents=True, exist_ok=True)
-            changed.write_text("changed\n", encoding="utf-8")
         git(repo, "add", "--", *paths)
+    if moved_to is not None:
+        assert prior_changed_path is not None
+        (repo / moved_to).parent.mkdir(parents=True, exist_ok=True)
+        git(repo, "mv", prior_changed_path, moved_to)
+    if paths or moved_to is not None:
         git(repo, "commit", "--quiet", "-m", message)
         after = git(repo, "rev-parse", "HEAD")
     elif force_push:
@@ -196,24 +211,32 @@ def run_case_selector(
     event = tmp_path / "event.json"
     output = tmp_path / "output.txt"
     summary = tmp_path / "summary.md"
-    payload = (
-        {
+    if event_name == "pull_request":
+        payload = {
             "action": action,
             "before": before,
             "after": after,
             "pull_request": {"base": {"sha": base}, "head": {"sha": after}},
         }
-        if event_name == "pull_request"
-        else {}
-    )
+        if action != "synchronize":
+            # Only a push to the pull request names the commits before and after it.
+            del payload["before"], payload["after"]
+    elif event_name == "push":
+        payload = {"before": before, "after": after}
+    else:
+        payload = {}
     if payload_case is not None:
-        assert event_name == "pull_request"
+        assert payload
     if payload_case == "missing":
         payload.pop("before")
     elif payload_case == "malformed":
         payload["before"] = "not-a-sha"
+    elif payload_case == "old-head-gone":
+        payload["before"] = "a" * 40
     elif payload_case == "head-mismatch":
         payload["pull_request"]["head"]["sha"] = "0" * 39 + "1"
+    elif payload_case == "head-elsewhere":
+        payload["pull_request"]["head"]["sha"] = base
     elif payload_case == "unresolvable":
         payload["before"] = "e" * 40
         payload["after"] = "f" * 40
@@ -250,9 +273,12 @@ def run_case_selector(
 
 
 def selected_matrix(tmp_path: Path) -> dict:
-    text = (tmp_path / "output.txt").read_text(encoding="utf-8")
-    line = next(item for item in text.splitlines() if item.startswith("matrix="))
-    return json.loads(line.removeprefix("matrix="))
+    lines = (tmp_path / "output.txt").read_text(encoding="utf-8").splitlines()
+    outputs = dict(line.split("=", 1) for line in lines)
+    matrix = json.loads(outputs["matrix"])
+    # The case job runs only when this second output says that a case was selected.
+    assert outputs["any"] == ("true" if matrix["include"] else "false")
+    return matrix
 
 
 def run_atomic_selector(tmp_path: Path, routes: list[dict]) -> subprocess.CompletedProcess[str]:
@@ -379,35 +405,134 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
 def test_pr_triggers_and_concurrency_keep_each_head_push_independent() -> None:
     document = workflow()
 
-    assert document["on"]["pull_request"]["types"] == [
-        "opened",
-        "synchronize",
-        "reopened",
-        "ready_for_review",
-    ]
+    # Marking a pull request ready for review is not among them: it starts nothing.
+    assert document["on"]["pull_request"]["types"] == ["opened", "synchronize", "reopened"]
     assert document["concurrency"]["group"] == (
         "${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}"
     )
 
 
-@pytest.mark.parametrize("event_name", ["push", "workflow_dispatch"])
-def test_main_and_manual_runs_select_the_full_ten_case_grid(tmp_path: Path, event_name: str) -> None:
-    result = run_case_selector(tmp_path, None, event_name=event_name)
+def test_the_case_job_is_skipped_when_no_case_is_selected() -> None:
+    jobs = workflow()["jobs"]
+
+    assert jobs["select-cases"]["outputs"]["any"] == "${{ steps.select.outputs.any }}"
+    assert jobs["range-one"]["if"] == "needs.select-cases.outputs.any == 'true'"
+
+
+def test_manual_run_selects_all_ten_cases_whatever_changed(tmp_path: Path) -> None:
+    result = run_case_selector(tmp_path, "lab/README.md", event_name="workflow_dispatch")
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+    assert "Reason: started by hand." in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("changed_paths", "expected"),
+    [
+        ("lab/README.md", []),
+        (["lab/tests/test_range_score.py", "lab/tests/fixtures/range/ecs/run.json"], []),
+        ("lab/bluefire_lab/range/fail2ban.py", FAIL2BAN_CASES),
+        ("lab/bluefire_lab/range/modsecurity.py", SHORT_CASES),
+        ("lab/bluefire_lab/range/active_response.py", ACCOUNT_CASES),
+        ("lab/range/range-one.yaml", ALL_CASES),
+        ("lab/bluefire_lab/range/engine.py", ALL_CASES),
+        (".github/workflows/range-one.yml", ALL_CASES),
+        (["lab/README.md", "lab/bluefire_lab/range/engine.py"], ALL_CASES),
+    ],
+)
+def test_push_to_main_selects_by_its_files_and_runs_all_ten_for_shared_changes(
+    tmp_path: Path, changed_paths: str | list[str], expected: list[dict]
+) -> None:
+    result = run_case_selector(tmp_path, changed_paths, event_name="push")
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": expected}
+
+
+@pytest.mark.parametrize(
+    "push",
+    [
+        {"changed_paths": None},
+        {"changed_paths": "lab/README.md", "force_push": True},
+        {"changed_paths": "lab/README.md", "payload_case": "missing"},
+    ],
+    ids=["no change", "history replaced", "payload without the old head"],
+)
+def test_push_to_main_without_readable_changes_fails_safe_to_all_cases(tmp_path: Path, push: dict) -> None:
+    result = run_case_selector(tmp_path, event_name="push", **push)
 
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {"include": ALL_CASES}
 
 
-@pytest.mark.parametrize("action", ["opened", "reopened", "ready_for_review"])
-def test_pr_lifecycle_runs_select_the_full_ten_case_grid(tmp_path: Path, action: str) -> None:
+@pytest.mark.parametrize("action", ["opened", "reopened"])
+def test_opened_and_reopened_pull_requests_select_by_the_whole_pull_request(
+    tmp_path: Path, action: str
+) -> None:
     result = run_case_selector(
         tmp_path,
-        "lab/bluefire_lab/range/fail2ban.py",
+        "lab/README.md",
         action=action,
+        prior_changed_path="lab/bluefire_lab/range/fail2ban.py",
     )
 
     assert result.returncode == 0, result.stderr
-    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+    assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
+
+
+@pytest.mark.parametrize(
+    "changed_paths",
+    [
+        "lab/README.md",
+        "lab/rules/et-open/SOURCE.md",
+        "lab/tests/test_range_path_case_gate.py",
+        [
+            "lab/tests/test_range_fail2ban.py",
+            "lab/tests/test_range_waf_levels_gate.py",
+            "lab/tests/conftest.py",
+        ],
+        "lab/tests/fixtures/range/ecs/run.json",
+        "lab/retained/packet-download/provenance.json",
+        "lab/bluefire_lab/range/retain.py",
+        "lab/range/retained-packet.yaml",
+        "lab/pinned-tests.yaml",
+        "lab/sensors/audit.rules",
+        "lab/rules/linux/auditd/lnx_auditd_history_file_truncated_in_place.yml",
+        "lab/range/seal-check.yaml",
+        "lab/range/atomic_parity.py",
+    ],
+)
+def test_documents_tests_and_files_that_no_case_reads_start_no_case(
+    tmp_path: Path, changed_paths: str | list[str]
+) -> None:
+    result = run_case_selector(tmp_path, changed_paths)
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": []}
+    assert "Selected hosted cases: none." in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+
+def test_opened_pull_request_of_documents_and_tests_starts_no_case(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        ["lab/README.md", "lab/tests/test_range_score.py"],
+        action="opened",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": []}
+
+
+def test_push_outside_the_lab_starts_no_case_in_a_pull_request_that_changed_the_lab(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "README.md",
+        prior_changed_path="lab/bluefire_lab/range/engine.py",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": []}
 
 
 @pytest.mark.parametrize(
@@ -415,9 +540,6 @@ def test_pr_lifecycle_runs_select_the_full_ten_case_grid(tmp_path: Path, action:
     [
         "lab/bluefire_lab/range/fail2ban.py",
         "lab/tests/range_fail2ban.py",
-        "lab/tests/test_range_fail2ban_gate.py",
-        "lab/tests/test_range_fail2ban.py",
-        "lab/tests/test_range_fail2ban_engine.py",
     ],
 )
 def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, changed_path: str) -> None:
@@ -434,15 +556,42 @@ def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, 
 @pytest.mark.parametrize(
     "changed_path",
     [
+        "lab/bluefire_lab/range/modsecurity.py",
+        "lab/tests/range_web_firewall.py",
         "lab/tests/range_waf_levels.py",
-        "lab/tests/test_range_waf_levels_gate.py",
     ],
 )
-def test_waf_gate_only_push_selects_only_the_four_waf_cases(tmp_path: Path, changed_path: str) -> None:
+def test_web_firewall_only_push_selects_only_the_four_short_cases(tmp_path: Path, changed_path: str) -> None:
     result = run_case_selector(tmp_path, changed_path)
 
     assert result.returncode == 0, result.stderr
-    assert selected_matrix(tmp_path) == {"include": WAF_CASES}
+    assert selected_matrix(tmp_path) == {"include": SHORT_CASES}
+
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [
+        "lab/bluefire_lab/range/active_response.py",
+        "lab/bluefire_lab/range/end_account_sessions.py",
+    ],
+)
+def test_account_response_only_push_selects_only_its_two_cases(tmp_path: Path, changed_path: str) -> None:
+    result = run_case_selector(tmp_path, changed_path)
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ACCOUNT_CASES}
+
+
+def test_moved_file_counts_under_both_of_its_names(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        None,
+        prior_changed_path="lab/bluefire_lab/range/fail2ban.py",
+        moved_to="lab/retained/fail2ban.py",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
 
 
 def test_provider_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
@@ -456,9 +605,7 @@ def test_provider_followup_uses_only_the_latest_synchronize_push_delta(tmp_path:
     assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
 
 
-def test_first_integrated_push_with_shared_and_provider_changes_selects_all_cases(
-    tmp_path: Path,
-) -> None:
+def test_push_with_shared_and_provider_changes_adds_the_cases_of_both(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
         [
@@ -468,7 +615,9 @@ def test_first_integrated_push_with_shared_and_provider_changes_selects_all_case
     )
 
     assert result.returncode == 0, result.stderr
-    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+    assert selected_matrix(tmp_path) == {
+        "include": cases("ssh-account", "ssh-fail2ban", "shop-fail2ban", "shop-waf-pl1")
+    }
 
 
 def test_waf_gate_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
@@ -479,10 +628,10 @@ def test_waf_gate_followup_uses_only_the_latest_synchronize_push_delta(tmp_path:
     )
 
     assert result.returncode == 0, result.stderr
-    assert selected_matrix(tmp_path) == {"include": WAF_CASES}
+    assert selected_matrix(tmp_path) == {"include": SHORT_CASES}
 
 
-def test_mixed_provider_groups_select_the_full_grid(tmp_path: Path) -> None:
+def test_mixed_provider_groups_add_the_cases_of_both(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
         [
@@ -492,7 +641,11 @@ def test_mixed_provider_groups_select_the_full_grid(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+    assert selected_matrix(tmp_path) == {
+        "include": cases(
+            "ssh-account", "both-guards", "ssh-fail2ban", "shop-fail2ban", "shop-waf-pl1", "shop-waf-pl2"
+        )
+    }
 
 
 @pytest.mark.parametrize(
@@ -500,23 +653,24 @@ def test_mixed_provider_groups_select_the_full_grid(tmp_path: Path) -> None:
     [
         "lab/bluefire_lab/range/path.py",
         "lab/bluefire_lab/range/build.py",
-        "lab/bluefire_lab/range/modsecurity.py",
         "lab/bluefire_lab/range/seal.py",
+        "lab/range/range-one.yaml",
         "lab/tests/range_path_case.py",
-        "lab/tests/test_range_path_case_gate.py",
         ".github/workflows/range-one.yml",
     ],
 )
-def test_shared_integration_changes_select_all_ten_cases(tmp_path: Path, changed_path: str) -> None:
+def test_shared_changes_select_the_two_short_cases_on_a_pull_request(
+    tmp_path: Path, changed_path: str
+) -> None:
     result = run_case_selector(tmp_path, changed_path)
 
     assert result.returncode == 0, result.stderr
-    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+    assert selected_matrix(tmp_path) == {"include": PAIR_CASES}
 
 
 @pytest.mark.parametrize(
     "payload_case",
-    ["missing", "malformed", "head-mismatch", "unresolvable"],
+    ["missing", "malformed", "head-mismatch", "head-elsewhere", "unresolvable"],
 )
 def test_invalid_synchronize_payload_fails_safe_to_all_cases(tmp_path: Path, payload_case: str) -> None:
     result = run_case_selector(
@@ -529,15 +683,42 @@ def test_invalid_synchronize_payload_fails_safe_to_all_cases(tmp_path: Path, pay
     assert selected_matrix(tmp_path) == {"include": ALL_CASES}
 
 
-def test_force_push_fails_safe_to_all_cases(tmp_path: Path) -> None:
+def test_force_push_selects_by_the_whole_pull_request(tmp_path: Path) -> None:
+    # The commits it replaced changed shared code, and are no longer part of the pull request.
     result = run_case_selector(
         tmp_path,
         "lab/bluefire_lab/range/fail2ban.py",
+        prior_changed_path="lab/bluefire_lab/range/build.py",
         force_push=True,
     )
 
     assert result.returncode == 0, result.stderr
-    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+    assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
+
+
+def test_force_push_whose_old_head_is_gone_selects_by_the_whole_pull_request(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/bluefire_lab/range/fail2ban.py",
+        prior_changed_path="lab/bluefire_lab/range/build.py",
+        payload_case="old-head-gone",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {
+        "include": cases("ssh-account", "ssh-fail2ban", "shop-fail2ban", "shop-waf-pl1")
+    }
+
+
+def test_push_without_a_change_of_its_own_selects_by_the_whole_pull_request(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        None,
+        prior_changed_path="lab/bluefire_lab/range/fail2ban.py",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
 
 
 def test_empty_synchronize_delta_fails_safe_to_all_cases(tmp_path: Path) -> None:
