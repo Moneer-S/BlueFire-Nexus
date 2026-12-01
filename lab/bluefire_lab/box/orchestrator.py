@@ -525,6 +525,8 @@ def _start_edge(
             "NET_RAW",
             "--security-opt",
             "no-new-privileges:true",
+            "--sysctl",
+            "net.ipv4.ip_forward=1",
             "--pids-limit",
             "64",
             "--memory",
@@ -734,7 +736,6 @@ def _install_policy(
 ) -> None:
     docker.run(["exec", "-i", edge, "iptables-restore", "--wait"], input_text=ipv4)
     docker.run(["exec", "-i", edge, "ip6tables-restore", "--wait"], input_text=ipv6)
-    docker.run(["exec", edge, "sysctl", "-w", "net.ipv4.ip_forward=1"])
     docker.run(["exec", box, "ip", "route", "replace", "default", "via", edge_box_address])
 
 
@@ -768,6 +769,7 @@ def _container_static_checks(
     expected_tmpfs: set[str],
     expected_read_only: bool = True,
     expected_capabilities: set[str] = frozenset(),
+    expected_sysctls: dict[str, str] | None = None,
     expected_volumes: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     host = container.get("HostConfig") or {}
@@ -784,6 +786,7 @@ def _container_static_checks(
         if mount.get("Type") == "volume"
     }
     expected_volumes = expected_volumes or {}
+    expected_sysctls = expected_sysctls or {}
     tmpfs = set((host.get("Tmpfs") or {}).keys())
     capabilities = set(host.get("CapAdd") or [])
     checks = [
@@ -833,6 +836,11 @@ def _container_static_checks(
         ),
         _check(f"{role}: exact tmpfs", tmpfs == expected_tmpfs, sorted(tmpfs)),
         _check(f"{role}: exact capabilities", capabilities == expected_capabilities, sorted(capabilities)),
+        _check(
+            f"{role}: exact sysctls",
+            (host.get("Sysctls") or {}) == expected_sysctls,
+            host.get("Sysctls") or {},
+        ),
         _check(
             f"{role}: no devices",
             not host.get("Devices") and not host.get("DeviceRequests"),
@@ -922,6 +930,7 @@ def _static_checks(
             privileged=False,
             expected_tmpfs={"/tmp"},
             expected_capabilities={"NET_ADMIN", "NET_RAW"},
+            expected_sysctls={"net.ipv4.ip_forward": "1"},
         )
     )
     checks.extend(

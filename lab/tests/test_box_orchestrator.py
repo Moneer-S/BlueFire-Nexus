@@ -143,6 +143,7 @@ def test_static_container_check_rejects_disguised_socket_and_shared_namespaces()
             "Mounts": [],
             "Tmpfs": {path: "rw" for path in ("/tmp", "/run", "/var/lib/docker", "/proof")},
             "CapAdd": [],
+            "Sysctls": {},
             "Devices": [],
             "DeviceRequests": [],
         },
@@ -165,6 +166,14 @@ def test_static_container_check_rejects_disguised_socket_and_shared_namespaces()
         "box: no Docker socket path",
     }
     assert "box: root filesystem mode" not in failed
+    assert "box: exact sysctls" not in failed
+
+
+def test_policy_edge_requires_forwarding_at_container_creation() -> None:
+    source = (LAB / "bluefire_lab" / "box" / "orchestrator.py").read_text(encoding="utf-8")
+
+    assert '"net.ipv4.ip_forward=1"' in source
+    assert '"sysctl", "-w", "net.ipv4.ip_forward=1"' not in source
 
 
 def test_required_jsonl_record_is_complete_and_contains_no_credentials(tmp_path: Path) -> None:
