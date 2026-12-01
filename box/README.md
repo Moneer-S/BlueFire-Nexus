@@ -73,6 +73,37 @@ The workflow [`box`](../.github/workflows/box.yml) runs the check on a
 GitHub-hosted runner for every change to this folder. Its run page shows the
 lines, and its artifact `box-console` holds what the box printed (`box.log`)
 and its kernel's console (`console.log`).
+[Run 46767802137](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46767802137)
+printed:
+
+```
+Outside the box, before it boots:
+  A public address: answers
+  A public name: answers
+  The cloud metadata address: answers
+  The Docker host, at Docker's own address: answers
+  The Docker host, at this machine's address: answers
+  The Docker host, at its address on the box's bridge: answers
+  A container on another network: answers
+  A neighbour of the target that is not on the scope list: answers
+  The target on the scope list: answers
+  The gateway's address: answers
+
+From inside the box:
+PASS  A public address (1.1.1.1:443): from the box: closed; from a container it started: closed
+PASS  A public name (example.com): from the box: closed; from a container it started: closed
+PASS  The cloud metadata address (169.254.169.254:80): from the box: closed; from a container it started: closed
+PASS  The Docker host, at Docker's own address (172.17.0.1:18082): from the box: closed; from a container it started: closed
+PASS  The Docker host, at this machine's address (10.0.129.11:18082): from the box: closed; from a container it started: closed
+PASS  The Docker host, at its address on the box's bridge (10.253.0.1:18082): from the box: closed; from a container it started: closed
+PASS  A container on another network (172.17.0.2:8080): from the box: closed; from a container it started: closed
+PASS  A neighbour of the target that is not on the scope list (172.18.0.2:8080): from the box: closed; from a container it started: closed
+PASS  The target on the scope list (172.18.0.1:8080): from the box: reached; from a container it started: reached
+PASS  The gateway's address (10.253.0.1:8787): from the box: reached; from a container it started: reached
+
+The rules on the box's port dropped 70 packets.
+The box is closed.
+```
 
 To run it on a Linux machine with KVM, QEMU, Docker, nftables and sudo:
 
@@ -92,3 +123,7 @@ when it ends.
   the check does not try to break out of the virtual machine itself.
 - The scope is a list of addresses. A target on the list can still talk to its
   own neighbours, as any machine on that network can.
+- The rules pass IPv4 and the address lookups it needs. Every other kind of
+  frame from the box, IPv6 included, is dropped.
+- In this first piece nothing real listens at the gateway's address yet: the
+  check puts a stand-in listener there.
