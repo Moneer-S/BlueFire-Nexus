@@ -34,7 +34,6 @@ jobs:
       FLATCAR_VERSION: 4757.2.4
       FLATCAR_ARCHIVE: flatcar_production_qemu_image.img.bz2
       FLATCAR_SHA512: aee27ee6a77a01b50ca3c8b8e15af829b50539629f1d22f9e2ce12e8c42d598a644504baf61a3fb4429c98498a0b0ea019dfd629cd77407855871f60c1368070
-      BLUEFIRE_HOSTED: ${{ runner.environment }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -64,6 +63,8 @@ jobs:
             -o "$RUNNER_TEMP/boundary-probe" box/boundary_probe.go
 
       - name: Print all fourteen inside results
+        env:
+          BLUEFIRE_HOSTED: ${{ runner.environment }}
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,BLUEFIRE_HOSTED,RUNNER_TEMP \
             python3 box/run_closed_vm.py \
