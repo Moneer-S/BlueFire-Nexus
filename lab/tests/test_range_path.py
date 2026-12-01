@@ -25,6 +25,13 @@ from bluefire_lab.range import spec as range_spec
 
 RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
 GUID = "11111111-2222-3333-4444-555555555555"
+SSH_DENIAL = {
+    "phase": "step",
+    "target_host": "web",
+    "target_port": 22,
+    "exit_code": 255,
+    "reason": "connection-refused",
+}
 
 
 def technique(tmp_path: Path, test: str, name: str = "T1000") -> Path:
@@ -390,11 +397,340 @@ def test_the_web_firewall_proof_view_names_the_real_closed_sqlmap_request(tmp_pa
     shown = executor.proof_view(step, {"id": "t01"})
 
     assert shown["_source_ip"] == "10.0.0.2"
+    assert shown["_source_host"] == "attacker"
+    assert shown["_target_host"] == "web"
     assert shown["_request"] == {
         "uri_path": "/search.php",
         "request_method": "GET",
         "user_agent_prefix": "sqlmap/",
     }
+
+
+def test_dual_candidate_step_records_the_candidate_with_positive_runtime_proof(tmp_path: Path) -> None:
+    step = dataclasses.replace(
+        transported_step(tmp_path),
+        blocked_by=("ssh-account", "fail2ban-sshd"),
+    )
+    calls = []
+
+    class Delegate:
+        def before(self, response_id, view):
+            calls.append(("account-before", response_id, view["id"]))
+            return {"alert_offset": 7}
+
+        def after(self, response_id, view, cursor):
+            calls.append(("account-after", response_id, view["id"], cursor))
+            return block_proof.BlockProof("fail", "the account response was not active")
+
+    def fail2ban_cursor(**identity):
+        calls.append(("fail2ban-before", identity))
+        return {"journal_cursor": "s=41"}
+
+    def fail2ban_finish(cursor):
+        calls.append(("fail2ban-finish", cursor))
+
+    def fail2ban_proof(cursor, **identity):
+        calls.append(("fail2ban-after", cursor, identity))
+        return {
+            "response_id": "fail2ban-sshd",
+            "source_ip": identity["source_ip"],
+            "ssh_denial": identity["ssh_denial"],
+        }
+
+    run = SimpleNamespace(
+        manifest={"path": {"steps": []}},
+        out=tmp_path,
+        block_proofs=Delegate(),
+        fail2ban_cursor=fail2ban_cursor,
+        fail2ban_finish=fail2ban_finish,
+        fail2ban_proof=fail2ban_proof,
+    )
+    executor = range_path.Executor(
+        run,
+        range_path.Plan((step,), None, None, "ssh"),
+        {"attacker": {"edge": "10.0.0.2"}, "web": {"edge": "10.0.0.3"}},
+    )
+    record = {"id": "s02"}
+
+    cursors = executor.prepare_block(step, record)
+    cursors = executor.finish_block(step, record, cursors)
+    proof = executor.prove_block(step, record, cursors, SSH_DENIAL)
+
+    identity = {
+        "step_id": "s02",
+        "source_host": "attacker",
+        "target_host": "web",
+        "source_ip": "10.0.0.2",
+    }
+    assert calls == [
+        ("account-before", "ssh-account", "s02"),
+        ("fail2ban-before", identity),
+        ("fail2ban-finish", {"journal_cursor": "s=41"}),
+        ("account-after", "ssh-account", "s02", {"alert_offset": 7}),
+        (
+            "fail2ban-after",
+            {"journal_cursor": "s=41"},
+            {**identity, "ssh_denial": SSH_DENIAL},
+        ),
+    ]
+    assert proof is not None and proof.result == "pass"
+    assert record["block"]["response"] == "fail2ban-sshd"
+    assert record["block"]["result"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "stderr"),
+    [
+        (66, "SSH credential file is missing, unreadable, or empty: /tmp/password\n"),
+        (67, "SSH password list has no entry for webadmin\n"),
+        (68, "SSH password list has a malformed entry for webadmin\n"),
+        (69, "SSH password list has too many entries for webadmin\n"),
+        (70, "mktemp: failed to create file\n"),
+        (127, "sh: 1: sshpass: not found\n"),
+        (255, "ssh: Could not resolve hostname web: Temporary failure in name resolution\n"),
+        (255, "Host key verification failed.\n"),
+        (255, "webadmin@web: Permission denied (publickey,password).\n"),
+        (255, "ssh: connect to host web port 22: Connection timed out\n"),
+        (255, "ssh: connect to host web port 22: No route to host\n"),
+        (255, "ssh: connect to host web port 22: Network is unreachable\n"),
+        (255, "ssh: connect to host build port 22: Connection refused\n"),
+        (255, "ssh: connect to host web port 2222: Connection refused\n"),
+        (
+            255,
+            "ssh: connect to host web port 22: Connection refused\nHost key verification failed.\n",
+        ),
+    ],
+)
+def test_fail2ban_receipt_rejects_local_or_unrelated_ssh_errors(exit_code, stderr) -> None:
+    assert range_path.ssh_denial_receipt(exit_code, stderr, phase="step") is None
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+def test_fail2ban_receipt_binds_exact_web_ssh_refusal_and_phase(line_end) -> None:
+    receipt = range_path.ssh_denial_receipt(
+        255,
+        f"ssh: connect to host web port 22: Connection refused{line_end}",
+        phase="prerequisite",
+    )
+
+    assert receipt == {**SSH_DENIAL, "phase": "prerequisite"}
+
+
+def test_s09_prerequisite_denial_uses_its_real_fail2ban_window_and_absent_effect(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step = dataclasses.replace(
+        transported_step(tmp_path, DOWNLOAD_WITH_PREREQ),
+        id="s09",
+        cleanup="after_path",
+        blocked_by="fail2ban-sshd",
+    )
+    watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
+    watch.containers.add(ATTACKER_CONTAINER)
+    watch.alive = True
+    run = a_sealed_run(tmp_path, watch)
+    run.containers = {"attacker": ATTACKER_CONTAINER}
+    order = []
+
+    def fail2ban_cursor(**identity):
+        order.append(("cursor", identity))
+        return {"journal_cursor": "s=before-prerequisite"}
+
+    def fail2ban_finish(cursor):
+        order.append(("finish", cursor))
+
+    def fail2ban_proof(cursor, **identity):
+        order.append(("proof", cursor, identity))
+        return {
+            "response_id": "fail2ban-sshd",
+            "source_ip": identity["source_ip"],
+            "ssh_denial": identity["ssh_denial"],
+        }
+
+    run.fail2ban_cursor = fail2ban_cursor
+    run.fail2ban_finish = fail2ban_finish
+    run.fail2ban_proof = fail2ban_proof
+    executor = range_path.Executor(
+        run,
+        range_path.Plan((step,), None, None, "ssh"),
+        {"attacker": {"edge": "10.0.0.2"}, "web": {"edge": "10.0.0.3"}},
+    )
+
+    def execute(_step, tag, argv, _timeout, folder, name):
+        order.append(("exec", tag, argv, name))
+        assert name == "prereq"
+        (folder / "prereq.stdout").write_text("", encoding="utf-8")
+        (folder / "prereq.stderr").write_text(
+            "ssh: connect to host web port 22: Connection refused\n", encoding="utf-8"
+        )
+        return {
+            "command": ["ssh", "web", *argv],
+            "exit_code": 255,
+            "daemon_exit_code": 255,
+            "timed_out": False,
+            "stopped": False,
+            "stderr": "ssh: connect to host web port 22: Connection refused\n",
+            "started_ns": 1_000_000_000,
+            "ended_ns": 2_000_000_000,
+            "seconds": 1.0,
+            "time_source": "daemon",
+        }
+
+    def absent_effect(_check, _step, _stdout):
+        order.append(("effect", "fail"))
+        return "fail", [{"kind": "run", "result": "fail"}]
+
+    monkeypatch.setattr(executor, "exec", execute)
+    monkeypatch.setattr(executor, "evaluate", absent_effect)
+    monkeypatch.setattr(range_path, "GRACE_SECONDS", 0)
+
+    record = executor.step(step)
+
+    identity = {
+        "step_id": "s09",
+        "source_host": "attacker",
+        "target_host": "web",
+        "source_ip": "10.0.0.2",
+    }
+    assert order == [
+        ("cursor", identity),
+        ("exec", "engine:prereq:s09", step.prereqs[0], "prereq"),
+        ("finish", {"journal_cursor": "s=before-prerequisite"}),
+        ("effect", "fail"),
+        (
+            "proof",
+            {"journal_cursor": "s=before-prerequisite"},
+            {**identity, "ssh_denial": {**SSH_DENIAL, "phase": "prerequisite"}},
+        ),
+    ]
+    assert record["prereq_passed"] is False
+    assert record["check"]["result"] == "fail"
+    assert record["happened"] == range_path.BLOCKED
+    assert record["exit_code"] == 255 and record["time_source"] == "daemon"
+    assert record["block"]["response"] == "fail2ban-sshd"
+    assert record["block"]["result"] == "pass"
+
+
+def test_local_prerequisite_error_cannot_be_proved_by_active_fail2ban(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step = dataclasses.replace(
+        transported_step(tmp_path, DOWNLOAD_WITH_PREREQ),
+        id="s09",
+        cleanup="after_path",
+        blocked_by="fail2ban-sshd",
+    )
+    watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
+    watch.containers.add(ATTACKER_CONTAINER)
+    watch.alive = True
+    run = a_sealed_run(tmp_path, watch)
+    run.containers = {"attacker": ATTACKER_CONTAINER}
+    order = []
+
+    def fail2ban_cursor(**identity):
+        order.append(("cursor", identity))
+        return {"journal_cursor": "s=before-prerequisite"}
+
+    def fail2ban_finish(cursor):
+        order.append(("finish", cursor))
+
+    def fail2ban_proof(_cursor, **_identity):
+        raise AssertionError("a local transport error must not reach the runtime proof")
+
+    run.fail2ban_cursor = fail2ban_cursor
+    run.fail2ban_finish = fail2ban_finish
+    run.fail2ban_proof = fail2ban_proof
+    executor = range_path.Executor(
+        run,
+        range_path.Plan((step,), None, None, "ssh"),
+        {"attacker": {"edge": "10.0.0.2"}, "web": {"edge": "10.0.0.3"}},
+    )
+    local_error = "SSH credential file is missing, unreadable, or empty: /tmp/password\n"
+
+    def execute(_step, tag, argv, _timeout, folder, name):
+        order.append(("exec", tag, argv, name))
+        (folder / "prereq.stdout").write_text("", encoding="utf-8")
+        (folder / "prereq.stderr").write_text(local_error, encoding="utf-8")
+        return {
+            "command": ["ssh", "web", *argv],
+            "exit_code": 66,
+            "daemon_exit_code": 66,
+            "timed_out": False,
+            "stopped": False,
+            "stderr": local_error,
+            "started_ns": 1_000_000_000,
+            "ended_ns": 2_000_000_000,
+            "seconds": 1.0,
+            "time_source": "daemon",
+        }
+
+    def absent_effect(_check, _step, _stdout):
+        order.append(("effect", "fail"))
+        return "fail", [{"kind": "run", "result": "fail"}]
+
+    monkeypatch.setattr(executor, "exec", execute)
+    monkeypatch.setattr(executor, "evaluate", absent_effect)
+    monkeypatch.setattr(range_path, "GRACE_SECONDS", 0)
+
+    record = executor.step(step)
+
+    assert [item[0] for item in order] == ["cursor", "exec", "finish", "effect"]
+    assert record["prereq_passed"] is False
+    assert record["happened"] == range_path.INCONCLUSIVE
+    assert record["block"]["response"] == "fail2ban-sshd"
+    assert record["block"]["result"] == "fail"
+    assert "exact web port 22 connection refusal" in record["why"]
+    assert (tmp_path / "raw" / "steps" / "s09" / "stderr").read_text() == local_error
+
+
+def test_inactive_fail2ban_does_not_move_the_wazuh_candidate_to_the_prerequisite(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step = dataclasses.replace(
+        transported_step(tmp_path, DOWNLOAD_WITH_PREREQ),
+        blocked_by=("ssh-account", "fail2ban-sshd"),
+    )
+    watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
+    watch.containers.add(ATTACKER_CONTAINER)
+    watch.alive = True
+    run = a_sealed_run(tmp_path, watch)
+    run.containers = {"attacker": ATTACKER_CONTAINER}
+    delegate_calls = []
+
+    class Delegate:
+        def before(self, response_id, _view):
+            delegate_calls.append(response_id)
+            return {"alert_offset": 7}
+
+        def after(self, *_args):
+            raise AssertionError("an inactive fail2ban prerequisite has no proof cursor")
+
+    run.block_proofs = Delegate()
+    executor = range_path.Executor(run, range_path.Plan((step,), None, None, "ssh"), {})
+
+    def execute(_step, _tag, argv, _timeout, folder, name):
+        assert name == "prereq"
+        (folder / "prereq.stdout").write_text("", encoding="utf-8")
+        (folder / "prereq.stderr").write_text("prerequisite failed\n", encoding="utf-8")
+        return {
+            "command": ["ssh", "web", *argv],
+            "exit_code": 1,
+            "timed_out": False,
+            "stopped": False,
+            "stderr": "prerequisite failed\n",
+        }
+
+    monkeypatch.setattr(executor, "exec", execute)
+
+    record = executor.step(step)
+
+    assert delegate_calls == []
+    assert record["prereq_passed"] is False
+    assert record["happened"] == range_path.NOT_ATTEMPTED
+    assert "exit_code" not in record and "block" not in record
 
 
 def test_sqlmap_output_is_the_exact_password_credential_of_the_next_ssh_step(tmp_path: Path) -> None:
@@ -1140,6 +1476,172 @@ def test_a_proved_block_follows_only_its_declared_edge_and_switches_the_active_g
         assert executor.record["goal"]["after"] == "t02"
         assert "step t01 was blocked by a proved response" in executor.record["goal"]["why"]
     assert executor.record.get("stopped") is None
+
+
+def test_fail2ban_turn_reaches_http_then_terminal_t02_ban_leaves_goal_unchecked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_step(step_id: str) -> SimpleNamespace:
+        return SimpleNamespace(id=step_id, tool=None, cleanup="none", transport=None)
+
+    s01, s02 = (fake_step(step_id) for step_id in ("s01", "s02"))
+    t01, t02, t03 = (fake_step(step_id) for step_id in ("t01", "t02", "t03"))
+    ssh_goal = range_path.Goal("ssh goal", "s02", "", "", "", ("web", "/tmp/ssh"))
+    shop_goal = range_path.Goal("shop goal", "t03", "", "", "", ("web", "/tmp/shop"))
+    ssh = range_path.RoutePlan("ssh", (s01, s02), ssh_goal)
+    shop = range_path.RoutePlan("shop", (t01, t02, t03), shop_goal)
+    plan = range_path.Plan(
+        ssh.steps,
+        ssh.goal,
+        None,
+        "ssh",
+        (ssh, shop),
+        (range_spec.PathEdge("s01", "blocked", "t01", "ssh", "shop"),),
+    )
+    watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
+    watch.alive = True
+    run = a_sealed_run(tmp_path, watch)
+    run.manifest["path"].update(route="ssh", planned=["s01", "s02"])
+    executor = range_path.Executor(run, plan, {})
+    outcomes = {
+        "s01": range_path.BLOCKED,
+        "t01": range_path.TOOK_EFFECT,
+        "t02": range_path.BLOCKED,
+    }
+
+    def execute(current: SimpleNamespace) -> dict:
+        record = {"id": current.id, "happened": outcomes[current.id]}
+        if record["happened"] == range_path.BLOCKED:
+            record["block"] = {
+                "response": "fail2ban-sshd",
+                "result": "pass",
+                "basis": "fresh runtime proof",
+                "evidence": [{"response_id": "fail2ban-sshd"}],
+            }
+        executor.record["steps"].append(record)
+        return record
+
+    monkeypatch.setattr(executor, "step", execute)
+
+    executor.run_path()
+
+    assert [record["id"] for record in executor.record["steps"]] == ["s01", "t01", "t02"]
+    assert executor.record["planned"] == ["s01", "t01", "t02", "t03"]
+    assert executor.record["turns"] == [
+        {
+            "from_step": "s01",
+            "outcome": "blocked",
+            "to_step": "t01",
+            "from_route": "ssh",
+            "to_route": "shop",
+        }
+    ]
+    assert executor.record["steps"][1]["happened"] == range_path.TOOK_EFFECT
+    assert executor.record["steps"][2]["block"]["response"] == "fail2ban-sshd"
+    assert executor.record["goal"] == {
+        "plain": "shop goal",
+        "after": "t03",
+        "passed": None,
+        "why": "not checked because step t02 was blocked by a proved response",
+    }
+    assert executor.record.get("stopped") is None
+
+
+def test_shop_t09_prerequisite_block_is_terminal_and_does_not_run_t10(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_step(step_id: str) -> SimpleNamespace:
+        return SimpleNamespace(id=step_id, tool=None, cleanup="none", transport=None, blocked_by=None)
+
+    t01, t08, t09, t10 = (fake_step(step_id) for step_id in ("t01", "t08", "t09", "t10"))
+    goal = range_path.Goal("shop goal", "t10", "", "", "", ("web", "/tmp/shop"))
+    shop = range_path.RoutePlan("shop", (t01, t08, t09, t10), goal)
+    plan = range_path.Plan(shop.steps, shop.goal, None, "shop", (shop,), ())
+    watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
+    watch.alive = True
+    run = a_sealed_run(tmp_path, watch)
+    run.manifest["path"].update(route="shop", planned=["t01", "t08", "t09", "t10"])
+    executor = range_path.Executor(run, plan, {})
+    outcomes = {
+        "t01": range_path.TOOK_EFFECT,
+        "t08": range_path.TOOK_EFFECT,
+        "t09": range_path.BLOCKED,
+    }
+
+    def execute(current: SimpleNamespace) -> dict:
+        record = {"id": current.id, "happened": outcomes[current.id]}
+        if current.id == "t09":
+            record["prereq_passed"] = False
+            record["block"] = {
+                "response": "fail2ban-sshd",
+                "result": "pass",
+                "basis": "fresh prerequisite proof",
+                "evidence": [{"response_id": "fail2ban-sshd"}],
+            }
+        executor.record["steps"].append(record)
+        return record
+
+    monkeypatch.setattr(executor, "step", execute)
+
+    executor.run_path()
+
+    assert [record["id"] for record in executor.record["steps"]] == ["t01", "t08", "t09"]
+    assert executor.record["steps"][-1]["block"]["response"] == "fail2ban-sshd"
+    assert executor.record["goal"] == {
+        "plain": "shop goal",
+        "after": "t10",
+        "passed": None,
+        "why": "not checked because step t09 was blocked by a proved response",
+    }
+    assert executor.record.get("stopped") is None
+
+
+def test_unproved_fail2ban_prerequisite_failure_stops_before_the_next_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t09 = SimpleNamespace(
+        id="t09",
+        tool=None,
+        cleanup="none",
+        transport=None,
+        blocked_by="fail2ban-sshd",
+    )
+    t10 = SimpleNamespace(id="t10", tool=None, cleanup="none", transport=None, blocked_by=None)
+    goal = range_path.Goal("shop goal", "t10", "", "", "", ("web", "/tmp/shop"))
+    shop = range_path.RoutePlan("shop", (t09, t10), goal)
+    plan = range_path.Plan(shop.steps, shop.goal, None, "shop", (shop,), ())
+    watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
+    watch.alive = True
+    run = a_sealed_run(tmp_path, watch)
+    run.manifest["path"].update(route="shop", planned=["t09", "t10"])
+    executor = range_path.Executor(run, plan, {})
+
+    def execute(current: SimpleNamespace) -> dict:
+        assert current.id == "t09"
+        record = {
+            "id": "t09",
+            "happened": range_path.INCONCLUSIVE,
+            "prereq_passed": False,
+            "exit_code": 255,
+            "why": "no positive proof",
+        }
+        executor.record["steps"].append(record)
+        return record
+
+    monkeypatch.setattr(executor, "step", execute)
+
+    executor.run_path()
+
+    assert [record["id"] for record in executor.record["steps"]] == ["t09"]
+    assert executor.record["goal"] == {
+        "plain": "shop goal",
+        "after": "t10",
+        "passed": None,
+        "why": "not checked because step t09's SSH prerequisite failed without a proved response block",
+    }
 
 
 def test_a_transported_steps_published_commands_exec_only_on_its_attacker_launcher(

@@ -14,6 +14,14 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 ProofResult = Literal["pass", "fail", "error"]
+FAIL2BAN_RESPONSE = "fail2ban-sshd"
+FAIL2BAN_DENIAL_KEYS = {
+    "phase",
+    "target_host",
+    "target_port",
+    "exit_code",
+    "reason",
+}
 MAX_EVIDENCE_ITEMS = 16
 MAX_EVIDENCE_BYTES = 32 * 1024
 
@@ -69,6 +77,40 @@ class _Prepared:
     value: object
 
 
+def _fail2ban_identity(step: Mapping[str, object]) -> dict[str, str] | None:
+    """The exact non-secret SSH attempt identity accepted by the runtime hooks."""
+
+    fields = {
+        "step_id": step.get("id"),
+        "source_host": step.get("_source_host"),
+        "target_host": step.get("_target_host"),
+        "source_ip": step.get("_source_ip"),
+    }
+    if not all(isinstance(value, str) and value for value in fields.values()):
+        return None
+    return fields  # type: ignore[return-value]
+
+
+def _fail2ban_denial(step: Mapping[str, object]) -> dict[str, object] | None:
+    """The bounded receipt derived from the real retained OpenSSH refusal."""
+
+    value = step.get("_ssh_denial")
+    if not isinstance(value, Mapping) or set(value) != FAIL2BAN_DENIAL_KEYS:
+        return None
+    if (
+        value.get("phase") not in ("step", "prerequisite")
+        or value.get("target_host") != "web"
+        or value.get("target_host") != step.get("_target_host")
+        or type(value.get("target_port")) is not int
+        or value.get("target_port") != 22
+        or type(value.get("exit_code")) is not int
+        or value.get("exit_code") != 255
+        or value.get("reason") != "connection-refused"
+    ):
+        return None
+    return dict(value)
+
+
 class RuntimeBlockProofs:
     """Combine the response provider with the web firewall's real audit proof."""
 
@@ -86,6 +128,18 @@ class RuntimeBlockProofs:
             except Exception as error:  # the proof must fail closed without aborting collection
                 return _Prepared("error", type(error).__name__)
             return None if prepared is None else _Prepared("web-firewall-open", prepared)
+        if response_id == FAIL2BAN_RESPONSE:
+            cursor = getattr(self.run, "fail2ban_cursor", None)
+            if not callable(cursor):
+                return None
+            identity = _fail2ban_identity(step)
+            if identity is None:
+                return _Prepared("error", "missing fail2ban SSH identity")
+            try:
+                prepared = cursor(**identity)
+            except Exception as error:  # the runtime retains its own diagnostics
+                return _Prepared("error", type(error).__name__)
+            return None if prepared is None else _Prepared("fail2ban-open", prepared)
         if self.delegate is None:
             return None
         try:
@@ -110,16 +164,25 @@ class RuntimeBlockProofs:
             return _Prepared("finish-error", "unprepared cursor")
         if cursor.kind in ("error", "delegate"):
             return cursor
-        if cursor.kind != "web-firewall-open" or response_id != "web-firewall":
-            return _Prepared("finish-error", "mismatched cursor")
-        finish = getattr(self.run, "web_firewall_finish", None)
-        if not callable(finish):
-            return _Prepared("finish-error", "missing finish hook")
-        try:
-            finish(cursor.value)
-        except Exception as error:  # retain an uncertain proof instead of masking the path result
-            return _Prepared("finish-error", type(error).__name__)
-        return _Prepared("web-firewall", cursor.value)
+        if cursor.kind == "web-firewall-open" and response_id == "web-firewall":
+            finish = getattr(self.run, "web_firewall_finish", None)
+            if not callable(finish):
+                return _Prepared("finish-error", "missing finish hook")
+            try:
+                finish(cursor.value)
+            except Exception as error:  # retain an uncertain proof instead of masking the path result
+                return _Prepared("finish-error", type(error).__name__)
+            return _Prepared("web-firewall", cursor.value)
+        if cursor.kind == "fail2ban-open" and response_id == FAIL2BAN_RESPONSE:
+            finish = getattr(self.run, "fail2ban_finish", None)
+            if not callable(finish):
+                return _Prepared("fail2ban-finish-error", "missing finish hook")
+            try:
+                finish(cursor.value)
+            except Exception as error:  # retain an uncertain proof instead of masking the path result
+                return _Prepared("fail2ban-finish-error", type(error).__name__)
+            return _Prepared("fail2ban", cursor.value)
+        return _Prepared("finish-error", "mismatched cursor")
 
     def after(
         self,
@@ -135,6 +198,10 @@ class RuntimeBlockProofs:
             return BlockProof("error", "the web-firewall evidence window was not closed after the step")
         if cursor.kind == "finish-error":
             return BlockProof("error", "the web-firewall evidence window could not be closed after the step")
+        if cursor.kind == "fail2ban-open":
+            return BlockProof("error", "the fail2ban evidence window was not closed after the step")
+        if cursor.kind == "fail2ban-finish-error":
+            return BlockProof("error", "the fail2ban evidence window could not be closed after the step")
         if cursor.kind == "web-firewall":
             prove = getattr(self.run, "web_firewall_proof", None)
             source = step.get("_source_ip")
@@ -174,6 +241,40 @@ class RuntimeBlockProofs:
                 )
             except ValueError:
                 return BlockProof("error", "the web-firewall proof returned unbounded evidence")
+        if cursor.kind == "fail2ban":
+            prove = getattr(self.run, "fail2ban_proof", None)
+            identity = _fail2ban_identity(step)
+            if response_id != FAIL2BAN_RESPONSE or not callable(prove) or identity is None:
+                return BlockProof("error", "the fail2ban proof lacks its closed real-SSH identity")
+            denial = _fail2ban_denial(step)
+            if denial is None:
+                return BlockProof(
+                    "fail",
+                    "the retained SSH attempt did not report the exact web port 22 connection refusal",
+                )
+            try:
+                evidence = prove(cursor.value, **identity, ssh_denial=dict(denial))
+            except Exception:
+                return BlockProof("error", "the fail2ban evidence could not be verified")
+            if evidence is None:
+                return BlockProof(
+                    "fail",
+                    "no fresh stock fail2ban sshd ban matched this attacker-origin SSH attempt",
+                )
+            if (
+                not isinstance(evidence, Mapping)
+                or evidence.get("response_id") != FAIL2BAN_RESPONSE
+                or evidence.get("ssh_denial") != denial
+            ):
+                return BlockProof("error", "the fail2ban proof returned malformed evidence")
+            try:
+                return BlockProof(
+                    "pass",
+                    "fresh stock fail2ban evidence tied this denied attacker-origin SSH attempt to its source ban",
+                    (dict(evidence),),
+                )
+            except ValueError:
+                return BlockProof("error", "the fail2ban proof returned unbounded evidence")
         if cursor.kind != "delegate" or self.delegate is None:
             return BlockProof("error", "the response proof adapter did not match its prepared cursor")
         try:
@@ -190,6 +291,7 @@ def for_run(run: object) -> RuntimeBlockProofs | None:
 
     delegate = getattr(run, "block_proofs", None)
     has_web = callable(getattr(run, "web_firewall_cursor", None))
-    if delegate is None and not has_web:
+    has_fail2ban = callable(getattr(run, "fail2ban_cursor", None))
+    if delegate is None and not has_web and not has_fail2ban:
         return None
     return RuntimeBlockProofs(run, delegate)

@@ -10,6 +10,7 @@ from pathlib import Path
 from . import atomic, compare, evaluate, pair, recording, replay, report, run
 from .range import active_response
 from .range import engine as range_engine
+from .range import fail2ban as range_fail2ban
 from .range import modsecurity as range_modsecurity
 from .range import retain as range_retain
 from .range import retained as range_retained
@@ -142,6 +143,12 @@ def main(arguments: list[str] | None = None) -> int:
         help="enable the declared Wazuh account response; default: off",
     )
     bringing.add_argument(
+        "--fail2ban-mode",
+        choices=range_fail2ban.MODES,
+        default=range_fail2ban.OFF,
+        help="run the stock fail2ban sshd jail on its declared host; default: off",
+    )
+    bringing.add_argument(
         "--web-firewall-mode",
         choices=range_modsecurity.MODES,
         default=range_modsecurity.DETECTION,
@@ -184,6 +191,12 @@ def main(arguments: list[str] | None = None) -> int:
         choices=active_response.MODES,
         default=active_response.OFF,
         help="render the declared Wazuh account response into the images; default: off",
+    )
+    rendering.add_argument(
+        "--fail2ban-mode",
+        choices=range_fail2ban.MODES,
+        default=range_fail2ban.OFF,
+        help="render the stock fail2ban sshd jail into its declared host; default: off",
     )
     rendering.add_argument(
         "--web-firewall-mode",
@@ -297,6 +310,7 @@ def main(arguments: list[str] | None = None) -> int:
                 options.spec,
                 options.out,
                 ssh_response_mode=options.ssh_response_mode,
+                fail2ban_mode=options.fail2ban_mode,
                 web_firewall_mode=options.web_firewall_mode,
             )
         if options.action == "lock":
@@ -306,6 +320,8 @@ def main(arguments: list[str] | None = None) -> int:
         response_options = {}
         if options.ssh_response_mode != active_response.OFF:
             response_options["ssh_response_mode"] = options.ssh_response_mode
+        if options.fail2ban_mode != range_fail2ban.OFF:
+            response_options["fail2ban_mode"] = options.fail2ban_mode
         if options.build_context is not None:
             response_options["build_context"] = options.build_context
         return range_engine.run(
