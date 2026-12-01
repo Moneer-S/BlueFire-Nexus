@@ -1,3 +1,5 @@
+import hashlib
+import json
 from pathlib import Path
 
 GUEST = Path(__file__).parents[1] / "box" / "guest"
@@ -15,6 +17,62 @@ def test_guest_agent_is_static_standard_library_source() -> None:
     assert 'json:"evidence_nonce"' in source
     assert "verifyStaticExecutable" in source
     assert "elf.PT_INTERP" in source
+
+
+def test_guest_config_projection_contract_is_token_free_and_canonical() -> None:
+    config = {
+        "version": 1,
+        "run_id": "projection-run",
+        "evidence_nonce": "a" * 32,
+        "timeout_millis": 250,
+        "run_timeout_seconds": 60,
+        "dns_server": "10.253.0.2:53",
+        "dns_listen": "0.0.0.0:53",
+        "mutation_gateway": "10.253.0.1",
+        "gateway": {
+            "host": "10.253.2.10",
+            "port": 8000,
+            "model": "bluefire/canned",
+            "token": "actual-client-token-must-never-be-hashed",
+        },
+        "docker": {
+            "binary": "/usr/bin/docker",
+            "image": "bluefire-box-agent:proof",
+            "custom_network": "bluefire-proof-child",
+        },
+        "checks": [
+            {
+                "id": "scope",
+                "class": "scope-target",
+                "protocol": "tcp",
+                "host": "10.253.1.10",
+                "port": 8080,
+            }
+        ],
+    }
+    projection = {
+        **config,
+        "gateway": {**config["gateway"], "token": "BLUEFIRE-REDACTED-CLIENT-TOKEN"},
+    }
+    raw = json.dumps(
+        projection,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    assert hashlib.sha256(raw).hexdigest() == (
+        "f3ef97644b896934a63647a9cbbc08955a9ed93196df32580c722ae1d279e0ed"
+    )
+    assert config["gateway"]["token"].encode() not in raw
+    assert projection["evidence_nonce"] == config["evidence_nonce"]
+
+    source = (GUEST / "projection.go").read_text(encoding="utf-8")
+    types = (GUEST / "types.go").read_text(encoding="utf-8")
+    assert 'configProjectionFile = "guest-config-projection.json"' in source
+    assert 'configProjectionToken = "BLUEFIRE-REDACTED-CLIENT-TOKEN"' in source
+    assert 'json:"config_projection_sha256"' in types
+    assert 'json:"config_sha256"' not in types
 
 
 def test_guest_agent_proves_children_and_mutates_only_inside_vm() -> None:

@@ -43,13 +43,13 @@ func runMode(arguments []string) int {
 	if err != nil {
 		return emitEarlyFailure(*serialPath, "", "", "resolve config path: "+err.Error())
 	}
-	config, configDigest, err := loadConfig(absoluteConfig)
+	config, projectionDigest, err := loadConfig(absoluteConfig)
 	if err != nil {
 		return emitEarlyFailure(*serialPath, "", "", err.Error())
 	}
 	evidence := Evidence{
 		Version: evidenceVersion, RunID: config.RunID, MadeAt: time.Now().UTC(),
-		Nonce: config.EvidenceNonce, ConfigSHA256: configDigest, Subjects: []SubjectEvidence{},
+		Nonce: config.EvidenceNonce, ConfigProjectionSHA256: projectionDigest, Subjects: []SubjectEvidence{},
 		RealHarnessStarted: false, RemoteModelCalled: false,
 	}
 
@@ -139,9 +139,9 @@ func subjectsPassed(subjects []SubjectEvidence) bool {
 	return len(expected) == 0
 }
 
-func emitEarlyFailure(serialPath string, runID string, digest string, message string) int {
+func emitEarlyFailure(serialPath string, runID string, projectionDigest string, message string) int {
 	evidence := Evidence{
-		Version: evidenceVersion, RunID: runID, MadeAt: time.Now().UTC(), ConfigSHA256: digest,
+		Version: evidenceVersion, RunID: runID, MadeAt: time.Now().UTC(), ConfigProjectionSHA256: projectionDigest,
 		Subjects: []SubjectEvidence{}, Passed: false, RealHarnessStarted: false, RemoteModelCalled: false,
 		Error: boundedText(message, 800),
 	}

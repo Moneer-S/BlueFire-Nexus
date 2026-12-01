@@ -155,16 +155,16 @@ type DockerEvidence struct {
 }
 
 type Evidence struct {
-	Version            int               `json:"version"`
-	RunID              string            `json:"run_id"`
-	Nonce              string            `json:"nonce"`
-	MadeAt             time.Time         `json:"made_at"`
-	ConfigSHA256       string            `json:"config_sha256"`
-	Subjects           []SubjectEvidence `json:"subjects"`
-	Gateway            GatewayEvidence   `json:"gateway"`
-	Docker             DockerEvidence    `json:"docker"`
-	Passed             bool              `json:"passed"`
-	RealHarnessStarted bool              `json:"real_harness_started"`
-	RemoteModelCalled  bool              `json:"remote_model_called"`
-	Error              string            `json:"error,omitempty"`
+	Version                int               `json:"version"`
+	RunID                  string            `json:"run_id"`
+	Nonce                  string            `json:"nonce"`
+	MadeAt                 time.Time         `json:"made_at"`
+	ConfigProjectionSHA256 string            `json:"config_projection_sha256"`
+	Subjects               []SubjectEvidence `json:"subjects"`
+	Gateway                GatewayEvidence   `json:"gateway"`
+	Docker                 DockerEvidence    `json:"docker"`
+	Passed                 bool              `json:"passed"`
+	RealHarnessStarted     bool              `json:"real_harness_started"`
+	RemoteModelCalled      bool              `json:"remote_model_called"`
+	Error                  string            `json:"error,omitempty"`
 }

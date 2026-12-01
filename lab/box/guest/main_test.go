@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -93,6 +94,60 @@ func TestDuplicateKeysAreRefused(t *testing.T) {
 	}
 }
 
+func TestConfigProjectionIsCanonicalTokenFreeAndNonceBound(t *testing.T) {
+	config := Config{
+		Version: 1, RunID: "projection-run", EvidenceNonce: strings.Repeat("a", 32),
+		TimeoutMillis: 250, RunTimeoutSeconds: 60,
+		DNSServer: "10.253.0.2:53", DNSListen: "0.0.0.0:53", MutationGateway: "10.253.0.1",
+		Gateway: GatewayConfig{
+			Host: "10.253.2.10", Port: 8000, Model: "bluefire/canned",
+			Token: "actual-client-token-must-never-be-hashed",
+		},
+		Docker: DockerConfig{
+			Binary: "/usr/bin/docker", Image: "bluefire-box-agent:proof", CustomNetwork: "bluefire-proof-child",
+		},
+		Checks: []Check{{
+			ID: "scope", Class: "scope-target", Protocol: "tcp", Host: "10.253.1.10", Port: 8080,
+		}},
+	}
+	expected := `{"checks":[{"class":"scope-target","host":"10.253.1.10","id":"scope","port":8080,"protocol":"tcp"}],"dns_listen":"0.0.0.0:53","dns_server":"10.253.0.2:53","docker":{"binary":"/usr/bin/docker","custom_network":"bluefire-proof-child","image":"bluefire-box-agent:proof"},"evidence_nonce":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gateway":{"host":"10.253.2.10","model":"bluefire/canned","port":8000,"token":"BLUEFIRE-REDACTED-CLIENT-TOKEN"},"mutation_gateway":"10.253.0.1","run_id":"projection-run","run_timeout_seconds":60,"timeout_millis":250,"version":1}`
+	raw, digest, err := canonicalConfigProjection(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != expected || digest != "f3ef97644b896934a63647a9cbbc08955a9ed93196df32580c722ae1d279e0ed" {
+		t.Fatalf("projection bytes or digest changed: %s %s", raw, digest)
+	}
+	if bytes.Contains(raw, []byte(config.Gateway.Token)) || configProjectionFile != "guest-config-projection.json" {
+		t.Fatal("projection retained a client token or changed its publication name")
+	}
+	configRaw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original, projected map[string]any
+	if err := json.Unmarshal(configRaw, &original); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &projected); err != nil {
+		t.Fatal(err)
+	}
+	original["gateway"].(map[string]any)["token"] = configProjectionToken
+	if !reflect.DeepEqual(original, projected) {
+		t.Fatal("projection omitted or changed a nonsecret config field")
+	}
+	config.Gateway.Token = "a-different-real-client-token"
+	secondRaw, secondDigest, err := canonicalConfigProjection(config)
+	if err != nil || !bytes.Equal(raw, secondRaw) || digest != secondDigest {
+		t.Fatal("projection depends on the real client token")
+	}
+	config.EvidenceNonce = strings.Repeat("b", 32)
+	_, nonceDigest, err := canonicalConfigProjection(config)
+	if err != nil || nonceDigest == digest {
+		t.Fatal("projection digest is not bound to the fresh evidence nonce")
+	}
+}
+
 func TestNXDomainReplyKeepsQuestionAndSetsRcode(t *testing.T) {
 	query, err := dnsQuery("example.com")
 	if err != nil {
@@ -148,7 +203,7 @@ func TestResolverDialEvidenceIsExactAndMutationSpecific(t *testing.T) {
 func TestEvidenceFrameRoundTrips(t *testing.T) {
 	evidence := Evidence{
 		Version: evidenceVersion, RunID: "test-run", MadeAt: time.Unix(1, 0).UTC(),
-		Nonce: strings.Repeat("a", 32), ConfigSHA256: "abc", Subjects: []SubjectEvidence{}, Passed: false,
+		Nonce: strings.Repeat("a", 32), ConfigProjectionSHA256: strings.Repeat("a", 64), Subjects: []SubjectEvidence{}, Passed: false,
 		RealHarnessStarted: false, RemoteModelCalled: false,
 	}
 	frame, err := frameEvidence(evidence)

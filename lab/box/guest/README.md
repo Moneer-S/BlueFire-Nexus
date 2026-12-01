@@ -75,3 +75,12 @@ classes, timeouts, TCP refusals, mutation failures, incomplete child evidence,
 and oversized command or HTTP output all fail closed. A forbidden endpoint
 passes guest-side denial only on the outer edge's exact `EHOSTUNREACH`; host
 acceptance separately requires that endpoint's nftables counter to advance.
+
+The retained public config is `guest-config-projection.json`. It preserves the
+exact config object, including the fresh `evidence_nonce`, except that
+`gateway.token` is always the fixed public literal
+`BLUEFIRE-REDACTED-CLIENT-TOKEN`. Objects are recursively key-sorted and
+encoded as compact UTF-8 JSON with no trailing newline; array order is
+preserved. The real throwaway token is never copied into or hashed for this
+artifact. Guest evidence contains only `config_projection_sha256`, computed
+over those canonical bytes; the former raw `config_sha256` field is retired.

@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +20,7 @@ var plainIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$`)
 var evidenceNonce = regexp.MustCompile(`^[a-f0-9]{32}$`)
 var modelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?$`)
 var imageReference = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,180}:[A-Za-z0-9_.-]{1,64}$`)
+var absoluteExecutable = regexp.MustCompile(`^/[A-Za-z0-9._/-]{1,255}$`)
 
 func loadConfig(path string) (Config, string, error) {
 	file, err := os.Open(path)
@@ -53,8 +52,11 @@ func loadConfig(path string) (Config, string, error) {
 	if err := validateConfig(config); err != nil {
 		return Config{}, "", err
 	}
-	digest := sha256.Sum256(raw)
-	return config, hex.EncodeToString(digest[:]), nil
+	_, digest, err := canonicalConfigProjection(config)
+	if err != nil {
+		return Config{}, "", fmt.Errorf("project config: %w", err)
+	}
+	return config, digest, nil
 }
 
 func requireJSONEOF(decoder *json.Decoder) error {
@@ -180,7 +182,7 @@ func validateConfig(config Config) error {
 	if len(config.Gateway.Token) < 24 || len(config.Gateway.Token) > 256 || strings.ContainsAny(config.Gateway.Token, "\r\n\x00") {
 		return errors.New("gateway.token must be a bounded throwaway token")
 	}
-	if !filepath.IsAbs(config.Docker.Binary) || filepath.Clean(config.Docker.Binary) != config.Docker.Binary {
+	if !absoluteExecutable.MatchString(config.Docker.Binary) || !filepath.IsAbs(config.Docker.Binary) || filepath.Clean(config.Docker.Binary) != config.Docker.Binary {
 		return errors.New("docker.binary must be a clean absolute path")
 	}
 	if !imageReference.MatchString(config.Docker.Image) {
