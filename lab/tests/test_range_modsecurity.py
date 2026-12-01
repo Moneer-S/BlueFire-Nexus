@@ -105,10 +105,10 @@ def activation_audit_line(request_id: str = "a" * 32, **changes) -> str:
 def activation_response(status: int, request_id: str = "a" * 32) -> str:
     reason = "Forbidden" if status == 403 else "OK"
     return (
-        f"HTTP/1.1 {status} {reason}\r\n"
-        "Server: nginx\r\n"
-        f"X-Request-ID: {request_id}\r\n"
-        "\r\n"
+        f"HTTP/1.1 {status} {reason}\n"
+        "Server: nginx\n"
+        f"X-Request-ID: {request_id}\n"
+        "\n"
         f"\n{modsecurity.ACTIVATION_CANARY_STATUS_MARKER}\t{status}\n"
     )
 
@@ -527,13 +527,19 @@ def test_activation_canary_has_one_exact_stock_request_and_no_retry() -> None:
     assert modsecurity.manifest("web", modsecurity.BLOCKING)["activation_canary"] is None
 
 
-def test_activation_canary_response_requires_one_raw_status_and_request_id() -> None:
+def test_activation_canary_response_accepts_retained_lf_shape_and_requires_one_status_and_request_id() -> (
+    None
+):
     request_id = "a" * 32
     raw = (
-        "HTTP/1.1 403 Forbidden\r\n"
-        "Server: nginx\r\n"
-        f"X-Request-ID: {request_id}\r\n"
-        "\r\n"
+        "HTTP/1.1 403 Forbidden\n"
+        "Server: nginx/1.24.0 (Ubuntu)\n"
+        "Date: Tue, 01 Dec 2026 02:01:39 GMT\n"
+        "Content-Type: text/html\n"
+        "Content-Length: 162\n"
+        "Connection: keep-alive\n"
+        f"X-Request-ID: {request_id}\n"
+        "\n"
         f"\n{modsecurity.ACTIVATION_CANARY_STATUS_MARKER}\t403\n"
     )
 
@@ -543,13 +549,15 @@ def test_activation_canary_response_requires_one_raw_status_and_request_id() -> 
     }
 
     with pytest.raises(modsecurity.EvidenceError, match="single valid X-Request-ID"):
-        modsecurity.parse_activation_canary_response(
-            raw.replace("\r\n\r\n", f"\r\nX-Request-ID: {'b' * 32}\r\n\r\n")
-        )
+        modsecurity.parse_activation_canary_response(raw.replace("\n\n", f"\nX-Request-ID: {'b' * 32}\n\n"))
     with pytest.raises(modsecurity.EvidenceError, match="contradictory"):
         modsecurity.parse_activation_canary_response(raw.replace("\t403\n", "\t200\n"))
     with pytest.raises(modsecurity.EvidenceError, match="framing"):
         modsecurity.parse_activation_canary_response(raw + raw)
+    marker = f"\n{modsecurity.ACTIVATION_CANARY_STATUS_MARKER}\t403\n"
+    header_block = raw.removesuffix(marker)
+    with pytest.raises(modsecurity.EvidenceError, match="normalized HTTP block"):
+        modsecurity.parse_activation_canary_response(header_block.replace("\n", "\r\n") + marker)
 
 
 def test_activation_canary_evidence_distinguishes_stock_pl1_and_pl2() -> None:

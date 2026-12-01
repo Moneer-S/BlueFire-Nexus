@@ -511,7 +511,7 @@ def activation_canary_probe() -> str:
 
 
 def parse_activation_canary_response(text: str) -> dict:
-    """Parse one raw HTTP/1.1 header block and curl's separately framed status."""
+    """Parse one text-mode-normalized HTTP/1.1 header block and curl's separately framed status."""
 
     if not isinstance(text, str) or len(text.encode()) > MAX_ACTIVATION_CANARY_OUTPUT:
         raise EvidenceError("the web firewall activation canary response exceeded its byte bound")
@@ -522,9 +522,13 @@ def parse_activation_canary_response(text: str) -> dict:
     status_text = status_row[:-1]
     if len(status_text) != 3 or not status_text.isdigit() or not 100 <= int(status_text) <= 599:
         raise EvidenceError("the web firewall activation canary status is invalid")
-    if not header_block.endswith("\r\n\r\n"):
-        raise EvidenceError("the web firewall activation canary headers are not a raw HTTP block")
-    lines = header_block[:-4].split("\r\n")
+    # ``execute`` captures text, so Python's universal-newline handling has
+    # already normalized curl's CRLF header block to LF before this bounded
+    # receipt is retained. Require that one exact normalized shape and reject
+    # CRLF or mixed forms instead of pretending the string still holds bytes.
+    if "\r" in header_block or not header_block.endswith("\n\n"):
+        raise EvidenceError("the web firewall activation canary headers are not a normalized HTTP block")
+    lines = header_block[:-2].split("\n")
     status_match = re.fullmatch(r"HTTP/1\.1 ([1-5][0-9]{2}) [^\r\n]+", lines[0] if lines else "")
     if status_match is None or int(status_match.group(1)) != int(status_text):
         raise EvidenceError("the web firewall activation canary response status is contradictory")
