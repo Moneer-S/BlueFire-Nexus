@@ -708,6 +708,116 @@ def test_successful_case_without_its_exact_artifact_is_rejected(tmp_path: Path) 
         build([root, root, root])
 
 
+def test_successful_case_without_start_metadata_is_rejected(tmp_path: Path) -> None:
+    case = "future-case"
+    roots = [
+        stage(
+            tmp_path / "one",
+            311,
+            {case: {"evidence": False, "started": False}},
+        ),
+        stage(tmp_path / "two", 312, {case: {}}),
+        stage(tmp_path / "three", 313, {case: {}}),
+    ]
+
+    with pytest.raises(stability.StabilityError, match="has no start metadata"):
+        build(roots)
+
+
+@pytest.mark.parametrize("passed", [False, None])
+def test_unreached_or_unchecked_goal_cannot_retain_goal_timing(
+    tmp_path: Path, passed: bool | None
+) -> None:
+    case = "future-case"
+    roots = [stage(tmp_path / str(number), 320 + number, {case: {}}) for number in range(1, 4)]
+    manifest_path = roots[0] / "cases" / case / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["path"]["goal"]["passed"] = passed
+    write(manifest_path, manifest)
+
+    with pytest.raises(stability.StabilityError, match="present exactly when the goal passed"):
+        build(roots)
+
+
+@pytest.mark.parametrize("mutation", ["missing capture", "missing counters"])
+def test_successful_case_requires_complete_analysed_packet_counters(
+    tmp_path: Path, mutation: str
+) -> None:
+    case = "future-case"
+    roots = [stage(tmp_path / str(number), 330 + number, {case: {}}) for number in range(1, 4)]
+    manifest_path = roots[0] / "cases" / case / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if mutation == "missing capture":
+        manifest["packet_capture"] = None
+        expected = "packet_capture is missing"
+    else:
+        del manifest["packet_capture"]["hosts"]["edge"]["files"]["eth0.pcap"]["tcpdump"]
+        expected = "tcpdump is not a JSON object"
+    write(manifest_path, manifest)
+
+    with pytest.raises(stability.StabilityError, match=expected):
+        build(roots)
+
+
+@pytest.mark.parametrize("mutation", ["unjudged host", "judged packet incomplete"])
+def test_only_packet_delivery_gaps_can_make_a_defense_incomplete(
+    tmp_path: Path, mutation: str
+) -> None:
+    case = "future-case"
+    roots = [stage(tmp_path / str(number), 340 + number, {case: {}}) for number in range(1, 4)]
+    manifest_path = roots[0] / "cases" / case / "manifest.json"
+    recording_path = roots[0] / "cases" / case / "recording.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    recording = json.loads(recording_path.read_text(encoding="utf-8"))
+    if mutation == "unjudged host":
+        host = manifest["score"]["defenses"][0]
+        host["judged"] = False
+        host["not judged"] = "synthetic host evidence was incomplete"
+        for key in ("steps", "outcomes", "race", "ordinary"):
+            host.pop(key)
+        packet_view = recording["defenses"][1]
+        packet_step = packet_view["steps"][f"{case}_step"]
+        recording["defenses"] = [packet_view]
+        recording["steps"][0].update(packet_step)
+        recording["ordinary"] = packet_view["ordinary"]
+        recording["score"] = packet_view["score"]
+    else:
+        manifest["score"]["defenses"][1]["incomplete"] = {"packet delivery gaps": []}
+    write(manifest_path, manifest)
+    write(recording_path, recording)
+
+    with pytest.raises(stability.StabilityError, match="not completely judged without packet gaps"):
+        build(roots)
+
+
+@pytest.mark.parametrize("mutation", ["empty evidence", "different basis"])
+def test_a_blocked_physical_step_requires_consistent_positive_evidence(
+    tmp_path: Path, mutation: str
+) -> None:
+    case = "future-block"
+    settings = {
+        "blocked": True,
+        "host_verdict": "stopped",
+        "packet_judged": True,
+    }
+    roots = [
+        stage(tmp_path / str(number), 350 + number, {case: settings}) for number in range(1, 4)
+    ]
+    manifest_path = roots[0] / "cases" / case / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    block = manifest["path"]["steps"][0]["block"]
+    if mutation == "empty evidence":
+        block["evidence"] = []
+        expected = "nonempty list"
+    else:
+        block["basis"] = "a different synthetic basis"
+        expected = "inconsistent positive evidence"
+    write(manifest_path, manifest)
+
+    with pytest.raises(stability.StabilityError, match=expected):
+        build(roots)
+
+
 @pytest.mark.parametrize("drift", ["head", "matrix"])
 def test_exact_head_and_case_matrix_drift_are_rejected(tmp_path: Path, drift: str) -> None:
     case = "future-case"
@@ -825,6 +935,29 @@ def test_ordinary_match_counts_must_be_explicit_and_typed(tmp_path: Path) -> Non
         build(roots)
 
 
+@pytest.mark.parametrize(
+    ("scored", "reason", "message"),
+    [
+        (True, "contradictory reason", "is set for a scored result"),
+        (False, None, "not a nonempty string"),
+    ],
+)
+def test_ordinary_scored_flag_and_reason_must_agree(
+    tmp_path: Path, scored: bool, reason: str | None, message: str
+) -> None:
+    case = "future-case"
+    roots = [stage(tmp_path / str(number), 715 + number, {case: {}}) for number in range(1, 4)]
+    manifest_path = roots[0] / "cases" / case / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    ordinary = manifest["score"]["defenses"][0]["ordinary"]
+    ordinary["scored"] = scored
+    ordinary["not scored"] = reason
+    write(manifest_path, manifest)
+
+    with pytest.raises(stability.StabilityError, match=message):
+        build(roots)
+
+
 def test_first_alert_timing_names_an_executed_step(tmp_path: Path) -> None:
     case = "future-case"
     roots = [stage(tmp_path / str(number), 720 + number, {case: {}}) for number in range(1, 4)]
@@ -834,6 +967,29 @@ def test_first_alert_timing_names_an_executed_step(tmp_path: Path) -> None:
     write(manifest_path, manifest)
 
     with pytest.raises(stability.StabilityError, match="unexecuted step"):
+        build(roots)
+
+
+@pytest.mark.parametrize("mutation", ["missing step alert", "different moment"])
+def test_defense_race_first_alert_must_match_its_per_step_alerts(
+    tmp_path: Path, mutation: str
+) -> None:
+    case = "future-case"
+    roots = [stage(tmp_path / str(number), 725 + number, {case: {}}) for number in range(1, 4)]
+    manifest_path = roots[0] / "cases" / case / "manifest.json"
+    recording_path = roots[0] / "cases" / case / "recording.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    recording = json.loads(recording_path.read_text(encoding="utf-8"))
+    if mutation == "missing step alert":
+        manifest["score"]["defenses"][0]["steps"][0]["first_alert"] = None
+        recording["defenses"][0]["steps"][f"{case}_step"]["first_alert"] = None
+        recording["steps"][0]["first_alert"] = None
+    else:
+        manifest["score"]["defenses"][0]["race"]["first_alert"]["moment"] = "2026-11-30T00:00:02Z"
+    write(manifest_path, manifest)
+    write(recording_path, recording)
+
+    with pytest.raises(stability.StabilityError, match="does not match its per-step alerts"):
         build(roots)
 
 

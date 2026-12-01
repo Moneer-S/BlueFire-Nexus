@@ -8,6 +8,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -260,13 +261,7 @@ def _packet_gap(value: Any, label: str) -> dict:
 def _packet_capture(manifest: dict) -> dict:
     capture = manifest.get("packet_capture")
     if capture is None:
-        return {
-            "requested": False,
-            "analysed": None,
-            "delivery_gap": None,
-            "delivery_findings": [],
-            "interfaces": [],
-        }
+        raise StabilityError("manifest.packet_capture is missing")
     capture = _object(capture, "manifest.packet_capture")
     analysed = capture.get("analysed")
     if analysed is not True:
@@ -287,39 +282,27 @@ def _packet_capture(manifest: dict) -> dict:
                 raise StabilityError(f"packet host {host} has a non-PCAP interface record")
             interface = _token(filename.removesuffix(".pcap"), "packet capture interface")
             record = _object(files[filename], f"packet capture {host}/{filename}")
-            counters = record.get("tcpdump")
-            values: dict[str, int | None]
-            if counters is None:
-                values = {
-                    "captured": None,
-                    "received_by_filter": None,
-                    "dropped_by_kernel": None,
-                    "unaccounted": None,
-                }
-            else:
-                counters = _object(counters, f"packet capture {host}/{filename}.tcpdump")
-                captured = _integer(
-                    counters.get("captured"), f"packet capture {host}/{filename}.captured"
-                )
-                received = _integer(
-                    counters.get("received by filter"),
-                    f"packet capture {host}/{filename}.received",
-                )
-                dropped = _integer(
-                    counters.get("dropped by kernel"),
-                    f"packet capture {host}/{filename}.dropped",
-                )
-                unaccounted = received - captured - dropped
-                if unaccounted < 0:
-                    raise StabilityError(
-                        f"packet capture {host}/{filename} has impossible counters"
-                    )
-                values = {
-                    "captured": captured,
-                    "received_by_filter": received,
-                    "dropped_by_kernel": dropped,
-                    "unaccounted": unaccounted,
-                }
+            counters = _object(record.get("tcpdump"), f"packet capture {host}/{filename}.tcpdump")
+            captured = _integer(
+                counters.get("captured"), f"packet capture {host}/{filename}.captured"
+            )
+            received = _integer(
+                counters.get("received by filter"),
+                f"packet capture {host}/{filename}.received",
+            )
+            dropped = _integer(
+                counters.get("dropped by kernel"),
+                f"packet capture {host}/{filename}.dropped",
+            )
+            unaccounted = received - captured - dropped
+            if unaccounted < 0:
+                raise StabilityError(f"packet capture {host}/{filename} has impossible counters")
+            values = {
+                "captured": captured,
+                "received_by_filter": received,
+                "dropped_by_kernel": dropped,
+                "unaccounted": unaccounted,
+            }
             interfaces.append({"host": host, "interface": interface, **values})
     findings = [
         dict(item)
@@ -359,8 +342,11 @@ def _ordinary(raw: Any, label: str) -> dict:
     if type(scored) is not bool:
         raise StabilityError(f"{label}.scored is not boolean")
     not_scored = value.get("not scored")
-    if not_scored is not None and not isinstance(not_scored, str):
-        raise StabilityError(f"{label}.not scored is neither text nor null")
+    if scored:
+        if not_scored is not None:
+            raise StabilityError(f"{label}.not scored is set for a scored result")
+    else:
+        _text(not_scored, f"{label}.not scored")
     matches = _list(value.get("matches", []), f"{label}.matches")
     occurrences = 0
     counting = 0
@@ -502,22 +488,19 @@ def _defenses(
                     )
                 ]
             }
-        if has_packet_gaps and packet_backed and is_judged:
-            raise StabilityError(f"packet-backed defense {identifier} judged incomplete capture")
-        if (
-            has_packet_gaps
-            and packet_backed
-            and (
-                incomplete is None
+        packet_incomplete = packet_backed and has_packet_gaps
+        if packet_incomplete:
+            if (
+                is_judged
+                or incomplete is None
                 or incomplete["packet_delivery_gaps"] != packets["delivery_findings"]
-            )
-        ):
+            ):
+                raise StabilityError(
+                    f"packet-backed defense {identifier} does not match its incomplete packet gaps"
+                )
+        elif not is_judged or incomplete is not None:
             raise StabilityError(
-                f"packet-backed defense {identifier} has different incomplete packet gaps"
-            )
-        if packet_backed and not has_packet_gaps and (not is_judged or incomplete is not None):
-            raise StabilityError(
-                f"packet-backed defense {identifier} is incomplete without a packet gap"
+                f"defense {identifier} is not completely judged without packet gaps"
             )
         if not is_judged:
             _text(value.get("not judged"), f"defense {identifier}.not judged")
@@ -557,7 +540,8 @@ def _defenses(
         if set(verdicts) != set(step_ids) or len(verdicts) != len(step_ids):
             raise StabilityError(f"recording defense {identifier} has another step matrix")
         steps = []
-        for step_id in step_ids:
+        first_alerts = []
+        for order, step_id in enumerate(step_ids):
             scored_step = scored_by_id[step_id]
             recorded = _object(verdicts[step_id], f"recording defense {identifier}.{step_id}")
             visibility = _token(
@@ -578,11 +562,20 @@ def _defenses(
                     f"recording defense {identifier} differs on step {step_id}'s verdict"
                 )
             raw_first = scored_step.get("first_alert")
-            manifest_first = (
-                None
-                if raw_first is None
-                else _object(raw_first, f"defense {identifier}.{step_id}.first_alert").get("moment")
-            )
+            manifest_first = None
+            if raw_first is not None:
+                manifest_first = _timestamp(
+                    _object(raw_first, f"defense {identifier}.{step_id}.first_alert").get("moment"),
+                    f"defense {identifier}.{step_id}.first_alert.moment",
+                )
+                first_alerts.append(
+                    (
+                        datetime.fromisoformat(manifest_first.removesuffix("Z") + "+00:00"),
+                        order,
+                        step_id,
+                        manifest_first,
+                    )
+                )
             if recorded.get("first_alert") != manifest_first:
                 raise StabilityError(
                     f"recording defense {identifier} differs on step {step_id}'s first alert"
@@ -593,9 +586,28 @@ def _defenses(
                 )
             steps.append({"id": step_id, "verdict": verdict, "visibility": visibility})
         ordinary = _ordinary(value.get("ordinary"), f"defense {identifier}.ordinary")
-        timing = _timing(value.get("race"), f"defense {identifier}.race")
+        race_value = _object(value.get("race"), f"defense {identifier}.race")
+        timing = _timing(race_value, f"defense {identifier}.race")
         if timing["first_alert_step"] not in (None, *step_ids):
             raise StabilityError(f"defense {identifier} first alert names an unexecuted step")
+        earliest = min(first_alerts) if first_alerts else None
+        expected_step = earliest[2] if earliest else None
+        race_alert = race_value.get("first_alert")
+        if timing["first_alert_step"] != expected_step or (earliest is None) != (
+            race_alert is None
+        ):
+            raise StabilityError(
+                f"defense {identifier} first alert does not match its per-step alerts"
+            )
+        if earliest is not None:
+            race_moment = _timestamp(
+                _object(race_alert, f"defense {identifier}.race.first_alert").get("moment"),
+                f"defense {identifier}.race.first_alert.moment",
+            )
+            if race_moment != earliest[3]:
+                raise StabilityError(
+                    f"defense {identifier} first alert does not match its per-step alerts"
+                )
         recorded_ordinary = _object(
             view.get("ordinary"), f"recording defense {identifier}.ordinary"
         )
@@ -760,6 +772,13 @@ def _evidence(case_root: Path, run: dict) -> dict:
         block = _object(step.get("block"), f"blocked step {step['id']}.block")
         if block.get("result") != "pass":
             raise StabilityError(f"blocked step {step['id']} has no positive response proof")
+        basis = _text(block.get("basis"), f"blocked step {step['id']}.block.basis")
+        why = _text(step.get("why"), f"blocked step {step['id']}.why")
+        evidence = _list(
+            block.get("evidence"), f"blocked step {step['id']}.block.evidence", nonempty=True
+        )
+        if basis != why or any(not isinstance(item, dict) or not item for item in evidence):
+            raise StabilityError(f"blocked step {step['id']} has inconsistent positive evidence")
         blocked.append(
             {
                 "id": step["id"],
@@ -794,8 +813,8 @@ def _evidence(case_root: Path, run: dict) -> dict:
         raise StabilityError(f"case {case_root.name} has no physical timing result")
     if race["first_alert_step"] not in (None, *step_ids):
         raise StabilityError("physical first alert names an unexecuted step")
-    if passed is True and race["goal_seconds"] is None:
-        raise StabilityError("a reached goal has no goal timing")
+    if (passed is True) != (race["goal_seconds"] is not None):
+        raise StabilityError("physical goal timing is present exactly when the goal passed")
 
     recorded_steps = [
         _object(item, "recording step")
@@ -952,7 +971,9 @@ def _load_run(root: Path) -> StagedRun:
     for case in matrix:
         job = case_jobs[case]
         artifact = case_artifacts.get(case)
-        successful = job["conclusion"] == "success" and job["started"]
+        successful = job["conclusion"] == "success"
+        if successful and not job["started"]:
+            raise StabilityError(f"successful case job {case!r} has no start metadata")
         if successful and artifact is None:
             raise StabilityError(f"successful case job {case!r} has no exact artifact")
         receipts = _case_receipts(directories[case]) if artifact else None
