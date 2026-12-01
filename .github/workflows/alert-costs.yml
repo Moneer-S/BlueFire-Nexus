@@ -12,7 +12,7 @@ on:
       - .github/scripts/verify_alert_costs.py
       - .github/scripts/verify_sqlmap_alert_replay.py
       - docs/assets/front/alert-costs.json
-      - lab/results/shop-sqlmap-alert-replay.json
+      - docs/assets/front/shop-sqlmap-alert-replay.json
   workflow_dispatch:
 
 permissions:
@@ -205,7 +205,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          tracked=lab/results/shop-sqlmap-alert-replay.json
+          tracked=docs/assets/front/shop-sqlmap-alert-replay.json
           if [[ -n "$BASE_SHA" ]] && git cat-file -e "$BASE_SHA:$tracked" 2>/dev/null && [[ ! -f "$tracked" ]]; then
             echo "$tracked was removed" >&2
             exit 1

@@ -93,7 +93,7 @@ def test_shop_sqlmap_replay_uses_one_retained_input_and_an_independent_verifier(
     assert "--ssh " not in derive and "--ssh " not in verify
     assert "--baseline docs/assets/front/alert-costs.json" in derive
     assert 'cmp "$tracked" "$RUNNER_TEMP/result/shop-sqlmap-alert-replay.json"' in compare
-    assert "lab/results/shop-sqlmap-alert-replay.json" in compare
+    assert "docs/assets/front/shop-sqlmap-alert-replay.json" in compare
     assert upload["uses"] == "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
     assert upload["with"]["name"] == "shop-sqlmap-alert-replay"
     assert upload["with"]["path"] == ("${{ runner.temp }}/result/shop-sqlmap-alert-replay.json")
