@@ -158,21 +158,7 @@ def runtime_text() -> str:
 
 
 def action_text() -> str:
-    return framed(
-        actionstart=(
-            "nft add table inet f2b-table; nft -- add chain inet f2b-table f2b-chain "
-            "{ type filter hook input priority -1; }; "
-            "nft add set inet f2b-table <addr_set> { type ipv4_addr; }; "
-            "nft add rule inet f2b-table f2b-chain tcp dport { ssh } "
-            "ip saddr @<addr_set> reject"
-        ),
-        actionban=r"nft add element inet f2b-table <addr_set> \{ <ip> \}",
-        actionunban=r"nft delete element inet f2b-table <addr_set> \{ <ip> \}",
-        port="ssh",
-        protocol="tcp",
-        chain_hook="input",
-        blocktype="reject type icmp port-unreachable",
-    )
+    return (Path(__file__).parent / "fixtures" / "fail2ban-stock-action.txt").read_text(encoding="utf-8")
 
 
 def monitor_output() -> str:

@@ -287,7 +287,7 @@ def action(text: str, name: str) -> dict:
                 ),
                 re.search(
                     rf"(?s)\bnft\s+add\s+rule\s+\S+\s+{table_pattern}.*?"
-                    rf"\btcp\s+dport\b.*?\b(?:ip|ip6)\s+saddr\s+@{set_pattern}"
+                    rf"\bdport\b.*?\bsaddr\s+@{set_pattern}"
                     r"(?!\S).*?\breject\b",
                     start,
                 ),
