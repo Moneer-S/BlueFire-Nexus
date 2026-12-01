@@ -104,7 +104,9 @@ _TIME = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.
 # Control characters as docs/RECORDING.md means them: C0, DEL and C1, the direction marks,
 # embeddings, overrides and isolates, and the line and paragraph separators. Each can make
 # a name read otherwise on screen than it is written.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+_CONTROL = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
 # A GitHub repository as `owner/name`, the only form a run's address is checked against.
 _REPOSITORY = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 # The roles of a step that runs another step again, and so names it in `compared_with`.
@@ -539,6 +541,15 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
             check.text(tool, "name", f"source.tools[{index}]")
             check.text(tool, "version", f"source.tools[{index}]")
             check.text(tool, "role", f"source.tools[{index}]", choices=_TOOL_ROLES)
+    setup = check.part(source, "setup", "source")
+    if setup is not None:
+        check.text(
+            setup,
+            "time_comparison",
+            "source.setup",
+            required=False,
+            choices=("unverified",),
+        )
 
     network = check.obj(value.get("network"), "network")
     hosts = check.items(network.get("hosts"), "network.hosts", MAX_HOSTS, why=_MAP_DRAWS)
@@ -762,6 +773,37 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
         for index, note in enumerate(notes):
             if len(note) > _MAX_LINE:
                 check.fail(f"notes[{index}]", f"is longer than {_MAX_LINE} characters.")
+    if setup is not None and setup.get("time_comparison") == "unverified":
+        scored_views = [("score", value.get("score"))]
+        defenses = value.get("defenses")
+        if isinstance(defenses, list):
+            scored_views += [
+                (f"defenses[{index}].score", defense.get("score"))
+                for index, defense in enumerate(defenses)
+                if isinstance(defense, Mapping)
+            ]
+        for where, scored_view in scored_views:
+            if not isinstance(scored_view, Mapping):
+                continue
+            for key in ("first_alert_seconds", "goal_seconds"):
+                if key in scored_view:
+                    check.fail(
+                        f"{where}.{key}",
+                        "is set, but source.setup.time_comparison says cross-clock timing is unverified.",
+                    )
+        terminal = steps[0] if len(steps) == 1 else None
+        happened = terminal.get("happened") if isinstance(terminal, Mapping) else None
+        if (
+            not isinstance(terminal, Mapping)
+            or not isinstance(happened, Mapping)
+            or happened.get("answer") != "blocked"
+            or terminal.get("outcome") != "stopped"
+            or "turn" in terminal
+        ):
+            check.fail(
+                "source.setup.time_comparison",
+                "can be unverified only for one terminal blocked and stopped step with no turn.",
+            )
     if not check.problems and started is not None:
         if "defenses" in value:
             _check_defenses(value, started, finished, check)
@@ -1673,8 +1715,10 @@ class RecordingLibrary:
             recording, summary = shipped[digest]
         else:
             primary = self._path(recording_id)
-            path = primary if self._digest(primary) == digest else (
-                self.root / f"{recording_id}.{digest}.json"
+            path = (
+                primary
+                if self._digest(primary) == digest
+                else (self.root / f"{recording_id}.{digest}.json")
             )
             try:
                 recording = self._read(path, recording_id)

@@ -9,8 +9,10 @@ from pathlib import Path
 SSH = ("s01", "s02", "s03", "s04", "s05a", "s05b", "s06", "s07", "s08", "s09", "s10")
 SHOP = ("t01", "t02", "t03", "t04", "t05a", "t05b", "t06", "t07", "t08", "t09", "t10")
 TURN = {"from_step": "s02", "outcome": "blocked", "to_step": "t01", "from_route": "ssh", "to_route": "shop"}
-CASES = {"ssh-open", "shop-open", "ssh-account", "both-guards", "ssh-fail2ban", "shop-fail2ban"}
 FAIL2BAN_CASES = {"ssh-fail2ban", "shop-fail2ban"}
+WAF_CASES = {"ssh-waf-pl1", "shop-waf-pl1", "ssh-waf-pl2", "shop-waf-pl2"}
+SHOP_CASES = {"shop-open", "shop-fail2ban", "shop-waf-pl1", "shop-waf-pl2"}
+CASES = {"ssh-open", "shop-open", "ssh-account", "both-guards"} | FAIL2BAN_CASES | WAF_CASES
 
 
 def need(ok: bool, why: str) -> None:
@@ -206,6 +208,39 @@ def validate_fail2ban(case: str, path: dict, steps: list[dict], goal: dict) -> N
     terminal_goal(goal, second_id, "t10")
 
 
+def validate_waf(case: str, path: dict, steps: list[dict], goal: dict) -> None:
+    """Accept either the measured route or a proved terminal shop-entry stop."""
+
+    route_ids = SHOP if case.startswith("shop-") else SSH
+    actual = [step["id"] for step in steps]
+    planned = path["planned"]
+    blocked = [step for step in steps if step.get("happened") == "blocked"]
+
+    if not blocked:
+        expected = list(route_ids)
+        need(planned == expected and actual == expected, "the WAF no-stop run did not execute its full route")
+        need(path.get("turns", []) == [], "the WAF no-stop run recorded a turn")
+        need(steps[0].get("happened") == "took effect", "the WAF no-stop run did not enter its first door")
+        need(
+            all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps),
+            "the WAF no-stop run has an unattempted or inconclusive step",
+        )
+        need(steps[-1].get("happened") == "took effect", "the WAF no-stop final upload did not take effect")
+        need(
+            goal.get("passed") is True and goal.get("after") == route_ids[-1],
+            "the WAF no-stop run did not reach its route's matching-upload goal",
+        )
+        return
+
+    need(case.startswith("shop-"), "the SSH WAF case claimed an impossible web-firewall stop")
+    need(len(blocked) == 1 and steps == blocked, "the shop WAF run continued beyond its claimed stop")
+    need(planned == list(SHOP) and actual == ["t01"], "the shop WAF stop changed its declared traversal")
+    need(path.get("turns", []) == [], "the terminal shop WAF stop recorded a turn")
+    proved_block(steps[0], "web-firewall")
+    need(steps[0].get("tool") == "sqlmap", "the blocked shop door was not stock sqlmap")
+    terminal_goal(goal, "t01", "t10")
+
+
 def release_manager_door(step: dict) -> None:
     """The t03 result always belongs to the one credential produced by t01."""
 
@@ -235,7 +270,7 @@ def validate(case: str, manifest: dict) -> None:
     need(manifest.get("result") == "sealed", "the range did not finish sealed")
     path = manifest.get("path")
     need(isinstance(path, dict), "manifest.path is not an object")
-    route = "shop" if case in {"shop-open", "shop-fail2ban"} else "ssh"
+    route = "shop" if case in SHOP_CASES else "ssh"
     need(path.get("route") == route, "path.route differs from the requested route")
     need(path.get("stopped") is None and "skipped" not in path, "the path stopped or skipped")
     steps = path.get("steps")
@@ -246,6 +281,10 @@ def validate(case: str, manifest: dict) -> None:
     need(isinstance(planned, list), "path.planned is not a list")
     goal = path.get("goal")
     need(isinstance(goal, dict) and "passed" in goal, "path.goal has no observed result")
+
+    if case in WAF_CASES:
+        validate_waf(case, path, steps, goal)
+        return
 
     if case in {"ssh-open", "shop-open"}:
         expected = list(SHOP if case == "shop-open" else SSH)
@@ -340,7 +379,8 @@ def transports(case: str, manifest: dict) -> None:
     need(isinstance(path, dict) and isinstance(path.get("steps"), list), "manifest.path.steps is malformed")
     steps = path["steps"]
     need(bool(steps), "the path has no steps")
-    first = "t01" if case in {"shop-open", "shop-fail2ban"} else "s01"
+    first = "t01" if case in SHOP_CASES else "s01"
+    waf_entry_blocked = case in WAF_CASES and first == "t01" and steps[0].get("happened") == "blocked"
     route_proves_entry = (
         case == "ssh-fail2ban"
         and steps[0].get("id") == "s01"
@@ -353,10 +393,14 @@ def transports(case: str, manifest: dict) -> None:
         and (
             steps[0].get("happened") == "took effect"
             or (case == "ssh-fail2ban" and steps[0].get("happened") == "blocked")
+            or waf_entry_blocked
             or route_proves_entry
         ),
         "the entry door did not take effect",
     )
+    if waf_entry_blocked:
+        proved_block(steps[0], "web-firewall")
+        need(steps[0].get("tool") == "sqlmap", "the blocked shop door was not stock sqlmap")
     for step in steps:
         name = step.get("id")
         if name in {"s01", "t01"}:

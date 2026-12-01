@@ -355,8 +355,11 @@ def start_script(spec: Spec, host: str, fail2ban_mode: str = fail2ban.OFF) -> st
         if web_firewall(settings):
             lines += [
                 f"mode=${{{modsecurity.MODE_ENV}:-{modsecurity.DETECTION}}}",
-                f'case "$mode" in {modsecurity.DETECTION}) config={modsecurity.CONFIGS[modsecurity.DETECTION]} ;; '
-                f"{modsecurity.BLOCKING}) config={modsecurity.CONFIGS[modsecurity.BLOCKING]} ;; *) exit 2 ;; esac",
+                f"paranoia_level=${{{modsecurity.PARANOIA_LEVEL_ENV}:-{modsecurity.DEFAULT_PARANOIA_LEVEL}}}",
+                f'case "$mode:$paranoia_level" in '
+                f"{modsecurity.DETECTION}:1) config={modsecurity.CONFIGS[modsecurity.DETECTION]} ;; "
+                f"{modsecurity.BLOCKING}:1) config={modsecurity.CONFIGS[modsecurity.BLOCKING]} ;; "
+                f"{modsecurity.BLOCKING}:2) config={modsecurity.PL2_CONFIG} ;; *) exit 2 ;; esac",
                 f'ln -sfn "$config" {modsecurity.ACTIVE_CONFIG}',
                 f'[ "$(readlink -f -- {modsecurity.ACTIVE_CONFIG})" = "$config" ]',
                 "nginx -t",
@@ -759,11 +762,12 @@ def plant_lines(spec: Spec, host: Host) -> list[str]:
     if "nginx" in host.services:
         if web_firewall(host):
             lines += [
-                "# The pinned ModSecurity module and packaged OWASP CRS, with both runtime modes rendered.",
+                "# The pinned ModSecurity module and packaged OWASP CRS, with each allowed runtime selection rendered.",
                 f"COPY --chmod=0644 files/{name}/modsecurity-detection.conf "
                 f"{modsecurity.CONFIGS[modsecurity.DETECTION]}",
                 f"COPY --chmod=0644 files/{name}/modsecurity-blocking.conf "
                 f"{modsecurity.CONFIGS[modsecurity.BLOCKING]}",
+                f"COPY --chmod=0644 files/{name}/modsecurity-blocking-pl2.conf {modsecurity.PL2_CONFIG}",
                 _run(
                     f"install -d -m 0750 -o www-data -g adm {str(Path(modsecurity.AUDIT_LOG).parent)}",
                     f"touch {modsecurity.AUDIT_LOG}",
@@ -831,6 +835,9 @@ def host_files(spec: Spec, host: Host, fail2ban_mode: str = fail2ban.OFF) -> dic
             ).encode()
             found[f"files/{name}/modsecurity-blocking.conf"] = modsecurity.config(
                 modsecurity.BLOCKING
+            ).encode()
+            found[f"files/{name}/modsecurity-blocking-pl2.conf"] = modsecurity.config(
+                modsecurity.BLOCKING, paranoia_level=2
             ).encode()
     if "inet-server" in host.services:
         found["files/inet-server"] = Path(inet_server.__file__).read_bytes()

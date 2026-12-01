@@ -155,6 +155,13 @@ def main(arguments: list[str] | None = None) -> int:
         help="run a configured ModSecurity/OWASP CRS host in detection or blocking mode (default: detection)",
     )
     bringing.add_argument(
+        "--web-firewall-paranoia-level",
+        type=int,
+        choices=range_modsecurity.PARANOIA_LEVELS,
+        default=range_modsecurity.DEFAULT_PARANOIA_LEVEL,
+        help="select OWASP CRS paranoia level 1 or 2; level 2 requires blocking mode (default: 1)",
+    )
+    bringing.add_argument(
         "--build-context",
         type=Path,
         help="an exact context previously written by range render and baked for these guard modes",
@@ -333,6 +340,7 @@ def main(arguments: list[str] | None = None) -> int:
             route=options.route,
             suricata_image=options.suricata_image,
             web_firewall_mode=options.web_firewall_mode,
+            web_firewall_paranoia_level=options.web_firewall_paranoia_level,
             **response_options,
         )
     if options.command == "atomic":

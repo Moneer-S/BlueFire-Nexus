@@ -322,8 +322,8 @@ jobs:
           if-no-files-found: error
 
   # A pull request that changes shared integration runs the whole comparison on every
-  # push. A provider-and-evidence-only pull request runs the two fail2ban cases. Main and
-  # a manually started run always use all cases.
+  # push. An isolated fail2ban provider/evidence change or WAF comparison-gate change
+  # runs its semantic group. Main and a manually started run always use all cases.
   select-cases:
     name: select affected hosted cases
     runs-on: ubuntu-24.04
@@ -351,14 +351,23 @@ jobs:
           from pathlib import Path
 
           all_cases = [
-              {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "off"},
-              {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "off"},
-              {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection", "fail2ban": "off"},
-              {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking", "fail2ban": "off"},
-              {"case": "ssh-fail2ban", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "sshd"},
-              {"case": "shop-fail2ban", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "sshd"},
+              {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
+              {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
+              {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
+              {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
+              {"case": "ssh-fail2ban", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "sshd", "waf_comparison": False},
+              {"case": "shop-fail2ban", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "sshd", "waf_comparison": False},
+              {"case": "ssh-waf-pl1", "route": "ssh", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": True},
+              {"case": "shop-waf-pl1", "route": "shop", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": True},
+              {"case": "ssh-waf-pl2", "route": "ssh", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 2, "fail2ban": "off", "waf_comparison": True},
+              {"case": "shop-waf-pl2", "route": "shop", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 2, "fail2ban": "off", "waf_comparison": True},
           ]
-          provider_cases = all_cases[-2:]
+          fail2ban_names = {"ssh-fail2ban", "shop-fail2ban"}
+          waf_names = {"ssh-waf-pl1", "shop-waf-pl1", "ssh-waf-pl2", "shop-waf-pl2"}
+          fail2ban_cases = [item for item in all_cases if item["case"] in fail2ban_names]
+          waf_cases = [item for item in all_cases if item["case"] in waf_names]
+          if len(fail2ban_cases) != 2 or len(waf_cases) != 4:
+              raise SystemExit("the semantic hosted case groups are incomplete")
           # A synchronize payload identifies exactly the commits in that push. The
           # per-head concurrency key above keeps its proof independent from earlier
           # pushes, so this run can narrow to the cases its own delta affects.
@@ -368,6 +377,10 @@ jobs:
               "lab/tests/test_range_fail2ban_gate.py",
               "lab/tests/test_range_fail2ban.py",
               "lab/tests/test_range_fail2ban_engine.py",
+          }
+          waf_only = {
+              "lab/tests/range_waf_levels.py",
+              "lab/tests/test_range_waf_levels_gate.py",
           }
 
           event_path, output_path, summary_path = map(Path, sys.argv[1:])
@@ -451,8 +464,11 @@ jobs:
                               if not changed:
                                   reason = "synchronize diff was empty or malformed; selected every case"
                               elif all(path in provider_only for path in changed):
-                                  selected = provider_cases
+                                  selected = fail2ban_cases
                                   reason = "only stock fail2ban provider files changed in this push"
+                              elif all(path in waf_only for path in changed):
+                                  selected = waf_cases
+                                  reason = "only stock web firewall comparison evidence files changed in this push"
                               else:
                                   reason = "shared range or workflow files changed in this push"
 
@@ -492,6 +508,7 @@ jobs:
       ROUTE: ${{ matrix.route }}
       SSH_RESPONSE: ${{ matrix.ssh_response }}
       WEB_FIREWALL: ${{ matrix.web_firewall }}
+      WEB_FIREWALL_PL: ${{ matrix.web_firewall_pl }}
       FAIL2BAN: ${{ matrix.fail2ban }}
       # The rule engine, the same program at the same address and digest as in lab.yml.
       ZIRCOLITE_URL: https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip
@@ -592,7 +609,8 @@ jobs:
         run: |
           "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
             --suricata-image "$SURICATA_IMAGE" --ssh-response-mode "$SSH_RESPONSE" \
-            --web-firewall-mode "$WEB_FIREWALL" --fail2ban-mode "$FAIL2BAN" \
+            --web-firewall-mode "$WEB_FIREWALL" --web-firewall-paranoia-level "$WEB_FIREWALL_PL" \
+            --fail2ban-mode "$FAIL2BAN" \
             --build-context range-build
 
       # Open paths reach the matching-upload goal. A guarded path may turn only after a
@@ -797,9 +815,19 @@ jobs:
       # declared mode is checked against the running config and the retained
       # transaction that actually handled stock sqlmap's request.
       - name: The web firewall and its audit evidence were observed
+        if: matrix.waf_comparison == false
         run: |
           "$RUNNER_TEMP/venv/bin/python" lab/tests/range_web_firewall.py \
             "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/web-firewall-cost.json"
+
+      # The isolated comparison reconstructs the stock PL1/PL2 selection from
+      # bounded raw files, then measures either the real stop or the truthful
+      # continuation and every ordinary job against its raw denominator.
+      - name: The WAF level result and ordinary cost were observed
+        if: matrix.waf_comparison == true
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_waf_levels.py \
+            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/waf-level-cost.json"
 
       # A counted browser job may have received an HTTP refusal. Read its actual nginx
       # responses during the activity window and keep the status totals in the artifact.
@@ -870,8 +898,9 @@ jobs:
 
       # What the defense made of each step is scored, and recording.json, the run in the format the
       # app's live view plays, was written; the single replay page is made from it, and says this run
-      # made it because the command reads this run from GitHub's own variables. The clock check must
-      # pass, or the race is not a result and the job fails rather than show it.
+      # made it because the command reads this run from GitHub's own variables. A normal recording's
+      # clock check must pass. The one exact terminal-WAF recording keeps its race and clock false and
+      # explicitly says that the time comparison is unverified.
       - name: Every step is scored, and the recording plays
         run: |
           if ! jq -e --slurpfile recording "$OUT/run/recording.json" '
@@ -882,7 +911,43 @@ jobs:
             and ([$recording[0].steps[] | select(.happened.answer == "blocked" and .outcome == "stopped") | .id]
               == [.path.steps[] | select(.happened == "blocked") | .id])
             and (.score.path.race | has("says"))
-            and .score.path.clock.agree == true
+            and (if (.recording | has("time_comparison")) then
+              if .recording.time_comparison == "unverified" then
+                .path.route == "shop"
+                and (.path.steps | length) == 1
+                and (.path.turns // []) == []
+                and (.path.steps[0] |
+                  .id == "t01"
+                  and .happened == "blocked"
+                  and (has("turn") | not)
+                  and .time_source == "daemon"
+                  and .block.response == "web-firewall"
+                  and .block.result == "pass"
+                  and (.block.evidence | length) == 1)
+                and (.path.goal | has("passed"))
+                and .path.goal.passed == null
+                and .score.path.race.result == false
+                and .score.path.clock.agree == false
+                and .score.path.clock."program starts checked" == 0
+                and .score.path.clock."outside their step" == 0
+                and .score.path.clock."response auth lines checked" == 0
+                and .score.path.clock."response auth lines outside their step" == 0
+                and .score.path.clock."response auth lines without exact raw and archive match" == 0
+                and .score.path.clock["steps on the engine\u0027s clock"] == []
+                and $recording[0].source.setup.time_comparison == "unverified"
+                and ($recording[0].steps[0] | has("turn") | not)
+                and ($recording[0].score | has("first_alert_seconds") | not)
+                and ($recording[0].score | has("goal_seconds") | not)
+                and ($recording[0].defenses | all(
+                  (.score | has("first_alert_seconds") | not)
+                  and (.score | has("goal_seconds") | not)))
+              else false
+              end
+            else
+              .score.path.clock.agree == true
+              and .score.path.race.result == true
+              and ($recording[0].source.setup | has("time_comparison") | not)
+            end)
             and .recording.error == null
             and .score.scored == true
             and (.score.defenses | map(select(.judged)) | all(.ordinary.scored == true))
@@ -1024,7 +1089,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL; fail2ban: $FAIL2BAN."
+            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL PL$WEB_FIREWALL_PL; fail2ban: $FAIL2BAN."
             echo "Image build, from the end of the builder's set-up: ${BUILD_SECONDS:-?} s."
             echo
           } >> "$GITHUB_STEP_SUMMARY"
@@ -1046,6 +1111,10 @@ jobs:
           if [ -f "$OUT/run/fail2ban-cost.json" ]; then
             jq -r '"Stock fail2ban: \(.mode); proved stops: \(.proved_stops); ordinary source banned: \(.ordinary_banned); ordinary SSH refused: \(.ordinary_refused)."' \
               "$OUT/run/fail2ban-cost.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$OUT/run/waf-level-cost.json" ]; then
+            jq -r '"Stock web firewall: PL\(.paranoia_level); path outcome: \(.path.outcome); ordinary browse: \(.ordinary.browse.responses)/\(.ordinary.browse.launches) responses."' \
+              "$OUT/run/waf-level-cost.json" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Take down what is left

@@ -21,7 +21,13 @@ def step(identifier: str, happened: str = "took effect") -> dict:
     }
 
 
-def blocked(identifier: str, *, prerequisite_passed: bool, turn: bool = False) -> dict:
+def blocked(
+    identifier: str,
+    *,
+    prerequisite_passed: bool,
+    turn: bool = False,
+    response: str = "fail2ban-sshd",
+) -> dict:
     found = step(identifier, "blocked")
     found.update(
         {
@@ -29,10 +35,10 @@ def blocked(identifier: str, *, prerequisite_passed: bool, turn: bool = False) -
             "exit_code": 255,
             "check": {"result": "fail"},
             "block": {
-                "response": "fail2ban-sshd",
+                "response": response,
                 "result": "pass",
                 "basis": "retained stock-jail evidence",
-                "evidence": [{"response_id": "fail2ban-sshd", "step": identifier}],
+                "evidence": [{"response_id": response, "step": identifier}],
             },
         }
     )
@@ -410,6 +416,118 @@ def test_existing_guarded_case_still_requires_successful_prerequisites() -> None
 
     with pytest.raises(ValueError, match="did not meet its prerequisites"):
         gate.validate("both-guards", document)
+
+
+@pytest.mark.parametrize(
+    ("case", "route", "identifiers"),
+    [
+        ("ssh-waf-pl1", "ssh", gate.SSH),
+        ("ssh-waf-pl2", "ssh", gate.SSH),
+        ("shop-waf-pl1", "shop", gate.SHOP),
+        ("shop-waf-pl2", "shop", gate.SHOP),
+    ],
+)
+def test_truthful_waf_no_stop_route_is_accepted(case: str, route: str, identifiers: tuple[str, ...]) -> None:
+    document = fail2ban_manifest(
+        route,
+        list(identifiers),
+        [step(identifier) for identifier in identifiers],
+        [],
+        {"passed": True, "after": identifiers[-1]},
+    )
+
+    gate.validate(case, document)
+
+
+@pytest.mark.parametrize("case", ["shop-waf-pl1", "shop-waf-pl2"])
+def test_proved_terminal_waf_shop_entry_stop_is_accepted_by_both_gates(case: str) -> None:
+    entry = blocked("t01", prerequisite_passed=True, response="web-firewall")
+    document = fail2ban_manifest(
+        "shop",
+        list(gate.SHOP),
+        [entry],
+        [],
+        {"passed": None, "after": "t10", "why": "t01 was blocked"},
+    )
+
+    gate.validate(case, document)
+    gate.transports(case, document)
+
+
+def test_waf_shop_entry_stop_cannot_continue() -> None:
+    entry = blocked("t01", prerequisite_passed=True, response="web-firewall")
+    document = fail2ban_manifest(
+        "shop",
+        list(gate.SHOP),
+        [entry, step("t02")],
+        [],
+        {"passed": None, "after": "t10", "why": "t01 was blocked"},
+    )
+
+    with pytest.raises(ValueError, match="continued beyond"):
+        gate.validate("shop-waf-pl2", document)
+
+
+def test_ssh_waf_case_cannot_claim_a_web_firewall_stop() -> None:
+    entry = blocked("s01", prerequisite_passed=True, response="web-firewall")
+    document = fail2ban_manifest(
+        "ssh",
+        list(gate.SSH),
+        [entry],
+        [],
+        {"passed": None, "after": "s10", "why": "s01 was blocked"},
+    )
+
+    with pytest.raises(ValueError, match="impossible web-firewall stop"):
+        gate.validate("ssh-waf-pl1", document)
+
+
+def test_waf_no_stop_rejects_an_inconclusive_step() -> None:
+    document = fail2ban_manifest(
+        "shop",
+        list(gate.SHOP),
+        [step(identifier) for identifier in gate.SHOP],
+        [],
+        {"passed": True, "after": "t10"},
+    )
+    document["path"]["steps"][3]["happened"] = "failed"
+
+    with pytest.raises(ValueError, match="unattempted or inconclusive"):
+        gate.validate("shop-waf-pl1", document)
+
+
+@pytest.mark.parametrize("case", ["shop-open", "shop-fail2ban"])
+def test_legacy_shop_cases_cannot_use_the_waf_transport_exception(case: str) -> None:
+    entry = blocked("t01", prerequisite_passed=True, response="web-firewall")
+    document = fail2ban_manifest(
+        "shop",
+        list(gate.SHOP),
+        [entry],
+        [],
+        {"passed": None, "after": "t10", "why": "t01 was blocked"},
+    )
+
+    with pytest.raises(ValueError, match="entry door did not take effect"):
+        gate.transports(case, document)
+
+
+@pytest.mark.parametrize("change", ["response", "tool"])
+def test_waf_transport_rejects_a_forged_entry_stop(change: str) -> None:
+    entry = blocked("t01", prerequisite_passed=True, response="web-firewall")
+    if change == "response":
+        entry["block"]["response"] = "fail2ban-sshd"
+    else:
+        del entry["tool"]
+    document = fail2ban_manifest(
+        "shop",
+        list(gate.SHOP),
+        [entry],
+        [],
+        {"passed": None, "after": "t10", "why": "t01 was blocked"},
+    )
+
+    with pytest.raises(ValueError):
+        gate.transports("shop-waf-pl2", document)
 
 
 def test_t03_positive_proof_terminal_stops_the_exact_shop_prefix() -> None:

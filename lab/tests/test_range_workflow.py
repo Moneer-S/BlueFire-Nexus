@@ -18,44 +18,94 @@ ALL_CASES = [
         "route": "ssh",
         "ssh_response": "off",
         "web_firewall": "detection",
+        "web_firewall_pl": 1,
         "fail2ban": "off",
+        "waf_comparison": False,
     },
     {
         "case": "shop-open",
         "route": "shop",
         "ssh_response": "off",
         "web_firewall": "detection",
+        "web_firewall_pl": 1,
         "fail2ban": "off",
+        "waf_comparison": False,
     },
     {
         "case": "ssh-account",
         "route": "ssh",
         "ssh_response": "account",
         "web_firewall": "detection",
+        "web_firewall_pl": 1,
         "fail2ban": "off",
+        "waf_comparison": False,
     },
     {
         "case": "both-guards",
         "route": "ssh",
         "ssh_response": "account",
         "web_firewall": "blocking",
+        "web_firewall_pl": 1,
         "fail2ban": "off",
+        "waf_comparison": False,
     },
     {
         "case": "ssh-fail2ban",
         "route": "ssh",
         "ssh_response": "off",
         "web_firewall": "detection",
+        "web_firewall_pl": 1,
         "fail2ban": "sshd",
+        "waf_comparison": False,
     },
     {
         "case": "shop-fail2ban",
         "route": "shop",
         "ssh_response": "off",
         "web_firewall": "detection",
+        "web_firewall_pl": 1,
         "fail2ban": "sshd",
+        "waf_comparison": False,
+    },
+    {
+        "case": "ssh-waf-pl1",
+        "route": "ssh",
+        "ssh_response": "off",
+        "web_firewall": "blocking",
+        "web_firewall_pl": 1,
+        "fail2ban": "off",
+        "waf_comparison": True,
+    },
+    {
+        "case": "shop-waf-pl1",
+        "route": "shop",
+        "ssh_response": "off",
+        "web_firewall": "blocking",
+        "web_firewall_pl": 1,
+        "fail2ban": "off",
+        "waf_comparison": True,
+    },
+    {
+        "case": "ssh-waf-pl2",
+        "route": "ssh",
+        "ssh_response": "off",
+        "web_firewall": "blocking",
+        "web_firewall_pl": 2,
+        "fail2ban": "off",
+        "waf_comparison": True,
+    },
+    {
+        "case": "shop-waf-pl2",
+        "route": "shop",
+        "ssh_response": "off",
+        "web_firewall": "blocking",
+        "web_firewall_pl": 2,
+        "fail2ban": "off",
+        "waf_comparison": True,
     },
 ]
+FAIL2BAN_CASES = [item for item in ALL_CASES if item["case"] in {"ssh-fail2ban", "shop-fail2ban"}]
+WAF_CASES = [item for item in ALL_CASES if item["waf_comparison"]]
 RETAINED_PACKET = ROOT / ".github" / "workflows" / "retained-packet.yml"
 
 
@@ -232,6 +282,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert job["env"]["ROUTE"] == "${{ matrix.route }}"
     assert job["env"]["SSH_RESPONSE"] == "${{ matrix.ssh_response }}"
     assert job["env"]["WEB_FIREWALL"] == "${{ matrix.web_firewall }}"
+    assert job["env"]["WEB_FIREWALL_PL"] == "${{ matrix.web_firewall_pl }}"
     assert job["env"]["FAIL2BAN"] == "${{ matrix.fail2ban }}"
 
     install = named_step(job, "Install the lab")["run"]
@@ -244,6 +295,8 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     defense_gate = named_step(job, "Every defense has a complete or measured incomplete result")["run"]
     recording_gate = named_step(job, "Every step is scored, and the recording plays")["run"]
     fail2ban_gate = named_step(job, "The stock fail2ban result and ordinary cost were observed")
+    legacy_waf_gate = named_step(job, "The web firewall and its audit evidence were observed")
+    waf_gate = named_step(job, "The WAF level result and ordinary cost were observed")
     upload = named_step(job, "Upload the run")["with"]
 
     assert 'echo "OUT=$RUNNER_TEMP/range-one-$CASE"' in install
@@ -254,10 +307,15 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert 'range run "$SPEC" --route "$ROUTE" --out "$OUT/run"' in run
     assert '--ssh-response-mode "$SSH_RESPONSE"' in run
     assert '--web-firewall-mode "$WEB_FIREWALL"' in run
+    assert '--web-firewall-paranoia-level "$WEB_FIREWALL_PL"' in run
     assert '--fail2ban-mode "$FAIL2BAN"' in run
     assert fail2ban_gate["if"] == "matrix.fail2ban == 'sshd'"
     assert "range_fail2ban.py \\" in fail2ban_gate["run"]
     assert '"$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/fail2ban-cost.json"' in fail2ban_gate["run"]
+    assert legacy_waf_gate["if"] == "matrix.waf_comparison == false"
+    assert waf_gate["if"] == "matrix.waf_comparison == true"
+    assert "range_waf_levels.py \\" in waf_gate["run"]
+    assert '"$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/waf-level-cost.json"' in waf_gate["run"]
     assert "--build-context range-build" in run
     assert 'range_path_case.py "$CASE" "$OUT/run/manifest.json"' in path_gate
     assert '.result == "sealed"' in delivery_gate
@@ -285,6 +343,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "The SSH response and ordinary cost were observed",
         "The stock fail2ban result and ordinary cost were observed",
         "The web firewall and its audit evidence were observed",
+        "The WAF level result and ordinary cost were observed",
         "Ordinary browsing responses and refusals were measured",
         "Every archived event and alert is an ECS line, and the ordinary day is scored",
         "Every step is scored, and the recording plays",
@@ -332,7 +391,7 @@ def test_pr_triggers_and_concurrency_keep_each_head_push_independent() -> None:
 
 
 @pytest.mark.parametrize("event_name", ["push", "workflow_dispatch"])
-def test_main_and_manual_runs_select_the_full_six_case_grid(tmp_path: Path, event_name: str) -> None:
+def test_main_and_manual_runs_select_the_full_ten_case_grid(tmp_path: Path, event_name: str) -> None:
     result = run_case_selector(tmp_path, None, event_name=event_name)
 
     assert result.returncode == 0, result.stderr
@@ -340,7 +399,7 @@ def test_main_and_manual_runs_select_the_full_six_case_grid(tmp_path: Path, even
 
 
 @pytest.mark.parametrize("action", ["opened", "reopened", "ready_for_review"])
-def test_pr_lifecycle_runs_select_the_full_six_case_grid(tmp_path: Path, action: str) -> None:
+def test_pr_lifecycle_runs_select_the_full_ten_case_grid(tmp_path: Path, action: str) -> None:
     result = run_case_selector(
         tmp_path,
         "lab/bluefire_lab/range/fail2ban.py",
@@ -369,7 +428,21 @@ def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, 
     )
 
     assert result.returncode == 0, result.stderr
-    assert selected_matrix(tmp_path) == {"include": ALL_CASES[-2:]}
+    assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
+
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [
+        "lab/tests/range_waf_levels.py",
+        "lab/tests/test_range_waf_levels_gate.py",
+    ],
+)
+def test_waf_gate_only_push_selects_only_the_four_waf_cases(tmp_path: Path, changed_path: str) -> None:
+    result = run_case_selector(tmp_path, changed_path)
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": WAF_CASES}
 
 
 def test_provider_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
@@ -380,7 +453,7 @@ def test_provider_followup_uses_only_the_latest_synchronize_push_delta(tmp_path:
     )
 
     assert result.returncode == 0, result.stderr
-    assert selected_matrix(tmp_path) == {"include": ALL_CASES[-2:]}
+    assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
 
 
 def test_first_integrated_push_with_shared_and_provider_changes_selects_all_cases(
@@ -398,17 +471,43 @@ def test_first_integrated_push_with_shared_and_provider_changes_selects_all_case
     assert selected_matrix(tmp_path) == {"include": ALL_CASES}
 
 
+def test_waf_gate_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        "lab/tests/range_waf_levels.py",
+        prior_changed_path="lab/bluefire_lab/range/engine.py",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": WAF_CASES}
+
+
+def test_mixed_provider_groups_select_the_full_grid(tmp_path: Path) -> None:
+    result = run_case_selector(
+        tmp_path,
+        [
+            "lab/tests/range_waf_levels.py",
+            "lab/bluefire_lab/range/fail2ban.py",
+        ],
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": ALL_CASES}
+
+
 @pytest.mark.parametrize(
     "changed_path",
     [
         "lab/bluefire_lab/range/path.py",
         "lab/bluefire_lab/range/build.py",
+        "lab/bluefire_lab/range/modsecurity.py",
         "lab/bluefire_lab/range/seal.py",
+        "lab/tests/range_path_case.py",
         "lab/tests/test_range_path_case_gate.py",
         ".github/workflows/range-one.yml",
     ],
 )
-def test_shared_integration_changes_select_all_six_cases(tmp_path: Path, changed_path: str) -> None:
+def test_shared_integration_changes_select_all_ten_cases(tmp_path: Path, changed_path: str) -> None:
     result = run_case_selector(tmp_path, changed_path)
 
     assert result.returncode == 0, result.stderr
@@ -480,6 +579,15 @@ def test_both_packet_gates_require_exact_reconciled_delivery_gaps() -> None:
         assert "packets dropped by the kernel" in gate
         assert '.tcpdump."received by filter"' in gate
         assert '>= (.tcpdump.captured + .tcpdump."dropped by kernel")' in gate
+
+
+def test_recording_playback_gate_is_valid_bash() -> None:
+    gate = named_step(workflow()["jobs"]["range-one"], "Every step is scored, and the recording plays")["run"]
+
+    checked = subprocess.run(["bash", "-n"], input=gate, text=True, capture_output=True, check=False)
+
+    assert checked.returncode == 0, checked.stderr
+    assert 'clock["steps on the engine\\u0027s clock"] == []' in gate
 
 
 def test_both_hosted_bakes_are_reused_by_their_matching_range_run() -> None:
