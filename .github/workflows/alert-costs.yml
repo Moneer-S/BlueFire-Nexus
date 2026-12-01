@@ -5,10 +5,14 @@ on:
     paths:
       - .github/workflows/alert-costs.yml
       - .github/scripts/build_alert_costs.py
+      - .github/scripts/build_sqlmap_alert_replay.py
       - .github/scripts/test_alert_cost_workflow.py
       - .github/scripts/test_alert_costs.py
+      - .github/scripts/test_sqlmap_alert_replay.py
       - .github/scripts/verify_alert_costs.py
+      - .github/scripts/verify_sqlmap_alert_replay.py
       - docs/assets/front/alert-costs.json
+      - lab/results/shop-sqlmap-alert-replay.json
   workflow_dispatch:
 
 permissions:
@@ -130,7 +134,8 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/pytest" -q \
             .github/scripts/test_alert_cost_workflow.py \
-            .github/scripts/test_alert_costs.py
+            .github/scripts/test_alert_costs.py \
+            .github/scripts/test_sqlmap_alert_replay.py
 
       - name: Derive the two-route result
         run: |
@@ -145,6 +150,17 @@ jobs:
             --shop-artifact-digest "$SHOP_ARTIFACT_DIGEST" \
             --out "$RUNNER_TEMP/result/alert-costs.json"
 
+      - name: Derive the shop sqlmap alert replay
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/build_sqlmap_alert_replay.py \
+            --source-run "$SOURCE_RUN" \
+            --source-head "$SOURCE_HEAD" \
+            --shop "${{ steps.retained.outputs.shop }}" \
+            --baseline docs/assets/front/alert-costs.json \
+            --shop-artifact-id "$SHOP_ARTIFACT_ID" \
+            --shop-artifact-digest "$SHOP_ARTIFACT_DIGEST" \
+            --out "$RUNNER_TEMP/result/shop-sqlmap-alert-replay.json"
+
       - name: Independently recompute every bucket and threshold
         run: |
           python3 .github/scripts/verify_alert_costs.py \
@@ -156,6 +172,16 @@ jobs:
             --ssh-artifact-id "$SSH_ARTIFACT_ID" \
             --shop-artifact-id "$SHOP_ARTIFACT_ID" \
             --ssh-artifact-digest "$SSH_ARTIFACT_DIGEST" \
+            --shop-artifact-digest "$SHOP_ARTIFACT_DIGEST"
+
+      - name: Independently verify the shop sqlmap alert replay
+        run: |
+          python3 .github/scripts/verify_sqlmap_alert_replay.py \
+            --result "$RUNNER_TEMP/result/shop-sqlmap-alert-replay.json" \
+            --shop "${{ steps.retained.outputs.shop }}" \
+            --source-run "$SOURCE_RUN" \
+            --source-head "$SOURCE_HEAD" \
+            --shop-artifact-id "$SHOP_ARTIFACT_ID" \
             --shop-artifact-digest "$SHOP_ARTIFACT_DIGEST"
 
       - name: A tracked result is the exact hosted result
@@ -174,10 +200,34 @@ jobs:
             echo "No tracked result yet; use only the hosted artifact from this run."
           fi
 
+      - name: The tracked sqlmap replay is the exact hosted result
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          tracked=lab/results/shop-sqlmap-alert-replay.json
+          if [[ -n "$BASE_SHA" ]] && git cat-file -e "$BASE_SHA:$tracked" 2>/dev/null && [[ ! -f "$tracked" ]]; then
+            echo "$tracked was removed" >&2
+            exit 1
+          fi
+          if [[ -f "$tracked" ]]; then
+            cmp "$tracked" "$RUNNER_TEMP/result/shop-sqlmap-alert-replay.json"
+          else
+            echo "No tracked replay yet; use only the hosted artifact from this run."
+          fi
+
       - name: Upload the independently verified result
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: retained-alert-costs
           path: ${{ runner.temp }}/result/alert-costs.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload the independently verified sqlmap replay
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shop-sqlmap-alert-replay
+          path: ${{ runner.temp }}/result/shop-sqlmap-alert-replay.json
           retention-days: 30
           if-no-files-found: error

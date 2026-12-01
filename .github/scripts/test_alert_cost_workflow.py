@@ -5,6 +5,8 @@ import yaml
 ROOT = Path(__file__).parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "alert-costs.yml"
 VERIFIER = ROOT / ".github" / "scripts" / "verify_alert_costs.py"
+REPLAY_BUILDER = ROOT / ".github" / "scripts" / "build_sqlmap_alert_replay.py"
+REPLAY_VERIFIER = ROOT / ".github" / "scripts" / "verify_sqlmap_alert_replay.py"
 
 
 def workflow() -> dict:
@@ -74,3 +76,36 @@ def test_hosted_result_is_independently_recomputed_and_exactly_compared() -> Non
     assert "import score" not in source
     assert "def _buckets(" in source
     assert "def _strictest(" in source
+
+
+def test_shop_sqlmap_replay_uses_one_retained_input_and_an_independent_verifier() -> None:
+    job = workflow()["jobs"]["retained-alert-costs"]
+    derive = step(job, "Derive the shop sqlmap alert replay")["run"]
+    verify = step(job, "Independently verify the shop sqlmap alert replay")["run"]
+    compare = step(job, "The tracked sqlmap replay is the exact hosted result")["run"]
+    upload = step(job, "Upload the independently verified sqlmap replay")
+    names = [item["name"] for item in job["steps"] if "name" in item]
+
+    assert ".github/scripts/build_sqlmap_alert_replay.py" in derive
+    assert ".github/scripts/verify_sqlmap_alert_replay.py" in verify
+    assert '--shop "${{ steps.retained.outputs.shop }}"' in derive
+    assert '--shop "${{ steps.retained.outputs.shop }}"' in verify
+    assert "--ssh " not in derive and "--ssh " not in verify
+    assert "--baseline docs/assets/front/alert-costs.json" in derive
+    assert 'cmp "$tracked" "$RUNNER_TEMP/result/shop-sqlmap-alert-replay.json"' in compare
+    assert "lab/results/shop-sqlmap-alert-replay.json" in compare
+    assert upload["uses"] == "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
+    assert upload["with"]["name"] == "shop-sqlmap-alert-replay"
+    assert upload["with"]["path"] == ("${{ runner.temp }}/result/shop-sqlmap-alert-replay.json")
+    assert names.index("Derive the shop sqlmap alert replay") < names.index(
+        "Independently verify the shop sqlmap alert replay"
+    )
+    assert names.index("Independently verify the shop sqlmap alert replay") < names.index(
+        "The tracked sqlmap replay is the exact hosted result"
+    )
+
+    builder = REPLAY_BUILDER.read_text(encoding="utf-8")
+    verifier = REPLAY_VERIFIER.read_text(encoding="utf-8")
+    assert "same_retained_input" in builder
+    assert "def _measure(" in verifier
+    assert "build_sqlmap_alert_replay" not in verifier
