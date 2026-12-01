@@ -109,7 +109,23 @@ def guest_script(scope, gateway, docker_host, other) -> bytes:
     )
     return f"""#!/bin/bash
 set -euo pipefail
-trap '/usr/bin/systemctl poweroff --no-block' EXIT
+echo "BLUEFIRE BOOT service-start"
+nic=""
+for address_path in /sys/class/net/*/address; do
+ if [[ "$(<"$address_path")" == "{MAC}" ]]; then
+  nic="$(basename "$(dirname "$address_path")")"
+  break
+ fi
+done
+if [[ -z "$nic" ]]; then
+ echo "BLUEFIRE BOOT tap-nic-missing"
+ exit 1
+fi
+ip link set dev "$nic" up
+ip address flush dev "$nic"
+ip address add {GUEST}/24 dev "$nic"
+ip route replace default via {GATEWAY} dev "$nic"
+echo "BLUEFIRE BOOT network-ready interface=$nic"
 mkdir -p /run/bluefire-probe-root
 cp /opt/bluefire-box/probe /run/bluefire-probe-root/probe
 tar -C /run/bluefire-probe-root -cf /run/bluefire-probe.tar .
@@ -130,15 +146,6 @@ echo "BOUNDARY RESULT passed"
 
 
 def ignition(probe: bytes, scope, gateway, docker_host, other):
-    network = f"""[Match]
-MACAddress={MAC}
-[Network]
-Address={GUEST}/24
-Gateway={GATEWAY}
-DNS=1.1.1.1
-IPv6AcceptRA=no
-LinkLocalAddressing=no
-""".encode()
     docker = (
         json.dumps(
             {
@@ -155,11 +162,12 @@ LinkLocalAddressing=no
     service = """[Unit]
 Description=Prove the externally enforced box boundary
 Requires=docker.service
-After=network-online.target docker.service
-Wants=network-online.target
+After=docker.service
+OnFailure=bluefire-box-poweroff.service
 [Service]
 Type=oneshot
 ExecStart=/opt/bluefire-box/run.sh
+ExecStartPost=/usr/bin/systemctl poweroff --no-block
 TimeoutStartSec=180
 StandardOutput=tty
 StandardError=tty
@@ -167,13 +175,18 @@ TTYPath=/dev/ttyS0
 [Install]
 WantedBy=multi-user.target
 """
+    poweroff = """[Unit]
+Description=Power off after a failed box boundary probe
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl poweroff --no-block
+"""
     return {
         "ignition": {"version": "3.4.0"},
         "storage": {
             "files": [
                 embedded("/opt/bluefire-box/probe", 0o755, probe),
                 embedded("/opt/bluefire-box/run.sh", 0o755, guest_script(scope, gateway, docker_host, other)),
-                embedded("/etc/systemd/network/10-bluefire-box.network", 0o644, network),
                 embedded("/etc/docker/daemon.json", 0o600, docker),
             ]
         },
@@ -182,6 +195,7 @@ WantedBy=multi-user.target
                 {"name": "docker.socket", "enabled": True},
                 {"name": "docker.service", "enabled": True},
                 {"name": "bluefire-box.service", "enabled": True, "contents": service},
+                {"name": "bluefire-box-poweroff.service", "contents": poweroff},
             ]
         },
     }
