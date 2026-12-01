@@ -28,17 +28,19 @@ def test_validate_starts_nothing_and_records_scope_and_pins() -> None:
     assert all("@sha256:" in image for image in result["images"].values())
 
 
-def test_hosted_proof_refuses_before_touching_docker_without_acknowledgement(tmp_path: Path) -> None:
+def test_rejected_proof_refuses_before_docker_or_output_mutation(tmp_path: Path) -> None:
     class DockerMustNotRun:
         def run(self, *_: object, **__: object) -> None:
             raise AssertionError("Docker was touched")
 
     out = tmp_path / "proof"
-    with pytest.raises(orchestrator.BoundaryError, match="throwaway-host acknowledgement"):
+    with pytest.raises(
+        orchestrator.BoundaryError, match="shared-kernel Docker proof is rejected and disabled"
+    ):
         orchestrator.prove(
             LAB / "box" / "scope.txt",
             out,
-            hosted=False,
+            hosted=True,
             docker=DockerMustNotRun(),  # type: ignore[arg-type]
         )
     assert not out.exists()

@@ -1435,7 +1435,12 @@ def prove(
     plant: str | None = None,
     docker: Docker | None = None,
 ) -> int:
-    """Run the privileged proof only after an explicit throwaway-host acknowledgement."""
+    """Refuse the rejected shared-kernel proof until the KVM path replaces it."""
+
+    raise BoundaryError(
+        "refused: the shared-kernel Docker proof is rejected and disabled; "
+        "the KVM-backed replacement is not integrated yet"
+    )
 
     if not hosted:
         raise BoundaryError(
