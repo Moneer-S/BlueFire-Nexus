@@ -515,6 +515,18 @@ The checks in `.github/workflows/checks.yml` run [gitleaks](https://github.com/g
 (MIT), a release binary pinned by digest, and [detect-secrets](https://github.com/Yelp/detect-secrets)
 (Apache-2.0) from PyPI.
 
+## The box: what it fetches and runs
+
+The box (`box/`, `.github/workflows/box.yml`) copies none of the following into this
+repository. Each is fetched or installed when the box is prepared and runs as a separate
+program.
+
+| Project | Pin | Licence | Use |
+|---|---|---|---|
+| [Flatcar Container Linux](https://www.flatcar.org/) | stable 4757.2.4, the published QEMU image, checked against the SHA-512 in `box/box.py` | A Linux distribution of many packages, each under its own licence; the image carries their notices | The operating system inside the box's virtual machine. It is booted as published |
+| [QEMU](https://www.qemu.org/) | the version packaged by the machine that hosts the box (8.2 on Ubuntu 24.04) | GPL-2.0-only, with parts under other licences | Runs the box's virtual machine |
+| [Python, Docker Official Image](https://hub.docker.com/_/python) | `python:3.12-slim` at the digest in `box/box.py` | PSF-2.0 for Python; the image's Debian packages keep their own licences | The image in which the box's check makes its tries, inside the box and as the stand-in targets |
+
 ## App checks and the one-command start: what they fetch
 
 None of the following is copied into this repository.
