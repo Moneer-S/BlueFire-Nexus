@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
 
 from bluefire_lab import __main__ as cli
+
+LAB = Path(__file__).resolve().parents[1]
 
 
 def test_box_validate_dispatches_without_hosted_permission(monkeypatch, tmp_path: Path, capsys) -> None:
@@ -134,3 +139,56 @@ def test_box_kvm_preflight_passes_explicit_hosted_acknowledgement(
     )
     assert called == [(out, cache, True)]
     assert '"acceleration": "kvm"' in capsys.readouterr().out
+
+
+def test_cli_import_and_kvm_preflight_do_not_require_evidence_module() -> None:
+    program = textwrap.dedent(
+        """
+        import importlib.abc
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        class RefuseEvidence(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "bluefire_lab.box.evidence":
+                    raise ModuleNotFoundError("evidence intentionally unavailable")
+                return None
+
+        sys.meta_path.insert(0, RefuseEvidence())
+        from bluefire_lab import __main__ as cli
+
+        cli.box_preflight.run = lambda out, cache, *, hosted: {
+            "passed": True,
+            "acceleration": "kvm",
+            "network_devices": 0,
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cache = root / "cache"
+            cache.mkdir()
+            result = cli.main([
+                "box",
+                "kvm-preflight",
+                "--out",
+                str(root / "proof"),
+                "--cache",
+                str(cache),
+                "--hosted",
+            ])
+        assert "bluefire_lab.box.evidence" not in sys.modules
+        raise SystemExit(result)
+        """
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", program],
+        cwd=LAB,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert '"network_devices": 0' in result.stdout

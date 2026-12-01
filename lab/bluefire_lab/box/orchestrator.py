@@ -12,12 +12,13 @@ import ipaddress
 import json
 import os
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from . import edge as edge_policy
-from . import evidence, vm
 from . import scope as box_scope
+from . import vm
 
 GATEWAY_PORT = 8000
 CANARY_PORT = 8080
@@ -27,6 +28,19 @@ _VALIDATION_OTHER_CONTAINER_ADDRESS = "198.18.0.10"
 
 class BoundaryError(RuntimeError):
     """A validation or proof failure that keeps the boundary closed."""
+
+
+def _argv_sha256(arguments: Sequence[str]) -> str:
+    """Hash one exact argv without importing the unfinished evidence package."""
+
+    if isinstance(arguments, (str, bytes)) or not arguments:
+        raise BoundaryError("QEMU argv must be a nonempty sequence")
+    encoded: list[bytes] = []
+    for index, argument in enumerate(arguments):
+        if type(argument) is not str or not argument or "\x00" in argument:
+            raise BoundaryError(f"QEMU argv[{index}] is invalid")
+        encoded.append(argument.encode("utf-8"))
+    return hashlib.sha256(b"\x00".join(encoded)).hexdigest()
 
 
 def _foundation_scope_endpoints(
@@ -146,7 +160,7 @@ def validate(scope_path: Path) -> dict[str, Any]:
             "machine": vm.QEMU_MACHINE,
             "acceleration": "kvm",
             "tcg_allowed": False,
-            "qemu_argv_sha256": evidence.argv_sha256(qemu),
+            "qemu_argv_sha256": _argv_sha256(qemu),
         },
         "scope": {
             "targets": [target.host for target in declared.targets],
@@ -212,6 +226,12 @@ def _publish_failure(out: Path, value: dict[str, Any]) -> None:
         os.chmod(staging, 0o755)
         _write_exclusive(staging / "failure.json", raw)
         _fsync_directory(staging)
+        from . import evidence
+
+        try:
+            evidence.verify(staging, expect_failure=True)
+        except evidence.EvidenceError as error:
+            raise BoundaryError(str(error)) from error
         staging.rename(out)
         published = True
         _fsync_directory(out.parent)
@@ -286,6 +306,8 @@ def prove(
 
 def verify(proof: Path, *, expect_failure: bool = False) -> dict[str, Any]:
     """Independently verify one retained normal or planted-break proof."""
+
+    from . import evidence
 
     try:
         return evidence.verify(proof, expect_failure=expect_failure)
