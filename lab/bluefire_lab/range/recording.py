@@ -1008,12 +1008,27 @@ def _waf_raw_response(
     return log_moment == audit_moment
 
 
+def _selected_goal_after(spec: dict, path: dict) -> str | None:
+    declared = spec.get("path")
+    routes = declared.get("routes") if isinstance(declared, dict) else None
+    route = path.get("route")
+    if not isinstance(routes, list) or not isinstance(route, str):
+        return None
+    matched = [entry for entry in routes if isinstance(entry, dict) and entry.get("name") == route]
+    if len(matched) != 1:
+        return None
+    goal = matched[0].get("goal")
+    after = goal.get("after") if isinstance(goal, dict) else None
+    return after if isinstance(after, str) and after else None
+
+
 def terminal_waf_recording(
     folder: Path,
     manifest: dict,
     path: dict,
     scored: dict,
     declared_steps: list[dict],
+    declared_goal_after: str | None,
 ) -> bool:
     """Prove the one false-race path that can still be recorded: a terminal WAF stop.
 
@@ -1049,7 +1064,8 @@ def terminal_waf_recording(
             or record.get("happened") != "blocked"
             or (record.get("check") or {}).get("result") != "fail"
             or record.get("turn") is not None
-            or record.get("why") != "a fresh ModSecurity transaction interrupted this attacker-origin request"
+            or not isinstance(record.get("why"), str)
+            or not record["why"].strip()
             or ecs.step_clock(record) != "daemon"
             or not isinstance(started_ns, int)
             or isinstance(started_ns, bool)
@@ -1073,8 +1089,10 @@ def terminal_waf_recording(
             not isinstance(goal, dict)
             or "passed" not in goal
             or goal["passed"] is not None
-            or goal.get("after") == "t01"
-            or goal.get("why") != "not checked because step t01 was blocked by a proved response"
+            or not isinstance(declared_goal_after, str)
+            or goal.get("after") != declared_goal_after
+            or not isinstance(goal.get("why"), str)
+            or not goal["why"].strip()
         ):
             return False
         score_steps = scored.get("steps")
@@ -1101,15 +1119,7 @@ def terminal_waf_recording(
         ):
             return False
         race = scored.get("race")
-        expected_race = {
-            "start": record["started"],
-            "started by": "t01",
-            "result": False,
-            "not reached": "the goal was not reached",
-            "says": "not a result, the clocks are not shown to agree: no alert; the goal was not reached",
-        }
         clock = scored.get("clock")
-        manager_lag = clock.get("manager's time against the line's") if isinstance(clock, dict) else None
 
         def zero_integer(value: object) -> bool:
             return type(value) is int and value == 0
@@ -1118,7 +1128,15 @@ def terminal_waf_recording(
             return isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0
 
         if (
-            race != expected_race
+            not isinstance(race, dict)
+            or race.get("start") != record["started"]
+            or race.get("started by") != "t01"
+            or race.get("result") is not False
+            or any(key in race for key in ("first alert", "first_alert_seconds", "reached", "goal_seconds"))
+            or not isinstance(race.get("not reached"), str)
+            or not race["not reached"].strip()
+            or not isinstance(race.get("says"), str)
+            or not race["says"].strip()
             or not isinstance(clock, dict)
             or clock.get("agree") is not False
             or not zero_integer(clock.get("program starts checked"))
@@ -1129,8 +1147,6 @@ def terminal_waf_recording(
             or not zero_number(clock.get("most seconds before a step's start"))
             or not zero_number(clock.get("most seconds after a step's end"))
             or clock.get("steps on the engine's clock") != []
-            or not isinstance(manager_lag, dict)
-            or not zero_integer(manager_lag.get("earlier than the line"))
         ):
             return False
 
@@ -1248,7 +1264,9 @@ def build(folder: Path) -> dict:
         )
     declared_steps = selected_path_steps(spec, path)
     timing_verified = race.get("result") is True
-    if not timing_verified and not terminal_waf_recording(folder, manifest, path, scored, declared_steps):
+    if not timing_verified and not terminal_waf_recording(
+        folder, manifest, path, scored, declared_steps, _selected_goal_after(spec, path)
+    ):
         # A step on the engine's clock, or a program start outside its step: the times are not shown to agree.
         raise ValueError(f"the run's race is not a result, so no recording is written: {race.get('says')}")
     alert_level = scored["alert_level"]

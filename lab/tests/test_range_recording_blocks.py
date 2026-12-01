@@ -25,6 +25,7 @@ WAF_CURSOR_START = T01_STARTED_NS - 46_544_524
 WAF_CURSOR_START_DIE = T01_STARTED_NS - 22_340_474
 WAF_CURSOR_END = T01_ENDED_NS + 129_198_515
 WAF_CURSOR_END_DIE = T01_ENDED_NS + 157_119_796
+WAF_GOAL_AFTER = "t10"
 
 
 def recording_manifest() -> dict:
@@ -465,12 +466,30 @@ def test_mode_nonzero_exit_or_absent_effect_cannot_replace_positive_response_pro
 def test_exact_terminal_waf_stop_is_the_only_unverified_race_recording_path(tmp_path: Path) -> None:
     manifest, path, scored, declared = terminal_waf_case(tmp_path)
 
-    assert recording.terminal_waf_recording(tmp_path, manifest, path, scored, declared) is True
+    assert (
+        recording.terminal_waf_recording(tmp_path, manifest, path, scored, declared, WAF_GOAL_AFTER) is True
+    )
     assert scored["clock"]["agree"] is False
     assert scored["race"]["result"] is False
 
     (tmp_path / score.EVENTS_FILE).unlink()
-    assert recording.terminal_waf_recording(tmp_path, manifest, path, scored, declared) is True
+    assert (
+        recording.terminal_waf_recording(tmp_path, manifest, path, scored, declared, WAF_GOAL_AFTER) is True
+    )
+
+
+def test_terminal_waf_recording_does_not_treat_copy_or_manager_lag_as_block_proof(
+    tmp_path: Path,
+) -> None:
+    manifest, path, scored, declared = terminal_waf_case(tmp_path)
+    path["goal"]["why"] = "goal copy changed"
+    scored["race"]["not reached"] = "goal-state copy changed"
+    scored["race"]["says"] = "race copy changed"
+    scored["clock"]["manager's time against the line's"]["earlier than the line"] = 7
+
+    assert (
+        recording.terminal_waf_recording(tmp_path, manifest, path, scored, declared, WAF_GOAL_AFTER) is True
+    )
 
 
 def built_terminal_waf_recording(tmp_path: Path) -> tuple[dict, dict]:
@@ -652,9 +671,9 @@ def test_app_limits_unverified_timing_to_one_terminal_blocked_stopped_step(
         ),
         lambda manifest, path, scored, declared: path["goal"].update({"passed": True}),
         lambda manifest, path, scored, declared: path["goal"].pop("passed"),
-        lambda manifest, path, scored, declared: path["goal"].update(
-            {"why": "not checked for another reason"}
-        ),
+        lambda manifest, path, scored, declared: path["goal"].pop("after"),
+        lambda manifest, path, scored, declared: path["goal"].update({"after": "garbage"}),
+        lambda manifest, path, scored, declared: path["goal"].update({"after": "s11"}),
         lambda manifest, path, scored, declared: manifest["web_firewall"].pop("error"),
         lambda manifest, path, scored, declared: manifest["web_firewall"]["path_window"].pop("error"),
         lambda manifest, path, scored, declared: path["steps"][0].update({"time_source": "engine"}),
@@ -679,7 +698,9 @@ def test_app_limits_unverified_timing_to_one_terminal_blocked_stopped_step(
         "continued-prefix",
         "fabricated-goal",
         "missing-goal-passed-sentinel",
-        "other-unreached-reason",
+        "missing-goal-after",
+        "unknown-goal-after",
+        "wrong-route-goal-after",
         "missing-firewall-error-sentinel",
         "missing-window-error-sentinel",
         "engine-timed-step",
@@ -695,7 +716,9 @@ def test_terminal_waf_recording_refuses_any_path_or_score_relaxation(tmp_path: P
     manifest, path, scored, declared = terminal_waf_case(tmp_path)
     change(manifest, path, scored, declared)
 
-    assert recording.terminal_waf_recording(tmp_path, manifest, path, scored, declared) is False
+    assert (
+        recording.terminal_waf_recording(tmp_path, manifest, path, scored, declared, WAF_GOAL_AFTER) is False
+    )
 
 
 @pytest.mark.parametrize(
@@ -719,4 +742,6 @@ def test_terminal_waf_recording_refuses_mutated_retained_receipts(tmp_path: Path
         events[0]["Action"] = "exec_start: bash -c true"
         ecs.write(tmp_path / "docker-events.ndjson", events)
 
-    assert recording.terminal_waf_recording(tmp_path, manifest, path, scored, declared) is False
+    assert (
+        recording.terminal_waf_recording(tmp_path, manifest, path, scored, declared, WAF_GOAL_AFTER) is False
+    )
