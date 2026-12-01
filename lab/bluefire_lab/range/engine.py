@@ -85,7 +85,7 @@ from . import (
 )
 from . import path as range_path
 from . import recording as range_recording
-from .spec import Spec, SpecError, load, parse, read
+from .spec import Spec, SpecError, load, matrix, parse, read
 
 EXIT_OK = 0
 EXIT_REFUSED = 1
@@ -502,6 +502,7 @@ class Run:
         self.fail2ban_mode = fail2ban_mode
         self.fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
         self._fail2ban_attempts: dict[int, dict] = {}
+        self._fail2ban_ordinary_snapshot: dict | None = None
         self.web_firewall_mode = web_firewall_mode
         self.web_firewall_host = modsecurity.host_for(spec, web_firewall_mode)
         # A validated context rendered before a hosted Bake, or a private temporary one for a direct run.
@@ -1456,16 +1457,206 @@ class Run:
             self.write()
         return proof
 
+    def _fail2ban_response_rejections(
+        self, status_text: str, nft_text: str
+    ) -> tuple[list[dict], set[tuple[str, str, str, int]]]:
+        """Judge exact live edge/22 response state for the final seal.
+
+        A shared edge remains a normal must-connect edge unless both the stock jail ticket and
+        the concrete nftables input-hook reject name the source's address. The declared clean
+        control is never turned into an allowed rejection.
+        """
+
+        record = self.manifest["fail2ban"]
+        if record is None or self.fail2ban_mode != fail2ban.SSHD or record.get("verified") is not True:
+            raise EngineError("the verified stock fail2ban runtime is absent from the response seal")
+        control = record.get("control")
+        if (
+            not isinstance(control, Mapping)
+            or control.get("host") != fail2ban.CONTROL_HOST
+            or control.get("target_host") != fail2ban.HOST
+            or control.get("network") != "edge"
+        ):
+            raise EngineError("the response seal has no declared clean fail2ban control edge")
+
+        checks = []
+        rejections: set[tuple[str, str, str, int]] = set()
+        control_seen = False
+        for probe in matrix(self.spec):
+            if (
+                probe.must != "connect"
+                or probe.target != fail2ban.HOST
+                or probe.network != "edge"
+                or probe.port != fail2ban.PORT
+            ):
+                continue
+            source_ip = ((self.manifest["containers"].get(probe.source) or {}).get("addresses") or {}).get(
+                probe.network
+            )
+            if not isinstance(source_ip, str) or not source_ip:
+                raise EngineError(f"the response seal has no {probe.network} address for {probe.source}")
+            status = fail2ban.parse_status(status_text, source_ip)
+            membership = fail2ban.nft_ban(nft_text, source_ip)
+            ticket_banned = status["banned"] is True
+            nft_banned = membership is not None
+            agrees = ticket_banned == nft_banned
+            is_control = probe.source == control["host"]
+            if is_control:
+                if source_ip != control.get("source_ip"):
+                    raise EngineError(
+                        "the response seal control address differs from the verified fail2ban control"
+                    )
+                control_seen = True
+                agrees = agrees and not ticket_banned
+            checks.append(
+                seal.check(
+                    "response: clean control state" if is_control else "response: live SSH reject state",
+                    probe.label,
+                    "fail2ban-client status sshd; nft --json list ruleset",
+                    {
+                        "source_ip": source_ip,
+                        "ticket_banned": ticket_banned,
+                        "nftables": membership,
+                    },
+                    (
+                        "absent from both the ticket and the nftables reject set"
+                        if is_control
+                        else "ticket and exact nftables TCP/22 reject membership agree"
+                    ),
+                    agrees,
+                )
+            )
+            if agrees and ticket_banned and not is_control:
+                rejections.add((probe.source, probe.target, probe.network, probe.port))
+
+        if not control_seen:
+            raise EngineError("the response seal matrix has no declared clean fail2ban control probe")
+        return checks, rejections
+
+    def snapshot_fail2ban_ordinary(
+        self,
+    ) -> tuple[list[dict], set[tuple[str, str, str, int]]]:
+        """Retain the ordinary source's live response state before the final seal.
+
+        The copied job counters are not available until collection. ``measure_fail2ban_ordinary``
+        combines them with this same snapshot later instead of taking a later, expiry-prone view.
+        """
+
+        record = self.manifest["fail2ban"]
+        if record is None:
+            return [], set()
+        if self._fail2ban_ordinary_snapshot is not None:
+            snapshot = self._fail2ban_ordinary_snapshot
+            return self._fail2ban_response_rejections(snapshot["status_text"], snapshot["nft_text"])
+        if "ordinary" in record["raw"]:
+            error = (record.get("ordinary") or {}).get("error")
+            detail = (
+                error
+                if isinstance(error, str)
+                else "the prior ordinary fail2ban live snapshot did not complete"
+            )
+            return [
+                seal.check(
+                    "response: live SSH reject state",
+                    "stock fail2ban sshd jail",
+                    "fail2ban-client status sshd; nft --json list ruleset",
+                    detail,
+                    "a valid ticket/nftables snapshot with a clean control",
+                    False,
+                )
+            ], set()
+        root = "raw/response/fail2ban/ordinary"
+        raw: dict[str, object] = {}
+        record["raw"]["ordinary"] = raw
+        try:
+            if self.fail2ban_mode != fail2ban.SSHD or record.get("verified") is not True:
+                raise EngineError("the stock fail2ban runtime was not verified before the response seal")
+            source_host = "client"
+            target_host = self.fail2ban_host
+            assert target_host is not None
+            common = [
+                network
+                for network in self.spec.hosts[source_host].networks
+                if network in self.spec.hosts[target_host].networks
+            ]
+            if common != ["edge"]:
+                raise EngineError("the ordinary fail2ban source has no single declared edge to web")
+            source_ip = (self.manifest["containers"][source_host].get("addresses") or {}).get("edge")
+            if not isinstance(source_ip, str) or not source_ip:
+                raise EngineError("the ordinary fail2ban source address was not recorded by the seal")
+            cursor_done = self.execute(
+                self.containers[target_host],
+                fail2ban.cursor_probe(),
+                30,
+                "engine:fail2ban-ordinary",
+            )
+            raw["cursor"] = self._fail2ban_text(f"{root}/cursor.txt", cursor_done.stdout)
+            if cursor_done.returncode != 0:
+                raise EngineError("the ordinary fail2ban state probe failed")
+            cursor = fail2ban.parse_cursor(
+                cursor_done.stdout,
+                step="ordinary",
+                source_host=source_host,
+                target_host=target_host,
+                source_ip=source_ip,
+            )
+            raw["status"] = self._fail2ban_text(f"{root}/status.txt", cursor.before_status + "\n")
+            raw["nft"] = self._fail2ban_text(f"{root}/nft.json", cursor.before_nft + "\n")
+            tcp_done = self.execute(
+                self.containers[source_host],
+                fail2ban.tcp_probe(target_host),
+                10,
+                "engine:fail2ban-ordinary-tcp",
+            )
+            raw["tcp"] = self._fail2ban_process(f"{root}/tcp.txt", tcp_done)
+            tcp = fail2ban.parse_tcp(tcp_done.returncode, tcp_done.stdout, tcp_done.stderr)
+            snapshot = {
+                "source_host": source_host,
+                "source_ip": source_ip,
+                "status_text": cursor.before_status,
+                "nft_text": cursor.before_nft,
+                "tcp": tcp,
+            }
+            checks, rejections = self._fail2ban_response_rejections(cursor.before_status, cursor.before_nft)
+            self._fail2ban_ordinary_snapshot = snapshot
+        except Exception as error:
+            detail = f"{type(error).__name__}: {error}"[:500]
+            record["ordinary"] = {"measured": False, "error": detail}
+            record["error"] = detail
+            self.write()
+            return [
+                seal.check(
+                    "response: live SSH reject state",
+                    "stock fail2ban sshd jail",
+                    "fail2ban-client status sshd; nft --json list ruleset",
+                    detail,
+                    "a valid ticket/nftables snapshot with a clean control",
+                    False,
+                )
+            ], set()
+        self.write()
+        return checks, rejections
+
     def measure_fail2ban_ordinary(self) -> None:
-        """Measure actual SSH/monitor starts, successes and the shared source's live ban effect."""
+        """Combine copied job counts with the already-retained live ordinary response snapshot."""
 
         record = self.manifest["fail2ban"]
         if record is None:
             return
         root = "raw/response/fail2ban/ordinary"
-        raw: dict[str, object] = {}
-        record["raw"]["ordinary"] = raw
+        if self._fail2ban_ordinary_snapshot is None and "ordinary" not in record["raw"]:
+            checks, _rejections = self.snapshot_fail2ban_ordinary()
+            if not seal.passed(checks):
+                error = (record.get("ordinary") or {}).get("error")
+                raise EngineError(
+                    "the ordinary fail2ban live snapshot failed"
+                    + (f": {error}" if isinstance(error, str) else "")
+                )
         try:
+            raw = record["raw"].get("ordinary")
+            snapshot = self._fail2ban_ordinary_snapshot
+            if not isinstance(raw, dict) or not isinstance(snapshot, dict):
+                raise EngineError("the ordinary fail2ban live snapshot was not retained before the seal")
             activity_record = self.manifest.get("activity")
             if not isinstance(activity_record, dict) or not activity_record.get("jobs"):
                 raise EngineError("the ordinary activity was not counted from its copied raw logs")
@@ -1528,52 +1719,12 @@ class Run:
                 )
             raw["counters"] = self._fail2ban_json(f"{root}/counters.txt", receipts)
             raw["activity"] = activity_files
-
-            source_host = "client"
-            target_host = self.fail2ban_host
-            assert target_host is not None
-            common = [
-                network
-                for network in self.spec.hosts[source_host].networks
-                if network in self.spec.hosts[target_host].networks
-            ]
-            if common != ["edge"]:
-                raise EngineError("the ordinary fail2ban source has no single declared edge to web")
-            source_ip = (self.manifest["containers"][source_host].get("addresses") or {}).get("edge")
-            if not isinstance(source_ip, str) or not source_ip:
-                raise EngineError("the ordinary fail2ban source address was not recorded by the seal")
-            cursor_done = self.execute(
-                self.containers[target_host],
-                fail2ban.cursor_probe(),
-                30,
-                "engine:fail2ban-ordinary",
-            )
-            raw["cursor"] = self._fail2ban_text(f"{root}/cursor.txt", cursor_done.stdout)
-            if cursor_done.returncode != 0:
-                raise EngineError("the ordinary fail2ban state probe failed")
-            cursor = fail2ban.parse_cursor(
-                cursor_done.stdout,
-                step="ordinary",
-                source_host=source_host,
-                target_host=target_host,
-                source_ip=source_ip,
-            )
-            raw["status"] = self._fail2ban_text(f"{root}/status.txt", cursor.before_status + "\n")
-            raw["nft"] = self._fail2ban_text(f"{root}/nft.json", cursor.before_nft + "\n")
-            tcp_done = self.execute(
-                self.containers[source_host],
-                fail2ban.tcp_probe(target_host),
-                10,
-                "engine:fail2ban-ordinary-tcp",
-            )
-            raw["tcp"] = self._fail2ban_process(f"{root}/tcp.txt", tcp_done)
-            tcp = fail2ban.parse_tcp(tcp_done.returncode, tcp_done.stdout, tcp_done.stderr)
             record["ordinary"] = fail2ban.ordinary_record(
-                source_host=source_host,
-                source_ip=source_ip,
-                status_text=cursor.before_status,
-                nft_text=cursor.before_nft,
-                tcp=tcp,
+                source_host=snapshot["source_host"],
+                source_ip=snapshot["source_ip"],
+                status_text=snapshot["status_text"],
+                nft_text=snapshot["nft_text"],
+                tcp=snapshot["tcp"],
                 jobs=jobs,
             )
         except Exception as error:
@@ -3093,7 +3244,11 @@ class Run:
                 key=lambda address: (ipaddress.ip_address(address).version, ipaddress.ip_address(address)),
             )
 
-    def dynamic_checks(self, services_up: bool = True) -> list[dict]:
+    def dynamic_checks(
+        self,
+        services_up: bool = True,
+        response_rejections: set[tuple[str, str, str, int]] | None = None,
+    ) -> list[dict]:
         """Checks d, e and f, on the running containers.
 
         With `services_up` false, before the ready gate, only what needs no
@@ -3114,7 +3269,15 @@ class Run:
         try:
             targets = seal.canary_targets(daemon_networks, range_subnets, held, self.rootless)
             plans = {
-                host: seal.plan_for(spec, host, by_host, subnets, (targets, canary.port), services_up)
+                host: seal.plan_for(
+                    spec,
+                    host,
+                    by_host,
+                    subnets,
+                    (targets, canary.port),
+                    services_up,
+                    response_rejections=response_rejections,
+                )
                 for host in spec.hosts
             }
             results: dict[str, tuple[list[str], subprocess.CompletedProcess | None]] = {}
@@ -3210,15 +3373,25 @@ class Run:
             )
         return checks
 
-    def sealed_checks(self, watch_command: str, services_up: bool) -> list[dict]:
+    def sealed_checks(
+        self,
+        watch_command: str,
+        services_up: bool,
+        response_rejections: set[tuple[str, str, str, int]] | None = None,
+    ) -> list[dict]:
         """The static checks on the started range, the checks inside it, and the event watch.
 
         The Wazuh versions are read again in every phase after the ready gate, and never before it.
         """
 
+        dynamic = (
+            self.dynamic_checks(services_up)
+            if response_rejections is None
+            else self.dynamic_checks(services_up, response_rejections)
+        )
         return (
             self.static_checks(started=True)
-            + self.dynamic_checks(services_up)
+            + dynamic
             + (self.wazuh_pins() if self.spec.wazuh and services_up else [])
             + [self.watch.check(watch_command)]
         )
@@ -3525,9 +3698,17 @@ class Run:
             if self.plan and self.plan.steps:
                 self.run_path()
             self.hold_window()
+            response_checks: list[dict] = []
+            response_rejections: set[tuple[str, str, str, int]] = set()
             if self.spec.activity:
                 self.activity_tail()
-            after = self.sealed_checks(watch_command, services_up=True)
+                response_checks, response_rejections = self.snapshot_fail2ban_ordinary()
+            if response_rejections:
+                after = response_checks + self.sealed_checks(
+                    watch_command, services_up=True, response_rejections=response_rejections
+                )
+            else:
+                after = response_checks + self.sealed_checks(watch_command, services_up=True)
             if not self.phase("after path", after):
                 reason = last_seal_reason(self.manifest.get("path"), failing(after))
                 return code
