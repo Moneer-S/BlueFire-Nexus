@@ -33,7 +33,6 @@ jobs:
     env:
       FLATCAR_VERSION: 4757.2.4
       FLATCAR_ARCHIVE: flatcar_production_qemu_image.img.bz2
-      FLATCAR_SHA512: aee27ee6a77a01b50ca3c8b8e15af829b50539629f1d22f9e2ce12e8c42d598a644504baf61a3fb4429c98498a0b0ea019dfd629cd77407855871f60c1368070
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -52,12 +51,25 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils nftables bzip2
 
-      - name: Fetch the pinned guest and build the probe
+      - name: Verify the guest with its published release checksum
         run: |
           url="https://stable.release.flatcar-linux.net/amd64-usr/$FLATCAR_VERSION/$FLATCAR_ARCHIVE"
           archive="$RUNNER_TEMP/$FLATCAR_ARCHIVE"
+          digests="$archive.DIGESTS"
           curl --fail --location --retry 3 --output "$archive" "$url"
-          echo "$FLATCAR_SHA512  $archive" | sha512sum --check -
+          curl --fail --location --retry 3 --output "$digests" "$url.DIGESTS"
+          mapfile -t sha512_lines < <(
+            awk -v archive="$FLATCAR_ARCHIVE" '
+              $2 == archive && length($1) == 128 && $1 ~ /^[0-9a-f]+$/ {
+                print $1 "  " $2
+              }
+            ' "$digests"
+          )
+          if [[ "${#sha512_lines[@]}" -ne 1 ]]; then
+            echo "The published release file must contain exactly one SHA-512 for $FLATCAR_ARCHIVE."
+            exit 1
+          fi
+          printf '%s\n' "${sha512_lines[0]}" | (cd "$RUNNER_TEMP" && sha512sum --check --strict -)
           bzip2 --decompress --keep "$archive"
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' \
             -o "$RUNNER_TEMP/boundary-probe" box/boundary_probe.go

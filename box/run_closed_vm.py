@@ -357,10 +357,19 @@ def run(scope_file: Path, work: Path, probe: Path, base_image: Path):
         baseline_public()
         document = ignition(probe.read_bytes(), scope_endpoint, gateway_endpoint, docker_endpoint, other_endpoint)
         ignition_path.write_text(json.dumps(document, separators=(",", ":")) + "\n", encoding="utf-8")
-        result = cmd(qemu_args(overlay, ignition_path, serial_path), check=False, timeout=240)
+        try:
+            result = cmd(qemu_args(overlay, ignition_path, serial_path), check=False, timeout=240)
+        except subprocess.TimeoutExpired as error:
+            serial = serial_path.read_text(encoding="utf-8", errors="replace") if serial_path.exists() else ""
+            tail = serial[-4000:] or "<serial log empty>"
+            raise BoundaryError(f"KVM guest timed out after {error.timeout}s; guest serial tail:\n{tail}") from error
         serial = serial_path.read_text(encoding="utf-8", errors="replace") if serial_path.exists() else ""
         if result.returncode:
-            raise BoundaryError(f"KVM guest failed: {(result.stderr or result.stdout or serial)[-2000:]}")
+            process_tail = (result.stderr or result.stdout).strip()[-1000:]
+            serial_tail = serial[-4000:] or "<serial log empty>"
+            raise BoundaryError(
+                f"KVM guest failed: {process_tail}\nguest serial tail:\n{serial_tail}"
+            )
         parse_observations(serial)
         rules = cmd(["nft", "list", "table", "inet", TABLE]).stdout
         rejected = sum(int(n) for n in re.findall(r"counter packets (\d+) bytes \d+ reject", rules))
