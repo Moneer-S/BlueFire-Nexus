@@ -55,7 +55,19 @@ from .. import atomic
 from ..report import count
 from . import block_proof, build
 from . import transport as step_transport
-from .spec import PathEdge, RouteStep, Spec, SpecError, ToolRouteStep, home, read
+from .spec import (
+    BLOCK_RESPONSES,
+    FAIL2BAN_RESPONSE,
+    WEB_FIREWALL_RESPONSE,
+    PathEdge,
+    RouteStep,
+    Spec,
+    SpecError,
+    ToolRouteStep,
+    block_candidates,
+    home,
+    read,
+)
 
 STEP_KEYS = {
     "id",
@@ -86,6 +98,33 @@ PREREQ_SECONDS = 120
 CHECK_SECONDS = 120
 CLEANUP_SECONDS = 120
 KILL_SECONDS = 60
+SSH_CONNECTION_REFUSED = "ssh: connect to host web port 22: Connection refused"
+
+
+def ssh_denial_receipt(
+    exit_code: object,
+    stderr: object,
+    *,
+    phase: str,
+) -> dict[str, object] | None:
+    """Describe only the exact OpenSSH refusal produced by stock web:22 reject."""
+
+    if (
+        type(exit_code) is not int
+        or exit_code != 255
+        or phase not in ("step", "prerequisite")
+        or stderr not in (f"{SSH_CONNECTION_REFUSED}\n", f"{SSH_CONNECTION_REFUSED}\r\n")
+    ):
+        return None
+    return {
+        "phase": phase,
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+
+
 # How long the engine waits for the daemon's events of an exec after the command returned.
 EVENT_SECONDS = 15
 # How much longer it waits when they are late: the time the event watch is given to settle. A command
@@ -167,8 +206,8 @@ class Step:
     setup_argv: tuple[str, ...] = ()
     post_argv: tuple[str, ...] = ()
     credential_path: str | None = None
-    # A response id opts the step into positive proof. It is not itself evidence of a block.
-    blocked_by: str | None = None
+    # Response ids opt the step into positive proof. A tuple preserves a YAML candidate list.
+    blocked_by: str | tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -199,6 +238,14 @@ class Plan:
     route: str | None = None
     routes: tuple[RoutePlan, ...] = ()
     edges: tuple[PathEdge, ...] = ()
+
+
+@dataclass(frozen=True)
+class _BlockCursor:
+    """One prepared response candidate and its opaque runtime cursor."""
+
+    response_id: str
+    cursor: object
 
 
 def _raw_section(spec: Spec) -> dict | None:
@@ -374,14 +421,26 @@ def _reached(step_id: str, host: str, text: str, what: str, spec: Spec) -> None:
             )
 
 
-def _blocked_by(value: object, where: str) -> str | None:
-    """A closed response id. Its presence opts into proof; it never proves a block."""
+def _blocked_by(value: object, where: str) -> str | tuple[str, ...] | None:
+    """Closed scalar-or-list response ids. Their presence never proves a block."""
 
     if value is None:
         return None
-    if value not in ("ssh-account", "web-firewall"):
-        raise SpecError(f"{where}: blocked_by must be ssh-account or web-firewall")
-    return value
+    if isinstance(value, str):
+        candidates = (value,)
+        retained: str | tuple[str, ...] = value
+    elif isinstance(value, list):
+        if not 2 <= len(value) <= len(BLOCK_RESPONSES):
+            raise SpecError(f"{where}: blocked_by lists two or three response candidates")
+        if not all(isinstance(candidate, str) for candidate in value) or len(set(value)) != len(value):
+            raise SpecError(f"{where}: blocked_by response candidates must be unique strings")
+        candidates = tuple(value)
+        retained = candidates
+    else:
+        raise SpecError(f"{where}: blocked_by must be one response id or a list of response ids")
+    if any(candidate not in BLOCK_RESPONSES for candidate in candidates):
+        raise SpecError(f"{where}: blocked_by must use only {', '.join(BLOCK_RESPONSES)}")
+    return retained
 
 
 def _tool_step(
@@ -404,6 +463,7 @@ def _tool_step(
 
     targets = value.get("to")
     targets = [targets] if isinstance(targets, str) else targets
+    blocked_by = _blocked_by(value.get("blocked_by"), f"step {step_id}")
     matches = (
         value.get("name") == declared.name
         and value.get("host") == declared.host
@@ -416,7 +476,7 @@ def _tool_step(
         and value.get("check") == declared.check
         and tuple(value.get("expect", ())) == declared.expect
         and str(value.get("plain", "")).strip() == declared.plain
-        and value.get("blocked_by") == declared.blocked_by
+        and blocked_by == declared.blocked_by
     )
     if not matches:
         raise SpecError(f"step {step_id}: the published-tool declaration differs from the typed spec")
@@ -912,6 +972,17 @@ def happened(
     return INCONCLUSIVE, "the effect check itself could not be run"
 
 
+def _unproved_response_prerequisite(step: Step, record: dict) -> bool:
+    """A real fail2ban-windowed SSH prerequisite failed without a proved block."""
+
+    return (
+        FAIL2BAN_RESPONSE in block_candidates(getattr(step, "blocked_by", None))
+        and record.get("prereq_passed") is False
+        and record.get("exit_code") is not None
+        and record.get("happened") == INCONCLUSIVE
+    )
+
+
 def fill(text: str, addresses: dict[str, dict[str, str]]) -> str:
     """Put each host's address in each {ip:<host>@<network>}."""
 
@@ -1212,10 +1283,12 @@ class Executor:
         target = (
             step.transport.target if step.transport is not None else (step.to[0] if step.to else step.host)
         )
+        found["_source_host"] = source
+        found["_target_host"] = target
         shared = sorted(set(self.addresses.get(source, {})) & set(self.addresses.get(target, {})))
         if len(shared) == 1:
             found["_source_ip"] = self.addresses[source][shared[0]]
-        if step.blocked_by == "web-firewall" and step.tool == "sqlmap":
+        if WEB_FIREWALL_RESPONSE in block_candidates(step.blocked_by) and step.tool == "sqlmap":
             target_url = urlsplit(str(step.args.get("url", "")))
             found["_request"] = {
                 "uri_path": target_url.path,
@@ -1224,29 +1297,77 @@ class Executor:
             }
         return found
 
-    def prepare_block(self, step: Step, record: dict) -> object | None:
-        """Snapshot fresh response evidence immediately before the published command."""
+    def prepare_block(
+        self,
+        step: Step,
+        record: dict,
+        only: tuple[str, ...] | None = None,
+    ) -> tuple[_BlockCursor, ...]:
+        """Snapshot each requested active candidate immediately before a real attempt."""
 
         if step.blocked_by is None or self.block_proofs is None:
+            return ()
+        view = self.proof_view(step, record)
+        prepared = []
+        for response_id in block_candidates(step.blocked_by):
+            if only is not None and response_id not in only:
+                continue
+            cursor = self.block_proofs.before(response_id, view)
+            if cursor is not None:
+                prepared.append(_BlockCursor(response_id, cursor))
+        return tuple(prepared)
+
+    def finish_block(
+        self,
+        step: Step,
+        record: dict,
+        cursors: tuple[_BlockCursor, ...],
+    ) -> tuple[_BlockCursor, ...]:
+        """Close every prepared evidence window immediately after the command returns."""
+
+        if step.blocked_by is None or self.block_proofs is None or not cursors:
+            return cursors
+        view = self.proof_view(step, record)
+        return tuple(
+            _BlockCursor(
+                prepared.response_id,
+                self.block_proofs.finish(prepared.response_id, view, prepared.cursor),
+            )
+            for prepared in cursors
+        )
+
+    def prove_block(
+        self,
+        step: Step,
+        record: dict,
+        cursors: tuple[_BlockCursor, ...],
+        ssh_denial: dict[str, object] | None = None,
+    ) -> block_proof.BlockProof | None:
+        """Use any positive candidate proof; otherwise fail closed on uncertain evidence."""
+
+        if step.blocked_by is None or self.block_proofs is None or not cursors:
             return None
-        return self.block_proofs.before(step.blocked_by, self.proof_view(step, record))
-
-    def finish_block(self, step: Step, record: dict, cursor: object | None) -> object | None:
-        """Close a real request's evidence window immediately after its command returns."""
-
-        if step.blocked_by is None or self.block_proofs is None or cursor is None:
-            return cursor
-        return self.block_proofs.finish(step.blocked_by, self.proof_view(step, record), cursor)
-
-    def prove_block(self, step: Step, record: dict, cursor: object | None) -> block_proof.BlockProof | None:
-        """Correlate the completed real attempt with the prepared response evidence."""
-
-        if step.blocked_by is None or self.block_proofs is None or cursor is None:
+        view = self.proof_view(step, record)
+        results = []
+        for prepared in cursors:
+            candidate_view = view
+            if prepared.response_id == FAIL2BAN_RESPONSE and ssh_denial is not None:
+                candidate_view = {**view, "_ssh_denial": dict(ssh_denial)}
+            proof = self.block_proofs.after(prepared.response_id, candidate_view, prepared.cursor)
+            if proof is not None:
+                results.append((prepared.response_id, proof))
+        if not results:
             return None
-        proof = self.block_proofs.after(step.blocked_by, self.proof_view(step, record), cursor)
+        response_id, proof = next(
+            (candidate for candidate in results if candidate[1].result == "pass"),
+            next(
+                (candidate for candidate in results if candidate[1].result == "error"),
+                results[0],
+            ),
+        )
         if proof is not None:
             record["block"] = {
-                "response": step.blocked_by,
+                "response": response_id,
                 "result": proof.result,
                 "basis": proof.basis,
                 "evidence": [dict(item) for item in proof.evidence],
@@ -1633,6 +1754,9 @@ class Executor:
         stopped = False
         try:
             prereq_passed, notes = True, []
+            prereq_denial: dict | None = None
+            prereq_stdout = ""
+            block_cursors: tuple[_BlockCursor, ...] = ()
             if step.tool is not None:
                 setup = self.exec(
                     step,
@@ -1653,9 +1777,24 @@ class Executor:
                 record["setup_passed"] = prereq_passed
             else:
                 for number, argv in enumerate(step.prereqs, start=1):
-                    found = self.exec(
-                        step, f"engine:prereq:{step.id}", argv, PREREQ_SECONDS, folder, "prereq"
-                    )
+                    prereq_cursors = ()
+                    if step.transport is not None and FAIL2BAN_RESPONSE in block_candidates(step.blocked_by):
+                        prereq_cursors = self.prepare_block(
+                            step,
+                            record,
+                            only=(FAIL2BAN_RESPONSE,),
+                        )
+                    try:
+                        found = self.exec(
+                            step,
+                            f"engine:prereq:{step.id}",
+                            argv,
+                            PREREQ_SECONDS,
+                            folder,
+                            "prereq",
+                        )
+                    finally:
+                        prereq_cursors = self.finish_block(step, record, prereq_cursors)
                     stdout = (folder / "prereq.stdout").read_text(encoding="utf-8", errors="replace")
                     notes += [
                         f"prerequisite {number}: {shlex.join(found['command'])}",
@@ -1668,6 +1807,10 @@ class Executor:
                     stopped |= found["stopped"]
                     if found["exit_code"] != 0 or found["timed_out"] or found["stopped"]:
                         prereq_passed = False
+                        if prereq_cursors:
+                            prereq_denial = found
+                            prereq_stdout = stdout
+                            block_cursors = prereq_cursors
                         break
             (folder / "prereq.txt").write_text(
                 "\n".join(notes)
@@ -1684,15 +1827,14 @@ class Executor:
             record["prereq_passed"] = prereq_passed
             check_result = None
             stdout_text, stderr_text, code = "", "", None
-            attack_found: dict | None = None
-            block_cursor: object | None = None
+            attempt_found: dict | None = prereq_denial
             if prereq_passed and not stopped:
-                block_cursor = self.prepare_block(step, record)
+                block_cursors = self.prepare_block(step, record)
                 try:
                     found = self.exec(step, f"step:{step.id}", step.attack, step.timeout, folder, "attack")
                 finally:
-                    block_cursor = self.finish_block(step, record, block_cursor)
-                attack_found = found
+                    block_cursors = self.finish_block(step, record, block_cursors)
+                attempt_found = found
                 (folder / "attack.stdout").replace(folder / "stdout")
                 (folder / "attack.stderr").replace(folder / "stderr")
                 stdout_text = (folder / "stdout").read_text(encoding="utf-8", errors="replace")
@@ -1751,8 +1893,37 @@ class Executor:
                     # A block-capable tool whose process was refused can still conclusively show
                     # that its freshly cleared credential effect is absent. Other tool failures
                     # retain the established inconclusive result.
-                    can_check = step.blocked_by is not None and block_cursor is not None and can_check
+                    can_check = step.blocked_by is not None and bool(block_cursors) and can_check
                 if can_check and "check" not in record:
+                    time.sleep(GRACE_SECONDS)
+                    if self.stopped():
+                        stopped = True
+                    else:
+                        check_result, seen = self.evaluate(step.check, step, stdout_text)
+                        record["check"] = {"result": check_result, "parts": seen}
+                        (folder / "check.txt").write_text(json.dumps(record["check"], indent=2) + "\n")
+            elif prereq_denial is not None:
+                found = prereq_denial
+                stdout_text = prereq_stdout
+                stderr_text, code = found["stderr"], found["exit_code"]
+                record.update(
+                    {
+                        "exit_code": code,
+                        "stopped_by_timeout": found["timed_out"],
+                        "started_ns": found["started_ns"],
+                        "ended_ns": found["ended_ns"],
+                        "started": iso(found["started_ns"]),
+                        "ended": iso(found["ended_ns"]),
+                        "seconds": found["seconds"],
+                        "time_source": found["time_source"],
+                    }
+                )
+                if found.get("daemon_exit_code") is not None:
+                    record["daemon_exit_code"] = found["daemon_exit_code"]
+                (folder / "stdout").write_text(stdout_text, encoding="utf-8")
+                (folder / "stderr").write_text(stderr_text, encoding="utf-8")
+                can_check = not stopped and not found["timed_out"] and not docker_error(code, stderr_text)
+                if can_check:
                     time.sleep(GRACE_SECONDS)
                     if self.stopped():
                         stopped = True
@@ -1766,23 +1937,45 @@ class Executor:
             proof = None
             if (
                 check_result == "fail"
-                and attack_found is not None
-                and not attack_found["timed_out"]
+                and attempt_found is not None
+                and not attempt_found["timed_out"]
                 and not stopped
                 and not docker_error(code, stderr_text)
             ):
-                proof = self.prove_block(step, record, block_cursor)
-            record["happened"], record["why"] = happened(
-                prereq_passed, code, stderr_text, check_result, stopped, proof
-            )
+                denial = ssh_denial_receipt(
+                    code,
+                    stderr_text,
+                    phase="prerequisite" if prereq_denial is not None else "step",
+                )
+                proof = self.prove_block(step, record, block_cursors, denial)
+            if prereq_denial is not None:
+                if not stopped and check_result == "fail" and proof is not None and proof.result == "pass":
+                    record["happened"], record["why"] = BLOCKED, proof.basis
+                else:
+                    record["happened"] = INCONCLUSIVE
+                    if stopped:
+                        record["why"] = "the run was stopped during the transported prerequisite"
+                    elif check_result != "fail":
+                        record["why"] = (
+                            "the transported prerequisite failed, and the step's absent effect was not proved"
+                        )
+                    elif proof is not None:
+                        record["why"] = proof.basis
+                    else:
+                        record["why"] = "the transported prerequisite failed without positive response proof"
+            else:
+                record["happened"], record["why"] = happened(
+                    prereq_passed, code, stderr_text, check_result, stopped, proof
+                )
             if step.tool is not None and not prereq_passed and not stopped:
                 record["happened"] = NOT_ATTEMPTED
                 record["why"] = "the fixed published-tool setup did not pass"
             if "check" not in record:
                 (folder / "check.txt").write_text("The check did not run: " + record["why"] + "\n")
             self.run.write()
-            attempted = record["happened"] in (TOOK_EFFECT, NO_EFFECT) or (
-                record["happened"] == INCONCLUSIVE and code is not None
+            attempted = prereq_denial is None and (
+                record["happened"] in (TOOK_EFFECT, NO_EFFECT)
+                or (record["happened"] == INCONCLUSIVE and code is not None)
             )
             if step.cleanup == "after_check" and attempted and not stopped:
                 self.undo(step, record)
@@ -1873,6 +2066,7 @@ class Executor:
         active_goal = current.goal
         goal_blocker: str | None = None
         stopped_step: Step | None = None
+        uncertain_step: Step | None = None
         while current is not None:
             switched = False
             for step in current.steps:
@@ -1929,6 +2123,10 @@ class Executor:
                     switched = True
                     self.run.write()
                     break
+                if _unproved_response_prerequisite(step, record):
+                    uncertain_step = step
+                    current = None
+                    break
                 if step.tool is not None and record["happened"] != TOOK_EFFECT:
                     failed_tools.add(step.id)
             if self.record.get("stopped") or current is None:
@@ -1945,6 +2143,16 @@ class Executor:
                     "after": active_goal.after,
                     "passed": None,
                     "why": f"not checked because step {stopped_step.id} was blocked by a proved response",
+                }
+            elif uncertain_step is not None:
+                self.record["goal"] = {
+                    "plain": active_goal.plain,
+                    "after": active_goal.after,
+                    "passed": None,
+                    "why": (
+                        f"not checked because step {uncertain_step.id}'s SSH prerequisite failed without a "
+                        "proved response block"
+                    ),
                 }
             else:
                 if active_goal.after in failed_tools:
@@ -1968,6 +2176,7 @@ class Executor:
                 record
                 and record.get("exit_code") is not None
                 and record["happened"] not in (NOT_ATTEMPTED, BLOCKED)
+                and not _unproved_response_prerequisite(step, record)
             ):
                 self.undo(step, record)
         self.run.write()

@@ -48,7 +48,7 @@ def test_cli_forwards_the_explicit_account_response_mode(monkeypatch, tmp_path: 
     assert received["build_context"] == tmp_path / "range-build"
 
 
-def test_cli_forwards_both_guard_modes_to_render(monkeypatch, tmp_path: Path) -> None:
+def test_cli_forwards_all_guard_modes_to_render(monkeypatch, tmp_path: Path) -> None:
     received = {}
 
     def render(*args, **kwargs):
@@ -67,13 +67,19 @@ def test_cli_forwards_both_guard_modes_to_render(monkeypatch, tmp_path: Path) ->
                 str(tmp_path / "range-build"),
                 "--ssh-response-mode",
                 "account",
+                "--fail2ban-mode",
+                "sshd",
                 "--web-firewall-mode",
                 "blocking",
             ]
         )
         == 0
     )
-    assert received == {"ssh_response_mode": "account", "web_firewall_mode": "blocking"}
+    assert received == {
+        "ssh_response_mode": "account",
+        "fail2ban_mode": "sshd",
+        "web_firewall_mode": "blocking",
+    }
 
 
 @pytest.mark.parametrize(

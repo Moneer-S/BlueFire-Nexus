@@ -1,0 +1,26 @@
+__BLUEFIRE_FAIL2BAN__actionstart
+nft add table inet f2b-table
+nft -- add chain inet f2b-table f2b-chain \{ type filter hook input priority -1 \; \}
+nft add set inet f2b-table <addr_set> \{ type <addr_type>\; \}
+for proto in $(echo 'tcp' | sed 's/,/ /g'); do
+nft add rule inet f2b-table f2b-chain $proto dport \{ $(echo 'ssh' | sed s/:/-/g) \} <addr_family> saddr @<addr_set> reject
+done
+__BLUEFIRE_FAIL2BAN__end
+__BLUEFIRE_FAIL2BAN__actionban
+nft add element inet f2b-table <addr_set> \{ <ip> \}
+__BLUEFIRE_FAIL2BAN__end
+__BLUEFIRE_FAIL2BAN__actionunban
+nft delete element inet f2b-table <addr_set> \{ <ip> \}
+__BLUEFIRE_FAIL2BAN__end
+__BLUEFIRE_FAIL2BAN__port
+ssh
+__BLUEFIRE_FAIL2BAN__end
+__BLUEFIRE_FAIL2BAN__protocol
+tcp
+__BLUEFIRE_FAIL2BAN__end
+__BLUEFIRE_FAIL2BAN__chain_hook
+input
+__BLUEFIRE_FAIL2BAN__end
+__BLUEFIRE_FAIL2BAN__blocktype
+reject
+__BLUEFIRE_FAIL2BAN__end

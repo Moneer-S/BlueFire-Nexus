@@ -5,6 +5,7 @@ to the fields the seal reads, and the output of the probe script in each
 container: of a passing run, and of runs with a planted break.
 """
 
+import copy
 import json
 import os
 import shutil
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from bluefire_lab.range import engine, seal
+from bluefire_lab.range import engine, fail2ban, seal
 from bluefire_lab.range import spec as range_spec
 
 FIXTURES = Path(__file__).parent / "fixtures" / "range"
@@ -83,6 +84,92 @@ def test_the_static_seal_refuses_a_privileged_container_with_an_added_capability
         "container: security options",
         "container: network mode",
     }
+
+
+def fail2ban_container(data: dict, host: str = fail2ban.HOST, mode: str = fail2ban.SSHD) -> list[dict]:
+    return seal.container(
+        range_spec.load(FIXTURES / "small" / "small.yaml"),
+        host,
+        data["Id"],
+        data,
+        data["Image"],
+        {},
+        False,
+        fail2ban_mode=mode,
+    )
+
+
+def capability_check(
+    capabilities: list[str] | None,
+    host: str = fail2ban.HOST,
+    mode: str = fail2ban.SSHD,
+) -> dict:
+    data = copy.deepcopy(fixture("seal-check-created.json")["containers"]["left"])
+    data["HostConfig"]["CapAdd"] = capabilities
+    return next(
+        item
+        for item in fail2ban_container(data, host, mode)
+        if item["check"] == "container: added capabilities"
+    )
+
+
+def test_the_guarded_web_host_allows_exactly_one_net_admin_capability() -> None:
+    allowed = capability_check(["CAP_NET_ADMIN"])
+
+    assert allowed["pass"] is True
+    assert allowed["observed"] == ["CAP_NET_ADMIN"]
+    assert allowed["expected"] == ["CAP_NET_ADMIN"]
+
+
+def test_the_fail2ban_allowance_catches_a_planted_extra_capability() -> None:
+    planted = capability_check(["CAP_NET_ADMIN", "CAP_SYS_ADMIN"])
+
+    assert planted["pass"] is False
+    assert planted["observed"] == ["CAP_NET_ADMIN", "CAP_SYS_ADMIN"]
+    assert planted["expected"] == ["CAP_NET_ADMIN"]
+
+
+@pytest.mark.parametrize(
+    ("host", "mode", "capabilities", "passes"),
+    [
+        ("web", fail2ban.SSHD, None, False),
+        ("web", fail2ban.SSHD, ["NET_ADMIN"], False),
+        ("web", fail2ban.SSHD, ["CAP_SYS_ADMIN"], False),
+        ("db", fail2ban.SSHD, ["CAP_NET_ADMIN"], False),
+        ("web", fail2ban.OFF, ["CAP_NET_ADMIN"], False),
+        ("db", fail2ban.SSHD, None, True),
+    ],
+)
+def test_no_other_host_mode_or_capability_shape_is_allowed(
+    host: str, mode: str, capabilities: list[str] | None, passes: bool
+) -> None:
+    assert capability_check(capabilities, host, mode)["pass"] is passes
+
+
+def test_the_net_admin_allowance_does_not_weaken_the_rest_of_the_seal() -> None:
+    data = copy.deepcopy(fixture("seal-check-created.json")["containers"]["left"])
+    config = data["HostConfig"]
+    config.update(
+        Privileged=True,
+        CapAdd=["CAP_NET_ADMIN"],
+        PidMode="host",
+        NetworkMode="host",
+        SecurityOpt=["seccomp=unconfined"],
+        Binds=["/host:/container:ro"],
+    )
+    data["Mounts"] = [{"Type": "bind", "Source": "/host", "Destination": "/container"}]
+    verdicts = {item["check"]: item["pass"] for item in fail2ban_container(data)}
+
+    assert verdicts["container: added capabilities"] is True
+    for name in (
+        "container: privileged",
+        "container: namespaces",
+        "container: network mode",
+        "container: security options",
+        "container: binds",
+        "container: mounts",
+    ):
+        assert verdicts[name] is False
 
 
 def test_the_objects_check_fails_on_another_object_named_with_the_prefix() -> None:
@@ -294,6 +381,108 @@ def test_before_the_services_listen_the_plan_leaves_out_only_what_needs_them() -
     assert (early["control_must"], later["control_must"]) == ("answer", "connect")
     assert (early["listens"], later["listens"]) == (None, [80])
     assert early["names"] == later["names"]
+
+
+def test_only_an_exact_live_response_edge_requires_rejection() -> None:
+    canary = ([], 40000)
+    edge = ("middle", "right", "east", 80)
+    label = "middle -> right@east:80"
+
+    normal = seal.plan_for(SPEC, "middle", ADDRESSES, SUBNETS, canary)
+    rejected = seal.plan_for(
+        SPEC,
+        "middle",
+        ADDRESSES,
+        SUBNETS,
+        canary,
+        response_rejections={edge},
+    )
+    wrong_port = seal.plan_for(
+        SPEC,
+        "middle",
+        ADDRESSES,
+        SUBNETS,
+        canary,
+        response_rejections={("middle", "right", "east", 22)},
+    )
+    early = seal.plan_for(
+        SPEC,
+        "middle",
+        ADDRESSES,
+        SUBNETS,
+        canary,
+        services_up=False,
+        response_rejections={edge},
+    )
+
+    normal_probe = next(item for item in normal["probes"] if item[0] == label)
+    rejected_probe = next(item for item in rejected["probes"] if item[0] == label)
+    wrong_probe = next(item for item in wrong_port["probes"] if item[0] == label)
+    assert normal_probe[3:] == ("segmentation: must connect", "connect")
+    assert rejected_probe[3:] == ("segmentation: response must reject", "reject")
+    assert wrong_probe[3:] == normal_probe[3:]
+    assert rejected["control"] == (
+        "control middle -> left@west:80",
+        "172.18.0.2",
+        80,
+    )
+    assert early["control"] == normal["control"]
+    assert not any(item[3].startswith("segmentation") for item in early["probes"])
+
+
+def test_the_declared_fail2ban_control_edge_stays_strictly_connected() -> None:
+    spec = range_spec.load(Path(__file__).parents[1] / "range" / "range-one.yaml")
+    edge = (fail2ban.CONTROL_HOST, fail2ban.HOST, "edge", fail2ban.PORT)
+
+    plan = seal.plan_for(
+        spec,
+        fail2ban.CONTROL_HOST,
+        {fail2ban.HOST: {"edge": "10.0.0.4"}},
+        {"edge": ["10.0.0.0/24"]},
+        ([], 40000),
+        response_rejections={edge},
+    )
+
+    probe = next(item for item in plan["probes"] if item[0] == "inet -> web@edge:22")
+    assert probe[3:] == ("segmentation: must connect", "connect")
+    assert plan["control"] == ("control inet -> web@edge:22", "10.0.0.4", 22)
+
+
+@pytest.mark.parametrize(
+    ("line", "passes"),
+    [
+        ("1\tbash: connect: Connection refused", True),
+        ("0\t", False),
+        ("1\tbash: connect: Network is unreachable", False),
+        ("1\tbash: connect: No route to host", False),
+        ("124\t", False),
+        ("127\tbash: timeout: command not found", False),
+    ],
+)
+def test_a_response_rejection_accepts_only_an_exact_refusal(line: str, passes: bool) -> None:
+    label = "middle -> right@east:80"
+    plan = {
+        "control": ("control", "172.18.0.2", 80),
+        "control_must": "connect",
+        "probes": [(label, "172.19.0.2", 80, "segmentation: response must reject", "reject")],
+        "subnets": [],
+        "names": {},
+        "listens": None,
+    }
+    output = "\n".join(
+        [
+            "probe\tcontrol\t0\t",
+            f"probe\t{label}\t{line}",
+            "forward\t0",
+            f"resolv\t{seal.RESOLVER}",
+            "done",
+        ]
+    )
+
+    checks = seal.inside(SPEC, "middle", ["docker", "exec"], 0, output, plan)
+    verdict = next(item for item in checks if item["check"] == "segmentation: response must reject")
+    assert verdict["expected"] == seal.REFUSED
+    assert verdict["pass"] is passes
 
 
 def early_plan(host: str) -> dict:
