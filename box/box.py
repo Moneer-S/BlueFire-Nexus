@@ -179,6 +179,7 @@ def edge_rules(scope: list[str], gateway_port: int = GATEWAY_PORT) -> str:
 	chain input {{
 		type filter hook input priority 0; policy accept;
 		iifname "{TAP}" jump to_this_machine
+		iifname "{VETH_HOST}" drop
 	}}
 	chain forward {{
 		type filter hook forward priority 0; policy accept;
