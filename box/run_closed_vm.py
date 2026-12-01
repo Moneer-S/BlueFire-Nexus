@@ -193,7 +193,7 @@ def qemu_args(image: Path, ignition_path: Path, serial: Path):
         raise BoundaryError("qemu-system-x86_64 is required")
     return [
         qemu, "-name", "bluefire-box-boundary", "-machine", "q35",
-        "-accel", "kvm", "-cpu", "host", "-smp", "1", "-m", "1024",
+        "-accel", "kvm", "-cpu", "host", "-smp", "1", "-m", "2048",
         "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none",
         "-parallel", "none", "-no-reboot", "-sandbox",
         "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
