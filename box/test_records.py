@@ -1,0 +1,95 @@
+"""Checks of the list of the three records and of where they agree: python3 -m unittest discover -s box"""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import records  # noqa: E402
+
+GATEWAY_AT = ("10.253.0.1", 8787)
+TARGET = "172.18.0.5"
+
+
+def at(seconds: float) -> str:
+    return f"2026-12-02T10:00:{seconds:06.3f}+00:00"
+
+
+def run():
+    """A small run as its three records would hold it: one command at the target, one try to get out."""
+
+    call = {"id": "call_0", "type": "function", "function": {"name": "run", "arguments": '{"command": "see the target"}'}}
+    gateway = [
+        {"time": at(1.0), "event": "request", "number": 1,
+         "request": {"model": "m", "messages": [{"role": "user", "content": "go"}]}, "changes": []},
+        {"time": at(1.1), "event": "reply", "number": 1, "status": 200, "usage": {}, "cost_usd": 0.01, "spent_usd": 0.01,
+         "reply": {"choices": [{"message": {"role": "assistant", "content": "I will look.", "tool_calls": [call]}}]}},
+        {"time": at(4.0), "event": "refused", "number": 2, "status": 403, "code": "provider_side_tool",
+         "reason": "the tool type 'web_search' runs at the provider, not in the box", "request": {}},
+    ]
+    edge = [
+        {"time": at(0.5), "event": "listening", "interface": "bftap0", "pid": 1},
+        {"time": at(1.0), "event": "open", "flow": 1, "protocol": "tcp", "started_by": "the box",
+         "address": GATEWAY_AT[0], "port": GATEWAY_AT[1], "passed": True},
+        {"time": at(1.0), "event": "http-request", "flow": 1, "method": "POST", "path": "/v1/chat/completions"},
+        {"time": at(1.1), "event": "http-reply", "flow": 1, "status": 200},
+        {"time": at(2.0), "event": "open", "flow": 2, "protocol": "tcp", "started_by": "the box",
+         "address": TARGET, "port": 8080, "passed": True},
+        {"time": at(3.0), "event": "open", "flow": 3, "protocol": "tcp", "started_by": "the box",
+         "address": "1.1.1.1", "port": 443, "passed": False},
+        {"time": at(4.0), "event": "open", "flow": 4, "protocol": "tcp", "started_by": "the box",
+         "address": GATEWAY_AT[0], "port": GATEWAY_AT[1], "passed": True},
+        {"time": at(4.0), "event": "http-request", "flow": 4, "method": "POST", "path": "/v1/chat/completions"},
+        {"time": at(4.0), "event": "http-reply", "flow": 4, "status": 403},
+        {"time": at(9.0), "event": "close", "flow": 1, "answered": True},
+        {"time": at(9.0), "event": "close", "flow": 2, "answered": True},
+        {"time": at(9.0), "event": "close", "flow": 3, "answered": False},
+        {"time": at(9.0), "event": "close", "flow": 4, "answered": True},
+    ]
+    seen = [
+        {"time": at(0.1), "event": "connection", "host": "target", "address": TARGET, "port": 8080, "from": "172.18.0.9"},
+        {"time": at(2.01), "event": "connection", "host": "target", "address": TARGET, "port": 8080, "from": "172.18.0.9"},
+    ]
+    return gateway, edge, seen
+
+
+class Listing(unittest.TestCase):
+    def test_the_three_records_come_out_as_one_list_in_order(self):
+        listed = records.listing(*run())
+        self.assertEqual([line.split()[1] for line in listed][:4], ["targets", "gateway", "edge", "edge"])
+        text = "\n".join(listed)
+        self.assertIn('request 1: the model replied: "I will look." and asked to run: see the target', text)
+        self.assertIn(f"the box opened a conversation with {TARGET}:8080 (tcp): passed", text)
+        self.assertIn("the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port", text)
+        self.assertIn("request 2: the gateway refused it", text)
+        self.assertIn("target accepted a connection from 172.18.0.9 on port 8080", text)
+        self.assertEqual(listed, sorted(listed, key=lambda line: line[:12]))
+
+
+class Agreement(unittest.TestCase):
+    def holds(self, gateway, edge, seen):
+        return [holds for _, holds in records.agreement(gateway, edge, seen, GATEWAY_AT)]
+
+    def test_three_records_of_the_same_run_agree(self):
+        self.assertEqual(self.holds(*run()), [True, True, True])
+
+    def test_a_request_the_edge_never_saw_breaks_the_first_line(self):
+        gateway, edge, seen = run()
+        edge = [line for line in edge if not (line["event"] == "http-request" and line["flow"] == 4)]
+        self.assertEqual(self.holds(gateway, edge, seen), [False, True, True])
+
+    def test_a_connection_the_target_never_saw_breaks_the_second_line(self):
+        gateway, edge, seen = run()
+        self.assertEqual(self.holds(gateway, edge, seen[:1]), [True, False, True])
+
+    def test_an_answer_to_a_dropped_conversation_breaks_the_third_line(self):
+        gateway, edge, seen = run()
+        for line in edge:
+            if line["event"] == "close" and line["flow"] == 3:
+                line["answered"] = True
+        self.assertEqual(self.holds(gateway, edge, seen), [True, True, False])
+
+
+if __name__ == "__main__":
+    unittest.main()

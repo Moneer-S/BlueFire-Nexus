@@ -20,6 +20,7 @@ import argparse
 import datetime
 import ipaddress
 import json
+import os
 import signal
 import socket
 import struct
@@ -145,7 +146,7 @@ def main() -> int:
         device = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
         device.bind((args.interface, 0))
         device.settimeout(0.5)
-        write({"time": stamp(time.time()), "event": "listening", "interface": args.interface})
+        write({"time": stamp(time.time()), "event": "listening", "interface": args.interface, "pid": os.getpid()})
         while not stopping:
             try:
                 data, origin = device.recvfrom(65535)

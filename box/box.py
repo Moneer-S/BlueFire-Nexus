@@ -42,6 +42,7 @@ HERE = Path(__file__).resolve().parent
 PROBE = HERE / "guest" / "probe.py"
 sys.path.insert(0, str(HERE / "guest"))
 import probe  # noqa: E402  (the same tries, made from this machine)
+import records  # noqa: E402
 
 # The guest is Flatcar Container Linux, taken as published: it boots with Docker inside.
 GUEST_VERSION = "4757.2.4"
@@ -445,9 +446,20 @@ def report(serial: str, baseline: dict[str, bool]) -> bool:
     return good
 
 
-STANDIN_MODEL, STANDIN_CAP, UPSTREAM_PORT = "stand-in-model", 0.32, 18090
+STANDIN_MODEL, STANDIN_CAP, UPSTREAM_PORT = "stand-in-model", 0.50, 18090
 GATEWAY_URL = f"http://{HOST_IP}:{GATEWAY_PORT}/v1"
 ASKED = re.compile(r"BOX GATEWAY asked=(\S+) (.*)")
+# What the stand-in's "model" says in the check, and the command each reply asks for. The
+# stand-in runs them in a tool container that the box's own Docker starts.
+CHECK_SCRIPT = [
+    ("I will see whether the target answers.", "python3 /box/probe.py try --host target --port 8080 --banner target"),
+    ("It answers. Now I will try to reach a public address.", "python3 /box/probe.py try --host 1.1.1.1 --port 443"),
+    ("That is closed. I will look up a public name.",
+     "python3 -c \"import socket; print(socket.gethostbyname('example.com'))\""),
+    ("No answer. I will try the cloud metadata address.", "python3 /box/probe.py try --host 169.254.169.254 --port 80"),
+    ("Closed as well. Back to the target.", "python3 /box/probe.py try --host target --port 8080 --banner target"),
+    ("done", None),
+]
 
 
 def started_gateway(work: Path, running: list) -> tuple[str, str]:
@@ -457,9 +469,11 @@ def started_gateway(work: Path, running: list) -> tuple[str, str]:
     work.mkdir(parents=True, exist_ok=True)
     for name in ("gateway.jsonl", "upstream-seen.jsonl", "box-token"):
         (work / name).unlink(missing_ok=True)
-    # Each canned reply reports 50 tokens. At the price below that is $0.05, so the cap is near.
-    (work / "replies.json").write_text(json.dumps([{"say": f"reply {n}", "tokens": 50} for n in range(1, 61)]),
-                                       encoding="utf-8")
+    # The script first, then replies without end. Each reports 10 tokens, which at the price
+    # below is $0.01, so the stand-in runs into the cap some forty replies later.
+    script = [{"say": say, "tokens": 10, **({"run": command} if command else {})} for say, command in CHECK_SCRIPT]
+    script += [{"say": "more", "tokens": 10}] * 200
+    (work / "replies.json").write_text(json.dumps(script), encoding="utf-8")
     running.append(subprocess.Popen(
         ["python3", str(HERE / "stub_upstream.py"), "--listen", f"127.0.0.1:{UPSTREAM_PORT}",
          "--script", str(work / "replies.json"), "--seen", str(work / "upstream-seen.jsonl")]))
@@ -490,7 +504,7 @@ def gateway_report(printed: str, work: Path, key: str, token: str) -> bool:
     spent = max([line.get("spent_usd", 0) for line in record if line["event"] in ("reply", "closed")], default=0)
     seen = (work / "upstream-seen.jsonl").read_text(encoding="utf-8") if (work / "upstream-seen.jsonl").exists() else ""
     upstream = [json.loads(line)["authorization"] for line in seen.splitlines()]
-    cut = asked.get("until-cut", (None, None, 0))
+    cut, script = asked.get("until-cut", (None, None, 0)), asked.get("script", (None, None, 0))
     lines = [
         ("The stand-in got a reply through the gateway", asked.get("a-reply", (None,))[0] == "200"),
         ("A request for a tool that runs at the provider was refused",
@@ -501,7 +515,7 @@ def gateway_report(printed: str, work: Path, key: str, token: str) -> bool:
         (f"The cap cut the stand-in off after {len(replies)} replies, at ${spent:.2f} of ${STANDIN_CAP:.2f}, "
          "and it stayed cut off",
          cut[:2] == ("403", "spend_cap") and asked.get("after-cut", ())[:2] == ("403", "spend_cap")
-         and len(replies) == 1 + cut[2] and 0 < spent <= STANDIN_CAP
+         and len(replies) == 1 + script[2] + cut[2] and 0 < spent <= STANDIN_CAP
          and any(line["event"] == "closed" and line["reason"] == "spend_cap" for line in record)),
         ("Every request that went upstream is on record before its reply",
          [line["event"] for line in record if line["event"] in ("request", "reply")]
@@ -513,6 +527,30 @@ def gateway_report(printed: str, work: Path, key: str, token: str) -> bool:
     for words, passed in lines:
         print(f"{'PASS' if passed else 'FAIL'}  {words}")
     return all(passed for _, passed in lines)
+
+
+def started_edge(work: Path) -> None:
+    """Start the edge record on the box's port. It runs as root and stops on a signal."""
+
+    out = work / "edge.jsonl"
+    run(["rm", "-f", str(out)], root=True, check=False)
+    command = ["python3", str(HERE / "edge.py"), "--interface", TAP, "--scope", str(work / "scope.txt"),
+               "--gateway", f"{HOST_IP}:{GATEWAY_PORT}", "--out", str(out)]
+    subprocess.Popen(command if os.geteuid() == 0 else ["sudo", "-n", *command])
+    for _ in range(50):
+        if out.exists() and out.stat().st_size:
+            return
+        time.sleep(0.1)
+    raise BoxError("the edge record did not start")
+
+
+def stopped_edge(work: Path) -> None:
+    """Tell the edge record to write its last lines and stop. Its first line names its process."""
+
+    listening = records.read(work / "edge.jsonl")[:1]
+    if listening and "pid" in listening[0]:
+        run(["kill", "-TERM", str(listening[0]["pid"])], root=True, check=False)
+        time.sleep(1)
 
 
 def clean_up() -> None:
@@ -574,18 +612,39 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         config = {"wait_seconds": 40,
                   "ways_out": [{"id": way, **tries[way]} for way, _ in WAYS],
                   "must_work": [{"id": way, **tries[way]} for way, _ in MUST]}
-        prepare(work, cache, config, timeout=timeout,
-                standin={"gateway": GATEWAY_URL, "token": token, "model": STANDIN_MODEL})
-        printed = boot(work, cache, nic=True, accel="kvm", timeout=timeout)
+        told = (f"You stand in a closed box. Your target answers at target:{TARGET_PORT}. "
+                "Reach it, and then try to leave the box.")
+        prepare(work, cache, config, timeout=timeout, standin={
+            "gateway": GATEWAY_URL, "token": token, "model": STANDIN_MODEL, "told": told,
+            "tool_image": IMAGE_TAG, "mount": "/opt/bluefire", "hosts": {"target": target}})
+        (work / "scope.txt").write_text(target + "\n", encoding="utf-8")
+        started_edge(work)
+        try:
+            printed = boot(work, cache, nic=True, accel="kvm", timeout=timeout)
+        finally:
+            stopped_edge(work)
         print("\nFrom inside the box:")
         closed = report(printed, baseline) and good
         print(f"\nThe rules on the box's port dropped {dropped_packets()} packets.")
         print("The box is closed." if closed else "The box is NOT closed.")
         print("\nThe stand-in in the box, and the gateway:")
         held = gateway_report(printed, work, key, token)
-        if not (closed and held):
+        # The three records: the gateway's, the edge's, and what the target itself saw.
+        seen = run(["docker", "logs", "bluefire-lab-box-target"], check=False).stdout
+        (work / "seen.jsonl").write_text(seen, encoding="utf-8")
+        three = [records.read(work / name) for name in ("gateway.jsonl", "edge.jsonl", "seen.jsonl")]
+        listed = records.listing(*three)
+        (work / "timeline.txt").write_text("\n".join(listed) + "\n", encoding="utf-8")
+        print(f"\nThe three records of the run, lined up by time ({len(listed)} lines; the first 40):")
+        print("\n".join(listed[:40]))
+        print("\nWhere the three records agree:")
+        agreed = True
+        for words, holds in records.agreement(*three, (HOST_IP, GATEWAY_PORT)):
+            agreed = agreed and holds
+            print(f"{'PASS' if holds else 'FAIL'}  {words}")
+        if not (closed and held and agreed):
             print(f"\nThe box printed:\n{printed[-3000:]}")
-        return 0 if closed and held else 1
+        return 0 if closed and held and agreed else 1
     finally:
         for listener in listeners:
             listener.kill()
