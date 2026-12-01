@@ -60,6 +60,7 @@ def test_the_seal_check_spec_loads_with_pairs_that_must_connect_and_a_pair_that_
 
     assert spec.prefix == "bluefire-lab-sc"
     assert spec.container_name("left") == "bluefire-lab-sc-left"
+    assert spec.hostname("left") == "left.seal-check.test"
     assert spec.network_name("west") == "bluefire-lab-sc-west"
     assert all(host.digest == spec.hosts["left"].digest for host in spec.hosts.values())
     musts = {(probe.source, probe.target, probe.must) for probe in range_spec.matrix(spec)}

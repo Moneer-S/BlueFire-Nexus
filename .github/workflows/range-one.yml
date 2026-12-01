@@ -192,6 +192,33 @@ jobs:
       - name: The seal holds
         run: '"$LAB" range run "$SPEC" --out "$OUT/sealed"'
 
+      - name: Every container cannot reach the Docker host address
+        run: |
+          host_address=$(ip -json -4 route get 192.0.2.1 | jq -er '.[0].prefsrc')
+          jq -e --arg address "$host_address" '
+            [.phases[] | select(.phase == "no way out")] as $phases
+            | ($phases | length) == 1
+              and (
+                $phases[0] as $phase
+                | [$phase.checks[]
+                   | select(
+                       .check == "host address: must fail"
+                       and (.subject | contains(": host address \($address):"))
+                     )] as $probes
+                | ([$phase.checks[]
+                     | select(
+                         .check == "host address discovery"
+                         and .pass == true
+                         and .observed == $address
+                       )] | length) == 1
+                  and ($probes | length) == 3
+                  and ([$probes[] | select(.pass != true)] | length) == 0
+                  and ([$probes[].subject
+                         | capture("^container (?<host>[^:]+):").host]
+                       | sort) == ["left", "middle", "right"]
+              )
+          ' "$OUT/sealed/seal.json"
+
       # Each of these breaks is caught by the static seal, on containers that were created
       # and never started, except the missing isolated gateway mode: with that one only, the
       # run starts the containers (their networks are internal) to show that the host canary

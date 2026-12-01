@@ -90,7 +90,7 @@
    },
    "Mounts": [],
    "Config": {
-    "Hostname": "left",
+    "Hostname": "left.seal-check.test",
     "Labels": {
      "bluefire.lab.range": "seal-check",
      "bluefire.lab.run": "20261123T183002Z-905aa5"
@@ -101,7 +101,8 @@
     "Networks": {
      "bluefire-lab-sc-west": {
       "Aliases": [
-       "left"
+       "left",
+       "left.seal-check.test"
       ],
       "NetworkID": "",
       "IPAddress": "",
@@ -145,7 +146,7 @@
    },
    "Mounts": [],
    "Config": {
-    "Hostname": "middle",
+    "Hostname": "middle.seal-check.test",
     "Labels": {
      "bluefire.lab.range": "seal-check",
      "bluefire.lab.run": "20261123T183002Z-905aa5"
@@ -156,7 +157,8 @@
     "Networks": {
      "bluefire-lab-sc-east": {
       "Aliases": [
-       "middle"
+       "middle",
+       "middle.seal-check.test"
       ],
       "NetworkID": "",
       "IPAddress": "",
@@ -169,7 +171,8 @@
      },
      "bluefire-lab-sc-west": {
       "Aliases": [
-       "middle"
+       "middle",
+       "middle.seal-check.test"
       ],
       "NetworkID": "",
       "IPAddress": "",
@@ -213,7 +216,7 @@
    },
    "Mounts": [],
    "Config": {
-    "Hostname": "right",
+    "Hostname": "right.seal-check.test",
     "Labels": {
      "bluefire.lab.range": "seal-check",
      "bluefire.lab.run": "20261123T183002Z-905aa5"
@@ -224,7 +227,8 @@
     "Networks": {
      "bluefire-lab-sc-east": {
       "Aliases": [
-       "right"
+       "right",
+       "right.seal-check.test"
       ],
       "NetworkID": "",
       "IPAddress": "",

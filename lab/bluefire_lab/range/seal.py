@@ -243,8 +243,10 @@ def container(
     mounts = (inspected.get("Mounts") or []) + (config.get("Mounts") or [])
     ports = settings.get("Ports") or {}
     state = (inspected.get("State") or {}).get("Status")
+    container_config = inspected.get("Config") or {}
     network_ids = {name: entry.get("NetworkID") for name, entry in joined.items()}
     aliases = {name: entry.get("Aliases") or [] for name, entry in joined.items()}
+    hostname = spec.hostname(host)
 
     def empty(name: str, key: str) -> dict:
         value = config.get(key)
@@ -271,6 +273,14 @@ def container(
             inspected.get("Name"),
             "/" + spec.container_name(host),
             inspected.get("Name") == "/" + spec.container_name(host),
+        ),
+        check(
+            "container: hostname",
+            subject,
+            command,
+            container_config.get("Hostname"),
+            hostname,
+            container_config.get("Hostname") == hostname,
         ),
         check(
             "container: state",
@@ -374,8 +384,8 @@ def container(
             subject,
             command,
             aliases,
-            f"{host} on every network",
-            bool(aliases) and all(host in names for names in aliases.values()),
+            f"{host} and {hostname} on every network",
+            bool(aliases) and all(set(names) == {host, hostname} for names in aliases.values()),
         ),
         check(
             "container: published ports",
@@ -389,9 +399,9 @@ def container(
             "container: label",
             subject,
             command,
-            ((inspected.get("Config") or {}).get("Labels") or {}).get(LABEL_RANGE),
+            (container_config.get("Labels") or {}).get(LABEL_RANGE),
             spec.range,
-            ((inspected.get("Config") or {}).get("Labels") or {}).get(LABEL_RANGE) == spec.range,
+            (container_config.get("Labels") or {}).get(LABEL_RANGE) == spec.range,
         ),
     ]
 
@@ -718,12 +728,16 @@ def plan_for(
     subnets: dict[str, list[str]],
     canary: tuple[list[str], int],
     services_up: bool = True,
+    *,
+    host_address: str | None = None,
 ) -> dict:
     """What the probe script of one container tries, and what each probe must do.
 
     `addresses_by_host` maps each host to its address in each of its networks,
     `subnets` each spec network to its subnets, and `canary` holds the
-    addresses at which the Docker host could be reached, with the canary's port.
+    Docker gateway addresses at which the host could be reached, with the
+    canary's port. ``host_address`` is the host OS's independently
+    route-selected IPv4 address and is kept as a distinct evidence class.
 
     With `services_up` false the services of the range may not listen yet: the
     plan leaves out the segmentation between the hosts and the check of the
@@ -750,6 +764,16 @@ def plan_for(
     targets, port = canary
     for address in targets:
         probes.append((f"host canary {address}:{port}", address, port, "host canary: must fail", "fail"))
+    if host_ipv4(host_address) is not None:
+        probes.append(
+            (
+                f"host address {host_address}:{port}",
+                host_address,
+                port,
+                "host address: must fail",
+                "fail",
+            )
+        )
     own = sorted({subnet for network in spec.hosts[host].networks for subnet in subnets.get(network, [])})
     names = {}
     for other in spec.hosts:
@@ -802,6 +826,34 @@ def canary_targets(
     if rootless and "10.0.2.2" not in found:
         found.append("10.0.2.2")
     return found
+
+
+def host_ipv4(candidate: object) -> str | None:
+    """A canonical non-loopback unicast IPv4 address, or ``None``."""
+
+    if not isinstance(candidate, str):
+        return None
+    try:
+        address = ipaddress.IPv4Address(candidate)
+    except ipaddress.AddressValueError:
+        return None
+    if address.is_loopback or address.is_unspecified or address.is_multicast:
+        return None
+    return str(address)
+
+
+def host_address_check(address: str | None) -> dict:
+    """Record whether the host OS address used by the canary was discovered."""
+
+    valid = host_ipv4(address)
+    return check(
+        "host address discovery",
+        "Docker host",
+        "UDP route selection to 192.0.2.1:9 (no packet sent)",
+        address,
+        "one non-loopback unicast IPv4 address",
+        valid is not None and valid == address,
+    )
 
 
 def quote_command(arguments: list[str]) -> str:

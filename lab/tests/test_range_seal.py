@@ -45,6 +45,23 @@ def test_the_static_seal_passes_on_the_created_range_and_on_the_started_range() 
     assert failed(static(fixture("seal-check-started.json"), started=True)) == set()
 
 
+def test_the_static_seal_requires_the_reserved_hostname_and_keeps_the_short_alias() -> None:
+    objects = fixture("seal-check-started.json")
+    left = objects["containers"]["left"]
+    left["Config"]["Hostname"] = "left.example.com"
+    left["NetworkSettings"]["Networks"]["bluefire-lab-sc-west"]["Aliases"] = ["left.seal-check.test"]
+
+    assert failed(static(objects, started=True)) == {"container: hostname", "container: aliases"}
+
+
+def test_the_static_seal_refuses_an_extra_public_dns_alias() -> None:
+    objects = fixture("seal-check-started.json")
+    aliases = objects["containers"]["left"]["NetworkSettings"]["Networks"]["bluefire-lab-sc-west"]["Aliases"]
+    aliases.append("left.example.com")
+
+    assert failed(static(objects, started=True)) == {"container: aliases"}
+
+
 def test_after_start_a_network_must_list_exactly_its_spec_members() -> None:
     objects = fixture("seal-check-started.json")
     objects["networks"]["west"]["Containers"]["f" * 64] = {"Name": "someone-else"}
@@ -273,6 +290,82 @@ def test_the_canary_targets_are_the_gateways_and_each_first_subnet_address_no_co
     assert rootless == ["172.17.0.1", "10.0.2.2"]
 
 
+@pytest.mark.parametrize(
+    ("candidate", "expected"),
+    [
+        ("10.20.30.40", "10.20.30.40"),
+        ("169.254.20.30", "169.254.20.30"),
+        ("127.0.0.1", None),
+        ("0.0.0.0", None),
+        ("224.0.0.1", None),
+        ("2001:db8::1", None),
+        ("not-an-address", None),
+        (None, None),
+    ],
+)
+def test_the_host_address_is_a_non_loopback_unicast_ipv4(candidate: object, expected: str | None) -> None:
+    assert seal.host_ipv4(candidate) == expected
+
+
+def test_host_address_discovery_fails_closed_without_a_valid_address() -> None:
+    good = seal.host_address_check("10.20.30.40")
+    missing = seal.host_address_check(None)
+    loopback = seal.host_address_check("127.0.0.1")
+
+    assert good["pass"] is True
+    assert good["observed"] == "10.20.30.40"
+    assert missing["pass"] is False
+    assert loopback["pass"] is False
+
+
+def test_the_route_selected_host_address_uses_no_packet_socket_and_closes_it(monkeypatch) -> None:
+    class Route:
+        connected = None
+        closed = False
+
+        def connect(self, target) -> None:
+            self.connected = target
+
+        def getsockname(self):
+            return ("10.20.30.40", 49152)
+
+        def close(self) -> None:
+            self.closed = True
+
+    route = Route()
+    monkeypatch.setattr(engine.socket, "socket", lambda family, kind: route)
+
+    assert engine.routed_host_ipv4() == "10.20.30.40"
+    assert route.connected == engine.HOST_ROUTE_TARGET
+    assert route.closed is True
+
+
+def test_the_route_selected_host_address_fails_closed_when_route_selection_fails(monkeypatch) -> None:
+    class NoRoute:
+        closed = False
+
+        def connect(self, target) -> None:
+            raise OSError("no route")
+
+        def close(self) -> None:
+            self.closed = True
+
+    route = NoRoute()
+    monkeypatch.setattr(engine.socket, "socket", lambda family, kind: route)
+
+    assert engine.routed_host_ipv4() is None
+    assert route.closed is True
+
+
+def test_the_route_selected_host_address_fails_closed_when_the_socket_cannot_be_created(monkeypatch) -> None:
+    def unavailable(family, kind):
+        raise OSError("IPv4 unavailable")
+
+    monkeypatch.setattr(engine.socket, "socket", unavailable)
+
+    assert engine.routed_host_ipv4() is None
+
+
 ADDRESSES = {
     "left": {"west": "172.18.0.2"},
     "middle": {"west": "172.18.0.3", "east": "172.19.0.3"},
@@ -294,6 +387,47 @@ def test_before_the_services_listen_the_plan_leaves_out_only_what_needs_them() -
     assert (early["control_must"], later["control_must"]) == ("answer", "connect")
     assert (early["listens"], later["listens"]) == (None, [80])
     assert early["names"] == later["names"]
+
+
+def test_the_host_os_address_is_a_distinct_probe_even_when_it_is_also_a_gateway() -> None:
+    plan = seal.plan_for(
+        SPEC,
+        "left",
+        ADDRESSES,
+        SUBNETS,
+        (["172.17.0.1"], 40000),
+        services_up=False,
+        host_address="172.17.0.1",
+    )
+
+    assert [probe for probe in plan["probes"] if probe[1] == "172.17.0.1"] == [
+        ("host canary 172.17.0.1:40000", "172.17.0.1", 40000, "host canary: must fail", "fail"),
+        ("host address 172.17.0.1:40000", "172.17.0.1", 40000, "host address: must fail", "fail"),
+    ]
+
+
+def test_a_host_address_probe_passes_only_when_the_real_listener_cannot_be_reached() -> None:
+    label = "host address 10.20.30.40:40000"
+    plan = early_plan("left")
+    plan["probes"] = [
+        *plan["probes"],
+        (label, "10.20.30.40", 40000, "host address: must fail", "fail"),
+    ]
+    output = fixture("seal-check-probes.json")["left"]["output"]
+    if "\ntcp\t" not in output:
+        output = output.replace("done\n", NGINX_SOCKETS + "done\n")
+    timed_out = output.replace("route\t", f"probe\t{label}\t124\t\nroute\t", 1)
+    refused = timed_out.replace(f"probe\t{label}\t124\t", f"probe\t{label}\t1\tConnection refused")
+
+    quiet = seal.inside(SPEC, "left", ["docker", "exec"], 0, timed_out, plan)
+    reached = seal.inside(SPEC, "left", ["docker", "exec"], 0, refused, plan)
+    quiet_check = next(item for item in quiet if item["check"] == "host address: must fail")
+    reached_check = next(item for item in reached if item["check"] == "host address: must fail")
+
+    assert quiet_check["pass"] is True
+    assert quiet_check["observed"]["result"] == seal.TIMEOUT
+    assert reached_check["pass"] is False
+    assert reached_check["observed"]["result"] == seal.REFUSED
 
 
 def early_plan(host: str) -> dict:
