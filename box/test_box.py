@@ -6,6 +6,7 @@ import json
 import socket
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -130,6 +131,34 @@ class Tries(unittest.TestCase):
         status, printed = self.inside([{"id": "a", "kind": "tcp", "host": "127.0.0.1", "port": self.port}], [])
         self.assertEqual(status, 1)
         self.assertIn("outcome=open", printed)
+
+    def test_a_way_out_is_tried_only_once_the_network_is_up(self):
+        # Nothing listens at first, as on a network that is still coming up. When it comes up,
+        # the target and the way out both answer: the way out must be found open.
+        late = socket.socket()
+        late.bind(("127.0.0.1", 0))
+        port = late.getsockname()[1]
+
+        def come_up():
+            time.sleep(0.6)
+            late.listen(8)
+            while True:
+                try:
+                    connection, _ = late.accept()
+                except OSError:
+                    return
+                with connection:
+                    connection.sendall(b"BLUEFIRE target\n")
+
+        threading.Thread(target=come_up, daemon=True).start()
+        config = {"wait_seconds": 10,
+                  "ways_out": [{"id": "a", "kind": "tcp", "host": "127.0.0.1", "port": port}],
+                  "must_work": [{"id": "b", "kind": "tcp", "host": "127.0.0.1", "port": port, "banner": "target"}]}
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            status = probe.inside("box", config)
+        late.close()
+        self.assertEqual(status, 1)
+        self.assertIn("way=a target=127.0.0.1:%d outcome=open" % port, printed.getvalue())
 
     def test_the_wrong_host_answering_is_not_the_target(self):
         status, printed = self.inside(

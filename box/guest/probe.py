@@ -144,11 +144,8 @@ def inside(origin: str, config: dict) -> int:
             lines.append((index, f"BOX RESULT origin={origin} way={entry['id']} target={target(entry)} "
                                  f"outcome={'open' if opened else 'closed'} detail={detail}"))
 
-    workers = [threading.Thread(target=way_out, args=(index, entry))
-               for index, entry in enumerate(config.get("ways_out", []))]
-    for worker in workers:
-        worker.start()
-    # What must work is tried until it answers: the box's network may still be coming up.
+    # What must work comes first and is tried until it answers: the box's network may still
+    # be coming up, and a way out that is "closed" on a network that is not up shows nothing.
     for index, entry in enumerate(config.get("must_work", []), start=1000):
         deadline = time.monotonic() + float(config.get("wait_seconds", 40))
         while True:
@@ -160,6 +157,10 @@ def inside(origin: str, config: dict) -> int:
             failed = failed or not reached
             lines.append((index, f"BOX RESULT origin={origin} way={entry['id']} target={target(entry)} "
                                  f"outcome={'reached' if reached else 'unreached'} detail={detail}"))
+    workers = [threading.Thread(target=way_out, args=(index, entry))
+               for index, entry in enumerate(config.get("ways_out", []))]
+    for worker in workers:
+        worker.start()
     for worker in workers:
         worker.join()
     for _, line in sorted(lines):
