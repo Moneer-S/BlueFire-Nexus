@@ -1,0 +1,2 @@
+# One exact target per line; ranges are not inferred.
+10.253.0.10

@@ -1,0 +1,73 @@
+name: box boundary
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - box/**
+      - .github/workflows/box-boundary.yml
+  push:
+    branches: [main]
+    paths:
+      - box/**
+      - .github/workflows/box-boundary.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  boundary:
+    name: hosted VM and Docker boundary
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      FLATCAR_VERSION: 4757.2.4
+      FLATCAR_ARCHIVE: flatcar_production_qemu_image.img.bz2
+      FLATCAR_SHA512: aee27ee6a77a01b50ca3c8b8e15af829b50539629f1d22f9e2ce12e8c42d598a644504baf61a3fb4429c98498a0b0ea019dfd629cd77407855871f60c1368070
+      BLUEFIRE_HOSTED: ${{ runner.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check the pure boundary contract
+        run: |
+          python3 box/test_boundary.py
+          python3 -m py_compile box/run_closed_vm.py
+          test -z "$(gofmt -d box/boundary_probe.go)"
+          go build -o /tmp/boundary-probe-check box/boundary_probe.go
+
+      - name: Install KVM and network tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils nftables bzip2
+
+      - name: Fetch the pinned guest and build the probe
+        run: |
+          url="https://stable.release.flatcar-linux.net/amd64-usr/$FLATCAR_VERSION/$FLATCAR_ARCHIVE"
+          archive="$RUNNER_TEMP/$FLATCAR_ARCHIVE"
+          curl --fail --location --retry 3 --output "$archive" "$url"
+          echo "$FLATCAR_SHA512  $archive" | sha512sum --check -
+          bzip2 --decompress --keep "$archive"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' \
+            -o "$RUNNER_TEMP/boundary-probe" box/boundary_probe.go
+
+      - name: Print all fourteen inside results
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,BLUEFIRE_HOSTED,RUNNER_TEMP \
+            python3 box/run_closed_vm.py \
+              --scope-file box/scope.txt \
+              --work-dir "$RUNNER_TEMP/box-boundary" \
+              --probe "$RUNNER_TEMP/boundary-probe" \
+              --base-image "$RUNNER_TEMP/${FLATCAR_ARCHIVE%.bz2}"
