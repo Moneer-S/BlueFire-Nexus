@@ -354,9 +354,26 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     seal_names = {step.get("name") for step in document["jobs"]["seal"]["steps"]}
     assert {
         "The seal holds",
+        "Every container cannot reach the Docker host address",
         "Planted breaks fail the seal",
         "A network connect after the seal makes the run invalid",
     } <= seal_names
+
+    seal_steps = document["jobs"]["seal"]["steps"]
+    host_gate = named_step(document["jobs"]["seal"], "Every container cannot reach the Docker host address")[
+        "run"
+    ]
+    assert [step.get("name") for step in seal_steps].index(
+        "Every container cannot reach the Docker host address"
+    ) == [step.get("name") for step in seal_steps].index("The seal holds") + 1
+    assert "ip -json -4 route get 192.0.2.1" in host_gate
+    assert '.check == "host address discovery"' in host_gate
+    assert '.check == "host address: must fail"' in host_gate
+    assert ".observed == $address" in host_gate
+    assert 'select(.phase == "no way out")] as $phases' in host_gate
+    assert "($phases | length) == 1" in host_gate
+    assert "($probes | length) == 3" in host_gate
+    assert '| sort) == ["left", "middle", "right"]' in host_gate
 
 
 def test_pr_triggers_and_concurrency_keep_each_head_push_independent() -> None:
