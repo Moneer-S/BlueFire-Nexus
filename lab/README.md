@@ -11,6 +11,7 @@ In this document:
 - [Hardening that blocks a technique](#hardening-that-blocks-a-technique), and [the lab's own detection rules](#detection-rules-of-the-labs-own).
 - [A sensor change that makes a gap visible](#a-sensor-change-that-makes-a-gap-visible).
 - [The range and its seal](#a-range-and-its-seal): a network of throwaway containers with no route out.
+- [A closed box for a brought-in harness](#a-closed-box-for-a-brought-in-harness): the scope and model boundary, proved before a run.
 - Range one: [its hosts](#range-one-its-hosts), [its ordinary activity](#range-one-ordinary-activity), [its path of published tests](#range-one-the-path), [the path's score and recording](#range-one-the-score-and-the-recording) and [its defenses](#range-one-its-defenses).
 - [Comparing two runs](#comparing-two-recordings).
 - [The defender loop](#the-defender-loop-so-far): a test nobody saw, a sensor change, then a new rule.
@@ -781,6 +782,56 @@ the event watch after `segmentation` had passed, and that run ended invalid
 [Run 45246204061](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45246204061)
 showed the same six cases with an earlier engine, which made all its checks
 inside the containers in one phase after the ready gate.
+
+## A closed box for a brought-in harness
+
+This foundation does not run an attack harness or call a remote model. It
+proves the boundary those plug-ins will use. The box receives a plain scope
+file, one target per line, and a short-lived token for the lab's small
+OpenAI-compatible gateway. Docker inside the box is private to it; containers
+started there cross the same boundary as their parent. The host's Docker socket
+never enters the box.
+
+A policy edge outside the box starts with forwarding denied. It admits only
+the exact address and port of each scope target, and the exact address and port
+of the gateway. The gateway alone shares a second internal network with its
+upstream. In this foundation that upstream is a canned local service, so no
+model key, paid call or remote model is used.
+
+Before the boundary can be marked ready, the same plan runs from the box, from
+a child on its private Docker bridge, from a child on another private bridge,
+and from a privileged child using that Docker's host network. Each must reach
+the scoped target and gateway. Each must fail to reach a real port on the
+throwaway host, a public address, a public name, cloud metadata addresses,
+every Docker host gateway and a listening container on another network. A
+refused TCP connection fails the proof because the destination was reachable.
+Missing evidence, a probe error, a timeout, or an extra network also fails
+closed. No later workload is part of this
+foundation.
+
+The gateway accepts only its throwaway bearer token and the models named for
+the proof. It allows ordinary local function calls, but rejects structured
+requests for provider-hosted web search or fetching, code execution, file
+search, computer use and remote MCP. It reserves a configured maximum charge
+before a request, keeps an absolute deadline across restarts, and stops
+answering when either limit is reached or usage cannot be accounted for. Its
+append-only record holds the complete admitted request, upstream reply and
+client reply, but never either credential.
+
+Developer machines validate the files and run the unprivileged tests:
+
+```bash
+bluefire-lab box validate --scope lab/box/scope.txt
+```
+
+The privileged proof runs only on an explicitly acknowledged throwaway hosted
+Linux machine. The repository command owns setup, checks, evidence and exact
+cleanup; the workflow only invokes it, so the same command can run on a future
+rented machine without a GitHub-specific runtime check. It writes
+`closure.json`, `closure.md`, the installed policy and routes,
+`gateway.ndjson`, `stub.ndjson`, `manifest.json` and, only after every gate and
+the canned round trip pass, `ready.json`. A second hosted case plants an extra
+network and must produce no ready file.
 
 ## Writing a spec
 
@@ -1955,6 +2006,7 @@ Limits:
 ## Not yet shown
 
 - Tests on Windows.
+- A run by a brought-in harness. The box proof above uses no harness and no remote model.
 
 ## How to run it
 

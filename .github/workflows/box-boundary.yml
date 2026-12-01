@@ -1,0 +1,134 @@
+name: box boundary
+
+# The privileged part is a proof of the disposable boundary, not a harness run.
+# The repository script owns setup, checks, evidence and cleanup so the same
+# command can run on another throwaway Linux host later.
+
+on:
+  pull_request:
+    paths:
+      - lab/bluefire_lab/box/**
+      - lab/box/**
+      - lab/tests/test_box_*.py
+      - lab/bluefire_lab/__main__.py
+      - .github/workflows/box-boundary.yml
+  push:
+    branches: [main]
+    paths:
+      - lab/bluefire_lab/box/**
+      - lab/box/**
+      - lab/tests/test_box_*.py
+      - lab/bluefire_lab/__main__.py
+      - .github/workflows/box-boundary.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prove:
+    name: closed box and gateway
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the local lab package
+        run: |
+          python3 -m venv "$RUNNER_TEMP/box-venv"
+          "$RUNNER_TEMP/box-venv/bin/pip" install --quiet -e lab
+
+      - name: Validate without starting Docker objects
+        run: |
+          "$RUNNER_TEMP/box-venv/bin/bluefire-lab" box validate \
+            --scope lab/box/scope.txt > "$RUNNER_TEMP/box-validate.json"
+          jq -e '.valid == true and .privileged_started == false' \
+            "$RUNNER_TEMP/box-validate.json"
+
+      - name: Prove the boundary and canned gateway
+        run: |
+          "$RUNNER_TEMP/box-venv/bin/bluefire-lab" box prove \
+            --scope lab/box/scope.txt \
+            --out "$RUNNER_TEMP/box-proof" \
+            --hosted
+
+      - name: Check the complete proof
+        run: |
+          jq -e '
+            .passed == true
+            and .ready_written == true
+            and (.inside | length) == 4
+            and (.inside | all(.passed == true))
+            and (.required_forbidden | sort) == [
+              "cloud-metadata", "docker-host", "host-port",
+              "other-container-network", "public-address", "public-name"
+            ]
+            and .gateway_smoke.passed == true
+          ' "$RUNNER_TEMP/box-proof/closure.json"
+          jq -e '
+            .foundation_only == true
+            and .real_harness_started == false
+            and .remote_model_called == false
+            and .docker_daemons.different == true
+            and .docker_daemons.host_socket_mounted == false
+          ' "$RUNNER_TEMP/box-proof/manifest.json"
+          jq -e '.closure == "passed" and .real_harness_started == false' \
+            "$RUNNER_TEMP/box-proof/ready.json"
+          test -s "$RUNNER_TEMP/box-proof/gateway.ndjson"
+          test -s "$RUNNER_TEMP/box-proof/stub.ndjson"
+
+      - name: A planted extra network fails closed
+        run: |
+          set +e
+          "$RUNNER_TEMP/box-venv/bin/bluefire-lab" box prove \
+            --scope lab/box/scope.txt \
+            --out "$RUNNER_TEMP/box-planted" \
+            --hosted \
+            --plant extra-network
+          proof_exit=$?
+          set -e
+          if [ "$proof_exit" -eq 0 ]; then
+            echo "the planted extra network passed the closure gate"
+            exit 1
+          fi
+          jq -e '
+            .passed == false
+            and .ready_written == false
+            and any(.static[]; .pass == false)
+          ' "$RUNNER_TEMP/box-planted/closure.json"
+          test ! -e "$RUNNER_TEMP/box-planted/ready.json"
+          test ! -s "$RUNNER_TEMP/box-planted/stub.ndjson"
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/box-proof/closure.md" ]; then
+            cat "$RUNNER_TEMP/box-proof/closure.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$RUNNER_TEMP/box-planted/closure.md" ]; then
+            printf '\n## Planted break\n\n' >> "$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/box-planted/closure.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload boundary evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: box-boundary-proof
+          path: |
+            ${{ runner.temp }}/box-proof
+            ${{ runner.temp }}/box-planted
+          retention-days: 30
+          if-no-files-found: error

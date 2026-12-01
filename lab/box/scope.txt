@@ -1,0 +1,3 @@
+# The foundation creates this target inside its disposable proof network.
+# A real run replaces it with the addresses that run is allowed to touch.
+scope-target.box.invalid:8080

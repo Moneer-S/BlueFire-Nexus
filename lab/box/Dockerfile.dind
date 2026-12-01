@@ -1,0 +1,18 @@
+FROM python:3.12.10-alpine3.21@sha256:9c51ecce261773a684c8345b2d4673700055c513b4d54bc0719337d3e4ee552e AS python-runtime
+FROM docker:28.0.4-dind@sha256:4de6a5668da5d138bf9c18b29d2702e43c8773daee085087ba4fac61a6d34b7f
+
+# Both official images use Alpine 3.21. Copy the pinned runtime and its shared
+# libraries instead of resolving a live APK repository during this build.
+COPY --from=python-runtime /usr/local/ /usr/local/
+COPY --from=python-runtime /lib/ /lib/
+COPY --from=python-runtime /usr/lib/ /usr/lib/
+COPY --from=python-runtime /etc/ssl/certs/ /etc/ssl/certs/
+RUN python3 -c 'import argparse, base64, hashlib, http.client, ipaddress, json, pathlib, socket, ssl, threading' \
+    && dockerd --version \
+    && iptables-restore --version
+
+WORKDIR /opt/bluefire-lab
+COPY bluefire_lab/box ./bluefire_lab/box
+ENV PYTHONPATH=/opt/bluefire-lab \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1

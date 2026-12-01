@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
 
 from . import atomic, compare, evaluate, pair, recording, replay, report, run
+from .box import orchestrator as box_orchestrator
 from .range import active_response
 from .range import engine as range_engine
 from .range import modsecurity as range_modsecurity
@@ -91,6 +93,40 @@ def main(arguments: list[str] | None = None) -> int:
         help="the lab folder of a checkout of the base commit; leave out when there is none",
     )
     pairing.add_argument("head", type=Path, help="the lab folder of the commit under test")
+
+    boxing = commands.add_parser(
+        "box",
+        help="build and prove the network boundary for a brought-in harness and the containers it starts",
+    )
+    box_actions = boxing.add_subparsers(dest="box_action", required=True)
+    box_validating = box_actions.add_parser(
+        "validate", help="validate the plain scope and pinned foundation; start nothing"
+    )
+    box_validating.add_argument(
+        "--scope", type=Path, required=True, help="plain UTF-8 scope file, one allowed target per line"
+    )
+    box_proving = box_actions.add_parser(
+        "prove",
+        help=(
+            "on an explicitly authorized throwaway host, create the box and prove from it and its child "
+            "containers that only scope targets and the gateway are reachable"
+        ),
+    )
+    box_proving.add_argument(
+        "--scope", type=Path, required=True, help="plain UTF-8 scope file, one allowed target per line"
+    )
+    box_proving.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="new folder for closure, policy, gateway and manifest evidence",
+    )
+    box_proving.add_argument(
+        "--hosted",
+        action="store_true",
+        help="acknowledge that this is an authorized throwaway hosted machine; refused without it",
+    )
+    box_proving.add_argument("--plant", choices=("extra-network",), help=argparse.SUPPRESS)
 
     atomic_tests = commands.add_parser("atomic", help="read published Atomic Red Team tests as upstream does")
     atomic_commands = atomic_tests.add_subparsers(dest="atomic_command", required=True)
@@ -271,6 +307,19 @@ def main(arguments: list[str] | None = None) -> int:
     )
 
     options = parser.parse_args(arguments)
+    if options.command == "box":
+        try:
+            if options.box_action == "validate":
+                print(json.dumps(box_orchestrator.validate(options.scope), indent=2, sort_keys=True))
+                return 0
+            return box_orchestrator.prove(
+                options.scope,
+                options.out,
+                hosted=options.hosted,
+                plant=options.plant,
+            )
+        except (box_orchestrator.BoundaryError, OSError, ValueError) as error:
+            parser.error(str(error))
     if options.command == "range":
         if options.action == "down":
             return range_engine.down(options.spec)
