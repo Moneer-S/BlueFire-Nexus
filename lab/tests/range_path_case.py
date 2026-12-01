@@ -9,6 +9,8 @@ from pathlib import Path
 SSH = ("s01", "s02", "s03", "s04", "s05a", "s05b", "s06", "s07", "s08", "s09", "s10")
 SHOP = ("t01", "t02", "t03", "t04", "t05a", "t05b", "t06", "t07", "t08", "t09", "t10")
 TURN = {"from_step": "s02", "outcome": "blocked", "to_step": "t01", "from_route": "ssh", "to_route": "shop"}
+CASES = {"ssh-open", "shop-open", "ssh-account", "both-guards", "ssh-fail2ban", "shop-fail2ban"}
+FAIL2BAN_CASES = {"ssh-fail2ban", "shop-fail2ban"}
 
 
 def need(ok: bool, why: str) -> None:
@@ -42,6 +44,168 @@ def proved_block(step: dict, response: str) -> None:
     )
 
 
+def proved_fail2ban_block(step: dict) -> None:
+    """Check one proved stock-jail block without inventing prerequisite success."""
+
+    name = step.get("id")
+    need(type(step.get("prereq_passed")) is bool, f"{name} has no observed prerequisite result")
+    copy = dict(step)
+    copy["prereq_passed"] = True
+    proved_block(copy, "fail2ban-sshd")
+
+
+def has_fail2ban_step_denial(step: dict) -> bool:
+    block = step.get("block")
+    evidence = block.get("evidence") if isinstance(block, dict) else None
+    denial = {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "exit_code": 255,
+        "reason": "connection-refused",
+    }
+    return isinstance(evidence, list) and any(
+        isinstance(item, dict) and item.get("ssh_denial") == denial for item in evidence
+    )
+
+
+def terminal_goal(goal: dict, step_id: str, after: str) -> None:
+    need(
+        goal.get("passed") is None and goal.get("after") == after,
+        f"the {step_id} stop has a fabricated goal result",
+    )
+    need(
+        isinstance(goal.get("why"), str) and step_id in goal["why"] and "blocked" in goal["why"],
+        f"the no-goal result does not name the {step_id} stop",
+    )
+
+
+def validate_fail2ban(case: str, path: dict, steps: list[dict], goal: dict) -> None:
+    """Accept the stock jail's measured stop step, including a truthful no-stop."""
+
+    route_ids = SHOP if case == "shop-fail2ban" else SSH
+    actual = [step["id"] for step in steps]
+    planned = path["planned"]
+    blocked = [step for step in steps if step.get("happened") == "blocked"]
+    need(len(blocked) <= 2, "the stock jail produced more than two routed stops")
+    for step in blocked:
+        proved_fail2ban_block(step)
+
+    if not blocked:
+        expected = list(route_ids)
+        need(planned == expected and actual == expected, "the no-stop run did not execute its full route")
+        need(path.get("turns", []) == [], "the no-stop run recorded a turn")
+        entry = steps[0].get("happened")
+        if case == "ssh-fail2ban" and entry == "attempted without effect":
+            need(
+                all(step.get("happened") == "took effect" for step in steps[1:]),
+                "the no-stop SSH route did not prove traversal after s01",
+            )
+        else:
+            need(entry == "took effect", "the no-stop run did not enter its first door")
+        need(
+            all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps),
+            "the no-stop run has an unattempted or inconclusive step",
+        )
+        need(steps[-1].get("happened") == "took effect", "the no-stop final upload did not take effect")
+        need(
+            goal.get("passed") is True and goal.get("after") == route_ids[-1],
+            "the no-stop run did not reach its route's matching-upload goal",
+        )
+        return
+
+    first = blocked[0]
+    first_id = first["id"]
+    if case == "shop-fail2ban":
+        need(first_id in SHOP[1:], "the shop run claimed an impossible fail2ban stop")
+        index = SHOP.index(first_id)
+        need(len(blocked) == 1, "the terminal shop route has more than one stop")
+        need(planned == list(SHOP), "the shop run changed its declared route")
+        need(actual == list(SHOP[: index + 1]), "the shop run continued after its proved stop")
+        need(path.get("turns", []) == [], "the shop run recorded an undeclared turn")
+        need(steps[0].get("happened") == "took effect", "stock sqlmap did not open the shop door")
+        need(
+            all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps[:-1]),
+            "the shop prefix has an unattempted or inconclusive step",
+        )
+        terminal_goal(goal, first_id, "t10")
+        return
+
+    need(first_id in SSH, "the SSH run claimed its first stop outside the SSH route")
+    ssh_index = SSH.index(first_id)
+    expected = list(SSH[: ssh_index + 1] + SHOP)
+    need(planned == expected, "the SSH stop did not resolve to the complete alternate route")
+    turn = {
+        "from_step": first_id,
+        "outcome": "blocked",
+        "to_step": "t01",
+        "from_route": "ssh",
+        "to_route": "shop",
+    }
+    need(path.get("turns") == [turn], "the SSH stop has no exact turn to the shop route")
+    need(
+        first.get("turn") == {"outcome": "blocked", "to_step": "t01"},
+        "the first fail2ban stop has no declared turn",
+    )
+    need(
+        all("turn" not in step for step in steps if step is not first),
+        "a fail2ban step has an extra turn",
+    )
+    need(
+        actual == expected[: len(actual)] and len(actual) >= ssh_index + 2,
+        "the executed path is not the resolved SSH-to-shop prefix",
+    )
+    if ssh_index:
+        entry = steps[0].get("happened")
+        if case == "ssh-fail2ban" and entry == "attempted without effect":
+            need(first.get("prereq_passed") is True, f"{first_id} did not reach its main step")
+            need(
+                has_fail2ban_step_denial(first),
+                f"{first_id} has no exact main-step SSH denial evidence",
+            )
+        else:
+            need(entry == "took effect", "s01 did not enter before the later stop")
+    shop_entry = steps[ssh_index + 1]
+    need(
+        shop_entry.get("id") == "t01"
+        and shop_entry.get("happened") == "took effect"
+        and shop_entry.get("tool") == "sqlmap",
+        "stock sqlmap did not test the alternate shop door",
+    )
+
+    if len(blocked) == 1:
+        need(actual == expected, "the alternate shop route did not execute all steps")
+        need(
+            all(
+                step.get("happened") in {"took effect", "attempted without effect"}
+                for step in steps
+                if step is not first
+            ),
+            "the resolved path has an unattempted or inconclusive step",
+        )
+        need(steps[-1].get("happened") == "took effect", "the alternate final upload did not take effect")
+        need(
+            goal.get("passed") is True and goal.get("after") == "t10",
+            "the alternate shop route did not reach its own goal",
+        )
+        return
+
+    second = blocked[1]
+    second_id = second["id"]
+    need(second_id in SHOP[1:], "the second fail2ban stop is not an SSH step on the shop route")
+    need(steps[-1] is second, "the path continued after its second proved stop")
+    need(actual == expected[: expected.index(second_id) + 1], "the terminal shop stop changed traversal")
+    need(
+        all(
+            step.get("happened") in {"took effect", "attempted without effect"}
+            for step in steps
+            if step not in blocked
+        ),
+        "the twice-stopped path has an unattempted or inconclusive intermediate step",
+    )
+    terminal_goal(goal, second_id, "t10")
+
+
 def release_manager_door(step: dict) -> None:
     """The t03 result always belongs to the one credential produced by t01."""
 
@@ -67,11 +231,11 @@ def release_manager_door(step: dict) -> None:
 
 
 def validate(case: str, manifest: dict) -> None:
-    need(case in {"ssh-open", "shop-open", "ssh-account", "both-guards"}, "unknown hosted case")
+    need(case in CASES, "unknown hosted case")
     need(manifest.get("result") == "sealed", "the range did not finish sealed")
     path = manifest.get("path")
     need(isinstance(path, dict), "manifest.path is not an object")
-    route = "shop" if case == "shop-open" else "ssh"
+    route = "shop" if case in {"shop-open", "shop-fail2ban"} else "ssh"
     need(path.get("route") == route, "path.route differs from the requested route")
     need(path.get("stopped") is None and "skipped" not in path, "the path stopped or skipped")
     steps = path.get("steps")
@@ -94,6 +258,10 @@ def validate(case: str, manifest: dict) -> None:
         )
         need(steps[-1].get("happened") == "took effect", "the final upload did not take effect")
         need(goal["passed"] is True, "the open route did not reach its matching-upload goal")
+        return
+
+    if case in FAIL2BAN_CASES:
+        validate_fail2ban(case, path, steps, goal)
         return
 
     expected = list(SSH[:2] + SHOP)
@@ -167,14 +335,26 @@ def validate(case: str, manifest: dict) -> None:
 def transports(case: str, manifest: dict) -> None:
     """Every step after its entry tool/test really launches the declared SSH hop."""
 
-    need(case in {"ssh-open", "shop-open", "ssh-account", "both-guards"}, "unknown hosted case")
+    need(case in CASES, "unknown hosted case")
     path = manifest.get("path")
     need(isinstance(path, dict) and isinstance(path.get("steps"), list), "manifest.path.steps is malformed")
     steps = path["steps"]
     need(bool(steps), "the path has no steps")
-    first = "t01" if case == "shop-open" else "s01"
+    first = "t01" if case in {"shop-open", "shop-fail2ban"} else "s01"
+    route_proves_entry = (
+        case == "ssh-fail2ban"
+        and steps[0].get("id") == "s01"
+        and steps[0].get("happened") == "attempted without effect"
+    )
+    if route_proves_entry:
+        validate(case, manifest)
     need(
-        steps[0].get("id") == first and steps[0].get("happened") == "took effect",
+        steps[0].get("id") == first
+        and (
+            steps[0].get("happened") == "took effect"
+            or (case == "ssh-fail2ban" and steps[0].get("happened") == "blocked")
+            or route_proves_entry
+        ),
         "the entry door did not take effect",
     )
     for step in steps:

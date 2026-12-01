@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from bluefire_lab.range import active_response, atomics, build
+from bluefire_lab.range import active_response, atomics, build, fail2ban
 from bluefire_lab.range import spec as range_spec
 
 SMALL = Path(__file__).parent / "fixtures" / "range" / "small" / "small.yaml"
@@ -113,6 +113,79 @@ def test_the_account_response_changes_the_build_and_ships_only_inside_agent_host
 def test_account_response_mode_needs_a_declared_response() -> None:
     with pytest.raises(ValueError, match="needs defense.wazuh.ssh_response"):
         build.dockerfile(loaded(), active_response.ACCOUNT)
+
+
+def test_fail2ban_sshd_mode_changes_only_the_guarded_web_image() -> None:
+    spec = loaded()
+    fetched = atomics.fetch(spec, fake_get)
+    default = build.files(spec, fetched)
+    explicit_off = build.files(spec, fetched, fail2ban_mode=fail2ban.OFF)
+    guarded = build.files(spec, fetched, fail2ban_mode=fail2ban.SSHD)
+    dockerfile = guarded[build.DOCKERFILE].decode()
+    web = stage(dockerfile, "host-web")
+    package = f"{fail2ban.PACKAGE}={fail2ban.PACKAGE_VERSION}"
+
+    assert default == explicit_off
+    assert set(guarded) - set(default) == {"files/web/rsyslog.conf"}
+    assert package in web
+    assert fail2ban.NFTABLES_PACKAGE in web
+    assert "apt-get install -y --no-install-recommends" in web
+    for other in ("base", "host-db", "host-inet", "host-manager"):
+        rendered = stage(dockerfile, other)
+        assert package not in rendered
+        assert fail2ban.NFTABLES_PACKAGE not in rendered
+    assert guarded["files/web/rsyslog.conf"] == fail2ban.RSYSLOG_CONF.encode()
+    assert guarded["files/web/rsyslog.conf"].startswith(b"# This host gives sshd's real syslog records")
+    assert 'module(load="imjournal"' in fail2ban.RSYSLOG_CONF
+    assert "imuxsock" not in fail2ban.RSYSLOG_CONF
+    assert "/etc/fail2ban" not in dockerfile
+    assert "jail.local" not in dockerfile
+    assert not [path for path in guarded if Path(path).name.startswith("jail")]
+    assert build.context_hash(default) != build.context_hash(guarded)
+
+
+def test_fail2ban_starts_the_real_journal_before_syslog_sshd_and_the_stock_jail() -> None:
+    script = build.start_script(loaded(), "web", fail2ban.SSHD).splitlines()
+    journal = fail2ban.journald_start_lines()
+
+    assert all(line in script for line in journal)
+    assert (
+        script.index("/lib/systemd/systemd-journald &")
+        < script.index("ln -sfn /run/systemd/journal/dev-log /dev/log")
+        < script.index("rsyslogd")
+        < script.index("/usr/sbin/sshd")
+        < script.index("fail2ban-client -x start")
+        < script.index("/var/ossec/bin/wazuh-control start")
+    )
+    assert script.index("fail2ban-client -x start") < script.index(
+        "until fail2ban-client ping >/dev/null 2>&1; do "
+        'tries=$((tries + 1)); [ "$tries" -lt 100 ] || exit 1; sleep 0.1; done'
+    )
+
+
+def test_fail2ban_off_keeps_the_existing_start_script() -> None:
+    spec = loaded()
+    default = build.start_script(spec, "web")
+
+    assert build.start_script(spec, "web", fail2ban.OFF) == default
+    assert "systemd-journald" not in default
+    assert "fail2ban-client" not in default
+    assert default.index("rsyslogd") < default.index("/usr/sbin/sshd")
+
+
+def test_fail2ban_build_mode_is_closed(tmp_path: Path) -> None:
+    spec = loaded()
+    fetched = atomics.fetch(spec, fake_get)
+    message = "fail2ban mode must be one of: off, sshd"
+
+    with pytest.raises(ValueError, match=message):
+        build.start_script(spec, "web", "custom")
+    with pytest.raises(ValueError, match=message):
+        build.dockerfile(spec, fail2ban_mode="custom")
+    with pytest.raises(ValueError, match=message):
+        build.files(spec, fetched, fail2ban_mode="custom")
+    with pytest.raises(ValueError, match=message):
+        build.render(spec, tmp_path, fake_get, fail2ban_mode="custom")
 
 
 def a_copy(tmp_path: Path) -> Path:
@@ -456,13 +529,14 @@ def test_separate_known_host_declarations_for_one_account_are_all_kept(tmp_path:
     assert all(line.split()[0] == "web" for line in lines)
 
 
-def test_loaded_context_is_bound_to_the_spec_and_both_guard_modes(tmp_path: Path) -> None:
+def test_loaded_context_is_bound_to_the_spec_and_all_guard_modes(tmp_path: Path) -> None:
     spec = response_loaded()
     rendered = build.render(
         spec,
         tmp_path / "range",
         fake_get,
         ssh_response_mode=active_response.ACCOUNT,
+        fail2ban_mode=fail2ban.SSHD,
     )
     settings = json.loads((rendered.folder / build.BUILD_SETTINGS).read_text())
 
@@ -471,6 +545,7 @@ def test_loaded_context_is_bound_to_the_spec_and_both_guard_modes(tmp_path: Path
         "spec_sha256": spec.sha256,
         "ssh_response_mode": "account",
         "web_firewall_mode": "detection",
+        "fail2ban_mode": "sshd",
     }
     assert (
         build.load_rendered(
@@ -478,11 +553,26 @@ def test_loaded_context_is_bound_to_the_spec_and_both_guard_modes(tmp_path: Path
             rendered.folder,
             fake_get,
             ssh_response_mode=active_response.ACCOUNT,
+            fail2ban_mode=fail2ban.SSHD,
         ).tags
         == rendered.tags
     )
     with pytest.raises(range_spec.SpecError, match="does not match the spec and guard modes"):
-        build.load_rendered(spec, rendered.folder, fake_get, ssh_response_mode=active_response.OFF)
+        build.load_rendered(
+            spec,
+            rendered.folder,
+            fake_get,
+            ssh_response_mode=active_response.OFF,
+            fail2ban_mode=fail2ban.SSHD,
+        )
+    with pytest.raises(range_spec.SpecError, match="does not match the spec and guard modes"):
+        build.load_rendered(
+            spec,
+            rendered.folder,
+            fake_get,
+            ssh_response_mode=active_response.ACCOUNT,
+            fail2ban_mode=fail2ban.OFF,
+        )
     with pytest.raises(ValueError, match="blocking mode was selected"):
         build.load_rendered(
             spec,
@@ -490,6 +580,7 @@ def test_loaded_context_is_bound_to_the_spec_and_both_guard_modes(tmp_path: Path
             fake_get,
             ssh_response_mode=active_response.ACCOUNT,
             web_firewall_mode="blocking",
+            fail2ban_mode=fail2ban.SSHD,
         )
 
 

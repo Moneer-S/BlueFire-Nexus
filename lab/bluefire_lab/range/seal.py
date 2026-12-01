@@ -17,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import shlex
 
+from . import fail2ban
 from .spec import Spec, matrix
 
 LABEL_RUN = "bluefire.lab.run"
@@ -227,6 +228,7 @@ def container(
     image_id: str,
     networks: dict[str, str],
     started: bool,
+    fail2ban_mode: str = fail2ban.OFF,
 ) -> list[dict]:
     """Check c for one container, from `docker inspect`."""
 
@@ -237,6 +239,10 @@ def container(
     joined = settings.get("Networks") or {}
     wanted = {spec.network_name(network): networks.get(network) for network in spec.hosts[host].networks}
     security = config.get("SecurityOpt") or []
+    response_host = fail2ban.host_for(spec, fail2ban_mode)
+    canonical_capability = f"CAP_{fail2ban.CAPABILITY.removeprefix('CAP_')}"
+    expected_capabilities = [canonical_capability] if host == response_host else []
+    added_capabilities = config.get("CapAdd") or []
     namespaces = {
         key: config.get(key) or "" for key in ("PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode")
     }
@@ -296,7 +302,14 @@ def container(
             False,
             config.get("Privileged") is False,
         ),
-        empty("container: added capabilities", "CapAdd"),
+        check(
+            "container: added capabilities",
+            subject,
+            command,
+            config.get("CapAdd"),
+            expected_capabilities if expected_capabilities else "empty",
+            added_capabilities == expected_capabilities,
+        ),
         empty("container: port bindings", "PortBindings"),
         check(
             "container: publish all ports",
@@ -638,7 +651,12 @@ def inside(
         )
     ]
 
-    wanted = {"connect": (CONNECTED,), "answer": ANSWERED, "fail": FAILED_AS_REQUIRED}
+    wanted = {
+        "connect": (CONNECTED,),
+        "answer": ANSWERED,
+        "fail": FAILED_AS_REQUIRED,
+        "reject": (REFUSED,),
+    }
 
     def judged(name: str, label: str, must: str) -> dict:
         result = probes.get(label)
@@ -718,12 +736,16 @@ def plan_for(
     subnets: dict[str, list[str]],
     canary: tuple[list[str], int],
     services_up: bool = True,
+    response_rejections: set[tuple[str, str, str, int]] | None = None,
 ) -> dict:
     """What the probe script of one container tries, and what each probe must do.
 
     `addresses_by_host` maps each host to its address in each of its networks,
     `subnets` each spec network to its subnets, and `canary` holds the
     addresses at which the Docker host could be reached, with the canary's port.
+    `response_rejections` names only exact shared edges whose live response
+    evidence requires a TCP rejection after the path. It never changes the
+    declared clean fail2ban control edge.
 
     With `services_up` false the services of the range may not listen yet: the
     plan leaves out the segmentation between the hosts and the check of the
@@ -734,17 +756,25 @@ def plan_for(
     both plans.
     """
 
+    rejected = response_rejections or set()
     probes = []
     control = None
     for probe in matrix(spec):
         if probe.source != host:
             continue
         address = addresses_by_host.get(probe.target, {}).get(probe.network, "")
-        kind = "segmentation: must connect" if probe.must == "connect" else "segmentation: must fail"
-        if probe.must == "connect" and control is None:
+        edge = (probe.source, probe.target, probe.network, probe.port)
+        is_control = edge == (fail2ban.CONTROL_HOST, fail2ban.HOST, "edge", fail2ban.PORT)
+        response_rejected = services_up and probe.must == "connect" and edge in rejected and not is_control
+        must = "reject" if response_rejected else probe.must
+        if response_rejected:
+            kind = "segmentation: response must reject"
+        else:
+            kind = "segmentation: must connect" if probe.must == "connect" else "segmentation: must fail"
+        if probe.must == "connect" and not response_rejected and control is None:
             control = ("control " + probe.label, address, probe.port)
         if services_up:
-            probes.append((probe.label, address, probe.port, kind, probe.must))
+            probes.append((probe.label, address, probe.port, kind, must))
     for address, port in OUTSIDE:
         probes.append((f"outside {address}:{port}", address, port, "outside: must fail", "fail"))
     targets, port = canary

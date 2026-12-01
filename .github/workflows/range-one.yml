@@ -15,6 +15,11 @@ name: range one
 
 on:
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
     paths:
       - lab/**
       - .github/workflows/range-one.yml
@@ -30,7 +35,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: true
 
 defaults:
@@ -289,6 +294,149 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # A pull request that changes shared integration runs the whole comparison on every
+  # push. A provider-and-evidence-only pull request runs the two fail2ban cases. Main and
+  # a manually started run always use all cases.
+  select-cases:
+    name: select affected hosted cases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - name: Checkout the full comparison history
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Select cases from changed files
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 -I - "$GITHUB_EVENT_PATH" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          all_cases = [
+              {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "off"},
+              {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "off"},
+              {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection", "fail2ban": "off"},
+              {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking", "fail2ban": "off"},
+              {"case": "ssh-fail2ban", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "sshd"},
+              {"case": "shop-fail2ban", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "fail2ban": "sshd"},
+          ]
+          provider_cases = all_cases[-2:]
+          # A synchronize payload identifies exactly the commits in that push. The
+          # per-head concurrency key above keeps its proof independent from earlier
+          # pushes, so this run can narrow to the cases its own delta affects.
+          provider_only = {
+              "lab/bluefire_lab/range/fail2ban.py",
+              "lab/tests/range_fail2ban.py",
+              "lab/tests/test_range_fail2ban_gate.py",
+              "lab/tests/test_range_fail2ban.py",
+              "lab/tests/test_range_fail2ban_engine.py",
+          }
+
+          event_path, output_path, summary_path = map(Path, sys.argv[1:])
+          try:
+              event = json.loads(event_path.read_text(encoding="utf-8"))
+          except (OSError, UnicodeError, json.JSONDecodeError):
+              event = None
+          selected = all_cases
+          reason = "main or manual run"
+          if os.environ.get("EVENT_NAME") == "pull_request":
+              if not isinstance(event, dict):
+                  reason = "pull request payload could not be read; selected every case"
+              elif event.get("action") != "synchronize":
+                  reason = "pull request lifecycle run"
+              else:
+                  reason = "synchronize push could not be narrowed safely; selected every case"
+                  pull = event.get("pull_request")
+                  head_object = pull.get("head") if isinstance(pull, dict) else None
+                  before = event.get("before")
+                  after = event.get("after")
+                  head = head_object.get("sha") if isinstance(head_object, dict) else None
+                  shas = (before, after, head)
+                  valid_shas = all(
+                      isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value)
+                      for value in shas
+                  )
+
+                  def git_status(*arguments: str) -> int | None:
+                      try:
+                          result = subprocess.run(
+                              ["git", *arguments],
+                              check=False,
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL,
+                          )
+                      except OSError:
+                          return None
+                      return result.returncode
+
+                  if not valid_shas:
+                      reason = "synchronize comparison SHAs were missing or malformed; selected every case"
+                  elif after != head:
+                      reason = "synchronize after SHA did not match the PR head; selected every case"
+                  elif any(
+                      git_status("cat-file", "-e", f"{value}^{{commit}}") != 0
+                      for value in (before, after)
+                  ):
+                      reason = "synchronize comparison commits were unavailable; selected every case"
+                  else:
+                      ancestry = git_status("merge-base", "--is-ancestor", before, after)
+                      if ancestry != 0:
+                          reason = "synchronize push was not a verified fast-forward; selected every case"
+                      else:
+                          try:
+                              result = subprocess.run(
+                                  [
+                                      "git",
+                                      "diff",
+                                      "--name-only",
+                                      "--diff-filter=ACDMRTUXB",
+                                      "-z",
+                                      f"{before}..{after}",
+                                  ],
+                                  check=False,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL,
+                              )
+                          except OSError:
+                              result = None
+                          if result is None or result.returncode != 0:
+                              reason = "synchronize diff failed; selected every case"
+                          else:
+                              try:
+                                  changed = [
+                                      item.decode("utf-8")
+                                      for item in result.stdout.split(b"\0")
+                                      if item
+                                  ]
+                              except UnicodeDecodeError:
+                                  changed = []
+                              if not changed:
+                                  reason = "synchronize diff was empty or malformed; selected every case"
+                              elif all(path in provider_only for path in changed):
+                                  selected = provider_cases
+                                  reason = "only stock fail2ban provider files changed in this push"
+                              else:
+                                  reason = "shared range or workflow files changed in this push"
+
+          matrix = json.dumps({"include": selected}, separators=(",", ":"))
+          with output_path.open("a", encoding="utf-8") as output:
+              output.write(f"matrix={matrix}\n")
+          with summary_path.open("a", encoding="utf-8") as summary:
+              names = ", ".join(item["case"] for item in selected)
+              summary.write(f"Selected hosted cases: {names}. Reason: {reason}.\n")
+          PY
+
   # Range one's seven hosts on its three networks (lab/range/range-one.yaml), built from the
   # spec with everything the path needs planted in them. The run seals the range, waits until
   # the defense is ready, checks that each plant is in place with single uses of what is
@@ -305,22 +453,19 @@ jobs:
   # of 600 s, and the two port scans, which try every port, run to their timeout of 300 s each.
   range-one:
     name: range one's ${{ matrix.case }} path, sealed and watched
+    needs: select-cases
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {case: ssh-open, route: ssh, ssh_response: off, web_firewall: detection}
-          - {case: shop-open, route: shop, ssh_response: off, web_firewall: detection}
-          - {case: ssh-account, route: ssh, ssh_response: account, web_firewall: detection}
-          - {case: both-guards, route: ssh, ssh_response: account, web_firewall: blocking}
+      matrix: ${{ fromJSON(needs.select-cases.outputs.matrix) }}
     env:
       SPEC: lab/range/range-one.yaml
       CASE: ${{ matrix.case }}
       ROUTE: ${{ matrix.route }}
       SSH_RESPONSE: ${{ matrix.ssh_response }}
       WEB_FIREWALL: ${{ matrix.web_firewall }}
+      FAIL2BAN: ${{ matrix.fail2ban }}
       # The rule engine, the same program at the same address and digest as in lab.yml.
       ZIRCOLITE_URL: https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip
       ZIRCOLITE_DIGEST: sha256:f09d3ba377ef0bf4899bba71b63ffca38d714f71765a716e46ad3549da5e316a
@@ -364,7 +509,8 @@ jobs:
         id: render
         run: |
           "$LAB" range render "$SPEC" --out range-build \
-            --ssh-response-mode "$SSH_RESPONSE" --web-firewall-mode "$WEB_FIREWALL"
+            --ssh-response-mode "$SSH_RESPONSE" --web-firewall-mode "$WEB_FIREWALL" \
+            --fail2ban-mode "$FAIL2BAN"
           {
             echo "cache<<EOF"
             jq -r '.target | keys[] | "\(.).cache-from=type=gha,scope=range-one-\(.)",
@@ -419,7 +565,8 @@ jobs:
         run: |
           "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
             --suricata-image "$SURICATA_IMAGE" --ssh-response-mode "$SSH_RESPONSE" \
-            --web-firewall-mode "$WEB_FIREWALL" --build-context range-build
+            --web-firewall-mode "$WEB_FIREWALL" --fail2ban-mode "$FAIL2BAN" \
+            --build-context range-build
 
       # Open paths reach the matching-upload goal. A guarded path may turn only after a
       # proved block; with both doors guarded it ends at the second proved block and
@@ -609,6 +756,15 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/python" lab/tests/range_ssh_response.py \
             "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/ssh-response-cost.json"
+
+      # A stock-jail stop is accepted only when the independently retained journal,
+      # fail2ban, nftables and fresh TCP/22 evidence agree. No stock stop is also a
+      # result, but it must have a negative step receipt and no forged positive effect.
+      - name: The stock fail2ban result and ordinary cost were observed
+        if: matrix.fail2ban == 'sshd'
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_fail2ban.py \
+            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/fail2ban-cost.json"
 
       # The firewall uses the pinned Ubuntu module and OWASP CRS inside web. Its
       # declared mode is checked against the running config and the retained
@@ -841,7 +997,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL."
+            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL; fail2ban: $FAIL2BAN."
             echo "Image build, from the end of the builder's set-up: ${BUILD_SECONDS:-?} s."
             echo
           } >> "$GITHUB_STEP_SUMMARY"
@@ -859,6 +1015,10 @@ jobs:
           if [ -f "$OUT/run/web-firewall-cost.json" ]; then
             jq -r '"Web firewall: \(.mode); ordinary probe statuses: \(.probe_statuses); stock sqlmap request: \(.shop_request)."' \
               "$OUT/run/web-firewall-cost.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$OUT/run/fail2ban-cost.json" ]; then
+            jq -r '"Stock fail2ban: \(.mode); proved stops: \(.proved_stops); ordinary source banned: \(.ordinary_banned); ordinary SSH refused: \(.ordinary_refused)."' \
+              "$OUT/run/fail2ban-cost.json" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Take down what is left
