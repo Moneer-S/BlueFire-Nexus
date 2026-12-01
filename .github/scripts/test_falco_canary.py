@@ -39,9 +39,7 @@ class FalcoCanaryTests(unittest.TestCase):
             "output_fields": {
                 "falco.version": "0.45.2",
                 "scap.engine_name": "modern_bpf",
-                "falco.sha256_rules_file.falco_rules_yaml": (
-                    "30a1a60263ab97650c851011468da03b17fc0096a7cfa3b6686eba5de73b865b"
-                ),
+                "falco.sha256_rules_file.falco_rules_yaml": self.supply["rules"]["sha256"],
                 "falco.num_evts": events,
                 "scap.n_evts": events,
                 "scap.n_drops": drops,
@@ -57,6 +55,7 @@ class FalcoCanaryTests(unittest.TestCase):
         falco = self.supply["falco"]
         rules = self.supply["rules"]
         self.assertEqual(falco["version"], "0.45.2")
+        self.assertEqual(set(rules), {"release", "embedded_file", "sha256"})
         self.assertEqual(
             falco["image"]["index_digest"],
             "sha256:1562a643953f938e02f47319b5214d93a235f11f646d60e9b8a516fd5a64698e",

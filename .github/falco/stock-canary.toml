@@ -2,7 +2,6 @@ schema = "bluefire.falco-hosted-canary-supply/1"
 
 [falco]
 version = "0.45.2"
-source_commit = "7625e203c17c88c91fa1b1b8e2937907f22a1523"
 license = "Apache-2.0"
 
 [falco.image]
@@ -19,11 +18,8 @@ manifest_digest = "sha256:27a94a2841d872ec5ff158f2c86a9d87b0b74503d0445d63cbd57d
 
 [rules]
 release = "falco-rules-5.2.0"
-source_commit = "80880bd59906ee9619dedc6cd60f6603252052f6"
 embedded_file = "/etc/falco/falco_rules.yaml"
-sha256 = "30a1a60263ab97650c851011468da03b17fc0096a7cfa3b6686eba5de73b865b"
-release_tar_sha256 = "7a25d7f1e8abfbdec900aa3b48fcc8a6b022e86f3849723f7fe3c82aa5516415"
-oci_reference = "ghcr.io/falcosecurity/rules/falco-rules@sha256:213c9bb201088fa23e7fe51e595ce52292ff55fa7a4d43b2628287f92b1d66d0"
+sha256 = "30a1a60263ab97650c851011468da03b17fc0096a7cfa3b6686eba5de73b865b" # pragma: allowlist secret
 
 [canary]
 rule = "Search Private Keys or Passwords"

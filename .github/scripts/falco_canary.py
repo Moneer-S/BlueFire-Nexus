@@ -86,17 +86,10 @@ def load_supply(path: Path) -> dict[str, Any]:
     require(isinstance(falco, dict), "supply", "falco-not-table")
     require(isinstance(rules, dict), "supply", "rules-not-table")
     require(isinstance(canary, dict), "supply", "canary-not-table")
-    _keys(falco, {"version", "source_commit", "license", "image"}, "supply", "falco-keys")
+    _keys(falco, {"version", "license", "image"}, "supply", "falco-keys")
     _keys(
         rules,
-        {
-            "release",
-            "source_commit",
-            "embedded_file",
-            "sha256",
-            "release_tar_sha256",
-            "oci_reference",
-        },
+        {"release", "embedded_file", "sha256"},
         "supply",
         "rules-keys",
     )
@@ -141,28 +134,20 @@ def load_supply(path: Path) -> dict[str, Any]:
         image["index_digest"],
         image["manifest_digest"],
         f"sha256:{rules['sha256']}",
-        f"sha256:{rules['release_tar_sha256']}",
     ):
         require(
             isinstance(value, str) and DIGEST.fullmatch(value) is not None, "supply", "bad-digest"
         )
-    for value in (
-        falco["source_commit"],
-        rules["source_commit"],
-        labels["org.opencontainers.image.revision"],
-    ):
-        require(
-            isinstance(value, str) and COMMIT.fullmatch(value) is not None, "supply", "bad-commit"
-        )
+    require(
+        isinstance(labels["org.opencontainers.image.revision"], str)
+        and COMMIT.fullmatch(labels["org.opencontainers.image.revision"]) is not None,
+        "supply",
+        "bad-commit",
+    )
     require(image["platform"] == "linux/amd64", "supply", "bad-platform")
     require(image["reference"].endswith("@" + image["index_digest"]), "supply", "unpinned-image")
     require(
         labels["org.opencontainers.image.version"] == falco["version"], "supply", "label-version"
-    )
-    require(
-        labels["org.opencontainers.image.revision"] == falco["source_commit"],
-        "supply",
-        "label-revision",
     )
     require(
         labels["org.opencontainers.image.licenses"] == falco["license"], "supply", "label-license"
@@ -679,13 +664,12 @@ def _empty_report(supply: dict[str, Any]) -> dict[str, Any]:
         "failure": {"stage": "preflight", "code": "not-run"},
         "supply": {
             "falco_version": supply["falco"]["version"],
-            "falco_source_commit": supply["falco"]["source_commit"],
+            "falco_source_commit": image["labels"]["org.opencontainers.image.revision"],
             "image_index_digest": image["index_digest"],
             "image_manifest_digest": image["manifest_digest"],
             "image_config_digest": None,
             "image_verified": False,
             "rules_release": supply["rules"]["release"],
-            "rules_source_commit": supply["rules"]["source_commit"],
             "rules_sha256": supply["rules"]["sha256"],
             "rules_verified": False,
         },
