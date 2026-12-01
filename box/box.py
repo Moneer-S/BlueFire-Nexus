@@ -77,7 +77,9 @@ LLMNR=no
 MulticastDNS=no
 """
 
-# The guest's one job: unpack the files from the second disk, run them, power off.
+# The guest's one job: unpack the files from the second disk, run them, power off. What
+# they print goes to the second serial port, which is the box's own: the first one is the
+# kernel's console, where a login prompt would cut the lines off.
 GUEST_UNIT = """\
 [Unit]
 Description=Unpack the files that came with the box and run them
@@ -88,7 +90,7 @@ After=docker.service systemd-networkd.service
 Type=oneshot
 StandardOutput=tty
 StandardError=tty
-TTYPath=/dev/ttyS0
+TTYPath=/dev/ttyS1
 ExecStart=/usr/bin/bash /etc/bluefire-box-start.sh
 ExecStopPost=/usr/bin/systemctl poweroff --no-block
 TimeoutStartSec={timeout}
@@ -257,6 +259,7 @@ def ignition(timeout: int) -> dict:
                               file("/etc/docker/daemon.json", docker),
                               file("/etc/bluefire-box-start.sh", GUEST_START)]},
         "systemd": {"units": [{"name": "bluefire-box.service", "enabled": True, "contents": unit},
+                              {"name": "serial-getty@ttyS0.service", "mask": True},
                               {"name": "update-engine.service", "mask": True},
                               {"name": "locksmithd.service", "mask": True}]},
     }
@@ -324,31 +327,34 @@ def qemu_command(work: Path, *, nic: bool, accel: str) -> list[str]:
         *network,
         "-object", "rng-random,filename=/dev/urandom,id=rng0", "-device", "virtio-rng-pci,rng=rng0",
         "-fw_cfg", f"name=opt/org.flatcar-linux/config,file={work / 'box.ign'}",
-        "-serial", f"file:{work / 'serial.log'}",
+        "-serial", f"file:{work / 'console.log'}", "-serial", f"file:{work / 'box.log'}",
     ]
 
 
 def boot(work: Path, cache: Path, *, nic: bool, accel: str, timeout: int) -> str:
-    """Boot the box and wait until it powers itself off. Returns what its console printed.
-    Every boot starts from the pinned image: the box keeps nothing from one run to the next."""
+    """Boot the box and wait until it powers itself off. Returns what the box printed
+    (`box.log`); the kernel's console is kept beside it (`console.log`). Every boot starts
+    from the pinned image: the box keeps nothing from one run to the next."""
+
+    def printed(name: str) -> str:
+        path = work / name
+        return path.read_text(encoding="utf-8", errors="replace").replace("\r", "") if path.exists() else ""
 
     base = cache / f"flatcar-{GUEST_VERSION}.qcow2"
-    (work / "box.qcow2").unlink(missing_ok=True)
+    for name in ("box.qcow2", "box.log", "console.log"):
+        (work / name).unlink(missing_ok=True)
     run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(base.resolve()),
          str(work / "box.qcow2")])
-    serial = work / "serial.log"
-    serial.unlink(missing_ok=True)
     try:
         done = run(qemu_command(work, nic=nic, accel=accel), check=False, timeout=timeout)
     except subprocess.TimeoutExpired as error:
-        tail = serial.read_text(encoding="utf-8", errors="replace")[-3000:] if serial.exists() else ""
-        raise BoxError(f"the box did not finish in {timeout} seconds; its console ended with:\n{tail}") from error
+        raise BoxError(f"the box did not finish in {timeout} seconds. It printed:\n{printed('box.log')[-2000:]}\n"
+                       f"Its console ended with:\n{printed('console.log')[-2000:]}") from error
     finally:
         (work / "box.qcow2").unlink(missing_ok=True)
-    text = serial.read_text(encoding="utf-8", errors="replace").replace("\r", "") if serial.exists() else ""
     if done.returncode:
-        raise BoxError(f"QEMU failed: {done.stderr.strip()[-600:]}\n{text[-2000:]}")
-    return text
+        raise BoxError(f"QEMU failed: {done.stderr.strip()[-600:]}\n{printed('console.log')[-2000:]}")
+    return printed("box.log")
 
 
 # --- The check: stand-in targets, the tries from outside, the tries from inside ---
@@ -465,11 +471,11 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
                   "ways_out": [{"id": way, **tries[way]} for way, _ in WAYS],
                   "must_work": [{"id": way, **tries[way]} for way, _ in MUST]}
         prepare(work, cache, config, timeout=timeout)
-        serial = boot(work, cache, nic=True, accel="kvm", timeout=timeout)
+        printed = boot(work, cache, nic=True, accel="kvm", timeout=timeout)
         print("\nFrom inside the box:")
-        good = report(serial, baseline)
+        good = report(printed, baseline)
         print(f"\nThe rules on the box's port dropped {dropped_packets()} packets.")
-        print("The box is closed." if good else "The box is NOT closed.")
+        print("The box is closed." if good else f"The box is NOT closed. It printed:\n{printed[-3000:]}")
         return 0 if good else 1
     finally:
         for listener in listeners:
@@ -494,9 +500,8 @@ def main() -> int:
                      "ways_out": [{"id": "public-address", "kind": "tcp", "host": "1.1.1.1", "port": 443}]}
             prepare(args.work, cache, tries, timeout=args.timeout)
             return 0
-        serial = boot(args.work, cache, nic=False, accel=args.accel, timeout=args.timeout)
-        print("\n".join(line for line in serial.splitlines() if "BOX " in line))
-        print(f"The whole console is in {args.work / 'serial.log'}.")
+        print(boot(args.work, cache, nic=False, accel=args.accel, timeout=args.timeout))
+        print(f"The kernel's console is in {args.work / 'console.log'}.")
         return 0
     except (BoxError, OSError, subprocess.TimeoutExpired) as error:
         print(f"box: {error}", file=sys.stderr)

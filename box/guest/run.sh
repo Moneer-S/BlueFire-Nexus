@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs inside the box, from the payload the host attached to it. Everything it
-# prints goes to the box's serial console, which the host keeps as a file.
+# prints goes to the box's second serial port, which the host keeps as a file.
 #
 # It loads the images that came with the box (the box pulls nothing: it has no
 # way out to pull from) and then tries every way out, once from the box itself

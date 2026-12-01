@@ -52,11 +52,13 @@ jobs:
       - name: Boot the box and try every way out from inside it
         run: python3 box/box.py check --work "$RUNNER_TEMP/box"
 
-      - name: Keep the box's console
+      - name: Keep what the box printed, and its console
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: box-console
-          path: ${{ runner.temp }}/box/serial.log
+          path: |
+            ${{ runner.temp }}/box/box.log
+            ${{ runner.temp }}/box/console.log
           retention-days: 30
           if-no-files-found: warn

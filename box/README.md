@@ -71,7 +71,8 @@ These must work:
 
 The workflow [`box`](../.github/workflows/box.yml) runs the check on a
 GitHub-hosted runner for every change to this folder. Its run page shows the
-lines, and its artifact `box-console` holds everything the box printed.
+lines, and its artifact `box-console` holds what the box printed (`box.log`)
+and its kernel's console (`console.log`).
 
 To run it on a Linux machine with KVM, QEMU, Docker, nftables and sudo:
 
