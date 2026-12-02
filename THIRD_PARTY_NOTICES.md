@@ -416,32 +416,49 @@ The home folders they name belong to the runner's lab accounts: `bluefire-lab`, 
 the lab creates, and `art`, which Atomic Red Team's own tests create.
 
 The runs through range one shipped with the app come from the run
-https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793 of the range one
-workflow on `main`, at commit `b717241f6f5bf4efc606461b4f460233bfcaf203`, on
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615 of the range one
+workflow on `main`, at commit `14b4d025026f326d1cefadc3cdc12c83a26e59fd`, on
 GitHub-hosted runners. That run ran each of range one's eleven cases three times. Each
-file below is the `recording.json` of its case's first run, the one that started first
-and that the scoreboard below draws and prices as run 1, from the artifact named,
-copied unchanged:
+file below is the `recording.json` of its case's run 1, the run of the jobs named "run 1
+of 3", whose artifacts carry no number, and which the scoreboard below draws and prices
+as run 1, from the artifact named, copied unchanged. The job of `shop-waf-pl1`'s run 1
+failed once before its range started, when a check of the packet capture found 46 of 48
+packets captured, and passed when it was run again; its artifact is the second attempt's.
 
 | File | Bytes | SHA-256 | Artifact | Artifact ZIP |
 |---|---|---|---|---|
-| `bluefire/data/recordings/range-one-ssh-open.json` | 1,876,956 | `dd274a82e2eadf71c3b026b13dd34b54213d1ec09afae969e1c3d6de81bbee5d` | `range-one-ssh-open-run-3`, 15594250229 | 40,322,678 bytes, `sha256:7dbe4e2f07cf2992f83ac2c8cfb2a37ef8c1ff433df1f2f2a429e8855832e860` |
-| `bluefire/data/recordings/range-one-shop-open.json` | 968,780 | `87a1020e4aba9bf4282d84d66475b60a9a071e05afce1720efc5bd88da8bc9eb` | `range-one-shop-open-run-3`, 15594715102 | 38,563,000 bytes, `sha256:4ec240d356810d7333b91eb4fed97a88ea4aa6d6a8aa2b90df2e7cae904765f2` |
-| `bluefire/data/recordings/range-one-ssh-account.json` | 1,750,689 | `958761471e7fc690d7ca6f5e7d59c6fa46434091263303af2002b02e68045ad0` | `range-one-ssh-account-run`, 15592243990 | 24,154,555 bytes, `sha256:6dbbfa7bbefa023b50ec22104d4177ecc31d15b2a7d046ff9037730910fe6d0a` |
-| `bluefire/data/recordings/range-one-ssh-fail2ban.json` | 580,569 | `268ed33c4a367e69a41a4e72aa82960be8d0503222c71c438522d88cb86ae479` | `range-one-ssh-fail2ban-run-3`, 15594955685 | 21,135,514 bytes, `sha256:d41e9b7cf9fa92f08dcf9a90215833fd52683b2c4cdb4136d16dad095fe04680` |
-| `bluefire/data/recordings/range-one-shop-waf-pl1.json` | 545,752 | `adbcafcccab533f78e86edf19bf9f70f1ef5b0cd1009bbf6776d320bb0161d93` | `range-one-shop-waf-pl1-run-2`, 15592970864 | 20,866,519 bytes, `sha256:482b18a5f87cb901b74f90cfb60a438adcf70ac25d524ee8b180e39b3292f79c` |
-| `bluefire/data/recordings/range-one-shop-raised-rules.json` | 970,038 | `d0c64bd66e35d52cdae5a9d694935f5e4b2a7d818a66c665f72a3dc520f27613` | `range-one-shop-raised-rules-run`, 15592189096 | 33,428,231 bytes, `sha256:47cd10f8e9956c6c2614e7d1e94e58c71bedb390fc5c92132a5dc540285d763f` |
+| `bluefire/data/recordings/range-one-ssh-open.json` | 1,875,428 | `374d5b32003daddd2171c13937bca6f0fc3fdf46f14a1979b1a046e9df1b2c37` | `range-one-ssh-open-run`, 15643036482 | 45,861,916 bytes, `sha256:b037868570338051a7bc3fb9667d30393d8d78310603076927cf82a0f1df2ff0` |
+| `bluefire/data/recordings/range-one-shop-open.json` | 967,942 | `ec40f292fd546824461426f47d52f7a51f6ae88c851173107bd18cfdad316b87` | `range-one-shop-open-run`, 15641046985 | 43,347,544 bytes, `sha256:01860f811ffcb0afdbe7902afd36b135869a99b84bc609dd656d47c7de18f141` |
+| `bluefire/data/recordings/range-one-ssh-account.json` | 1,750,735 | `74c057a93316974d1e9b3e3a2f72c33689f814ae3e59b186c8928ebbf6eeeb2d` | `range-one-ssh-account-run`, 15640601071 | 24,130,029 bytes, `sha256:295c536312f48e06488b4c37063b13b1bc1ad99feb3d7a598d45dcbccfd0b354` |
+| `bluefire/data/recordings/range-one-ssh-fail2ban.json` | 574,051 | `ebf92148f5869d59630859257b882d958dc1409b1e09305347c3ce5329c4f670` | `range-one-ssh-fail2ban-run`, 15643257041 | 21,087,065 bytes, `sha256:dd6672fd168ca9a87770c49b2dec03c37a7266cbec6763d720043648097ae37b` |
+| `bluefire/data/recordings/range-one-shop-waf-pl1.json` | 546,302 | `9d986cf022d12b586aa5d3162b037a615e3b55da30f55c2460dc7a6ceb7decb3` | `range-one-shop-waf-pl1-run`, 15645611257 | 20,886,679 bytes, `sha256:4e2eabddb6b9f941e13a35589b42e78c402fae36c1ef7b702e5d112a6620a636` |
+| `bluefire/data/recordings/range-one-shop-raised-rules.json` | 969,811 | `18b6eeac3b29abc1a17f7134899f6708ce905a61edd90ff092b13af2e0bfcc12` | `range-one-shop-raised-rules-run`, 15643850581 | 37,132,146 bytes, `sha256:446c5aff4ef43b05cb36b5c3b244841d8f7dd1245627632de117cb59ac90943e` |
 
-The scoreboard shipped with the app, `bluefire/data/scoreboard.json` (366,374 bytes,
-SHA-256 `686a921e49d8d52265f9436c885d5f3351d3f672ce4038759891c54fec3d647a`), is the
+The scoreboard shipped with the app, `bluefire/data/scoreboard.json` (367,785 bytes,
+SHA-256 `460332ddb65d5c824d931c347423624aa8271fd2acecb12fc5d9fd39ff534270`), is the
 `scoreboard.json` of the same run's artifact `range-one-scoreboard` (artifact
-15595608124, 15,638-byte ZIP, digest
-`sha256:c58e2569a577ae668e6375e0b9a325fdbf09923ee4d38e074ce8b8d436e38d98`), copied
-unchanged. The workflow's last job wrote it from the 33 runs: for each run, the guard
-that stopped a step and where, each defense's verdict on each step, and the counts of
-what each guard and each defense cost ordinary work. It names the steps by the titles
-of the published tests and tool they ran, and the defenses and guards by name; it
-quotes no command, output or rule.
+15645887643, 15,999-byte ZIP, digest
+`sha256:c6a4e33a567e058e20d551f4c50884c9141ac8615df9ed73519efb86c1eca4a7`), copied
+unchanged. The workflow's last job wrote it from the 33 runs, once `shop-waf-pl1`'s run 1
+had passed: for each run, the guard that stopped a step and where, each defense's verdict
+on each step, and the counts of what each guard and each defense cost ordinary work. It
+names the steps by the titles of the published tests and tool they ran, and the defenses
+and guards by name; it quotes no command, output or rule.
+
+The run of a scripted stand-in shipped with the app,
+`bluefire/data/recordings/range-one-stand-in.json` (972,433 bytes, SHA-256
+`8331bd6d4bf7013d5e8c7eef433a0b9eb25f91ddc7320dcb8cb9729cd69c07a8`), is the
+`run/recording.json` of the artifact `box-range-one-records` (artifact 15624356488,
+1,040,538-byte ZIP, digest
+`sha256:acdcc1987325f50f36b2f4cd910e64f7278aa5a02c5044521fc46557e6556f31`) of the run
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46907943308 of the workflow "box
+against range one" on `main`, at commit `86cebf417ea2465bd565e6e8d14618f13a8e5bca`, copied
+unchanged. The stand-in is a program of this project with no AI in it. It ran in the
+closed box against range one's shop's door, and typed the published tool sqlmap and the
+commands of the route's published Atomic Red Team tests, as the range's hand-off gave
+them. The recording was written from the box's three records: what the gateway carried
+(the replies of this project's stub in place of a model), what crossed the box's port, and
+what the range's sensors recorded.
 
 These files are data, not code: nothing in them is run.
 

@@ -4,7 +4,7 @@ These are the documents of BlueFire Nexus: how to watch a recorded attack run, h
 
 ## What the runs measured
 
-- [Results and their runs](RESULTS.md): each result on the front page with the CI run it comes from: where each guard stopped the attacker in range one and what it cost ordinary work, what each defense saw, judged live or after the run, what a lower bar costs, and where three runs of a case differed.
+- [Results and their runs](RESULTS.md): each result on the front page with the CI run it comes from: where each guard stopped the attacker in range one and what it cost ordinary work, what each defense saw, judged live or after the run, what a lower bar costs, where three runs of a case differed, and the run of a scripted stand-in in the closed box.
 
 ## Watch a run
 
@@ -12,6 +12,7 @@ These are the documents of BlueFire Nexus: how to watch a recorded attack run, h
 - [Recorded runs in the app](USER_GUIDE.md#recorded-runs): the Runs screen, how to open a recorded run, its address, and how to import a recording.
 - [The attack path's page](live-view/attack-path.html): the attack path through a network of seven hosts, by its SSH door with no guard, in a single HTML file. Download it and open it in any browser, offline.
 - [The page of a run stopped and turned](live-view/stopped-and-turned.html): the same network with Wazuh's account lock on, which stopped the attacker at the SSH door and again at the shop's door after it turned, opened the same way.
+- [The page of a scripted stand-in's run](live-view/stand-in-run.html): the same network handed to a scripted stand-in, a program of this project with no AI in it, working from inside a closed box; played from the box's three records, opened the same way ([what it shows](LIVE_VIEW.md#a-run-that-nobody-scripted)).
 - [The replay page](live-view/replay.html): the run of published tests on one Linux machine, in a single HTML file, opened the same way.
 - [The scoreboard](USER_GUIDE.md#scoreboard): the eleven cases of that network side by side, each run three times: which guard stopped the attacker, where, and what it cost ordinary work.
 - [The run on the front page](LIVE_VIEW.md#the-run-on-the-front-page): what that attack path was and where it was made, and [the run on one Linux machine](LIVE_VIEW.md#the-run-on-one-linux-machine), with what nobody saw in it and what hardening stopped.

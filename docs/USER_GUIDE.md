@@ -164,8 +164,10 @@ BlueFire", its score in words, and "Still running" while its engine is still
 sending it. An attack path whose recording says whether the attacker reached
 its goal, or that a guard stopped a step, also says that outcome in the live
 view's words: "The attacker did not reach its goal. Wazuh's account lock on
-web stopped step 2 at the SSH door and step 5 at the shop's door." The runs of
-experiments from Build follow under **Experiment runs**.
+web stopped step 2 at the SSH door and step 3 at the shop's door." A step named
+with its door is numbered by its place in that door's plan, as on the
+Scoreboard page. The runs of experiments from Build follow under **Experiment
+runs**.
 
 BlueFire ships six recorded runs of range one, a small network of disposable
 containers with two ways in. Through its SSH door the path guesses a password
@@ -176,16 +178,28 @@ key, logs in to the build server with it, copies the build server's `/etc` back
 with its signing secret (`buildbot/signing.env`) and uploads it to `inet`, a
 stand-in internet. Its goal, in the recordings' words, is "build's signing
 secret reaches inet". Wazuh watches three of the hosts and a packet capture on
-the web server records the range traffic. The six are the first of three runs
+the web server records the range traffic. The six are run 1 of the three runs
 of their case in
-[CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793):
+[CI run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615):
 each door with no guard; the SSH door with Wazuh's account lock, and with
 fail2ban, each of which stopped the attacker there and again at the shop's
 door after it turned; the shop's door with the web firewall, which stopped its
 first step; and the shop's door with two stock Wazuh rules raised to level 12.
-Runs of the same length share a title on **Runs**; the live view's head names
-each run's case, such as "The SSH door first, with no guard". The
+**Runs** lists each by its case's title, such as "The SSH door first, with no
+guard", and the live view's head names the case too. The
 [Scoreboard](#scoreboard) sets all eleven cases of that CI run side by side.
+
+BlueFire also ships the run of a scripted stand-in through range one: a
+program of this project with no AI in it, which worked from inside a closed
+box through the shop's door and reached the goal, in
+[CI run 46907943308](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46907943308)
+of the workflow "box against range one". **Runs** lists it as "14 actions of a
+scripted stand-in against a network of 7 hosts", with its score over the
+actions that reached the range. It is of no case and is not on the
+Scoreboard. The live view plays it with a rail of its stages beside the map
+([A run that nobody scripted](LIVE_VIEW.md#a-run-that-nobody-scripted)), and
+the single page [`docs/live-view/stand-in-run.html`](live-view/stand-in-run.html)
+holds it.
 
 Select a run to watch each step cross the map of the network, with what the
 selected defense recorded and the race between its first alert and the attacker's goal
@@ -196,9 +210,10 @@ at the top of the [front page](../README.md) is made from it; the run that
 Wazuh's account lock stopped and turned plays in
 [`docs/live-view/stopped-and-turned.html`](live-view/stopped-and-turned.html).
 An attack path counts steps where a test list counts tests: the SSH door's card
-on **Runs** reads "5 of 11 steps alerted, 6 seen, 0 unseen" and gives the race
-in words: the first Wazuh alert came after 1 min 18 s, 10 min 58 s before the
-attacker reached the goal. **Judged by** selects one of five views: stock
+on **Runs** reads "Wazuh with its stock rules, judged live: 5 of 11 steps
+alerted, 6 seen, 0 unseen" and gives the race in words: the first alert from
+Wazuh with its stock rules came after 1 min, 9 min 20 s before the attacker
+reached the goal. **Judged by** selects one of five views: stock
 Wazuh, judged live, and public Sigma, ET Open's complete rule set, the
 combined AI-tool packs or the tuned ordered rule, each judged after the run. Each
 view changes the sensors, rules, events and verdicts shown. **Analyse** compares
@@ -331,7 +346,7 @@ shown there as text, never as a link to the run that made the recording.
 of one network side by side, from the one scoreboard file that ships with
 BlueFire ([RECORDING.md](RECORDING.md), "A scoreboard"). The one that ships is
 range one's eleven cases, each run three times in
-[CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793);
+[CI run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615);
 the recordings of six of its 33 runs ship too, and open from the page. Were
 none to ship, the page would say "No scoreboard has been recorded yet."
 [What the runs measured](RESULTS.md) gives the numbers of that scoreboard,
@@ -349,7 +364,8 @@ whether the attacker reached its goal, which guard stopped which step, and what
 the guard cost ordinary work, in the same size as the outcome. A cost the run
 did not measure reads "Not measured in this run", never as zero.
 
-A case that ran more than once is drawn by its first run. Under the outcome the
+A case that ran more than once is drawn by its run 1, the run of the jobs named
+"run 1 of" the repeats. Under the outcome the
 page says whether the runs agreed, and each thing that differed in the file's
 own sentence. Runs that were not stopped at the same step are each told by
 themselves. A difference only in the level at which a rule matched is said

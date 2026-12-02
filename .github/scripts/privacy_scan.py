@@ -107,11 +107,19 @@ ACCEPTED_PATHS = {
     # The run stopped at the SSH door turned to the shop's door and was stopped there before
     # any step searched that home folder: it names the folder only as the account's HOME.
     "bluefire/data/recordings/range-one-ssh-account.json": (RANGE_ONE_SHOP_HOME,),
+    # The scripted stand-in's run through the shop's door logged in as the same account and
+    # searched the same folder.
+    "bluefire/data/recordings/range-one-stand-in.json": (
+        RANGE_ONE_SHOP_HOME, RANGE_ONE_SHOP_KEY, RANGE_ONE_SHOP_KNOWN_HOSTS,
+    ),  # fmt: skip
     # The single page of a recording holds that recording.
     "docs/live-view/attack-path.html": (
         RANGE_ONE_WEB_HOME, RANGE_ONE_WEB_KEY, RANGE_ONE_WEB_KNOWN_HOSTS,
     ),  # fmt: skip
     "docs/live-view/stopped-and-turned.html": (RANGE_ONE_SHOP_HOME,),
+    "docs/live-view/stand-in-run.html": (
+        RANGE_ONE_SHOP_HOME, RANGE_ONE_SHOP_KEY, RANGE_ONE_SHOP_KNOWN_HOSTS,
+    ),  # fmt: skip
     "lab/range/range-one.yaml": (RANGE_ONE_WEB_HOME, RANGE_ONE_CI_FILES),
     "lab/tests/test_range_path.py": (RANGE_ONE_WEB_HOME,),
     "lab/tests/fixtures/range/activity/archive.ndjson": (RANGE_ONE_OPS_HOME,),

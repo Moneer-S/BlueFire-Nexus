@@ -24,8 +24,9 @@ import type { LoopPlan, Place } from "./loop";
 // of the path and its page, attack-path.html; the run that a guard stopped at
 // the SSH door, which turned to the shop's door and was stopped there too,
 // gives the pictures of the stop, the turn and the end, and its page,
-// stopped-and-turned.html; the app gives its own screens, the scoreboard among
-// them.
+// stopped-and-turned.html; range one handed to a scripted stand-in in the box
+// gives the picture of its goal and its page, stand-in-run.html; the app gives
+// its own screens, the scoreboard among them.
 //
 // The moments are found by what the steps are in the recording (their outcomes,
 // their hosts, the first alert, the goal), so another recording of the same
@@ -79,6 +80,9 @@ const path = firstView(pathRecording);
 // The run that a guard stopped at the SSH door, which turned to the shop's door and was stopped there too.
 const TURNED_RECORDING = "bluefire/data/recordings/range-one-ssh-account.json";
 const turned = firstView(readRecording(JSON.parse(readFileSync(join(repository, TURNED_RECORDING), "utf-8"))));
+// Range one handed to a scripted stand-in in the closed box, written from the box's three records.
+const STAND_IN_RECORDING = "bluefire/data/recordings/range-one-stand-in.json";
+const standIn = readRecording(JSON.parse(readFileSync(join(repository, STAND_IN_RECORDING), "utf-8")));
 // The scoreboard the app ships, which the Scoreboard page lays out.
 const BOARD = "bluefire/data/scoreboard.json";
 const board = JSON.parse(readFileSync(join(repository, BOARD), "utf-8")) as { title: string; source: { run_url?: string } };
@@ -124,6 +128,8 @@ const FILES = [
   "replay.html",
   "scoreboard-defenses.png",
   "scoreboard-top.png",
+  "stand-in-run.html",
+  "stand-in-run.png",
   "stopped-and-turned.html",
   "stopped-block.png",
   "stopped-end.png",
@@ -186,7 +192,10 @@ const stopped = first("hardened rerun that was stopped", (step) => step.role ===
 const CAPTION =
   "The loop at the top of README.md (\"The live view playing the run through range one's SSH door with no guard ... " +
   'plays the password guessing until stock Wazuh alerts ... and the upload to the stand-in internet") and "The run on the front page" of ' +
-  "docs/LIVE_VIEW.md (\"Wazuh raised its first alert on it 01:18.1 into the run ... the goal, \"build's signing secret reaches inet\", was reached\")";
+  "docs/LIVE_VIEW.md (\"Wazuh raised its first alert on it 01:00.2 into the run ... the goal, \"build's signing secret reaches inet\", was reached\")";
+const STAND_IN_SECTION =
+  'The section "Watch a scripted stand-in\'s run in the box" of README.md ("A scripted stand-in, a program of this project with no AI in it, ' +
+  "worked range one from inside a closed box ... and reached the goal\") and \"A run that nobody scripted\" of docs/LIVE_VIEW.md";
 const DEFENSE_SECTION =
   'The section "What happened in range one" of README.md ("Stock Wazuh, judged as the events arrived, alerted on 5 of the 11 steps through the SSH door ... ' +
   "An ordered credential rule written in this repository, judged after the run, alerted on the copy from the build server ... " +
@@ -301,6 +310,19 @@ const blockGuard = (turned.guards ?? []).find((guard) => guard.id === block?.sto
 if (!block || !turnedTo || !turnedEnd || !blockGuard) throw new Error(`${TURNED_RECORDING}: no stopped step turned the run to a step it holds, by a guard it names.`);
 if (turnedEnd.outcome !== "stopped" || turnedEnd.stopped_by?.guard !== blockGuard.id || goalWasReached(turned.score))
   throw new Error(`${TURNED_RECORDING}: its last step was not stopped by ${blockGuard.name}, or the attacker reached its goal.`);
+
+// The scripted stand-in's run: an attacker of kind stand-in, named as one, whose score counts its actions, no guard on,
+// and the goal reached. Its picture is the end of the action during which the goal was reached.
+if (standIn.attacker.kind !== "stand-in" || standIn.attacker.name !== "A scripted stand-in")
+  untrue(STAND_IN_SECTION, `its attacker is of kind "${standIn.attacker.kind}" and named "${standIn.attacker.name ?? ""}"`, STAND_IN_RECORDING);
+if (standIn.score.counts !== "actions") untrue(STAND_IN_SECTION, "its score does not count actions", STAND_IN_RECORDING);
+if ((standIn.guards ?? []).length > 0) untrue(STAND_IN_SECTION, "a guard was on in its run", STAND_IN_RECORDING);
+if (!goalWasReached(standIn.score) || standIn.score.goal_seconds === undefined) untrue(STAND_IN_SECTION, "the stand-in did not reach its goal, or the recording gives no time for it", STAND_IN_RECORDING);
+const standInSteps = [...standIn.steps].sort((one, other) => one.order - other.order);
+const standInStart = Date.parse(standInSteps[0]?.started ?? "");
+const standInGoalAt = standInStart + Math.round(standIn.score.goal_seconds * 1000);
+const standInGoal = standInSteps.filter((step) => step.started !== undefined && Date.parse(step.started) <= standInGoalAt).pop();
+if (!standInGoal) throw new Error(`${STAND_IN_RECORDING}: no action had started when the goal was reached.`);
 
 /** Every error the page prints, and every request it makes beyond what it may reach. */
 function watch(page: Page, allowed: (url: string) => boolean) {
@@ -570,11 +592,14 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   writePage(path, attackPath);
   const turnedPage = join(folder, "stopped-and-turned.html");
   writePage(turned, turnedPage);
+  const standInPage = join(folder, "stand-in-run.html");
+  writePage(standIn, standInPage);
 
   // A page may reach its own file only; the app, later, the service that serves it.
   const own = pathToFileURL(replay).href;
   const pathOwn = pathToFileURL(attackPath).href;
   const turnedOwn = pathToFileURL(turnedPage).href;
+  const standInOwn = pathToFileURL(standInPage).href;
   const address = process.env.BLUEFIRE_SERVICE_URL ?? "";
   const service = `${new URL(address).origin}/`;
   let reachable = own;
@@ -732,6 +757,18 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   await expect(page.locator(".lv-winning"), "stopped-end.png: the race line does not say the attacker did not reach its goal").toContainText("The attacker did not reach its goal");
   await expectWholeRaceLine(page, "stopped-end.png");
   await picture(page, folder, "stopped-end.png");
+
+  // The scripted stand-in's run, in its own page at 1440 by 900: the end of the action during which it reached the
+  // goal, the outcome in the stand-in's own name, and the rail of the run's stages beside the map.
+  reachable = standInOwn;
+  await page.goto(`${standInOwn}?${at({ step: standInGoal.id, at: 1 })}`);
+  await expect(page.getByRole("heading", { level: 1, name: heading(standIn) })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  await expect(page.locator(".lv-winning"), `${STAND_IN_SECTION}: the head does not say the stand-in reached its goal`).toContainText("A scripted stand-in reached its goal");
+  const rail = page.getByRole("complementary", { name: "The run in stages" });
+  await expect(rail.locator(".lv-ar-counter .lv-race-key"), `${STAND_IN_SECTION}: the rail does not name the stand-in`).toHaveText("A scripted stand-in");
+  await expectWholeRaceLine(page, "stand-in-run.png");
+  await picture(page, folder, "stand-in-run.png");
 
   // Inside the app: the Overview, which leads with the newest run shipped with it and the turns of the loop.
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -932,12 +969,13 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   writeFileSync(
     join(folder, "SOURCE.txt"),
     [
-      "Pictures of the live view and the single replay pages, made from three recordings shipped with BlueFire,",
+      "Pictures of the live view and the single replay pages, made from four recordings shipped with BlueFire,",
       "and of the Overview, the Runs screen, the run on one Linux machine, the pages of the pair of runs and the run",
       "evaluated twice shipped with it, and the Scoreboard page.",
       `Run on one Linux machine: ${shipped.id} (${RECORDING}), recorded in the CI run ${shipped.source.run_url ?? "not named in the recording"}`,
       `Attack path: ${path.id} (${PATH_RECORDING}), recorded in the CI run ${path.source.run_url ?? "not named in the recording"}`,
       `Run stopped and turned: ${turned.id} (${TURNED_RECORDING}), recorded in the CI run ${turned.source.run_url ?? "not named in the recording"}`,
+      `Scripted stand-in's run: ${standIn.id} (${STAND_IN_RECORDING}), recorded in the CI run ${standIn.source.run_url ?? "not named in the recording"}`,
       `Pair: ${PAIR} (made in the CI run ${pairRun})`,
       `Run evaluated twice: ${RULE_PAIR} (made in the CI run ${rulePairRun})`,
       `Scoreboard: ${BOARD} (written in the CI run ${board.source.run_url ?? "not named in the scoreboard"})`,
@@ -946,6 +984,7 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
       "Of the run on one Linux machine: replay.html, watch-*.png, analyse.png, analyse-unseen.png, wide-first-alert.png.",
       "Of the attack path: attack-path.html, live-view-loop.gif, path-no-alert.png, path-goal-wide.png.",
       "Of the run stopped and turned: stopped-and-turned.html, stopped-block.png, stopped-turn.png, stopped-end.png.",
+      "Of the scripted stand-in's run: stand-in-run.html, stand-in-run.png.",
       "Of the app: app-*.png, scoreboard-top.png, scoreboard-defenses.png.",
       "",
     ].join("\n"),

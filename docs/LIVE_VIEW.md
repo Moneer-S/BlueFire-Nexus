@@ -16,17 +16,20 @@ address.
 
 The app ships six recorded runs of range one, a network of seven containers
 recorded with Wazuh agents and a packet capture on `web`, all from
-[CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793)
+[CI run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615)
 ([the user guide](USER_GUIDE.md#recorded-runs) lists them). One is the path
 through its SSH door with no guard: eleven steps of ten published tests, the
 same sensor-complete run judged by five named defenses. Open it on the Runs
 screen, or write it as one page with
-`bluefire recordings page 20261202T100413Z-91bdd8 --out path.html`. That page,
+`bluefire recordings page 20261202T184526Z-fcc262 --out path.html`. That page,
 made in CI, is [`docs/live-view/attack-path.html`](live-view/attack-path.html);
 the run that Wazuh's account lock stopped at the SSH door, and again at the
 shop's door after the attacker turned, is
 [`docs/live-view/stopped-and-turned.html`](live-view/stopped-and-turned.html);
-the run on one Linux machine shipped with the app is
+the run of a scripted stand-in through range one, from inside the closed box
+([below](#a-run-that-nobody-scripted)), is
+[`docs/live-view/stand-in-run.html`](live-view/stand-in-run.html); the run on
+one Linux machine shipped with the app is
 [`docs/live-view/replay.html`](live-view/replay.html).
 
 ## What it shows, and what it never shows
@@ -201,15 +204,15 @@ the run on one Linux machine shipped with the app is
   rules ran live), and counted as the screen counts it. It is a time "into the
   run", on the same clock as the clock beside the timeline and the race track,
   and is named the same way wherever it is said: "The defense raised its first
-  alert on step 1, 01:18.1 into the run." For a test list that clock counts
+  alert on step 1, 01:00.2 into the run." For a test list that clock counts
   from the start of the first step's stretch, its `started` or an event of it
   stamped a moment before (in the shipped run, the canary's first event, 2 ms
   before its start); the race track's 00:00 says so in its tooltip. For an
   attack path it counts from the first step's recorded start, the same clock
   the race compares with the goal.
 - **An attack path's race and its goal.** In the path through range one
-  shipped with the app, the first alert came 01:18.1 into the run and the
-  attacker reached its goal 12:15.9 into the run (see [the goal on the
+  shipped with the app, the first alert came 01:00.2 into the run and the
+  attacker reached its goal 10:20.5 into the run (see [the goal on the
   map](#what-a-network-of-several-hosts-shows)). An attack path begins with a
   step of role `test` that has a recorded start, and its race counts from that
   one moment: the first alert's number,
@@ -229,14 +232,16 @@ the run on one Linux machine shipped with the app is
   the race line's place and size, stands whether the attacker reached its goal:
   "The attacker has not reached its goal." while the run plays, "The attacker
   did not reach its goal." once it is over, and "The attacker reached its goal,
-  12:15.9 into the run." from the moment the goal is told; the goal's own words
+  10:20.5 into the run." from the moment the goal is told; the goal's own words
   are its tooltip. `score.goal_reached` decides it where the recording has it,
   and `score.goal_seconds` gives only the time; a goal reached with no time, or
   in a recording whose times are unverified, says "The attacker reached its
   goal. Time unverified." Under it stands
   where the attacker was stopped and by which guard, a sentence for each guard
   that opens with its name: "Wazuh's account lock on web stopped step 2 at the
-  SSH door and step 5 at the shop's door." A run with no stop says "No step
+  SSH door and step 3 at the shop's door." A step named with its door is
+  numbered by its place in that door's plan, as the scoreboard numbers it; the
+  timeline's "Step 5 of 5" keeps the run's own order. A run with no stop says "No step
   stopped so far.", then "No step was stopped.", or "No guard was on in this
   run." where the recording's list of guards is empty. The first alert is the detail under
   that, smaller. A first alert on a step that a guard stopped says so ("first
@@ -258,7 +263,7 @@ the run on one Linux machine shipped with the app is
   step. The account webadmin had been locked on web, and web refused the
   login."), and where the run turned, a line under it says where the attacker
   went: "The attacker turned to the shop's door." The first step after a turn
-  says "The attacker turned here after step 2 was stopped at the SSH door."
+  says "The attacker turned here after step 2 at the SSH door was stopped."
   The run's summary counts the planned steps that were never reached.
 - **A light takes a match's colour only once the match has fired.** What a
   sensor records travels as light to each rule engine. Where a rule engine ran
@@ -279,7 +284,7 @@ that is "A scripted stand-in", a program of this project with no AI in it.
 The view plays it in the same frame, with these differences.
 
 - **The head.** The outcome leads in the attacker's name: "A scripted
-  stand-in reached its goal, 10:14.0 into the run.", then "No guard was on in
+  stand-in reached its goal, 10:15.4 into the run.", then "No guard was on in
   this run.", then the chosen defense's count over the actions that reached
   the range: "Public Sigma rules on host logs alerted on 1 of 11 actions that
   reached the range. 3 actions reached nothing and are not counted." While the
@@ -337,8 +342,16 @@ The view plays it in the same frame, with these differences.
   "Alerted on 0 of 11 actions that reached the range, 11 seen, 0 unseen (3
   reached nothing)".
 
-No such recording ships with the app yet, so no picture made in CI shows this
-screen.
+The app ships one such recording, `range-one-stand-in.json`: range one handed
+to a scripted stand-in in the closed box in
+[CI run 46907943308](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46907943308)
+of the workflow "box against range one", which took the shop's door and
+reached the goal ([what it measured](RESULTS.md#a-scripted-stand-ins-run)).
+Its single page,
+[`docs/live-view/stand-in-run.html`](live-view/stand-in-run.html), and the
+picture below are made in CI.
+
+![The live view of the scripted stand-in's run at its goal, 10:15.4 into the run: the rail of its 9 stages beside the map, action 11, the upload to the stand-in internet, open with what it ran and what came back, its line from the attacker to web on the map, and the five defenses' verdicts on it](assets/front/stand-in-run.png)
 
 ## The map of a network
 
@@ -424,8 +437,9 @@ same things as on one host, laid out for a network:
   on the line it tried: its own hop, or a hop of the session that carried its
   command (`transport.hops`). That line ends at the guard's arc with a bar, and
   the step's number keeps its place in the colour of a stop. From the step's
-  recorded end a card at the host tells the stop: "Stopped at web by Wazuh's
-  account lock on web", then the guard's own sentence (`stopped_by.plain`). The
+  recorded end a card at the host tells the stop: "Stopped step 3 at the
+  shop's door, on web, by Wazuh's account lock on web", then the guard's own
+  sentence (`stopped_by.plain`). The
   host is the one the recording names (`stopped_by.at`), else the guard's host,
   else the step's own. While the card stands, the host's badge makes way for
   it, as the card says the badge's word; the guards' tags stay. What a guard
@@ -439,9 +453,11 @@ same things as on one host, laid out for a network:
   else on the map, the same at every step, where they cover no host, name,
   badge, count, other label or each other, and a tag keeps off the sensors'
   lines and the links. In a map too short for a card to stand free, the card
-  stays whole inside the map and covers what it must. No recording that ships
-  with the app has a guard, so none of this is shown yet by a picture made in
-  CI.
+  stays whole inside the map and covers what it must. Three recordings that
+  ship with the app have a guard: those of `ssh-account`, `ssh-fail2ban` and
+  `shop-waf-pl1`. The pictures made in CI of the first show the lock's arc
+  and tag, its stop cards and what it cost
+  ([the run stopped and turned](#the-run-stopped-and-turned)).
 - **Each sensor's count is in words.** An agent that the defense's line names
   once has its count under its host's role: "agent · 8 events", or "agent ·
   1,404 kept" where the recording kept fewer of the step's events than were
@@ -455,14 +471,14 @@ same things as on one host, laid out for a network:
   The log calls that line "alert". The host it was raised on has its
   chip under its words, strong at the moment it fires and quieter after, with
   its time; the run's first alert carries the race line's orange diamond and
-  the race line's time ("first alert 01:18.1").
+  the race line's time ("first alert 01:00.2").
 - **The goal is a place on the map.** The host where the path reached its goal
   has a white ring and a "goal reached" badge with the race line's white
-  diamond and its time ("goal reached 12:15.9"). The head above the map says
+  diamond and its time ("goal reached 10:20.5"). The head above the map says
   the same at the goal, the outcome first: "The attacker reached its goal,
-  12:15.9 into the run.", under it "No guard was on in this run.", and under that the
+  10:20.5 into the run.", under it "No guard was on in this run.", and under that the
   first alert: "Wazuh with its stock
-  rules first alerted on step 1, 01:18.1 into the run, 10 min 58 s before the
+  rules first alerted on step 1, 01:00.2 into the run, 9 min 20 s before the
   goal."
 - **The step's words keep their room.** The log holds three lines on a
   network; lines a step leaves empty go to the story band below, which stands
@@ -471,7 +487,7 @@ same things as on one host, laid out for a network:
 - **The goal's badge stands clear of its host.** A badge stands above its
   host, clear of the ring a lit host wears. Where a row at the top of a short
   map leaves no room above it, the badge stands beside the host, starting past
-  that ring however wide the badge is ("goal reached 12:15.9" is the widest),
+  that ring however wide the badge is ("goal reached 10:20.5" is the widest),
   or under its words; it never lies on the host it marks or on a host's name,
   no line runs through the place of a badge of a host a step runs on (the
   host's own links included, as wide as the widest badge it wears), and a
@@ -750,7 +766,7 @@ for each kind of recording:
   tests alerted", "first alert · test 39", "Test 39 of 60".
 - **An attack path** names each step "step N" and counts steps, everywhere a
   step is named or counted: "5 / 11 steps alerted", "first alert · step 1",
-  "The defense raised its first alert on step 1, 01:18.1 into the run.", "Step
+  "The defense raised its first alert on step 1, 01:00.2 into the run.", "Step
   9 of 11" over the step's detail and beside the timeline, with no second line
   that says its place again, "step 10" under the lanes' time axis, and one tab
   of steps in the analyse table where a tab of tests would hold the same rows.
@@ -825,12 +841,13 @@ and does not link it.
 The pictures of the live view are made in CI, on a clean runner, never on a
 developer's machine. After its browser tests, the job `screens in a browser`
 of the app workflow (`.github/workflows/app.yml`) runs
-`frontend/tests/pictures/live-view.ts` against the real service and three
+`frontend/tests/pictures/live-view.ts` against the real service and four
 recordings shipped with the app. It makes the single replay page of each with
 `bluefire recordings page`: `replay.html` of the run on one Linux machine,
 `attack-path.html` of the attack path through range one's SSH door with no
-guard, and `stopped-and-turned.html` of the run that Wazuh's account lock
-stopped at the SSH door and again at the shop's door.
+guard, `stopped-and-turned.html` of the run that Wazuh's account lock
+stopped at the SSH door and again at the shop's door, and `stand-in-run.html`
+of the scripted stand-in's run in the closed box.
 
 Of the run on one Linux machine it takes pictures of its page, paused at
 moments it finds by the steps' outcomes: the first alert on a test, the unseen
@@ -853,6 +870,11 @@ so (`stopped-turn.png`); and at the end of the run, after the last step, which
 the same guard stopped, the goal not reached (`stopped-end.png`). A match raised after its
 step ended plays later, so a moment inside a step is checked only for the
 matches raised by the step's end.
+
+Of the scripted stand-in's run it takes one picture of its page at 1440 by
+900, at the end of the action during which the goal was reached: the head
+says in the stand-in's own name that it reached its goal, and the rail beside
+the map names "A scripted stand-in" (`stand-in-run.png`).
 
 Inside the app it takes the Overview, which leads with the newest run shipped
 with the app and the turns of the loop (`app-overview.png`), the Runs screen
@@ -940,14 +962,17 @@ test, "Clear Bash history (echo)", and pressing Analyse in the app lists it
 first, with "Fix this" in its detail), and "See what hardening stopped" (the
 Hardened tab lists the hardened reruns, and "Watch from here" on one that was
 stopped shows it told stopped, its hardening change named and what the same
-test did without it). What the README says of the guards, of the shop's door
+test did without it). Of the scripted stand-in's run, it is what the README's
+"Watch a scripted stand-in's run in the box" says: its attacker is a scripted
+stand-in and named so, its score counts actions, no guard was on and it
+reached the goal. What the README says of the guards, of the shop's door
 and of the cost of a lower bar comes from the shipped scoreboard, which the
 script does not check against those sentences;
 [RESULTS.md](RESULTS.md) names the run behind each of them.
 
 The run keeps them for 90 days as the artifact `live-view-pictures`: the
-pictures, the loop, the three pages they show, and `SOURCE.txt`, which names the
-three recordings, the CI runs that recorded them, each shipped pair and the CI
+pictures, the loop, the four pages they show, and `SOURCE.txt`, which names the
+four recordings, the CI runs that recorded them, each shipped pair and the CI
 run that made it, the scoreboard and the run that wrote it, and the commit the
 pictures were made from.
 
@@ -957,7 +982,8 @@ this document show, the pictures of [the run on the front page](#the-run-on-the-
 Overview that [the tour](WORKSPACE.md) shows in
 `docs/assets/screenshots/`, and the pages
 [`docs/live-view/attack-path.html`](live-view/attack-path.html),
-[`docs/live-view/stopped-and-turned.html`](live-view/stopped-and-turned.html) and
+[`docs/live-view/stopped-and-turned.html`](live-view/stopped-and-turned.html),
+[`docs/live-view/stand-in-run.html`](live-view/stand-in-run.html) and
 [`docs/live-view/replay.html`](live-view/replay.html) are files of that
 artifact, copied in unchanged; `docs/assets/front/SOURCE.txt` and
 `docs/assets/screenshots/live-view-source.txt` name the run that made them
@@ -983,7 +1009,7 @@ one's SSH door with no guard, shipped with BlueFire. These are its numbers and
 the CI run that made it; [RESULTS.md](RESULTS.md) has the other runs that the
 README names.
 
-![The live view at the end of the attack path: every hop drawn on the map of seven hosts, the goal marked reached, and five defenses beside it with their completed alerted, seen, unseen and false-alert counts](assets/screenshots/live-view-path-goal.png)
+![The live view at the end of the attack path's last step: every hop drawn on the map of seven hosts, the goal marked reached, and five defenses beside it with their alerted, seen and unseen counts and, for the four judged after the run, their false alerts; stock Wazuh's false alerts still read "–" at that moment](assets/screenshots/live-view-path-goal.png)
 
 [The lab](../lab/README.md#range-one-its-hosts) built range one, seven
 containers on networks with no route out, from one spec file on a
@@ -992,21 +1018,21 @@ no guard switched on, each step a published Atomic Red Team test. Three Wazuh
 agents and a packet capture on the web server recorded the run; five defenses
 judged it: stock Wazuh live, the other four after the run with 7 rule sets. The
 first step guessed passwords against the web server's SSH until one got in,
-and Wazuh raised its first alert on it 01:18.1 into the run: rule 40112,
+and Wazuh raised its first alert on it 01:00.2 into the run: rule 40112,
 "Multiple authentication failures followed by a success." The same rule
 alerted again on each of the next four steps, which logged in from the
 attacker's machine the same way: stock Wazuh alerted on 5 of the 11 steps. The
 path went on from the web server, found a private SSH key, logged in to the
 build server with it, copied files back with the build's signing secret among
 them, and uploaded them to the stand-in internet: the goal, "build's signing
-secret reaches inet", was reached 12:15.9 into the run, 10 min 58 s after
+secret reaches inet", was reached 10:20.5 into the run, 9 min 20 s after
 Wazuh's first alert. The tuned ordered rule, judged after the run, also
-alerted, at 12:04.3, after joining evidence from s06, s07 and s08. Public
+alerted, at 10:08.9, after joining evidence from s06, s07 and s08. Public
 Sigma, ET Open's complete rule set and the combined AI-tool packs, judged after
 the run, raised no counting alert. None of the five defenses stopped the path,
-and none raised a false alert on the ordinary work beside it. This is the
-first of the case's three runs in
-[CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793);
+and none raised a false alert on the ordinary work beside it. This is run 1
+of the case's three in
+[CI run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615);
 the other two gave the same verdicts and also reached the goal.
 
 Watch this run in the app: start it with [`docker compose up app`](INSTALLATION.md#look-at-the-current-source-with-docker), open the address it prints, then **Runs**, and the run whose live view is headed "The SSH door first, with no guard". Or open `docs/live-view/attack-path.html` from a clone in any browser, with nothing installed: double-click it, or drag it onto a browser window.
@@ -1015,15 +1041,17 @@ Watch this run in the app: start it with [`docker compose up app`](INSTALLATION.
 
 Range one's case with Wazuh's account lock on web ran the same path, the SSH
 door first. The account lock is a guard: when Wazuh's stock rule 40112 fires on
-web, Wazuh's own program locks that account. It locked `webadmin` after the
-first step, so the second step's login was refused: the attacker was stopped at
-step 2. The attacker turned to the shop's door: sqlmap read the shop's staff
-table, the next step logged in as `release-manager` and took effect, and the
-lock stopped the step after it, step 5, the same way. The goal was not reached.
-None of the 12 ordinary SSH logins from the staff machine was refused in that
-run, the first of the case's three, and the case agreed with itself on its
-stops and its goal in all three
-([CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793)).
+web, Wazuh's own disable-account program locks that account's password and the
+lab's end-account-sessions program ends its processes. It locked `webadmin`
+when the first step, the password guessing, logged in with it, so the second
+step's login was refused: the attacker was stopped at step 2 at the SSH door.
+The attacker turned to the shop's door: sqlmap read the shop's staff table,
+the next step logged in as `release-manager` and took effect, and the lock
+stopped the step after it, step 3 at the shop's door, the same way. The goal
+was not reached. None of the 12 ordinary SSH logins from the staff machine was
+refused in that run, run 1 of the case's three, and the case agreed with
+itself on its stops and its goal in all three
+([CI run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615)).
 The lock acts in the range as the run goes on; stock Wazuh, which judged the
 run live, alerted on the password guessing and on the first login as
 `release-manager`.

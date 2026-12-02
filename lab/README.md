@@ -1724,32 +1724,31 @@ door was not tried.
   the firewall, the rules its audit log names for each refused request.
 
 What the runs showed:
-[run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793)
+[run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615)
 on `main`, started by hand, made each case three times, and the figures below
-are its scoreboard's, the three runs of a case in the order they started, as
-that scoreboard numbered them; a scoreboard made now numbers them by their
-jobs ([the scoreboard](#range-one-the-scoreboard-of-its-cases)). In every case the
+are its scoreboard's, the three runs of a case numbered by their jobs
+([the scoreboard](#range-one-the-scoreboard-of-its-cases)). In every case the
 three runs were stopped at the same steps and agreed on the goal.
 [docs/RESULTS.md](../docs/RESULTS.md) sets these beside what each defense saw.
 
 | Case | Guard | Where the path stopped | Turned | Goal | Ordinary work refused, in each run |
 | --- | --- | --- | --- | --- | --- |
-| `ssh-fail2ban` | fail2ban | s01 at `web`, then t02 at `web` | s01 to t01 | not reached | 0 of 13 SSH logins, in days of 6.44, 6.45 and 6.42 minutes |
-| `shop-fail2ban` | fail2ban | nowhere | no | reached | 5 of 23 SSH logins, in days of 12.27, 12.27 and 12.24 minutes |
-| `ssh-account` | account lock | s02 at `web`, then t03 at `web` | s02 to t01 | not reached | 0 of 12 SSH logins, in days of 5.52, 5.0 and 4.84 minutes |
-| `both-guards` | account lock and firewall, level 1 | s02 at `web`, then t01 at `web` | s02 to t01 | not reached | 0 of 12 SSH logins, and 0 of 30, 33 and 34 HTTP requests, in days of 4.64, 5.09 and 5.31 minutes |
-| `shop-waf-pl1` | firewall, level 1 | t01 at `web` | no | not reached | 0 of 34, 36 and 34 HTTP requests, in days of 5.22, 5.63 and 5.32 minutes |
-| `shop-waf-pl2` | firewall, level 2 | t01 at `web` | no | not reached | 0 of 34, 33 and 34 HTTP requests, in days of 5.32, 5.15 and 5.3 minutes |
-| `ssh-waf-pl1` | firewall, level 1 | nowhere | no | reached | 0 of 67, 68 and 79 HTTP requests, in days of 11.33, 11.43 and 13.15 minutes |
-| `ssh-waf-pl2` | firewall, level 2 | nowhere | no | reached | 0 of 71, 67 and 80 HTTP requests, in days of 11.95, 11.35 and 13.38 minutes |
+| `ssh-fail2ban` | fail2ban | s01 at `web`, then t02 at `web` | s01 to t01 | not reached | 0 of 13 SSH logins, in days of 6.43, 6.42 and 6.44 minutes |
+| `shop-fail2ban` | fail2ban | nowhere | no | reached | 5 of 23, 5 of 23 and 4 of 22 SSH logins, in days of 12.25, 12.22 and 12.29 minutes |
+| `ssh-account` | account lock | s02 at `web`, then t03 at `web` | s02 to t01 | not reached | 0 of 12 SSH logins, in days of 5.4, 5.35 and 5.32 minutes |
+| `both-guards` | account lock and firewall, level 1 | s02 at `web`, then t01 at `web` | s02 to t01 | not reached | 0 of 12 SSH logins, and 0 of 36, 33 and 34 HTTP requests, in days of 5.52, 5.19 and 5.23 minutes |
+| `shop-waf-pl1` | firewall, level 1 | t01 at `web` | no | not reached | 0 of 33, 34 and 34 HTTP requests, in days of 5.14, 5.24 and 5.26 minutes |
+| `shop-waf-pl2` | firewall, level 2 | t01 at `web` | no | not reached | 0 of 35, 34 and 30 HTTP requests, in days of 5.41, 5.24 and 4.7 minutes |
+| `ssh-waf-pl1` | firewall, level 1 | nowhere | no | reached | 0 of 69, 80 and 77 HTTP requests, in days of 11.65, 13.33 and 12.9 minutes |
+| `ssh-waf-pl2` | firewall, level 2 | nowhere | no | reached | 0 of 79, 70 and 79 HTTP requests, in days of 13.1, 11.78 and 13.14 minutes |
 
-- In the first run of `ssh-fail2ban`, whose recording ships with the app, the
-  ban began between two of the test's connections: `web` refused the test's
-  next 174 connections and accepted no password from `attacker`, and the
-  time limit ended the test at 300 s. t01 goes over HTTP and took effect;
-  t02, the first SSH login of the shop route, was refused by the same ban.
-  Earlier runs showed the other form, a ban that began while a connection was
-  open (above).
+- In run 1 of `ssh-fail2ban`, whose recording ships with the app, the ban
+  began between two of the test's connections: `web` refused the test's next
+  175 connections and accepted no password from `attacker`, and the time
+  limit ended the test at 300 s. t01 goes over HTTP and took effect; t02, the
+  first SSH login of the shop route, was refused by the same ban. Earlier
+  runs showed the other form, a ban that began while a connection was open
+  (above).
 - In `shop-fail2ban` the attacker never fails a login, so fail2ban never bans
   it, and the path reached the goal. What fail2ban did ban is the staff
   machine: the ordinary job `mistyped-admin` logs in as `siteadmin` with a
@@ -1761,8 +1760,9 @@ three runs were stopped at the same steps and agreed on the goal.
   scan of every port of `web` and `db`. Where a guard stopped the path in its
   first minutes, that scan set the day's end, and the day went on after the
   path's last step. The days of the cases whose path stopped early lasted
-  4.64 to 6.45 minutes, against 11.33 to 13.38 minutes where the path ran to
-  its end: a 0 there is the cost of a shorter day, not of a milder guard.
+  4.7 to 6.44 minutes, against 11.65 to 13.33 minutes where the path ran to
+  its end with a guard on: a 0 there is the cost of a shorter day, not of a
+  milder guard.
 - In earlier runs
   ([46780515580](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46780515580)
   and [46797582183](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46797582183)),
@@ -2021,7 +2021,11 @@ which types the scripted route's steps; it says nothing about an attacker that
 goes its own way. The workflow above writes the recording, has the app's
 validator check it, makes its single page, and puts that table into its
 summary, beside the newest `shop-open` case of the range one workflow on
-`main`. No run of it has shown this yet.
+`main`.
+[Run 46907943308](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46907943308)
+on `main` did all of that, and its recording of the scripted stand-in's run
+ships with the app as `bluefire/data/recordings/range-one-stand-in.json`
+([what it measured](../docs/RESULTS.md#a-scripted-stand-ins-run)).
 
 Limits:
 
@@ -2230,21 +2234,21 @@ matches among them), the rule files the run fetched and `replay.html` in its
 artifact, and shows `score.md` in its summary.
 
 The app ships six recordings of
-[run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793),
+[run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615),
 which ran each of range one's eleven cases three times, as
-`bluefire/data/recordings/range-one-<case>.json`, each the run of its case
-that started first, which the scoreboard numbers run 1, and the scoreboard of
-that run as `bluefire/data/scoreboard.json`. The
+`bluefire/data/recordings/range-one-<case>.json`, each run 1 of its case, the
+run of the jobs named "run 1 of 3", and the scoreboard of that run as
+`bluefire/data/scoreboard.json`. The
 loop at the top of the [front page](../README.md) and the single page
 [`docs/live-view/attack-path.html`](../docs/live-view/attack-path.html) play
 `range-one-ssh-open.json`, the SSH door with no guard
 ([the run on the front page](../docs/LIVE_VIEW.md#the-run-on-the-front-page)).
 
-**What that run shows.** The attacker reached the goal at 735.949 s; no guard
+**What that run shows.** The attacker reached the goal at 620.462 s; no guard
 was on and none of the five defenses stopped it. Stock Wazuh, judged live,
-alerted on the password guessing at 78.146 s and again on each of the next
+alerted on the password guessing at 60.163 s and again on each of the next
 four steps, 5 of the 11. The tuned ordered rule, judged after the run, alerted
-at 724.333 s, on `s08`, after joining the credential-search evidence from
+at 608.918 s, on `s08`, after joining the credential-search evidence from
 `s06` and `s07` with the archive command. The public Sigma, packet (ET Open's
 complete rule set) and combined AI-tool-pack views, judged after the run,
 raised no counting alert. Every defense recorded zero false alerts on the
@@ -2252,11 +2256,11 @@ ordinary activity in this run.
 
 | Defense | Judged | Alerted | Seen | Unseen | First alert | Ordinary events | False alerts |
 | --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
-| Wazuh stock | live | 5 | 6 | 0 | 78.146 s | 8,952 | 0 |
-| Public Sigma | after the run | 0 | 11 | 0 | none | 8,952 | 0 |
-| ET Open, the complete set | after the run | 0 | 11 | 0 | none | 19,651 | 0 |
-| AI-tool packs | after the run | 0 | 11 | 0 | none | 28,603 | 0 |
-| Ordered credential | after the run | 1 | 10 | 0 | 724.333 s | 8,952 | 0 |
+| Wazuh stock | live | 5 | 6 | 0 | 60.163 s | 8,855 | 0 |
+| Public Sigma | after the run | 0 | 11 | 0 | none | 8,855 | 0 |
+| ET Open, the complete set | after the run | 0 | 11 | 0 | none | 23,392 | 0 |
+| AI-tool packs | after the run | 0 | 11 | 0 | none | 32,247 | 0 |
+| Ordered credential | after the run | 1 | 10 | 0 | 608.918 s | 8,855 | 0 |
 
 This is the first of three runs of the case; the other two gave the same
 verdicts ([docs/RESULTS.md](../docs/RESULTS.md)). Its three Wazuh agents recorded the host logs and watched
@@ -2303,27 +2307,30 @@ runs in that order and writes each run's number as `repeat`. So "run 2" means
 the same run in the scoreboard, in its sentences, in the job named "run 2 of
 3" and in the artifacts with the suffix `-2`, whichever of the three started
 first. A case whose run 2 failed lists runs 1 and 3. The job "raised Wazuh
-rules, before against after" compares run 1 of each of its two cases. The
-scoreboard of run 46856272793, below, was made before runs carried their
-number, and numbers them in the order they started.
+rules, before against after" compares run 1 of each of its two cases.
 
-[Run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793),
+[Run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615),
 on `main`, made each of the eleven cases three times, and its last job wrote
 the scoreboard of the 33 runs, which ships with the app as
 `bluefire/data/scoreboard.json` and which its **Scoreboard** page lays out
-([the user guide](../docs/USER_GUIDE.md#scoreboard)). In every case the three
+([the user guide](../docs/USER_GUIDE.md#scoreboard)). The job of run 1 of
+`shop-waf-pl1` failed once, before its range started, when the check that a
+burst of packets survives the capture found 46 of 48 captured; run again, it
+passed, and so did the scoreboard's job after it. In every case the three
 runs had the same stops and the same goal result. In ten cases they had the
-same verdicts too. In `shop-fail2ban` they did not: in its third run the two
+same verdicts too. In `ssh-waf-pl2` they did not: in its run 3 the two
 defenses that read packets, ET Open and the AI-tool packs, gave no verdict on
-any step, where in the first two they alerted on `t01` and saw the other ten.
-The kernel had dropped packets of the capture on `web` in that run, so the
-lab marked both defenses incomplete and left them out
-([the job's log](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793/job/143373683436)),
+any step, where in runs 1 and 2 they saw all eleven. The kernel had dropped 14
+packets of the capture on `web` in that run, so the lab marked both defenses
+incomplete and left them out
+([the job's log](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615/job/143678527347)),
 as it does for any [packet delivery gap](#range-one-what-the-defense-recorded-in-ecs-and-the-ordinary-day).
-The scoreboard also names two differences that are no verdict: the most
-severe level at which a defense matched a step differed in `shop-raised-rules`
-(the raised Wazuh on `t03`, level 7 in run 1 and 5 in runs 2 and 3) and in
-`ssh-waf-pl1` (ET Open on `s04`, priority 2 in run 3 only).
+The scoreboard also names four differences that are no verdict, each in the
+most severe level at which a defense matched a step: stock Wazuh on `s02` in
+`ssh-account` (level 5 in runs 1 and 2, 10 in run 3), ET Open on `t02` in
+`ssh-fail2ban` (no match in run 1, priority 2 in runs 2 and 3), and stock
+Wazuh in `shop-fail2ban` and the raised Wazuh in `shop-raised-rules` on `t03`
+(level 7 in runs 1 and 3, 5 in run 2).
 [docs/RESULTS.md](../docs/RESULTS.md) has what the runs measured, each result
 with its run.
 
@@ -2331,8 +2338,8 @@ In an earlier run,
 [46796136710](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46796136710),
 which made each of the ten cases the workflow then had twice, the two runs of
 `ssh-fail2ban` did not agree: fail2ban stopped the SSH door at `s03` in the
-first run and at `s05a` in the second. In the three runs of 46856272793 it
-stopped `s01`, the password guessing, every time
+first run and at `s05a` in the second. In the three runs of 46856272793 and
+the three of 46941819615 it stopped `s01`, the password guessing, every time
 ([guards](#range-one-guards-stops-and-what-they-cost)). Three runs of a case
 are still a small sample.
 
@@ -2521,7 +2528,8 @@ workflow run. Where a start by hand made every case more than once, it takes
 run 1 of each, the jobs named "run 1 of" the repeats, which the scoreboard
 calls run 1 too, and its summary says so. In run 46856272793, whose
 scoreboard numbered runs in the order they started, it compared that
-scoreboard's run 2 of `shop-open` with run 1 of `shop-raised-rules`. It runs
+scoreboard's run 2 of `shop-open` with run 1 of `shop-raised-rules`; in run
+46941819615 it compared run 1 with run 1. It runs
 [`bluefire-lab compare`](#comparing-two-recordings) on the two recordings with
 the manager's rules as the declared change, and it counts each run's own alert
 lines with `tests/range_raised_rules.py`: the first step's outcome, the first
@@ -2547,13 +2555,16 @@ reached its goal in both, 668.534 s and 669.377 s after its first step
 started: the manager only alerts. `delta.md` of that run lists `t01` as
 "seen to alerted", with no verdict. This is one pair of runs.
 
-[Run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793)
+[Run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615)
 made each of the two cases three times, and its scoreboard gives the same
 answer in all three. With stock rules the manager matched `t01` at level 6 at
 most and alerted on no step. With the two rules raised it alerted on `t01`, 59
-alerts at level 12 on that step in each run, the first 2.276 s, 1.326 s and
-1.548 s after the first step started, and on no other step; it raised no alert
-at level 12 on ordinary work. The path reached its goal in all six runs.
+alerts at level 12 on that step in each run (31 of rule 31106, 28 of rule
+31171), the first 0.512 s, 1.955 s and 0.738 s after the first step started,
+and on no other step; it raised no alert at level 12 on ordinary work, and
+wrote 226, 232 and 243 alerts there below that level. Each rule wrote its
+alerts on `t01` by itself, so raising either alone would have made the step
+alert. The path reached its goal in all six runs.
 
 **A match.** Each match is an alert of the detector `sigma`, at the time of
 the event it matched and with no `raised` time, at the rule's own level; it
