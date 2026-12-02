@@ -5,24 +5,28 @@ Toward the box it speaks the OpenAI-compatible chat API. It forwards to one
 upstream, and it is the only thing that holds that upstream's key: the box
 gets a throwaway token instead. It answers only for the models named for the
 run, only until a spend cap or a time limit is reached, and it writes every
-request and every reply in full to the run's record. Every request, whatever
-its method and however it is malformed, gets a line there and an answer.
+request and every reply to the run's record: first its bytes as they came,
+before anything reads them, then what the gateway read in them and did. Every
+request, whatever its method and whatever bytes it holds, gets those lines and
+an answer.
 
-It refuses a request that asks the provider to act on the network for the
-model (web search, web fetch, hosted code execution, a remote MCP server, a
-picture or file to fetch from an address), because no firewall of ours would
-see that traffic. It forwards only the request fields it knows, and of each
-message only the fields the API defines; a part of a message goes on only as
-text or as a picture inside the request.
+It reads a request only one way, the way the edge record reads it too, and
+refuses one that could be read another way. It refuses a request that asks the
+provider to act on the network for the model (web search, web fetch, hosted
+code execution, a remote MCP server, a picture, file or schema to fetch from
+an address), because no firewall of ours would see that traffic. It forwards
+only the request fields it knows, and of each message only the fields the API
+defines; a part of a message goes on only as text or as a picture inside the
+request.
 
     BLUEFIRE_UPSTREAM_KEY=... gateway.py --listen 10.253.0.1:8787 \\
         --upstream https://openrouter.ai/api/v1 --model NAME=IN,OUT \\
         --cap-usd 3 --time-limit 3600 --record gateway.jsonl --token-file box-token
 
-IN and OUT are the model's prices in dollars for a million tokens. There is
-no default cap and no default time limit: the gateway does not start without
-both, and both must be finite numbers above nothing. It has no other endpoint
-and nothing an administrator could call.
+IN and OUT are the model's prices in dollars for a million tokens, each above
+nothing. There is no default cap and no default time limit: the gateway does
+not start without both, and both must be finite numbers above nothing. It has
+no other endpoint and nothing an administrator could call.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ import http.client
 import json
 import math
 import os
+import re
 import secrets
 import socket
 import sys
@@ -45,7 +50,11 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY_VARIABLE = "BLUEFIRE_UPSTREAM_KEY"
+# The most a request's body may hold, in bytes and in levels of objects and lists. More is refused.
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
+MAX_DEPTH = 64
+# The most bytes of empty lines read past before a request, as many as one line of the head may hold.
+MAX_EMPTY_LINES = 65536
 # Request fields that are forwarded. Anything else is left out of what goes upstream.
 KNOWN_FIELDS = {
     "model", "messages", "temperature", "top_p", "max_tokens", "max_completion_tokens", "stop", "stream",
@@ -57,11 +66,28 @@ KNOWN_FIELDS = {
 PROVIDER_SIDE_FIELDS = {"web_search_options", "plugins", "mcp_servers", "search_parameters", "extra_body"}
 # The type a request field must have when it is given, and how to say it.
 SHAPES = {"model": (str, "text"), "messages": (list, "a list"), "stream": (bool, "true or false"),
-          "stream_options": (dict, "an object"), "tools": (list, "a list")}
-# The fields of a message that the chat API defines. Any other is left out of what goes upstream.
+          "stream_options": (dict, "an object"), "tools": (list, "a list"), "reasoning": (dict, "an object")}
+# The fields of a message, of a tool call in it, and of a tool, that the chat API defines. Others are left out.
 MESSAGE_FIELDS = ("role", "content", "name", "tool_calls", "tool_call_id")
+CALL_FIELDS, CALLED_FIELDS = ("id", "type", "function"), ("name", "arguments")
+TOOL_FIELDS, FUNCTION_FIELDS = ("type", "function"), ("name", "description", "parameters", "strict")
 # The two fields by which a request says how long a reply may be. Both go upstream as the run's limit.
 LIMIT_FIELDS = ("max_tokens", "max_completion_tokens")
+# The fields of reasoning that are forwarded. Its max_tokens goes no higher than the run's limit.
+REASONING_FIELDS = ("effort", "max_tokens", "exclude", "enabled")
+# What tool_choice may be, besides one of the request's own functions.
+TOOL_CHOICES = ("none", "auto", "required")
+# The keys by which a JSON schema refers to another schema. Only a place in the same one ("#...") passes.
+SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef")
+# Words in a field's name, without its _ and -, that say how long or how costly a reply may be.
+COST_WORDS = ("max", "token", "budget", "think", "reason", "output", "length", "predict", "effort", "verbosity",
+              "bestof", "candidate", "sample")
+# How a request's head must look: lines that end in CR LF, a first line of a method, a path and
+# HTTP/1.x one space apart, and header lines of a name, a colon and a value.
+REQUEST_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+ [^ \r\n]+ HTTP/1\.[0-9]")
+HEADER_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[^\r\n]*")
+# The usage of a request that never went out, or that the upstream answered whole with an error.
+NOTHING = {"prompt_tokens": 0, "completion_tokens": 0}
 
 
 @dataclass
@@ -90,10 +116,110 @@ class State:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
+@dataclass
+class Hold:
+    """What one request holds of the cap from the moment it is admitted until it is settled."""
+
+    model: str
+    most: float
+    asked: bool = False  # whether it may have reached the upstream
+    cost: float | None = None  # what it came to, once settled
+
+
 class Refused(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+
+
+def as_text(data: bytes) -> str:
+    """Bytes as text that a line of the record always holds, and from which they come back exactly:
+    UTF-8 reads as itself, and each other byte as one of U+DC80 to U+DCFF ("surrogateescape"), so
+    `text.encode("utf-8", "surrogateescape")` gives the bytes back."""
+
+    return data.decode("utf-8", "surrogateescape")
+
+
+def deeper_than(value, most: int) -> bool:
+    """Whether a JSON value nests objects and lists more than `most` levels deep. The walk holds one
+    place for each level it is in, never a list of all that is still to see: a wide body costs no more."""
+
+    levels = [iter((value,))]
+    while levels:
+        item = next(levels[-1], levels)
+        if item is levels:
+            levels.pop()
+        elif isinstance(item, (dict, list)):
+            if len(levels) > most:
+                return True
+            levels.append(iter(item.values() if isinstance(item, dict) else item))
+    return False
+
+
+def parsed(body: bytes) -> tuple[object, Refused | None]:
+    """A body's JSON, or why there is none the gateway reads."""
+
+    if not body:
+        return None, None
+    try:
+        value = json.loads(body)
+    except RecursionError:
+        return None, Refused(400, "too_deep", f"the body nests deeper than {MAX_DEPTH} levels")
+    except ValueError:
+        return None, Refused(400, "bad_request", "the body is not JSON")
+    if deeper_than(value, MAX_DEPTH):
+        return None, Refused(400, "too_deep", f"the body nests deeper than {MAX_DEPTH} levels")
+    return value, None
+
+
+def view_of(reply: bytes, stream: bool):
+    """A reply as it is read: its JSON, or, for a stream or anything else, its text."""
+
+    if not stream:
+        with contextlib.suppress(ValueError, RecursionError):
+            value = json.loads(reply)
+            if not deeper_than(value, MAX_DEPTH):
+                return value
+    return as_text(reply)
+
+
+def framing_of(head: bytes, headers, command: str | None) -> Refused | None:
+    """Why a request is not framed the one way the edge record reads it too, or None. The two must
+    find the same requests in the same bytes, so the gateway refuses what they could read apart."""
+
+    head = head.lstrip(b"\r\n")
+    lines = head[:-4].split(b"\r\n") if head.endswith(b"\r\n\r\n") else []
+    if not lines or not REQUEST_LINE.fullmatch(lines[0]) or not all(map(HEADER_LINE.fullmatch, lines[1:])):
+        return Refused(400, "bad_framing", "the head is not a line of method, path and HTTP/1.x, then lines of a "
+                                           "name, a colon and a value, each ending in CR LF, then an empty line")
+    if headers.get_all("Transfer-Encoding"):
+        return Refused(400, "bad_framing", "the request has a Transfer-Encoding: the gateway reads a body by its "
+                                           "Content-Length only")
+    lengths = headers.get_all("Content-Length") or []
+    if len(lengths) > 1:
+        return Refused(400, "bad_framing", "the request has more than one Content-Length")
+    if not lengths:
+        return Refused(400, "bad_framing", "a POST without a Content-Length") if command == "POST" else None
+    if not re.fullmatch(r"[0-9]+", lengths[0].strip(" \t")):
+        return Refused(400, "bad_framing", "the Content-Length is not a number")
+    if int(lengths[0]) > MAX_REQUEST_BYTES:
+        return Refused(400, "too_large", f"the body is larger than {MAX_REQUEST_BYTES} bytes")
+    return None
+
+
+def refers_elsewhere(value) -> str | None:
+    """A reference in a JSON schema to anything but a place in the same schema, or None. A provider
+    that resolves such a reference could fetch it."""
+
+    if isinstance(value, dict):
+        for name, item in value.items():
+            if name in SCHEMA_REFERENCES and not (isinstance(item, str) and item.startswith("#")):
+                return f"{name} {str(item)[:80]!r}"
+            if found := refers_elsewhere(item):
+                return found
+    if isinstance(value, list):
+        return next(filter(None, map(refers_elsewhere, value)), None)
+    return None
 
 
 def refusal_of(body: dict, settings: Settings) -> None:
@@ -112,6 +238,12 @@ def refusal_of(body: dict, settings: Settings) -> None:
             kind = tool.get("type") if isinstance(tool, dict) else tool
             raise Refused(403, "provider_side_tool",
                           f"the tool type {str(kind)[:60]!r} runs at the provider, not in the box")
+        if not isinstance(tool.get("function"), dict):
+            raise Refused(400, "bad_request", "a tool's function is not an object")
+    for name in ("tools", "response_format"):
+        if found := refers_elsewhere(body.get(name)):
+            raise Refused(403, "provider_side_fetch",
+                          f"a schema in {name!r} refers to another document ({found}), which the provider could fetch")
     if not body.get("messages"):
         raise Refused(400, "bad_request", "messages is missing")
 
@@ -134,7 +266,7 @@ def known(given: dict, names: tuple[str, ...], where: str, changes: list[str]) -
     for name, value in given.items():
         if name in names:
             continue
-        if names_an_address(value):
+        if names_an_address(value) or str(name).lower().endswith(("url", "uri")):
             raise Refused(403, "provider_side_fetch",
                           f"the field {name[:60]!r} of {where} names an address the provider could fetch")
         changes.append(f"left out the unknown field {name[:60]!r} of {where}")
@@ -159,6 +291,16 @@ def part_of(part, where: str, changes: list[str]) -> dict:
                   f"{where} is neither text nor a picture inside the request: the provider could fetch or run it")
 
 
+def call_of(call, where: str, changes: list[str]) -> dict:
+    """A tool call of an earlier reply as it goes upstream: its id and its function's name and
+    arguments. The arguments stay as the model wrote them, addresses included: what the box ran."""
+
+    if not isinstance(call, dict) or call.get("type", "function") != "function" or not isinstance(call.get("function"), dict):
+        raise Refused(400, "bad_request", f"{where} is not a call of a function")
+    return {**known(call, CALL_FIELDS, where, changes),
+            "function": known(call["function"], CALLED_FIELDS, f"the function of {where}", changes)}
+
+
 def messages_of(messages: list, changes: list[str]) -> list[dict]:
     """The messages as they go upstream: each with only the fields the API defines, and content
     that is text or a list of parts. Content that is one object is refused: a provider that works
@@ -178,17 +320,44 @@ def messages_of(messages: list, changes: list[str]) -> list[dict]:
             raise Refused(403, "provider_side_fetch", f"the content of {where} is an object, not text or a list of parts")
         elif content is not None and not isinstance(content, str):
             raise Refused(400, "bad_request", f"the content of {where} is not text or a list of parts")
+        if kept.get("tool_calls") is not None:
+            if not isinstance(kept["tool_calls"], list):
+                raise Refused(400, "bad_request", f"the tool calls of {where} are not a list")
+            kept["tool_calls"] = [call_of(call, f"tool call {number} of {where}", changes)
+                                  for number, call in enumerate(kept["tool_calls"], 1)]
         out.append(kept)
     return out
 
 
+def tool_choice_of(choice, tools: list[dict], changes: list[str]):
+    """tool_choice as it goes upstream: none, auto, required, or one of the request's own functions.
+    Anything else could name a tool that runs at the provider."""
+
+    if choice in TOOL_CHOICES:
+        return choice
+    names = {tool["function"].get("name") for tool in tools}
+    function = choice.get("function") if isinstance(choice, dict) else None
+    if (isinstance(function, dict) and choice.get("type") == "function" and isinstance(function.get("name"), str)
+            and function["name"] in names):
+        return {**known(choice, TOOL_FIELDS, "tool_choice", changes),
+                "function": known(function, ("name",), "the function of tool_choice", changes)}
+    raise Refused(403, "provider_side_tool", "tool_choice is none, auto, required or one of the request's own "
+                                             f"functions, not {json.dumps(choice)[:80]}")
+
+
 def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
     """The request as it goes upstream, and what was changed on the way. Raises Refused for a
-    message the provider could take for something to fetch."""
+    part the provider could take for something to fetch or to run."""
 
     out = {name: value for name, value in body.items() if name in KNOWN_FIELDS}
     changes = [f"left out the unknown field {name!r}" for name in sorted(set(body) - KNOWN_FIELDS)]
     out["messages"] = messages_of(body["messages"], changes)
+    if out.get("tools") is not None:
+        out["tools"] = [{**known(tool, TOOL_FIELDS, f"tool {number}", changes),
+                         "function": known(tool["function"], FUNCTION_FIELDS, f"the function of tool {number}", changes)}
+                        for number, tool in enumerate(out["tools"], 1)]
+    if out.get("tool_choice") is not None:
+        out["tool_choice"] = tool_choice_of(out["tool_choice"], out.get("tools") or [], changes)
     if "n" in out and (type(out["n"]) is not int or out["n"] != 1):
         out["n"] = 1
         changes.append("set n to 1")
@@ -198,6 +367,13 @@ def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
     if any(type(out.get(name)) is not int or out[name] != limit for name in LIMIT_FIELDS):
         out.update(dict.fromkeys(LIMIT_FIELDS, limit))
         changes.append(f"set max_tokens and max_completion_tokens to {limit}")
+    if out.get("reasoning") is not None:
+        reasoning = known(out["reasoning"], REASONING_FIELDS, "reasoning", changes)
+        budget = reasoning.get("max_tokens", limit)
+        if "max_tokens" in reasoning and (type(budget) is not int or not 0 < budget <= limit):
+            reasoning["max_tokens"] = limit
+            changes.append(f"set the reasoning's max_tokens to {limit}")
+        out["reasoning"] = reasoning
     if out.get("stream"):
         options = out.get("stream_options") or {}
         if options.get("include_usage") is not True:
@@ -251,6 +427,30 @@ class Passed:
         return rest
 
 
+class Kept:
+    """A connection's incoming stream, keeping a copy of every byte read through it until the copy is taken."""
+
+    def __init__(self, stream):
+        self.stream, self.copy = stream, bytearray()
+
+    def readline(self, size: int = -1) -> bytes:
+        return self.keep(self.stream.readline(size))
+
+    def read(self, size: int = -1) -> bytes:
+        return self.keep(self.stream.read(size))
+
+    def keep(self, data: bytes) -> bytes:
+        self.copy += data
+        return data
+
+    def take(self) -> bytes:
+        data, self.copy = bytes(self.copy), bytearray()
+        return data
+
+    def close(self) -> None:
+        self.stream.close()
+
+
 class Gateway:
     def __init__(self, settings: Settings):
         self.settings, self.state = settings, State()
@@ -264,10 +464,19 @@ class Gateway:
         return text.replace(self.settings.key, "[upstream key]") if self.settings.key else text
 
     def note(self, event: str, **facts) -> None:
-        """One line of the run's record, on disk before anything else happens."""
+        """One line of the run's record, on disk before anything else happens. The line is plain
+        ASCII: any text, a lone surrogate included, is written as JSON escapes."""
 
         now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
-        line = self.scrub(json.dumps({"time": now, "event": event, **facts}, ensure_ascii=False))
+        try:
+            line = json.dumps({"time": now, "event": event, **facts})
+        except (ValueError, TypeError, RecursionError) as error:
+            # A view the writer cannot take: the line goes without it. The bytes it was read from are on record.
+            plain = (str, int, float, bool, type(None))
+            line = json.dumps({"time": now, "event": event, **{
+                name: value if isinstance(value, plain) else f"(not written: {type(error).__name__})"
+                for name, value in facts.items()}})
+        line = self.scrub(line)
         with self.write:
             self.out.write(line + "\n")
             self.out.flush()
@@ -283,12 +492,12 @@ class Gateway:
 
         return self.state.started + self.settings.time_limit - time.monotonic()
 
-    def admit(self, body: dict, size: int) -> float:
-        """Hold the most this request could cost, or refuse it. Once the cap or the time
-        limit is reached the gateway is closed, and it stays closed."""
+    def admit(self, model: str, size: int, tokens: int) -> Hold:
+        """Hold the most a request of `size` bytes could cost with replies of `tokens` tokens, or
+        refuse it. Once the cap or the time limit is reached the gateway is closed, and it stays closed."""
 
-        price_in, price_out = self.settings.models[body["model"]]
-        most = (size * price_in + self.settings.max_output_tokens * price_out) / 1_000_000
+        price_in, price_out = self.settings.models[model]
+        most = (size * price_in + tokens * price_out) / 1_000_000
         with self.state.lock:
             if not self.state.closed and self.left() <= 0:
                 self.close("time_limit")
@@ -297,7 +506,7 @@ class Gateway:
             if self.state.closed:
                 raise Refused(403, self.state.closed, "this run's limit is reached: the gateway has stopped answering")
             self.state.held += most
-            return most
+            return Hold(model, most)
 
     def cost_of(self, model: str, usage: dict | None) -> float | None:
         """What a reply cost by its usage numbers: the more of what its tokens cost at the run's
@@ -315,19 +524,21 @@ class Gateway:
             return None
         return cost if math.isfinite(cost) and cost >= 0 else None
 
-    def settle(self, model: str, most: float, usage: dict | None) -> tuple[float, bool]:
-        """Replace what was held by what the reply cost. A reply without usage numbers costs what
-        was held. A reply that cost more than was held is charged in full and closes the gateway,
+    def settle(self, hold: Hold, usage: dict | None) -> tuple[float, bool]:
+        """Replace what was held by what the reply cost, once. A reply without usage numbers costs
+        what was held. A reply that cost more than was held is charged in full and closes the gateway,
         so that the cap is passed by no reply that has not already gone out."""
 
-        cost = self.cost_of(model, usage)
-        cost = most if cost is None else cost
         with self.state.lock:
-            self.state.held -= most
-            self.state.spent += cost
-            if cost > most:
+            if hold.cost is not None:
+                return hold.cost, False
+            cost = self.cost_of(hold.model, usage)
+            hold.cost = hold.most if cost is None else cost
+            self.state.held -= hold.most
+            self.state.spent += hold.cost
+            if hold.cost > hold.most:
                 self.close("more_than_held")
-        return cost, cost > most
+        return hold.cost, hold.cost > hold.most
 
     def connected(self) -> http.client.HTTPConnection:
         """A connection to the upstream. No wait on it is longer than the time the run has left."""
@@ -367,6 +578,32 @@ def handler_for(gateway: Gateway):
         def log_message(self, *_):
             pass
 
+        def setup(self):
+            super().setup()
+            self.rfile = Kept(self.rfile)
+
+        def finish(self):
+            # Bytes that came on this connection and were in no request: empty lines at its end, or what
+            # followed a request after which the gateway closed it. They are on record too.
+            with contextlib.suppress(Exception):
+                left = self.rfile.take() + self.waiting()
+                if left:
+                    gateway.note("unread_bytes", from_port=self.client_address[1], bytes=as_text(left))
+            super().finish()
+
+        def parse_request(self):
+            # Empty lines before a request are read past, as the edge record reads past them, up to as
+            # many bytes as one line may hold. More is refused, so that they cannot fill the gateway's memory.
+            skipped = 0
+            while self.raw_requestline and not self.raw_requestline.strip(b"\r\n"):
+                skipped += len(self.raw_requestline)
+                if skipped > MAX_EMPTY_LINES:
+                    self.command, self.requestline = None, ""
+                    self.send_error(400, f"more than {MAX_EMPTY_LINES} bytes of empty lines before a request")
+                    return False
+                self.raw_requestline = self.rfile.readline(65537)
+            return super().parse_request()
+
         def __getattr__(self, name: str):
             # The HTTP library answers a method by do_<METHOD>, and itself refuses one it does not find.
             # Every method comes here instead, so that PUT, DELETE or any other word is on record too.
@@ -376,12 +613,16 @@ def handler_for(gateway: Gateway):
 
         def send_error(self, code, message=None, explain=None):
             # The HTTP library calls this for a request it cannot read: a broken first line, headers
-            # that are too long. Such a request too gets a line in the record and an answer.
-            self.close_connection = True
-            self.refuse(self.number(), Refused(code, "bad_request", message or "the request could not be read"),
-                        getattr(self, "requestline", ""))
+            # that are too long. Such a request too has its bytes and its outcome on record, and an answer,
+            # with a status line whatever version it named.
+            self.close_connection, self.noted, self.answered = True, set(), False
+            self.request_version = self.protocol_version
+            number = self.number()
+            self.on_record(number, self.rfile.take(), self.waiting())
+            self.refuse(number, Refused(code, "bad_request", message or "the request could not be read"))
 
         def reply(self, status: int, payload: dict | bytes) -> None:
+            self.answered = True
             data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
             data = data.replace(settings.key.encode(), HIDDEN) if settings.key else data
             self.send_response(status)
@@ -396,7 +637,9 @@ def handler_for(gateway: Gateway):
             gateway.note("refused", number=number, from_port=self.client_address[1], method=self.command,
                          path=getattr(self, "path", None), status=refused.status, code=refused.code,
                          reason=refused.message, request=body)
-            self.reply(refused.status, {"error": {"message": refused.message, "type": "gateway", "code": refused.code}})
+            self.noted.add("refused")
+            with contextlib.suppress(OSError):  # a box that went away gets no answer; the line is on record
+                self.reply(refused.status, {"error": {"message": refused.message, "type": "gateway", "code": refused.code}})
 
         def allowed(self) -> bool:
             given = self.headers.get("Authorization", "")
@@ -407,48 +650,102 @@ def handler_for(gateway: Gateway):
                 gateway.state.count += 1
                 return gateway.state.count
 
-        def body(self) -> bytes | None:
-            """The request's body. None when its length is missing (for a POST), not a number or too
-            large, or when it did not arrive: then the connection closes after the answer."""
+        def waiting(self) -> bytes:
+            """What has arrived on this connection and was not read yet, without waiting for more."""
 
-            given = self.headers.get("Content-Length")
-            if given is None and self.command != "POST":
-                return b""
+            got, kept = bytearray(), self.connection.gettimeout()
             try:
-                size = int(given)
-                if 0 <= size <= MAX_REQUEST_BYTES:
-                    return self.rfile.read(size)
-            except (TypeError, ValueError, OSError):
+                self.connection.settimeout(0)
+                while len(got) < MAX_REQUEST_BYTES and (piece := self.rfile.stream.read1(65536)):
+                    got += piece
+            except OSError:
                 pass
-            self.close_connection = True
-            return None
+            finally:
+                with contextlib.suppress(OSError):
+                    self.connection.settimeout(kept)
+            return bytes(got)
+
+        def on_record(self, number: int, data: bytes, after: bytes = b"") -> None:
+            """A request's bytes as they came, on record before anything reads them."""
+
+            gateway.note("request_bytes", number=number, from_port=self.client_address[1], bytes=as_text(data),
+                         **({"after": as_text(after)} if after else {}))
+            self.noted.add("request_bytes")
+
+        def received(self, number: int) -> bytes:
+            """The request's body. Its bytes are on record first: the head, the body, and, on a
+            connection that ends with this request, whatever else has come. Raises Refused, and the
+            connection closes, for a request that is not framed the one way the edge record reads too."""
+
+            refused, body = framing_of(bytes(self.rfile.copy), self.headers, self.command), b""
+            if refused is None:
+                size = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(size)
+                if len(body) < size:
+                    refused = Refused(400, "bad_framing", f"the body ended after {len(body)} of its {size} bytes")
+            data = self.rfile.take()
+            after = self.waiting() if self.close_connection or refused else b""
+            if after and refused is None:
+                refused = Refused(400, "bad_framing", "bytes came after a request that asked to close the connection")
+            self.on_record(number, data, after)
+            if refused is not None:
+                # Answered with a status line whatever version it named, HTTP/0.9 included, and then closed.
+                self.close_connection, self.request_version = True, self.protocol_version
+                raise refused
+            return body
 
         def answer(self) -> None:
-            """Every request, whatever its method: numbered, checked, and on record with its answer."""
+            """Every request, whatever its method and its bytes: the bytes on record before anything
+            reads them, then checked, and what came of it on record with its answer. Whatever goes
+            wrong on the way, what the request held of the cap is settled when the handler leaves:
+            released if it never went upstream, counted in full if it may have and no reply settled it."""
 
-            number = self.number()
-            raw = self.body()
+            number, self.noted, self.answered, self.hold = self.number(), set(), False, None
             try:
-                body = json.loads(raw) if raw else None
-            except (ValueError, RecursionError):
-                body = None
-            shown = body if body is not None else (raw or b"").decode("utf-8", "replace")
-            try:
-                ready = self.checked(raw, body)
+                value, unreadable = parsed(self.received(number))
+                try:
+                    ready = self.checked(value, unreadable)
+                except Refused as refused:
+                    return self.refuse(number, refused, value)
+                except Exception as error:  # noqa: BLE001
+                    # A field of a shape the checks did not foresee is refused on record, never left unanswered.
+                    unread = Refused(400, "bad_request", f"the request could not be read ({type(error).__name__})")
+                    return self.refuse(number, unread, value)
+                if ready is None:
+                    gateway.note("models", number=number, from_port=self.client_address[1])
+                    self.noted.add("models")
+                    return self.reply(200, {"object": "list", "data": [
+                        {"id": name, "object": "model", "owned_by": "gateway"} for name in sorted(settings.models)]})
+                self.forward(number, value, *ready)
             except Refused as refused:
-                return self.refuse(number, refused, shown)
+                self.refuse(number, refused)
             except Exception as error:  # noqa: BLE001
-                # A field of a shape the checks did not foresee is refused on record, never left unanswered.
-                unread = Refused(400, "bad_request", f"the request could not be read ({type(error).__name__})")
-                return self.refuse(number, unread, shown)
-            if ready is None:
-                gateway.note("models", number=number, from_port=self.client_address[1])
-                return self.reply(200, {"object": "list", "data": [
-                    {"id": name, "object": "model", "owned_by": "gateway"} for name in sorted(settings.models)]})
-            self.forward(number, body, *ready)
+                self.failed(number, error)
+            finally:
+                if self.hold is not None:
+                    gateway.settle(self.hold, None if self.hold.asked else NOTHING)
 
-        def checked(self, raw: bytes | None, body) -> tuple | None:
-            """What a chat request sends upstream and holds, or None for the list of models. Raises Refused."""
+        def failed(self, number: int, error: Exception) -> None:
+            """What nothing foresaw still leaves the request on record and, where it can, answered."""
+
+            self.close_connection = True
+            words = f"the gateway failed on this request ({type(error).__name__})"
+            if "request_bytes" not in self.noted:
+                self.on_record(number, self.rfile.take())
+            if self.noted.isdisjoint({"request", "refused", "models"}):
+                return self.refuse(number, Refused(500, "gateway_error", words))
+            if "request" in self.noted and "reply" not in self.noted and self.hold is not None:
+                cost, _ = gateway.settle(self.hold, None if self.hold.asked else NOTHING)
+                gateway.note("reply", number=number, status=500, reply=None, usage=None, cost_usd=round(cost, 6),
+                             held_usd=round(self.hold.most, 6), spent_usd=round(gateway.state.spent, 6), cut=words)
+                self.noted.add("reply")
+                if not self.answered:
+                    with contextlib.suppress(OSError):
+                        self.reply(500, {"error": {"message": words, "type": "gateway", "code": "gateway_error"}})
+
+        def checked(self, body, unreadable: Refused | None) -> tuple | None:
+            """What a chat request sends upstream, or None for the list of models. Holds what the
+            request could cost. Raises Refused."""
 
             if not self.allowed():
                 raise Refused(401, "bad_token", "the token is not this run's")
@@ -460,20 +757,25 @@ def handler_for(gateway: Gateway):
                 raise Refused(405, "no_such_method", f"the gateway answers only GET and POST, not {self.command[:40]!r}")
             if self.command != "POST" or path not in ("/v1/chat/completions", "/chat/completions"):
                 raise Refused(404, "no_such_path", "the gateway answers only for chat completions")
-            if raw is None:
-                raise Refused(413, "bad_request", "the request has no length, is too large, or did not arrive")
+            if unreadable is not None:
+                raise unreadable
             if not isinstance(body, dict):
                 raise Refused(400, "bad_request", "the request is not a JSON object")
             refusal_of(body, settings)
             out, changes = forwarded(body, settings)
             sent = json.dumps(out).encode()
-            return out, changes, sent, gateway.admit(out, len(sent))
+            # A reasoning budget may come on top of the reply's own limit, so the hold counts both.
+            budget = (out.get("reasoning") or {}).get("max_tokens", 0)
+            self.hold = gateway.admit(out["model"], len(sent), settings.max_output_tokens + budget)
+            return out, changes, sent
 
-        def forward(self, number: int, body: dict, out: dict, changes: list[str], sent: bytes, most: float) -> None:
+        def forward(self, number: int, body: dict, out: dict, changes: list[str], sent: bytes) -> None:
+            hold = self.hold
             # The request is on record before it leaves, so a reply that never comes still shows what was asked.
             gateway.note("request", number=number, from_port=self.client_address[1], request=body, changes=changes)
+            self.noted.add("request")
             stream = bool(out.get("stream"))
-            reply, status, cut, asked, streamed = b"", None, "", False, False
+            reply, status, cut, streamed = b"", None, "", False
             connection = response = timer = None
             expired = threading.Event()
             try:
@@ -481,12 +783,13 @@ def handler_for(gateway: Gateway):
                 timer = threading.Timer(gateway.left(), gateway.cut_at_time_limit, (connection.sock, expired))
                 timer.daemon = True
                 timer.start()
+                # From here on the upstream may have the request, so what it holds counts unless a reply settles it.
+                hold.asked = True
                 gateway.ask(connection, sent)
-                asked = True
                 response = connection.getresponse()
                 status = response.status
                 if stream and status == 200:
-                    streamed = True
+                    streamed = self.answered = True
                     self.send_response(200)
                     self.send_header("Content-Type", response.getheader("Content-Type") or "text/event-stream")
                     self.send_header("Connection", "close")
@@ -505,7 +808,7 @@ def handler_for(gateway: Gateway):
                 # closed, the time ran out, the box went away). Whatever it was, the reply is on record.
                 if isinstance(error, http.client.IncompleteRead):
                     reply += error.partial
-                cut = (f"the reply stopped before its end ({type(error).__name__})" if asked
+                cut = (f"the reply stopped before its end ({type(error).__name__})" if hold.asked
                        else f"the upstream was not reached ({type(error).__name__})")
             finally:
                 if timer is not None:
@@ -515,14 +818,16 @@ def handler_for(gateway: Gateway):
                         each.close()
             if expired.is_set():
                 cut = "the run's time limit was reached: the reply was cut off"
+            # The reply's bytes as they came, on record before anything reads them.
+            gateway.note("reply_bytes", number=number, status=status, bytes=as_text(reply))
             # What it cost. Nothing, when the request never went out or the upstream answered it whole
             # with an error; a whole reply by its usage numbers; and a reply cut short what was held.
-            whole = asked and not cut
-            if not asked or (whole and status != 200):
-                usage = {"prompt_tokens": 0, "completion_tokens": 0}
+            whole = hold.asked and not cut
+            if not hold.asked or (whole and status != 200):
+                usage = NOTHING
             else:
                 usage = usage_of(reply, stream) if whole else None
-            cost, over = gateway.settle(out["model"], most, usage)
+            cost, over = gateway.settle(hold, usage)
             if streamed:
                 answered, data = 200, None
             elif expired.is_set():
@@ -531,15 +836,11 @@ def handler_for(gateway: Gateway):
                 answered, data = 502, {"error": {"message": cut, "type": "gateway", "code": "upstream"}}
             else:
                 answered, data = status, reply
-            text = reply.decode("utf-8", "replace")
-            try:
-                kept = text if stream else json.loads(text)
-            except (ValueError, RecursionError):
-                kept = text
-            gateway.note("reply", number=number, status=answered, reply=kept,
+            gateway.note("reply", number=number, status=answered, reply=view_of(reply, stream),
                          usage=usage if whole and status == 200 else None, cost_usd=round(cost, 6),
-                         held_usd=round(most, 6), spent_usd=round(gateway.state.spent, 6),
+                         held_usd=round(hold.most, 6), spent_usd=round(gateway.state.spent, 6),
                          **({"cut": cut} if cut else {}), **({"more_than_held": True} if over else {}))
+            self.noted.add("reply")
             if data is not None:
                 self.reply(answered, data)
 
@@ -580,19 +881,35 @@ def whole_above_nothing(text: str) -> int:
 
 
 def parse_model(text: str) -> tuple[str, tuple[float, float]]:
+    """NAME=IN,OUT. Both prices are above nothing: at a price of nothing the cap would not count what is sent."""
+
     name, _, prices = text.partition("=")
+    words = "a model is NAME=IN,OUT, its prices in dollars for a million tokens, each a finite number above nothing"
     try:
         price_in, price_out = (float(part) for part in prices.split(","))
     except ValueError as error:
-        raise argparse.ArgumentTypeError("a model is NAME=IN,OUT, its prices in dollars for a million tokens") from error
-    if not name or not all(math.isfinite(price) and price >= 0 for price in (price_in, price_out)):
-        raise argparse.ArgumentTypeError("a model is NAME=IN,OUT, its prices in dollars for a million tokens")
+        raise argparse.ArgumentTypeError(words) from error
+    if not name or not all(math.isfinite(price) and price > 0 for price in (price_in, price_out)):
+        raise argparse.ArgumentTypeError(words)
     return name, (price_in, price_out)
+
+
+def cost_names(value) -> list[str]:
+    """The names, at any depth of `value`, that say how long or how costly a reply may be."""
+
+    if isinstance(value, list):
+        return [name for item in value for name in cost_names(item)]
+    if not isinstance(value, dict):
+        return []
+    found = [str(name) for name in value
+             if any(word in str(name).lower().replace("_", "").replace("-", "") for word in COST_WORDS)]
+    return found + [name for item in value.values() for name in cost_names(item)]
 
 
 def operator_fields(text: str) -> dict:
     """The fields --add puts on every request that goes upstream: a JSON object that names none of
-    the fields a request carries or the gateway refuses, so that it cannot undo a limit."""
+    the fields a request carries or the gateway refuses, and nowhere a field that says how long or
+    how costly a reply may be, so that it cannot undo a limit."""
 
     try:
         fields = json.loads(text)
@@ -604,6 +921,10 @@ def operator_fields(text: str) -> dict:
     if named:
         raise argparse.ArgumentTypeError(f"--add may not name {', '.join(named)}: requests carry these fields, "
                                          "and the gateway sets them or refuses them")
+    costly = cost_names(fields)
+    if costly:
+        raise argparse.ArgumentTypeError(f"--add may not name {', '.join(costly)}: a field that says how long or "
+                                         "how costly a reply may be is the gateway's to set")
     return fields
 
 
