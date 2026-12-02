@@ -505,6 +505,7 @@ class Run:
         web_firewall_mode: str = modsecurity.DETECTION,
         web_firewall_paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL,
         build_context: build.Rendered | None = None,
+        case: str | None = None,
     ):
         self.spec = spec
         response = spec.wazuh.ssh_response if spec.wazuh else None
@@ -567,6 +568,8 @@ class Run:
             "version": spec.version,
             "prefix": spec.prefix,
             "run_id": self.run_id,
+            # The name the caller gave this run among the cases it compares; the recording carries it.
+            **({"case": case} if case is not None else {}),
             "spec": {"file": spec_name, "sha256": spec.sha256, "text": spec.text},
             "environment": "GitHub-hosted runner" if github else "containers on a developer machine",
             "run_url": run_url,
@@ -4258,6 +4261,7 @@ def rescore(
     defenses: Path | None = None,
     *,
     suricata_image: str | None = None,
+    case: str | None = None,
 ) -> int:
     """Write the ECS lines, the score and the recording of a run folder again, from its own files.
 
@@ -4267,7 +4271,8 @@ def rescore(
     another spec file whose defenses and rule sets judge the run in place of
     its own, as for a run made before the spec named any: its rule sets must be
     in the run's folder (`range rules`), and are checked against the lock
-    beside that spec. No range is started and nothing is fetched or given network access; the supplied
+    beside that spec. `case` names the run's case, for a folder whose run was
+    given none. No range is started and nothing is fetched or given network access; the supplied
     offline rule engines are started over the retained files.
     """
 
@@ -4276,6 +4281,9 @@ def rescore(
             "the Suricata image must have a tag and immutable sha256 digest",
             file=sys.stderr,
         )
+        return 2
+    if case is not None and not range_recording.valid_case(case):
+        print(range_recording.CASE_FORM, file=sys.stderr)
         return 2
     try:
         manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
@@ -4290,6 +4298,8 @@ def rescore(
     if rule_engine is not None and not Path(rule_engine).is_file():
         print(f"the rule engine {rule_engine} is not a file", file=sys.stderr)
         return 2
+    if case is not None:
+        manifest["case"] = case
     judged_by = None
     manifest.pop("judged_by", None)
     if defenses is not None:
@@ -4467,9 +4477,13 @@ def run(
     web_firewall_mode: str = modsecurity.DETECTION,
     web_firewall_paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL,
     build_context: Path | None = None,
+    case: str | None = None,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
         print("bluefire-lab range: the Suricata image must have a tag and immutable sha256 digest")
+        return EXIT_REFUSED
+    if case is not None and not range_recording.valid_case(case):
+        print(f"bluefire-lab range: {range_recording.CASE_FORM}")
         return EXIT_REFUSED
     fail2ban_host = None
     firewall_host = None
@@ -4534,6 +4548,8 @@ def run(
                 run_options["ssh_response_mode"] = ssh_response_mode
             if rendered_context is not None:
                 run_options["build_context"] = rendered_context
+            if case is not None:
+                run_options["case"] = case
             engine = Run(
                 spec,
                 Path(spec_path).name,

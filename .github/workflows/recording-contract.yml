@@ -49,8 +49,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet -e "lab[dev]" -e .
 
-      - name: Validate the lab's recording with the app
+      # Every test of the lab that hands a recording it wrote to the app's own validator.
+      - name: Validate the lab's recordings with the app
         run: |
           "$RUNNER_TEMP/venv/bin/pytest" --rootdir lab -c lab/pyproject.toml \
-            lab/tests/test_range_score.py::test_app_accepts_recording_with_split_skipped_sigma_groups \
-            --strict-markers -m app_recording_interop
+            lab/tests --strict-markers -m app_recording_interop

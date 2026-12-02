@@ -426,6 +426,19 @@ def test_named_routes_refuse_duplicate_names_and_step_ids_across_routes() -> Non
         range_spec.parse(duplicate_kinds)
 
 
+def test_a_named_route_can_have_a_title_and_one_plain_sentence_for_a_recording() -> None:
+    titled = named_routes(("password-door", [route_step("s01", "T1000", "left")]))
+    titled["routes"][0].update(title="The password door", plain="Guess a password, then work inward.")
+
+    assert range_spec.parse(a_spec(path=titled)).routes[0].name == "password-door"
+
+    for key, words in (("title", ""), ("plain", "Two\nlines."), ("title", 7)):
+        refused = named_routes(("password-door", [route_step("s01", "T1000", "left")]))
+        refused["routes"][0][key] = words
+        with pytest.raises(range_spec.SpecError, match=f"route password-door: {key} must be one line of text"):
+            range_spec.parse(a_spec(path=refused))
+
+
 def test_named_routes_require_a_declared_default_that_exists() -> None:
     missing = named_routes(("password-door", [route_step("s01", "T1000", "left")]))
     del missing["default_route"]

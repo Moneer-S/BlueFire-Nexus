@@ -114,10 +114,20 @@ _RERUNS = ("hardened", "variant")
 # Half of a character pair on its own: JSON can escape it, UTF-8 cannot write it.
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _TOP_LEVEL = {
-    "schema", "id", "title", "kind", "source", "network", "attacker",
-    "steps", "events", "alerts", "ordinary", "score", "defenses", "notes",
+    "schema", "id", "title", "kind", "case", "source", "network", "attacker", "stages", "guards",
+    "plan", "steps", "events", "alerts", "ordinary", "score", "defenses", "notes",
 }  # fmt: skip
-_OPTIONAL = {"ordinary", "defenses"}
+_OPTIONAL = {"case", "stages", "guards", "plan", "ordinary", "defenses"}
+# The most stages and guards of one run, the most severity scales of one defense and the most
+# levels of one scale: Wazuh's scale has 17 levels, Sigma's 5.
+MAX_STAGES = 16
+MAX_GUARDS = 16
+MAX_SCALES = 8
+MAX_LEVELS = 64
+_JUDGED = {"live": "live", "after": "after the run"}
+_SCALE_ORDERS = ("higher is more severe", "lower is more severe")
+_COST_UNITS = ("alerts written", "rule matches")
+_COST_GROUPS = ("on_steps", "on_ordinary", "on_neither")
 # What a defense made of a step. A recording with defenses holds these keys once for each
 # defense, by step id, and the step's own are the first defense's.
 _FIRST_TIMES = ("first_event", "first_alert", "first_alert_with_lab_rules")
@@ -437,21 +447,70 @@ def _ordinary_and_score(check: _Checker, holder: Mapping[str, Any], own: str = "
         check.count(score, key, f"{own}score", required=False)
     for key in ("first_alert_seconds", "goal_seconds"):
         check.seconds(score, key, f"{own}score")
+    check.flag(score, "goal_reached", f"{own}score", required=False)
+
+
+def _alert_cost(check: _Checker, cost: Mapping[str, Any], where: str, step_ids: set[str]) -> None:
+    """A defense's alerts and rule matches by level: each scale with its levels, and for each
+    step the scale and the most severe level at which a rule matched it, or null for none."""
+
+    levels_of: dict[str, set[str]] = {}
+    for index, scale in enumerate(check.items(cost.get("scales"), f"{where}.scales", MAX_SCALES)):
+        at = f"{where}.scales[{index}]"
+        identifier = check.text(scale, "id", at)
+        if identifier is not None and identifier in levels_of:
+            check.fail(f"{at}.id", f"repeats the id {identifier!r}.")
+        check.text(scale, "title", at)
+        check.text(scale, "order", at, choices=_SCALE_ORDERS)
+        check.text(scale, "counts_from", at, limit=50)
+        check.text(scale, "unit", at, required=False, choices=_COST_UNITS)
+        levels: set[str] = set()
+        for place, level in enumerate(check.items(scale.get("levels"), f"{at}.levels", MAX_LEVELS)):
+            here = f"{at}.levels[{place}]"
+            name = check.text(level, "level", here, limit=50)
+            if name is not None and name in levels:
+                check.fail(f"{here}.level", f"repeats the level {name!r}.")
+            levels.add(name or "")
+            for key in _COST_GROUPS:
+                check.count(level, key, here, required=True)
+            check.flag(level, "counts", here, required=False)
+        if identifier is not None:
+            levels_of[identifier] = levels
+    check.text(cost, "unit", where, required=False, choices=_COST_UNITS)
+    if "steps" not in cost:
+        return
+    steps = cost["steps"]
+    if not isinstance(steps, Mapping):
+        check.fail(f"{where}.steps", "must be an object: a scale and a level, or null, by step id.")
+        return
+    for step_id, most in steps.items():
+        check.ref(step_id, step_ids, f"{where}.steps", "step")
+        if most is None or step_id not in step_ids:
+            continue
+        at = f"{where}.steps.{step_id}"
+        entry = check.obj(most, at)
+        scale, level = entry.get("scale"), entry.get("level")
+        if not isinstance(scale, str) or scale not in levels_of:
+            check.fail(f"{at}.scale", "names a scale that this alert_cost does not have.")
+        elif not isinstance(level, str) or level not in levels_of[scale]:
+            check.fail(f"{at}.level", "names a level that its scale does not list.")
 
 
 def _defenses(
     check: _Checker,
     value: Any,
     sensor_ids: set[str],
-    detector_ids: set[str],
+    detectors_ran: Mapping[str, Any],
     steps: list[Mapping[str, Any]],
 ) -> None:
     """The defenses of a recording that has them: what each is, and what it made of the run.
 
     Each has an id, a name, the sensors it records with, the rule sets it runs, its verdict
-    on every step by the step's id, and its ordinary activity and score.
+    on every step by the step's id, and its ordinary activity and score. ``detectors_ran``
+    gives when each detector of the network ran, by its id.
     """
 
+    detector_ids = set(detectors_ran)
     defenses = check.items(value, "defenses", MAX_DEFENSES)
     if isinstance(value, list) and not value:
         check.fail("defenses", "is empty; a recording with defenses has at least one.")
@@ -478,6 +537,18 @@ def _defenses(
                 f"{where}.detectors",
                 f"names {distinct} detectors; at most {MAX_DETECTORS} {_MAP_DRAWS}.",
             )
+        judged = check.text(defense, "judged", where, required=False, choices=tuple(_JUDGED))
+        if judged is not None and detectors is not None:
+            ran = {detectors_ran.get(item) for item in detectors if isinstance(item, str)}
+            if ran != {_JUDGED[judged]}:
+                check.fail(
+                    f"{where}.judged",
+                    f"is {judged}, which holds only when the defense has rule sets and every one "
+                    f"of them ran {_JUDGED[judged]}.",
+                )
+        cost = check.part(defense, "alert_cost", where)
+        if cost is not None:
+            _alert_cost(check, cost, f"{where}.alert_cost", known)
         verdicts = defense.get("steps")
         if not isinstance(verdicts, Mapping):
             check.fail(
@@ -502,6 +573,69 @@ def _defenses(
                 check.time(verdict, key, at, required=False)
             _verdict_words(check, verdict, at)
         _ordinary_and_score(check, defense, f"{where}.")
+
+
+def _run_as_a_whole(
+    check: _Checker, value: Mapping[str, Any], host_ids: set[str]
+) -> tuple[set[str], set[str]]:
+    """The optional keys that say how the run went as a whole: its case, the stages it went
+    through, the guards that could stop the attacker, and every step that was planned.
+
+    Returns the ids of the stages and of the guards, which a step may name.
+    """
+
+    case = check.part(value, "case", "recording")
+    if case is not None:
+        if not isinstance(case.get("id"), str) or not _ID.fullmatch(case["id"]):
+            check.fail("case.id", "must be 1 to 64 letters, digits, '-' or '_'.")
+        check.text(case, "title", "case")
+        check.text(case, "plain", "case", limit=_MAX_LINE)
+
+    stage_ids: set[str] = set()
+    if check.present(value, "stages", "recording", required=False):
+        stages = check.items(value["stages"], "stages", MAX_STAGES)
+        stage_ids = check.unique_ids(stages, "stages")
+        for index, stage in enumerate(stages):
+            check.text(stage, "title", f"stages[{index}]")
+            check.text(stage, "plain", f"stages[{index}]", required=False, limit=_MAX_LINE)
+
+    guard_ids: set[str] = set()
+    if check.present(value, "guards", "recording", required=False):
+        guards = check.items(value["guards"], "guards", MAX_GUARDS)
+        guard_ids = check.unique_ids(guards, "guards")
+        for index, guard in enumerate(guards):
+            where = f"guards[{index}]"
+            check.text(guard, "name", where)
+            check.text(guard, "kind", where, required=False, limit=50)
+            if "host" in guard:
+                check.ref(guard.get("host"), host_ids, f"{where}.host", "host")
+            check.text(guard, "plain", where, required=False, limit=_MAX_LINE)
+            check.flag(guard, "stock", where, required=False)
+            cost = check.part(guard, "cost", where)
+            if cost is None:
+                continue
+            check.text(cost, "plain", f"{where}.cost", required=False, limit=_MAX_LINE)
+            if not check.present(cost, "ordinary", f"{where}.cost", required=False):
+                continue
+            for place, item in enumerate(
+                check.items(cost["ordinary"], f"{where}.cost.ordinary", 100)
+            ):
+                at = f"{where}.cost.ordinary[{place}]"
+                check.text(item, "what", at, limit=500)
+                check.count(item, "tried", at, required=True)
+                check.count(item, "refused", at, required=True)
+                tried, refused = item.get("tried"), item.get("refused")
+                if type(tried) is int and type(refused) is int and refused > tried:
+                    check.fail(f"{at}.refused", f"is {refused}, more than the {tried} that were tried.")
+
+    if check.present(value, "plan", "recording", required=False):
+        plan = check.items(value["plan"], "plan", MAX_STEPS)
+        check.unique_ids(plan, "plan")
+        for index, planned in enumerate(plan):
+            check.text(planned, "title", f"plan[{index}]", required=False, limit=500)
+            if "stage" in planned:
+                check.ref(planned.get("stage"), stage_ids, f"plan[{index}].stage", "stage")
+    return stage_ids, guard_ids
 
 
 def validate_recording(value: Any) -> Mapping[str, Any]:
@@ -616,6 +750,7 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
         check.text(detector, "commit", where, required=False, limit=_MAX_LINE)
         if "verdicts" in detector:
             _verdicts(check, detector["verdicts"], f"{where}.verdicts")
+    stage_ids, guard_ids = _run_as_a_whole(check, value, host_ids)
 
     attacker = check.obj(value.get("attacker"), "attacker")
     check.text(attacker, "kind", "attacker", choices=("scripted", "agent"))
@@ -687,6 +822,16 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
         happened = check.obj(step.get("happened"), f"{where}.happened")
         check.text(happened, "answer", f"{where}.happened", choices=_HAPPENED)
         check.text(happened, "basis", f"{where}.happened", limit=_MAX_LINE)
+        if "stage" in step:
+            check.ref(step.get("stage"), stage_ids, f"{where}.stage", "stage")
+        stopped_by = check.part(step, "stopped_by", where)
+        if stopped_by is not None:
+            check.ref(stopped_by.get("guard"), guard_ids, f"{where}.stopped_by.guard", "guard")
+            if "at" in stopped_by:
+                check.ref(stopped_by.get("at"), host_ids, f"{where}.stopped_by.at", "host")
+            check.text(stopped_by, "plain", f"{where}.stopped_by", required=False, limit=_MAX_LINE)
+            if happened.get("answer") != "blocked":
+                check.fail(f"{where}.stopped_by", "is set, but the step did not happen blocked.")
         turn = check.part(step, "turn", where)
         if turn is not None:
             if set(turn) != {"outcome", "to_step"}:
@@ -764,7 +909,12 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
 
     _ordinary_and_score(check, value)
     if "defenses" in value:
-        _defenses(check, value["defenses"], sensor_ids, detector_ids, steps)
+        ran = {
+            item["id"]: item.get("when")
+            for item in detectors
+            if isinstance(item.get("id"), str) and item["id"] in detector_ids
+        }
+        _defenses(check, value["defenses"], sensor_ids, ran, steps)
 
     notes = value.get("notes")
     if not isinstance(notes, list) or any(not isinstance(note, str) for note in notes):
@@ -791,19 +941,6 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
                         f"{where}.{key}",
                         "is set, but source.setup.time_comparison says cross-clock timing is unverified.",
                     )
-        terminal = steps[0] if len(steps) == 1 else None
-        happened = terminal.get("happened") if isinstance(terminal, Mapping) else None
-        if (
-            not isinstance(terminal, Mapping)
-            or not isinstance(happened, Mapping)
-            or happened.get("answer") != "blocked"
-            or terminal.get("outcome") != "stopped"
-            or "turn" in terminal
-        ):
-            check.fail(
-                "source.setup.time_comparison",
-                "can be unverified only for one terminal blocked and stopped step with no turn.",
-            )
     if not check.problems and started is not None:
         if "defenses" in value:
             _check_defenses(value, started, finished, check)
@@ -930,6 +1067,14 @@ def _check_defenses(
                 key,
                 f"differs from defenses[0].{key}: the top level of a recording with defenses "
                 "holds the verdicts of its first defense.",
+            )
+    # Whether the attacker reached its goal does not depend on who judges the run.
+    for index, defense in enumerate(defenses[1:], start=1):
+        if not _same(defense["score"].get("goal_reached"), first["score"].get("goal_reached")):
+            check.fail(
+                f"defenses[{index}].score.goal_reached",
+                "differs from defenses[0].score.goal_reached: the goal was reached for every "
+                "defense or for none.",
             )
 
     for view in views:
@@ -1386,12 +1531,17 @@ def _check_race(
     if value["kind"] == "test list":
         if goal is not None:
             check.fail("attacker.goal", "is set, but a test list has no goal: it is null.")
-        for key in ("first_alert_seconds", "goal_seconds"):
+        for key in ("first_alert_seconds", "goal_seconds", "goal_reached"):
             if key in score:
                 check.fail(f"{at}.{key}", "is written only for an attack path.")
         return
-    if "goal_seconds" in score and goal is None:
-        check.fail(f"{at}.goal_seconds", "is set, but the attacker has no goal.")
+    for key in ("goal_seconds", "goal_reached"):
+        if key in score and goal is None:
+            check.fail(f"{at}.{key}", "is set, but the attacker has no goal.")
+    if "goal_seconds" in score and score.get("goal_reached") is False:
+        check.fail(
+            f"{at}.goal_seconds", "is set, but goal_reached says the goal was not reached."
+        )
     origin: datetime | None = None
     if steps:
         first = steps[0]
