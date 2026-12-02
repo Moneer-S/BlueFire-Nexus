@@ -1,0 +1,342 @@
+"""The scoreboard of a workflow run's cases, made from run folders and from the scoreboards of single runs.
+
+The runs here are the small hand-built case of test_range_score.py, scored by the lab's own scorer and
+written by its recording writer: fail2ban on web stops the SSH door at its first step, the path turns to
+the shop's door, and both of its steps there take effect.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+from test_range_score import rewrite, scored, turned_run
+
+from bluefire_lab.__main__ import main
+from bluefire_lab.range import recording, scoreboard
+
+FIRST = "20261101T000000Z-abcdef"
+SECOND = "20261101T010000Z-123456"
+THIRD = "20261101T020000Z-fedcba"
+GUARD = {
+    "id": "fail2ban-sshd",
+    "name": "fail2ban on web's SSH server",
+    "kind": "ban",
+    "host": "web",
+    "plain": "Bans an address for 10 minutes after 5 failed logins within 10 minutes. Stock settings.",
+    "stock": True,
+}
+COST = {
+    "plain": "5 of 23 ordinary SSH logins were refused.",
+    "ordinary": [{"what": "SSH logins from the staff machine", "tried": 23, "refused": 5}],
+}
+STOPPED = {"step": "s01", "stage": "ssh", "guard": "fail2ban-sshd", "at": "web"}
+TWELVE = {"scale": "wazuh-level", "level": "12"}
+
+
+def run_of(folder: Path, run_id: str = FIRST, change=None) -> Path:
+    """The small case, run under `run_id` and scored. `change` rewrites its manifest before it is scored."""
+
+    turned_run(folder)
+    rewrite(folder, lambda manifest: manifest.update(run_id=run_id))
+    if change is not None:
+        rewrite(folder, change)
+    scored(folder)
+    return folder
+
+
+def refusal(capsys, *arguments: object) -> str:
+    """What `range scoreboard` prints when it refuses its arguments."""
+
+    capsys.readouterr()
+    assert main(["range", "scoreboard", *map(str, arguments)]) == 2
+    return capsys.readouterr().out
+
+
+def test_a_run_folder_is_one_run_of_its_case_and_says_what_its_recording_says(tmp_path: Path) -> None:
+    folder = run_of(
+        tmp_path / "run", change=lambda manifest: manifest.update(guards=[{**GUARD, "cost": COST}])
+    )
+
+    made = scoreboard.build([folder])
+    data = (folder / recording.FILE).read_bytes()
+
+    assert made["schema"] == "bluefire.scoreboard/1"
+    assert made["title"] == "Range one: one case"
+    assert made["range"] == "range-one"
+    assert made["source"]["repeats"] == 1
+    assert [stage["id"] for stage in made["stages"]] == ["ssh", "shop"]
+    assert made["defenses"] == [{"id": "wazuh-stock", "name": "Wazuh with its stock rules", "judged": "live"}]
+    [case] = made["cases"]
+    assert case["id"] == "ssh-fail2ban"
+    assert case["title"] == "The SSH door first, with fail2ban on web's SSH server"
+    assert case["first_stage"] == "ssh"
+    # The case's guards are without what they cost: that is a run's, and is in the run.
+    assert case["guards"] == [GUARD]
+    [run] = case["runs"]
+    assert run["run_id"] == FIRST
+    assert run["recording_sha256"] == hashlib.sha256(data).hexdigest()
+    assert (run["goal_reached"], run["goal_seconds"]) == (True, 17.7)
+    assert run["stops"] == [STOPPED]
+    assert run["steps"] == [
+        {"id": "s01", "stage": "ssh", "happened": "blocked", "verdicts": {"wazuh-stock": "stopped"}},
+        {"id": "t01", "stage": "shop", "happened": "took effect", "verdicts": {"wazuh-stock": "unseen"}},
+        {"id": "t02", "stage": "shop", "happened": "took effect", "verdicts": {"wazuh-stock": "seen"}},
+    ]
+    # The SSH door had a second step planned, which the run never reached.
+    assert run["not_reached"] == ["s03"]
+    assert run["guard_costs"] == [{"guard": "fail2ban-sshd", **COST}]
+    [view] = run["defenses"]
+    assert view == {
+        "id": "wazuh-stock",
+        "alerted": 0,
+        "seen": 1,
+        "unseen": 1,
+        "false_alerts": 0,
+        "first_alert_seconds": None,
+        "alert_cost": json.loads(data)["defenses"][0]["alert_cost"],
+    }
+    # One run has nothing to agree with.
+    assert case["agreement"] == {"runs": 1, "differences": []}
+    assert made["left_out"] == []
+
+
+def test_the_parts_the_cases_jobs_write_join_into_the_scoreboard_of_their_run_folders(
+    tmp_path: Path, capsys
+) -> None:
+    folders = [run_of(tmp_path / "second", SECOND), run_of(tmp_path / "first")]
+    for name, folder in zip(
+        ("range-one-ssh-fail2ban-score-2", "range-one-ssh-fail2ban-score"), folders, strict=True
+    ):
+        assert (
+            main(
+                [
+                    "range",
+                    "scoreboard",
+                    str(folder),
+                    "--out",
+                    str(tmp_path / "parts" / name / "scoreboard.json"),
+                ]
+            )
+            == 0
+        )
+    capsys.readouterr()
+    out, summary = tmp_path / "made" / "scoreboard.json", tmp_path / "summary.md"
+    summary.write_text("What the job had written before.\n", encoding="utf-8")
+
+    code = main(
+        ["range", "scoreboard", str(tmp_path / "parts"), "--out", str(out), "--repeats", "2"]
+        + ["--cases", "ssh-fail2ban", "--repository", "example/bluefire", "--commit", "c" * 40]
+        + ["--summary", str(summary)]
+    )
+
+    assert code == 0
+    made = json.loads(out.read_text(encoding="utf-8"))
+    assert made["source"]["repository"] == "example/bluefire"
+    assert made["source"]["commit"] == "c" * 40
+    assert made["source"]["repeats"] == 2
+    [case] = made["cases"]
+    # A case's runs are in the order they started, whatever the order they were found in.
+    assert [run["run_id"] for run in case["runs"]] == [FIRST, SECOND]
+    assert case == scoreboard.build(folders, repeats=2)["cases"][0]
+    assert case["agreement"] == {
+        "runs": 2,
+        "same_stops": True,
+        "same_goal": True,
+        "same_verdicts": True,
+        "differences": [],
+    }
+    row = (
+        "| `ssh-fail2ban`: The SSH door first, with fail2ban on web's SSH server | 2 | yes, yes | "
+        "at s01 (by fail2ban-sshd at web); at s01 (by fail2ban-sshd at web) | nowhere |"
+    )
+    said = summary.read_text(encoding="utf-8")
+    assert said.startswith("What the job had written before.\n### Range one: one case, 2 runs of each\n")
+    assert row in said.splitlines()
+    assert row in capsys.readouterr().out.splitlines()
+
+
+def test_where_the_runs_of_a_case_differed_is_said_in_plain_sentences(tmp_path: Path) -> None:
+    first = scoreboard.from_run(run_of(tmp_path / "run"))
+    # The second run was not stopped: the first step took effect, and the SSH door's next step ran.
+    second = copy.deepcopy(first)
+    run = second["cases"][0]["runs"][0]
+    run.update(
+        run_id=SECOND,
+        stops=[],
+        steps=[
+            {"id": "s01", "stage": "ssh", "happened": "took effect", "verdicts": {"wazuh-stock": "alerted"}},
+            {"id": "s03", "stage": "ssh", "happened": "took effect", "verdicts": {"wazuh-stock": "seen"}},
+        ],
+        not_reached=[],
+    )
+    run["defenses"][0]["alert_cost"]["steps"] = {"s01": TWELVE, "s03": None}
+    # The third went as the first, but a rule fired on its last step, two fired on ordinary work, and the
+    # goal's check failed.
+    third = copy.deepcopy(first)
+    run = third["cases"][0]["runs"][0]
+    run.update(run_id=THIRD, goal_reached=False, goal_seconds=None)
+    run["steps"][2]["verdicts"]["wazuh-stock"] = "alerted"
+    run["defenses"][0].update(false_alerts=2)
+    run["defenses"][0]["alert_cost"]["steps"]["t02"] = TWELVE
+
+    made = scoreboard.join([third, first, second], repeats=3)
+    scoreboard.check(made)
+
+    assert made["cases"][0]["agreement"] == {
+        "runs": 3,
+        "same_stops": False,
+        "same_goal": False,
+        "same_verdicts": False,
+        "differences": [
+            "Where the attacker was stopped differed: at s01 (by fail2ban-sshd at web) in runs 1 and 3; "
+            "nowhere in run 2.",
+            "Whether the attacker reached its goal differed: it did in runs 1 and 2; it did not in run 3.",
+            "What happened at step s01 differed: blocked in runs 1 and 3; took effect in run 2.",
+            "Step t01 ran in runs 1 and 3 and not in run 2.",
+            "Step t02 ran in runs 1 and 3 and not in run 2.",
+            "What wazuh-stock made of step t02 differed: seen in run 1; alerted in run 3.",
+            "Step s03 ran in run 2 and not in runs 1 and 3.",
+            "The most severe level at which wazuh-stock matched step s01 differed: none in runs 1 and 3; "
+            "12 (wazuh-level) in run 2.",
+            "The most severe level at which wazuh-stock matched step t02 differed: none in run 1; "
+            "12 (wazuh-level) in run 3.",
+            "How many false alerts wazuh-stock raised differed: 0 in runs 1 and 2; 2 in run 3.",
+        ],
+    }
+
+
+def test_a_level_or_a_count_of_false_alerts_that_differs_is_said_and_is_no_verdict(tmp_path: Path) -> None:
+    first = scoreboard.from_run(run_of(tmp_path / "run"))
+    second = copy.deepcopy(first)
+    run = second["cases"][0]["runs"][0]
+    run.update(run_id=SECOND, goal_seconds=19.2)
+    run["defenses"][0].update(false_alerts=1)
+    run["defenses"][0]["alert_cost"]["steps"]["t02"] = {"scale": "wazuh-level", "level": "5"}
+
+    said = scoreboard.join([first, second])["cases"][0]["agreement"]
+
+    # The time to the goal differs between any two runs, and is not compared.
+    assert said == {
+        "runs": 2,
+        "same_stops": True,
+        "same_goal": True,
+        "same_verdicts": True,
+        "differences": [
+            "The most severe level at which wazuh-stock matched step t02 differed: none in run 1; "
+            "5 (wazuh-level) in run 2.",
+            "How many false alerts wazuh-stock raised differed: 0 in run 1; 1 in run 2.",
+        ],
+    }
+
+
+def test_a_run_that_did_not_end_sealed_is_left_out_and_a_case_with_no_run_is_still_listed(
+    tmp_path: Path,
+) -> None:
+    kept = run_of(tmp_path / "kept")
+    lost = run_of(tmp_path / "lost", SECOND)
+    reason = "the event watch failed during the teardown: see seal.json"
+    rewrite(lost, lambda manifest: manifest.update(result="invalid", exit_code=4, reason=reason))
+
+    made = scoreboard.build([kept, lost], cases=["ssh-open", "ssh-fail2ban"], repeats=2)
+
+    assert made["title"] == "Range one: two cases"
+    assert [(case["id"], [run["run_id"] for run in case["runs"]]) for case in made["cases"]] == [
+        ("ssh-open", []),
+        ("ssh-fail2ban", [FIRST]),
+    ]
+    assert made["left_out"] == [
+        {
+            "case": "ssh-fail2ban",
+            "run_id": SECOND,
+            "plain": f"The run ended invalid (exit code 4): {reason}. It is not a result, and nothing of it "
+            "is counted.",
+        }
+    ]
+    assert made["cases"][0]["agreement"] == {
+        "runs": 0,
+        "differences": ["No run of this case is in the scoreboard."],
+    }
+    assert made["cases"][1]["agreement"] == {
+        "runs": 1,
+        "differences": ["1 run of the 2 that were to be made is in the scoreboard."],
+    }
+    alone = scoreboard.build([lost], cases=["ssh-fail2ban"])
+    assert alone["cases"][0]["agreement"]["differences"] == [
+        "No run of this case is in the scoreboard: 1 run did not end sealed."
+    ]
+
+
+def test_a_sealed_run_that_wrote_no_recording_has_what_its_manifest_says_and_no_verdict(
+    tmp_path: Path,
+) -> None:
+    folder = run_of(tmp_path / "run")
+    told = scoreboard.build([folder])["cases"][0]
+    (folder / recording.FILE).unlink()
+    error = "ValueError: the manager's log does not say how many rules it loaded"
+    rewrite(folder, lambda manifest: manifest.update(recording={"file": None, "error": error}))
+
+    case = scoreboard.build([folder])["cases"][0]
+
+    [run], [with_recording] = case["runs"], told["runs"]
+    assert run["recording_sha256"] is None
+    assert run["plain"] == (
+        f"The run wrote no recording ({error}), so this is what its manifest says, with no verdicts."
+    )
+    assert {key: case[key] for key in ("title", "plain", "first_stage", "guards")} == {
+        key: told[key] for key in ("title", "plain", "first_stage", "guards")
+    }
+    assert {key: run[key] for key in ("goal_reached", "stops", "not_reached")} == {
+        "goal_reached": True,
+        "stops": [STOPPED],
+        "not_reached": ["s03"],
+    }
+    assert run["steps"] == [{**step, "verdicts": {}} for step in with_recording["steps"]]
+    assert run["goal_seconds"] is None
+    assert run["defenses"] == []
+
+
+def test_runs_that_do_not_make_one_scoreboard_are_refused_with_the_reason(tmp_path: Path, capsys) -> None:
+    out = tmp_path / "scoreboard.json"
+    one = run_of(tmp_path / "one")
+    two = run_of(tmp_path / "two", SECOND)
+
+    assert "a run is of a case that was not to be made: ssh-fail2ban" in refusal(
+        capsys, one, "--out", out, "--cases", "ssh-open"
+    )
+    rewrite(
+        one, lambda manifest: manifest.update(run_url="https://github.com/example/bluefire/actions/runs/1")
+    )
+    rewrite(
+        two, lambda manifest: manifest.update(run_url="https://github.com/example/bluefire/actions/runs/2")
+    )
+    assert "the runs are of more than one workflow run" in refusal(capsys, one, two, "--out", out)
+    rewrite(two, lambda manifest: manifest.pop("case"))
+    assert "the run was given no case" in refusal(capsys, two, "--out", out)
+    assert "no run folder and no scoreboard was found" in refusal(
+        capsys, tmp_path / "one" / "raw", "--out", out
+    )
+    assert not out.exists()
+
+
+def test_a_scoreboard_that_does_not_follow_its_schema_is_refused_and_the_place_is_named(
+    tmp_path: Path, capsys
+) -> None:
+    made = scoreboard.build([run_of(tmp_path / "run")])
+    scoreboard.check(made)
+    made["cases"][0]["runs"][0]["steps"][2]["verdicts"]["wazuh-stock"] = "missed"
+    made["cases"][0]["agreement"]["same_stops"] = "yes"
+    part = tmp_path / "part.json"
+    part.write_text(json.dumps(made), encoding="utf-8")
+
+    with pytest.raises(scoreboard.ScoreboardError) as refused:
+        scoreboard.check(made)
+
+    assert "cases/0/agreement/same_stops: 'yes' is not of type 'boolean'" in str(refused.value)
+    assert "cases/0/runs/0/steps/2/verdicts/wazuh-stock: 'missed' is not one of" in str(refused.value)
+    # A part that does not follow the schema is not joined.
+    assert "does not follow its schema" in refusal(capsys, part, "--out", tmp_path / "scoreboard.json")
+    assert not (tmp_path / "scoreboard.json").exists()
