@@ -4,7 +4,7 @@
 
 import type { Guard, PlannedStep, Recording, Stage, Step } from "./recording";
 import { timeOf } from "./recording";
-import { plural, stepLabel } from "./format";
+import { plural, stepLabel, unitWord } from "./format";
 
 /** A title inside a sentence: "the SSH door" of "The SSH door". */
 export function inSentence(title: string): string {
@@ -61,11 +61,39 @@ export function hopInto(step: Step, host: string): { from: string; to: string } 
   return null;
 }
 
+/**
+ * A step's number at its stage: its place among the stage's planned steps,
+ * from 1, so that "step 3 at the shop's door" is the third step planned at
+ * that door whatever ran before it. A recording with no plan, or one whose plan
+ * lacks the step, numbers it among the steps of its stage in run order. Null
+ * for a step with no stage, which is named by its place in the run.
+ */
+export function stageNumber(recording: Recording, step: Step): number | null {
+  if (step.stage === undefined) return null;
+  const planned = (recording.plan ?? []).filter((item) => (item.stage ?? recording.steps.find((ran) => ran.id === item.id)?.stage) === step.stage);
+  const place = planned.findIndex((item) => item.id === step.id);
+  if (place >= 0) return place + 1;
+  return recording.steps.filter((ran) => ran.stage === step.stage).indexOf(step) + 1;
+}
+
+/**
+ * A step named with its stage, "step 3 at the shop's door", numbered by its
+ * place there (`stageNumber`). A step with no stage the recording names is
+ * named by its place in the run: "step 5".
+ */
+export function stepAtStage(recording: Recording, step: Step): string {
+  const stage = stageOf(recording, step.stage);
+  const number = stageNumber(recording, step);
+  return stage && number !== null ? `${unitWord(recording)} ${number} at ${inSentence(stage.title)}` : stepLabel(recording, step);
+}
+
 /** A step a guard stopped, with what the screens say of it. */
 export interface Stop {
   step: Step;
-  /** The step's name: "step 2". */
+  /** The step's name by its place in the run: "step 5". */
   label: string;
+  /** The step named with its stage, by its place there, or by its place in the run where it has no stage: "step 3 at the shop's door". */
+  place: string;
   guard: Guard | null;
   /** The id of the host it was stopped at. */
   at: string;
@@ -78,24 +106,18 @@ export interface Stop {
 export function stopsOf(recording: Recording, real?: number): Stop[] {
   return recording.steps
     .filter((step) => step.outcome === "stopped" && step.role !== "hardened" && (real === undefined || (step.ended !== undefined && timeOf(step.ended) <= real)))
-    .map((step) => ({ step, label: stepLabel(recording, step), guard: guardOf(recording, step), at: stoppedAt(recording, step), stage: stageOf(recording, step.stage), plain: step.stopped_by?.plain ?? null }));
+    .map((step) => ({ step, label: stepLabel(recording, step), place: stepAtStage(recording, step), guard: guardOf(recording, step), at: stoppedAt(recording, step), stage: stageOf(recording, step.stage), plain: step.stopped_by?.plain ?? null }));
 }
 
-/** What a sentence about a stop needs of it: the step's name, and its guard and its stage where the recording names them. */
+/** What a sentence about a stop needs of it: the step named with its stage where it has one ("step 3 at the shop's door"), and its guard where the recording names it. */
 export interface StopSaid {
-  label: string;
+  place: string;
   guard: Pick<Guard, "id" | "name"> | null;
-  stage: Pick<Stage, "title"> | null;
-}
-
-/** "step 2 at the SSH door": a stop by its step and, where the run has stages, its stage. */
-function stopPlace(stop: StopSaid): string {
-  return stop.stage ? `${stop.label} at ${inSentence(stop.stage.title)}` : stop.label;
 }
 
 /**
  * The stops in sentences, one per guard, the guard named first: "Wazuh's
- * account lock on web stopped step 2 at the SSH door and step 5 at the shop's
+ * account lock on web stopped step 2 at the SSH door and step 3 at the shop's
  * door." A stop whose guard the recording does not name is told last.
  */
 export function stopsSentences(stops: readonly StopSaid[]): string[] {
@@ -108,8 +130,8 @@ export function stopsSentences(stops: readonly StopSaid[]): string[] {
   }
   return [...byGuard.values()].map((group) => {
     // A guard's name opens its sentence as the recording writes it: "fail2ban" keeps its small letter.
-    if (group.name !== null) return `${group.name} stopped ${listed(group.stops.map(stopPlace))}.`;
-    const said = `${listed(group.stops.map(stopPlace))} ${group.stops.length === 1 ? "was" : "were"} stopped.`;
+    if (group.name !== null) return `${group.name} stopped ${listed(group.stops.map((stop) => stop.place))}.`;
+    const said = `${listed(group.stops.map((stop) => stop.place))} ${group.stops.length === 1 ? "was" : "were"} stopped.`;
     return said.charAt(0).toUpperCase() + said.slice(1);
   });
 }

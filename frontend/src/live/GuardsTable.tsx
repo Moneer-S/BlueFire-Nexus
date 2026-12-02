@@ -5,7 +5,7 @@
 
 import type { Guard, Recording } from "./recording";
 import { GuardGlyph } from "./NetworkMap";
-import { COST_NOT_MEASURED, costSaid, guardsOf, inSentence, listed, stopsOf } from "./stops";
+import { COST_NOT_MEASURED, costSaid, guardsOf, listed, stopsOf } from "./stops";
 
 /** What a guard cost ordinary work: the recording's own sentence, or that it was not measured, which is not a cost of nothing. */
 export function GuardCost({ guard }: { guard: Guard }) {
@@ -33,7 +33,7 @@ export function GuardsTable({ recording }: { recording: Recording }) {
               {guard.name}
             </span>
             <span className="lv-gtab-plain">{guard.plain}</span>
-            <span className={`lv-gtab-stops${own.length === 0 ? " is-none" : ""}`}>{own.length === 0 ? "none" : listed(own.map((stop) => `${stop.label}${stop.stage ? ` at ${inSentence(stop.stage.title)}` : ""}`))}</span>
+            <span className={`lv-gtab-stops${own.length === 0 ? " is-none" : ""}`}>{own.length === 0 ? "none" : listed(own.map((stop) => stop.place))}</span>
             <GuardCost guard={guard} />
           </div>
         );

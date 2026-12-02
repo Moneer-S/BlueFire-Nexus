@@ -5,7 +5,7 @@ import type { LiveMoment, LiveViewProps } from "../live/LiveView";
 import type { Recording } from "../live/recording";
 import { goalWasReached } from "../live/recording";
 import { count, day, elapsed, onEnvironment, plural, span, unitWord } from "../live/format";
-import { stopsSentences } from "../live/stops";
+import { inSentence, stopsSentences } from "../live/stops";
 import type { DeltaSummary, RecordingList, RecordingOrigin, RecordingSummary } from "./api";
 
 /** How often a recording that is still running is asked for again, by every page that shows one. */
@@ -71,19 +71,48 @@ export function originWords(origin: Pick<RecordingOrigin, "kind">): string {
 }
 
 /**
+ * The title a list gives a recorded run: the title of its case where the
+ * recording names one, "The SSH door first, with fail2ban on web's SSH
+ * server", and its own title otherwise. Two runs of different cases in `among`
+ * never share it: where another case has the same title, the title adds the
+ * defense the run's score is of, and where that is the same too, the case's id.
+ */
+export function listedTitle(summary: Pick<RecordingSummary, "title" | "case" | "first_defense">, among: readonly Pick<RecordingSummary, "case" | "first_defense">[]): string {
+  const kase = summary.case;
+  if (!kase) return summary.title;
+  const others = among.filter((other) => other.case !== undefined && other.case.id !== kase.id && other.case.title === kase.title);
+  if (others.length === 0) return kase.title;
+  const name = summary.first_defense?.name;
+  if (name !== undefined && others.every((other) => other.first_defense?.name !== name)) return `${kase.title}, judged by ${name}`;
+  return `${kase.title} (${kase.id})`;
+}
+
+/** Whose judgement a list entry's score is, where it names its first defense: "Wazuh with its stock rules, judged live". */
+export function recordedViewWords(summary: Pick<RecordingSummary, "first_defense">): string | null {
+  const defense = summary.first_defense;
+  if (!defense) return null;
+  return `${defense.name}${defense.judged === "live" ? ", judged live" : defense.judged === "after" ? ", judged after the run" : ""}`;
+}
+
+/**
  * The score in plain words: "3 of 60 tests alerted, 56 seen, 1 unseen", and of
  * an attack path, in the live view's word for its steps: "1 of 11 steps
  * alerted, 10 seen, 0 unseen". When some did not take effect, the count says
- * of how many: only one that took effect can alert, be seen or go unseen.
+ * of how many: only one that took effect can alert, be seen or go unseen. A
+ * recording judged by several defenses is scored as its first judged it, and
+ * the words name it first: "Wazuh with its stock rules, judged live: 0 of 11
+ * steps alerted, 11 seen, 0 unseen".
  */
-export function recordedScoreWords(summary: Pick<RecordingSummary, "score" | "running" | "kind">): string {
+export function recordedScoreWords(summary: Pick<RecordingSummary, "score" | "running" | "kind" | "first_defense">): string {
   const score = summary.score;
   const unit = unitWord(summary);
   const soFar = summary.running ? " so far" : "";
-  if (score.steps === 0) return summary.running ? `No ${unit} has run yet` : `No ${unit}s ran`;
+  const view = recordedViewWords(summary);
+  const lead = view === null ? "" : `${view}: `;
+  if (score.steps === 0) return `${lead}${summary.running ? `No ${unit} has run yet` : `No ${unit}s ran`}`;
   const rest = `${count(score.seen)} seen, ${count(score.unseen)} unseen${soFar}`;
-  if (score.took_effect === score.steps) return `${count(score.alerted)} of ${plural(score.steps, unit)} alerted, ${rest}`;
-  return `${count(score.alerted)} of the ${plural(score.took_effect, unit)} that took effect alerted, ${rest} (${plural(score.steps, unit)} ran)`;
+  if (score.took_effect === score.steps) return `${lead}${count(score.alerted)} of ${plural(score.steps, unit)} alerted, ${rest}`;
+  return `${lead}${count(score.alerted)} of the ${plural(score.took_effect, unit)} that took effect alerted, ${rest} (${plural(score.steps, unit)} ran)`;
 }
 
 /**
@@ -91,28 +120,33 @@ export function recordedScoreWords(summary: Pick<RecordingSummary, "score" | "ru
  * and who won it: "The first alert came after 1 min 16 s, 10 min 54 s before
  * the attacker reached the goal", or "The attacker reached the goal after
  * 3 min, 12 s before the first alert". Both times count from the start of the
- * first step.
+ * first step. The first alert is the first defense's where the entry names it,
+ * and so is a goal reached with no alert: "with no alert from Wazuh with its
+ * stock rules".
  */
-export function recordedRaceWords(summary: Pick<RecordingSummary, "score" | "kind">): string | null {
+export function recordedRaceWords(summary: Pick<RecordingSummary, "score" | "kind" | "first_defense">): string | null {
   if (summary.kind !== "attack path") return null;
   const { first_alert_seconds: alert, goal_seconds: goal, alerted } = summary.score;
+  const from = summary.first_defense ? ` from ${summary.first_defense.name}` : "";
   if (alert !== undefined && goal !== undefined) {
     const gap = span(Math.abs(goal - alert) * 1000);
     return alert <= goal
-      ? `The first alert came after ${span(alert * 1000)}, ${gap} before the attacker reached the goal`
-      : `The attacker reached the goal after ${span(goal * 1000)}, ${gap} before the first alert`;
+      ? `The first alert${from} came after ${span(alert * 1000)}, ${gap} before the attacker reached the goal`
+      : `The attacker reached the goal after ${span(goal * 1000)}, ${gap} before the first alert${from}`;
   }
-  if (alert !== undefined) return `The first alert came after ${span(alert * 1000)}`;
-  if (goal !== undefined) return `The attacker reached the goal after ${span(goal * 1000)}${alerted === 0 ? " with no alert" : ""}`;
+  if (alert !== undefined) return `The first alert${from} came after ${span(alert * 1000)}`;
+  if (goal !== undefined) return `The attacker reached the goal after ${span(goal * 1000)}${alerted === 0 ? ` with no alert${from}` : ""}`;
   return null;
 }
 
 /**
  * For an attack path that says whether its attacker reached the goal, or that
  * a guard stopped a step of: the outcome in the live view's words. "The
- * attacker did not reach its goal. fail2ban on web's SSH server stopped step 5
- * at the SSH door." A stop is told by its step where every stopped step is one
- * of the path's tests, and by their number otherwise. Null for any other run.
+ * attacker did not reach its goal. fail2ban on web's SSH server stopped step 1
+ * at the SSH door and step 2 at the shop's door." A stop at a stage is told by
+ * its place there, one with no stage by its count among the path's tests, and
+ * where a stopped step is neither, the stops are told by their number. Null
+ * for any other run.
  */
 export function recordedOutcomeWords(summary: Pick<RecordingSummary, "score" | "kind" | "running" | "stops">): string | null {
   if (summary.kind !== "attack path") return null;
@@ -123,8 +157,9 @@ export function recordedOutcomeWords(summary: Pick<RecordingSummary, "score" | "
   const reached = goal !== undefined ? `The attacker reached its goal, ${elapsed(goal)} into the run. ` : "The attacker reached its goal. Time unverified. ";
   const lead = !said ? "" : goalWasReached(summary.score) ? reached : summary.running ? "The attacker has not reached its goal. " : "The attacker did not reach its goal. ";
   if (stops.length === 0) return `${lead}${summary.running ? "No step stopped so far." : "No step was stopped."}`;
-  if (stops.some((stop) => stop.test === undefined)) return `${lead}${plural(stops.length, "step")} ${stops.length === 1 ? "was" : "were"} stopped.`;
-  const told = stops.map((stop) => ({ label: `step ${stop.test}`, guard: stop.guard === undefined ? null : { id: stop.guard, name: stop.guard }, stage: stop.stage === undefined ? null : { title: stop.stage } }));
+  const places = stops.map((stop) => (stop.stage !== undefined && stop.place !== undefined ? `step ${stop.place} at ${inSentence(stop.stage)}` : stop.test !== undefined ? `step ${stop.test}` : null));
+  if (places.some((place) => place === null)) return `${lead}${plural(stops.length, "step")} ${stops.length === 1 ? "was" : "were"} stopped.`;
+  const told = stops.map((stop, index) => ({ place: places[index] ?? "", guard: stop.guard === undefined ? null : { id: stop.guard, name: stop.guard } }));
   return `${lead}${stopsSentences(told).join(" ")}`;
 }
 

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
-import { recordedScoreWords } from "../../src/lib/recorded-runs";
+import { listedTitle, recordedScoreWords } from "../../src/lib/recorded-runs";
 
 /** A small recording that follows the format: two steps of an attack path, one alerted and one seen. */
 function smallRecording() {
@@ -50,14 +50,23 @@ interface ShippedFile {
   id: string;
   title: string;
   kind: "attack path" | "test list";
+  case?: { id: string; title: string };
+  defenses?: { id: string; name: string; judged?: "live" | "after" }[];
   source: { started: string };
   score: { steps: number; took_effect: number; alerted: number; seen: number; unseen: number; stopped: number };
 }
 const shippedFolder = join(resolve(process.cwd(), ".."), "bluefire/data/recordings");
 const shippedFiles = readdirSync(shippedFolder).filter((name) => name.endsWith(".json")).map((name) => JSON.parse(readFileSync(join(shippedFolder, name), "utf-8")) as ShippedFile);
+/** What the list says of a shipped file: its case, and the first defense, whose judgement its score is. */
+const listed = (recording: ShippedFile) => {
+  const first = recording.defenses?.[0];
+  return { ...recording, running: false, ...(first ? { first_defense: { id: first.id, name: first.name, ...(first.judged ? { judged: first.judged } : {}) } } : {}) };
+};
 /** The run Runs lists first on a fresh workspace: of the recordings that ship with BlueFire, the one that started last, read from its file. */
 const leading = [...shippedFiles].sort((one, other) => Date.parse(other.source.started) - Date.parse(one.source.started))[0] as ShippedFile;
-const leadingScore = recordedScoreWords({ ...leading, running: false });
+const leadingScore = recordedScoreWords(listed(leading));
+/** Its title on the list: its case's, which no shipped run of another case shares. */
+const leadingTitle = listedTitle(listed(leading), shippedFiles.map(listed));
 /** The scoreboard that ships with BlueFire, and how many of its runs the shipped recordings are. */
 const shippedBoard = JSON.parse(readFileSync(join(resolve(process.cwd(), ".."), "bluefire/data/scoreboard.json"), "utf-8")) as { title: string; cases: { runs: { run_id: string }[] }[] };
 const boardRuns = shippedBoard.cases.flatMap((kase) => kase.runs);
@@ -141,10 +150,10 @@ test("the service serves the interface, and its main screens open on a fresh wor
   // turns of the loop under it, above the workspace's own blocks. On a fresh workspace that run is the
   // newest of the shipped runs through range one, recorded after the shipped pairs' runs.
   const real = page.getByRole("region", { name: "A run recorded in CI" });
-  await expect(real.getByText(leading.title, { exact: true })).toBeVisible();
+  await expect(real.getByText(leadingTitle, { exact: true })).toBeVisible();
   await expect(real.getByText(leadingScore, { exact: true })).toBeVisible();
   const play = real.getByRole("link", { name: /^Play the run/ });
-  await expect(play).toContainText(leading.title);
+  await expect(play).toContainText(leadingTitle);
   await expect(play).toHaveAttribute("href", `#/runs/recorded/${leading.id}`);
   const turns = real.getByRole("list", { name: "The changes to the defense, in order" });
   await expect(turns.getByRole("link")).toHaveText(["Clear Bash history (echo) went from unseen to seen.", "4 steps went from seen to alerted."]);
@@ -153,7 +162,7 @@ test("the service serves the interface, and its main screens open on a fresh wor
   expect(realBox && draftBox && realBox.y < draftBox.y).toBe(true);
   // Recent outcomes offers the newest of what Runs lists: the same run, not a pair.
   const newestRun = page.getByRole("link", { name: /^Watch the first recorded run on Runs/ });
-  await expect(newestRun).toContainText(leading.title);
+  await expect(newestRun).toContainText(leadingTitle);
   await expect(newestRun).toContainText(`Shipped with BlueFire · ${leadingScore}`);
   await expect(newestRun).toHaveAttribute("href", `#/runs/recorded/${leading.id}`);
   await expect(page.getByRole("link", { name: /^See the newest change to the defense/ })).toHaveCount(0);
@@ -283,15 +292,15 @@ test("the service serves the interface, and its main screens open on a fresh wor
   await expect(page).toHaveURL(/#\/runs\/recorded\/small-later/);
   await page.getByRole("link", { name: "Runs", exact: true }).first().click();
   const titles = recorded.getByRole("listitem").getByRole("link");
-  await expect(titles.first()).toHaveText(leading.title);
+  await expect(titles.first()).toHaveText(leadingTitle);
   await page.getByRole("link", { name: "Overview", exact: true }).first().click();
   const stillNewest = page.getByRole("link", { name: /^Watch the first recorded run on Runs/ });
-  await expect(stillNewest).toContainText(leading.title);
+  await expect(stillNewest).toContainText(leadingTitle);
   await expect(stillNewest).toContainText("Shipped with BlueFire");
   await expect(page.getByRole("link", { name: /^See the newest change to the defense/ })).toHaveCount(0);
   // The run that leads is still the real one shipped with BlueFire, never the later imported file.
   const stillReal = page.getByRole("region", { name: "A run recorded in CI" });
-  await expect(stillReal.getByText(leading.title, { exact: true })).toBeVisible();
+  await expect(stillReal.getByText(leadingTitle, { exact: true })).toBeVisible();
   await expect(stillReal.getByText("Two later steps toward a secrets file", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "An imported run" })).toHaveCount(0);
 

@@ -743,13 +743,13 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   await expect(leading.getByRole("list", { name: "The changes to the defense, in order" }).getByRole("link")).toHaveCount(2);
   await picture(page, folder, "app-overview.png");
 
-  // The Runs screen with the recorded runs, and the run's page on its first alert. Runs of range one share a title:
-  // the path's row is the one whose link opens it.
+  // The Runs screen with the recorded runs, and the run's page on its first alert. A run of range one is listed by its
+  // case's title.
   await page.getByRole("link", { name: "Runs", exact: true }).first().click();
   const recorded = page.getByRole("region", { name: "Recorded runs" });
   const link = recorded.getByRole("link", { name: shipped.title, exact: true });
   await expect(link).toBeVisible();
-  await expect(recorded.locator(`a[href="#/runs/recorded/${path.id}"]`)).toHaveText(path.title);
+  await expect(recorded.locator(`a[href="#/runs/recorded/${path.id}"]`)).toHaveText(heading(path));
   await picture(page, folder, "app-runs.png");
 
   // The scoreboard the app ships: the top of its page, with the first of the guards; then the five defenses on the

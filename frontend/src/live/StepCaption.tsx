@@ -8,7 +8,7 @@ import { FreeText } from "./FreeText";
 import type { StepMoment } from "./moment";
 import { refusalOf } from "./EventLog";
 import { fixHint, groupMatches } from "./analyse";
-import { guardOf, inSentence, stageOf, turnedFrom, turnSentence } from "./stops";
+import { guardOf, stageOf, turnedFrom, turnSentence } from "./stops";
 
 interface StepCaptionProps {
   recording: Recording;
@@ -49,7 +49,7 @@ function Kicker({ recording, step }: { recording: Recording; step: Step }) {
           {stage.title}
         </span>
       ) : null}
-      {from ? <span className="lv-kicker-turn">{`The attacker turned here after ${from.label} was stopped${from.stage ? ` at ${inSentence(from.stage.title)}` : ""}.`}</span> : null}
+      {from ? <span className="lv-kicker-turn">{`The attacker turned here after ${from.place} was stopped.`}</span> : null}
       {stage ? <i className="lv-sep" /> : null}
       {step.role === "test" ? null : (
         <>

@@ -5,14 +5,14 @@ import { memo, useEffect, useId, useMemo } from "react";
 import type { ReactNode } from "react";
 import { useSize } from "./useSize";
 import type { Alert, Guard, Host, Network, Recording, Sensor, Stage, Step } from "./recording";
-import { costSaid, guardKind, guardsOf, hopInto, stageOf, stoppedAt, stopsOf } from "./stops";
+import { costSaid, guardKind, guardsOf, hopInto, stageNumber, stageOf, stoppedAt, stopsOf } from "./stops";
 import type { Stop } from "./stops";
 import { DefenseSideHead, DefenseSideRows } from "./DefenseSide";
 import type { MapJudges } from "./DefenseSide";
 import { alertMoment, eventsByStep } from "./recording";
 import { curvePath, ENGINE_EDGE, hintStops, layoutNetwork, leastHeights, linkBetween, markAlertedHosts, markBadgedHosts, markGoalHost, pointOn, roleParts, SENSOR_NAME_LARGE, sharedSensorName, SILENCE_WORDS, stopPlaces, travelPath, ZONE_RADIUS, zoneSaid } from "./networkLayout";
 import type { Box, Curve, DoorPlace, GuardPlace, HostNode, NetworkLayout, Point, StopAsk, StopPlaces } from "./networkLayout";
-import { capital, detectorParts, elapsed, kindRank, matchKind, plainMarks, plural, raisedAfterStep, sensorShortName, stepLabel, testNumbers, unseenWords } from "./format";
+import { capital, detectorParts, elapsed, kindRank, matchKind, plainMarks, plural, raisedAfterStep, sensorShortName, stepLabel, testNumbers, unitWord, unseenWords } from "./format";
 import type { MatchKind } from "./format";
 import { FreeText } from "./FreeText";
 import { TO_SENSOR, TRAVEL } from "./moment";
@@ -752,7 +752,7 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
           // Above its host the card stands on its foot and grows upward; anywhere else it hangs from its top.
           <div className="lv-stop-card" style={{ left: cardBox[0], width: cardBox[2] - cardBox[0], ...(cardBox[3] <= hostNode.y ? { bottom: layout.height - cardBox[3] } : { top: cardBox[1] }) }}>
             <div className="lv-stop-head">
-              <span>Stopped</span> at {hostNode.host.name} by <b>{stopOnScreen.guard?.name ?? "a guard the recording does not name"}</b>
+              <span>Stopped</span> {cardWhere(stopOnScreen, hostNode.host.name)}<b>{stopOnScreen.guard?.name ?? "a guard the recording does not name"}</b>
             </div>
             {stopOnScreen.plain ? <p>{stopOnScreen.plain}</p> : null}
             {/* What the guard cost ordinary work is measured over the whole run: the card says it once the run is over, and nothing of it before. */}
@@ -1123,6 +1123,14 @@ function hopOf(recording: Recording, step: Step): { from: string; to: string } |
   return step.from && step.from !== step.host ? { from: step.from, to: step.host } : null;
 }
 
+/**
+ * The number a step has on its door: its place at its stage (`stageNumber`), as a sentence that names it with its
+ * stage numbers it, or, in a run with no stages, its count among the run's tests.
+ */
+function doorNumber(recording: Recording, step: Step, tests: ReadonlyMap<string, number>, at: number): number {
+  return stageNumber(recording, step) ?? tests.get(step.id) ?? at + 1;
+}
+
 /** A door's key: its stage and the hosts it runs from and to, in that order, so a door points the way its steps went. */
 function doorKey(stage: string | undefined, from: string, to: string): string {
   return JSON.stringify([stage ?? null, from, to]);
@@ -1153,11 +1161,21 @@ const CARD_MOST = 330;
 const CARD_PAD = 24;
 
 /**
- * The size of the card of a stop, near enough to place it: its head ("Stopped at web by ..."), the guard's own words,
- * and, on the run's last step, what the guard cost ordinary work, each wrapped at the card's width.
+ * The words of a stop's card between "Stopped" and the guard's name: the step named with its stage, as the head of
+ * the run names it, and the host, "step 3 at the shop's door, on web, by", or in a run with no stages the host alone,
+ * "at web by".
+ */
+function cardWhere(stop: Stop, hostName: string): string {
+  return stop.stage ? `${stop.place}, on ${hostName}, by ` : `at ${hostName} by `;
+}
+
+/**
+ * The size of the card of a stop, near enough to place it: its head ("Stopped step 2 at the SSH door, on web, by
+ * ..."), the guard's own words, and, on the run's last step, what the guard cost ordinary work, each wrapped at the
+ * card's width.
  */
 function cardSize(stop: Stop, hostName: string, withCost: boolean): { width: number; height: number } {
-  const head = 64 + ` at ${hostName} by `.length * 6.3 + (stop.guard?.name ?? "a guard the recording does not name").length * 7.1;
+  const head = 64 + ` ${cardWhere(stop, hostName)}`.length * 6.3 + (stop.guard?.name ?? "a guard the recording does not name").length * 7.1;
   const plain = (stop.plain ?? "").length * 6.5;
   const cost = withCost && stop.guard ? Math.max(210, costSaid(stop.guard).length * 6.5) : 0;
   const width = Math.round(Math.min(CARD_MOST, Math.max(220, head + CARD_PAD, plain + CARD_PAD, cost + CARD_PAD)));
@@ -1179,7 +1197,7 @@ export function stopAsk(recording: Recording): StopAsk {
     const hop = hopOf(recording, step);
     if (!hop) return;
     const key = doorKey(step.stage, hop.from, hop.to);
-    const number = String(numbers.get(step.id) ?? at + 1);
+    const number = String(doorNumber(recording, step, numbers, at));
     const known = doors.get(key);
     if (known) {
       known.numbers = `${known.numbers} · ${number}`;
@@ -1216,7 +1234,8 @@ export function doorsOf(recording: Recording, places: StopPlaces, index: number)
     const key = doorKey(step.stage, hop.from, hop.to);
     const place = places.doors.get(key);
     if (!place) return;
-    const entry = { number: String(numbers.get(step.id) ?? at + 1), name: stepLabel(recording, step), stopped: stops.find((stop) => stop.step === step) ?? null, index: at };
+    const number = doorNumber(recording, step, numbers, at);
+    const entry = { number: String(number), name: step.stage === undefined ? stepLabel(recording, step) : `${unitWord(recording)} ${number}`, stopped: stops.find((stop) => stop.step === step) ?? null, index: at };
     const known = doors.get(key);
     doors.set(key, known ? { ...known, steps: [...known.steps, entry], age: index - at } : { key, from: hop.from, to: hop.to, stage: stageOf(recording, step.stage), steps: [entry], age: index - at, place });
   });
