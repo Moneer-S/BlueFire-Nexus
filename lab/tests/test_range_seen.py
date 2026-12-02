@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from bluefire_lab.range import seen
+from bluefire_lab.range.spec import load
 
 RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
 BOX_RECORDS = Path(__file__).parents[2] / "box" / "records.py"
@@ -156,6 +157,16 @@ def a_run_folder(tmp_path: Path, path: dict | None = None) -> Path:
     return folder
 
 
+def judged_by(rules: str) -> str:
+    """The name that range one's spec gives the one defense that judges with these rules.
+
+    An alert's line starts with it. The spec may rename a defense, and the record follows.
+    """
+
+    (name,) = [defense.name for defense in load(RANGE_ONE).defenses if rules in defense.rules]
+    return name
+
+
 def test_the_record_holds_what_the_range_saw_while_the_attacker_had_it_by_time(tmp_path: Path) -> None:
     lines, unread = seen.record(a_run_folder(tmp_path))
 
@@ -164,7 +175,7 @@ def test_the_record_holds_what_the_range_saw_while_the_attacker_had_it_by_time(t
             "time": "2026-12-01T18:40:00.000+00:00",
             "host": "web",
             "event": "alert",
-            "text": 'Public Sigma rules on host logs: alert "SQL Injection Strings In URI", level high, on what '
+            "text": f'{judged_by("sigma")}: alert "SQL Injection Strings In URI", level high, on what '
             f"came from {ATTACKER}",
         },
         {
@@ -192,14 +203,14 @@ def test_the_record_holds_what_the_range_saw_while_the_attacker_had_it_by_time(t
             "time": "2026-12-01T18:40:10.200+00:00",
             "host": "web",
             "event": "alert",
-            "text": 'Packets on web, judged by Suricata with the ET Open rules: alert "ET SCAN Sqlmap SQL '
-            f'Injection Scan", level medium, on what came from {ATTACKER}',
+            "text": f'{judged_by("et-open")}: alert "ET SCAN Sqlmap SQL Injection Scan", level medium, on '
+            f"what came from {ATTACKER}",
         },
         {
             "time": "2026-12-01T18:40:12.500+00:00",
             "host": "web",
             "event": "alert",
-            "text": 'Wazuh with its stock rules: alert "A web attack returned code 200 (success).", level 6, on '
+            "text": f'{judged_by("wazuh")}: alert "A web attack returned code 200 (success).", level 6, on '
             f"what came from {ATTACKER}",
         },
         {
@@ -251,7 +262,7 @@ def test_the_record_holds_what_the_range_saw_while_the_attacker_had_it_by_time(t
             "time": "2026-12-01T18:45:00.000+00:00",
             "host": "build",
             "event": "alert",
-            "text": 'Public Sigma rules on host logs: alert "Linux Network Service Scanning", level low',
+            "text": f'{judged_by("sigma")}: alert "Linux Network Service Scanning", level low',
         },
         {
             "time": "2026-12-01T18:46:00.000+00:00",
