@@ -1949,7 +1949,9 @@ for example, "stock rules but for 2 raised to level 12 (31106, 31171)".
 the lab has, and says why it raises those two rules.
 
 The workflow's case `shop-raised-rules` is the case `shop-open` with that one
-change. The job "raised Wazuh rules, before against after" then takes both
+change. A push that changes the rules file or `tests/range_raised_rules.py`
+starts both cases, and so does a start of the workflow by hand. The job
+"raised Wazuh rules, before against after" then takes both
 cases of the same workflow run. It runs
 [`bluefire-lab compare`](#comparing-two-recordings) on the two recordings with
 the manager's rules as the declared change, and it counts each run's own alert

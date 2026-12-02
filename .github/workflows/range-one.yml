@@ -15,7 +15,7 @@ name: range one
 #
 # A start runs only the cases that its changed files can affect: the job select-cases holds
 # the table. A push to main and a push to a pull request select alike, and a change to
-# documents or tests alone starts no case. All ten cases run only when the workflow is
+# documents or tests alone starts no case. All eleven cases run only when the workflow is
 # started by hand, or when the changed files cannot be read. Marking a pull request ready
 # for review starts nothing.
 
@@ -379,7 +379,7 @@ jobs:
           # alike. A row gives a kind of file, its paths and the cases that a change to it
           # starts. A star in a path stands for any run of characters, slashes included. The
           # first row that has a file decides for it, a file in no row starts nothing, and the
-          # cases of all the changed files add up. No row starts every case: all ten run only
+          # cases of all the changed files add up. No row starts every case: all eleven run only
           # when the workflow is started by hand, or when the changed files cannot be read.
           table = (
               ("documents", ("lab/*.md",), none),
@@ -404,6 +404,11 @@ jobs:
                ("lab/bluefire_lab/range/active_response.py",
                 "lab/bluefire_lab/range/end_account_sessions.py"),
                ("ssh-account", "both-guards")),
+              # The case with the raised rules, and shop-open with it: the job
+              # raised-rules-compare needs both from one run.
+              ("the raised Wazuh rules",
+               ("lab/rules/wazuh-raised/*", "lab/tests/range_raised_rules.py"),
+               ("shop-open", "shop-raised-rules")),
               # Everything else under lab/, and this workflow: two of the short cases, which
               # between them take both routes, the account response, the firewall's block and
               # both firewall gates.

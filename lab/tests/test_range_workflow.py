@@ -126,6 +126,8 @@ ACCOUNT_CASES = cases("ssh-account", "both-guards")
 # The four cases that a response ends early, and the two of them that a shared change starts.
 SHORT_CASES = cases("ssh-account", "both-guards", "shop-waf-pl1", "shop-waf-pl2")
 PAIR_CASES = cases("ssh-account", "shop-waf-pl1")
+# The case whose manager loads the raised rules, and the case it is compared with.
+RAISED_RULES_CASES = cases("shop-open", "shop-raised-rules")
 
 
 def workflow(path: Path = WORKFLOW) -> dict:
@@ -469,7 +471,7 @@ def test_the_case_job_is_skipped_when_no_case_is_selected() -> None:
     assert jobs["range-one"]["if"] == "needs.select-cases.outputs.any == 'true'"
 
 
-def test_manual_run_selects_all_ten_cases_whatever_changed(tmp_path: Path) -> None:
+def test_manual_run_selects_all_eleven_cases_whatever_changed(tmp_path: Path) -> None:
     result = run_case_selector(tmp_path, "lab/README.md", event_name="workflow_dispatch")
 
     assert result.returncode == 0, result.stderr
@@ -486,6 +488,7 @@ def test_manual_run_selects_all_ten_cases_whatever_changed(tmp_path: Path) -> No
         ("lab/bluefire_lab/range/fail2ban.py", FAIL2BAN_CASES),
         ("lab/bluefire_lab/range/modsecurity.py", SHORT_CASES),
         ("lab/bluefire_lab/range/active_response.py", ACCOUNT_CASES),
+        ("lab/rules/wazuh-raised/raised_rules.xml", RAISED_RULES_CASES),
         ("lab/range/range-one.yaml", PAIR_CASES),
         ("lab/bluefire_lab/range/engine.py", PAIR_CASES),
         (".github/workflows/range-one.yml", PAIR_CASES),
@@ -502,15 +505,16 @@ def test_push_to_main_and_push_to_a_pull_request_select_alike(
 
 
 @pytest.mark.parametrize("event_name", ["pull_request", "push"])
-def test_no_push_selects_all_ten_cases(tmp_path: Path, event_name: str) -> None:
-    # A file of every row that starts a case. The two open cases and the two long firewall
-    # cases are left to a run started by hand.
+def test_no_push_selects_all_eleven_cases(tmp_path: Path, event_name: str) -> None:
+    # A file of every row that starts a case. The open case on the SSH route and the two
+    # long firewall cases are left to a run started by hand.
     result = run_case_selector(
         tmp_path,
         [
             "lab/bluefire_lab/range/fail2ban.py",
             "lab/bluefire_lab/range/modsecurity.py",
             "lab/bluefire_lab/range/active_response.py",
+            "lab/rules/wazuh-raised/raised_rules.xml",
             "lab/bluefire_lab/range/engine.py",
             "lab/range/range-one.yaml",
             ".github/workflows/range-one.yml",
@@ -521,7 +525,14 @@ def test_no_push_selects_all_ten_cases(tmp_path: Path, event_name: str) -> None:
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {
         "include": cases(
-            "ssh-account", "both-guards", "ssh-fail2ban", "shop-fail2ban", "shop-waf-pl1", "shop-waf-pl2"
+            "shop-open",
+            "shop-raised-rules",
+            "ssh-account",
+            "both-guards",
+            "ssh-fail2ban",
+            "shop-fail2ban",
+            "shop-waf-pl1",
+            "shop-waf-pl2",
         )
     }
 
@@ -562,6 +573,7 @@ def test_opened_and_reopened_pull_requests_select_by_the_whole_pull_request(
     [
         "lab/README.md",
         "lab/rules/et-open/SOURCE.md",
+        "lab/rules/wazuh-raised/README.md",
         "lab/tests/test_range_path_case_gate.py",
         [
             "lab/tests/test_range_fail2ban.py",
@@ -656,6 +668,25 @@ def test_account_response_only_push_selects_only_its_two_cases(tmp_path: Path, c
 
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {"include": ACCOUNT_CASES}
+
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [
+        "lab/rules/wazuh-raised/raised_rules.xml",
+        "lab/tests/range_raised_rules.py",
+    ],
+)
+def test_raised_rules_only_push_selects_the_case_and_the_case_it_is_compared_with(
+    tmp_path: Path, changed_path: str
+) -> None:
+    result = run_case_selector(tmp_path, changed_path)
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": RAISED_RULES_CASES}
+    # Both names are in the matrix as the comparison job looks for them.
+    matrix = (tmp_path / "output.txt").read_text(encoding="utf-8")
+    assert '"case":"shop-open"' in matrix and '"case":"shop-raised-rules"' in matrix
 
 
 def test_moved_file_counts_under_both_of_its_names(tmp_path: Path) -> None:
