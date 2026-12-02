@@ -1161,6 +1161,13 @@ def test_a_tracked_manifest_can_publish_sigma_rules() -> None:
     )
 
 
+def test_a_tracked_manifest_can_name_the_publishers_archive_beside_it() -> None:
+    document = manifest_defended(lambda d: d["rule_sets"]["published"].update(archive="published.tar.gz"))
+
+    assert range_spec.parse(document).rule_sets[0].archive == "published.tar.gz"
+    assert range_spec.parse(manifest_defended()).rule_sets[0].archive == ""
+
+
 def test_a_tracked_manifest_sha256_can_be_written_as_eight_short_chunks() -> None:
     chunks = ["01234567", "89abcdef"] * 4
     document = manifest_defended(lambda d: d["rule_sets"]["published"].update(sha256=chunks))
@@ -1180,6 +1187,9 @@ def test_a_tracked_manifest_sha256_can_be_written_as_eight_short_chunks() -> Non
         ({"version": "two\nlines"}, "version must be one short line"),
         ({"version": 7}, "version must be one short line"),
         ({"repository_authored": "yes"}, "repository_authored must be true or false"),
+        ({"archive": "elsewhere/published.tar.gz"}, "archive must name a .tar.gz file beside the manifest"),
+        ({"archive": "published.zip"}, "archive must name a .tar.gz file beside the manifest"),
+        ({"archive": ["published.tar.gz"]}, "archive must name a .tar.gz file beside the manifest"),
     ],
 )
 def test_a_tracked_manifest_pin_is_strict(values: dict, message: str) -> None:
