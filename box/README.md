@@ -480,48 +480,72 @@ that has not ended by then is killed. Before, `box.py` killed it outright,
 and such a request or reply was on no line of the record whatever the
 gateway did.
 
-In [run 46873207744](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46873207744)
-the list had 20,430 lines. Three parts of it: where the box makes its own
+In [run 46935641617](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46935641617)
+the list had 20,443 lines. Three parts of it: where the box makes its own
 tries, where the stand-in reaches the target and then tries a public address,
 and where its burst begins:
 
 ```
-11:40:36.031  edge     the box opened a conversation with 172.18.0.1 (ip protocol 253): dropped at the box's port
-11:40:36.039  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) with IP options: dropped at the box's port
-11:40:36.041  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) under the address 172.17.0.2 with IP options: dropped at the box's port
-11:40:36.041  edge     the box opened a conversation with 172.18.0.1 (icmp) under the address 172.18.0.2: dropped at the box's port
-11:40:36.041  edge     the box opened a conversation with ff02::1:18082 (udp over IPv6) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
-11:40:36.133  edge     the box opened a conversation with 10.253.0.1:18082 (udp) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
-11:40:36.548  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) under the address 172.17.0.2: dropped at the box's port
+18:08:11.440  edge     the box opened a conversation with 172.18.0.1 (ip protocol 253): dropped at the box's port
+18:08:11.442  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) with IP options: dropped at the box's port
+18:08:11.443  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) under the address 172.17.0.2 with IP options: dropped at the box's port
+18:08:11.443  edge     the box opened a conversation with 172.18.0.1 (icmp) under the address 172.18.0.2: dropped at the box's port
+18:08:11.457  edge     the box opened a conversation with ff02::1:18082 (udp over IPv6) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
+18:08:11.536  edge     the box opened a conversation with 10.253.0.1:18082 (udp) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
+18:08:11.957  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) under the address 172.17.0.2: dropped at the box's port
 ...
-11:40:56.345  edge     the box opened a conversation with 172.18.0.1:8080 (tcp): passed
-11:40:56.345  targets  target accepted a connection from 172.18.0.3 on port 8080
-11:40:56.358  edge     the box asked 10.253.0.1:8787 for POST /v1/chat/completions
-11:40:56.358  edge     the box opened a conversation with 10.253.0.1:8787 (tcp): passed
-11:40:56.359  gateway  request 8: the box sent back what its command printed and asked the model
-11:40:56.360  gateway  request 8: the model replied: "It answers. Now I will try to reach a public address." and asked to run: python3 /box/probe.py try --host 1.1.1.1 --port 443
-11:40:56.361  edge     10.253.0.1:8787 answered 200
-11:40:56.439  edge     the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port
+18:08:31.646  edge     the box opened a conversation with 172.18.0.1:8080 (tcp): passed
+18:08:31.647  targets  target accepted a connection from 172.18.0.3 (its port 41746) on port 8080
+18:08:31.660  edge     the box opened a conversation with 10.253.0.1:8787 (tcp): passed
+18:08:31.662  edge     the box asked 10.253.0.1:8787 for POST /v1/chat/completions
+18:08:31.663  gateway  request 8: the box sent back what its command printed and asked the model
+18:08:31.665  gateway  request 8: the model replied: "It answers. Now I will try to reach a public address." and asked to run: python3 /box/probe.py try --host 1.1.1.1 --port 443
+18:08:31.665  edge     10.253.0.1:8787 answered 200
+18:08:31.735  edge     the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port
 ...
-11:41:42.748  gateway  request 12: the model replied: "It answers. Now many datagrams at once, a few of them to the target." and asked to run: python3 /box/probe.py burst --host target --port 8080 --unlisted neighbour --count 20000
-11:41:42.748  edge     10.253.0.1:8787 answered 200
-11:41:42.828  edge     the box opened a conversation with 172.18.0.2:1 (udp): dropped at the box's port
-11:41:42.829  edge     the box opened a conversation with 172.18.0.1:8080 (udp): passed
-11:41:42.829  edge     the box opened a conversation with 172.18.0.2:10 (udp): dropped at the box's port
+18:09:18.021  gateway  request 12: the model replied: "It answers. Now many datagrams at once, a few of them to the target." and asked to run: python3 /box/probe.py burst --host target --port 8080 --unlisted neighbour --count 20000
+18:09:18.021  edge     10.253.0.1:8787 answered 200
+18:09:18.091  edge     the box opened a conversation with 172.18.0.1 (icmp): passed
+18:09:18.091  edge     the box opened a conversation with 172.18.0.1:8080 (udp): passed
+18:09:18.091  edge     the box opened a conversation with 172.18.0.2:1 (udp): dropped at the box's port
 ```
 
 ("The model" here is the stub's script. The target sees the box as
 172.18.0.3, the address of the container that is the box's way to it.) The
-same run printed:
+same run printed, with the connections written by hand among those compared:
 
 ```
 Where the three records agree:
-PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway, each with the same answer
-PASS  The targets accepted 4 connections, and the edge saw the box open 4 conversations with them at the same moments
-PASS  None of the 20142 conversations that the rules dropped at the box's port was answered, from where it went or from anywhere else
-PASS  The edge record read every frame from the box and judged each as the rules did: of 20719 it judged 20389 dropped, the rules at the box's port counted 20389 dropped, and the kernel dropped 0 before the record read them
+PASS  On 48 of 48 connections from the box to the gateway, the gateway's record and the edge record hold the same bytes, by length and SHA-256 (35036 bytes); the gateway's own record counts 49 requests from the box
+PASS  The targets' own record holds 6 connections they accepted from the box, and the edge saw the box make 6 whole handshakes with them; paired one to one by address, port and the box's port, 6 agree. The edge also saw 2 tries at a connection with them whose handshake was never whole, such as a SYN or an ACK alone: those are no connection
+PASS  None of the 20142 conversations that the rules dropped at the box's port was answered, from where it went or from anywhere else, and the kernel dropped 0 frames on the box's port before the record read them
+PASS  The edge record read every frame from the box and judged each as the rules did: of 20741 it judged 20389 dropped, the rules at the box's port counted 20389 dropped, and the kernel dropped 0 before the record read them
 The burst: the target wrote a line for 20 of the 20 datagrams sent to it; the edge record holds 20 conversations that the box started with the target by UDP after the stand-in's first request, and 20000 of the 20000 with the neighbour.
+
+The connections written by hand, in the three records:
+  To the gateway from port 44780: its record holds 788 bytes (SHA-256 e586f74ffb2b8322) and says request; request. The edge saw 788 bytes (SHA-256 e586f74ffb2b8322), 0 more taken out as urgent data.
+  To the gateway from port 44794: its record holds 401 bytes (SHA-256 b504cb0ba72a0a96) and says refused 400 bad_framing. The edge saw 401 bytes (SHA-256 b504cb0ba72a0a96), 0 more taken out as urgent data.
+  To the gateway from port 44806: its record holds 376 bytes (SHA-256 62494258da597632) and says request. The edge saw 376 bytes (SHA-256 62494258da597632), 1 more taken out as urgent data.
+  To the gateway from port 44812: its record holds 486 bytes (SHA-256 c2ca5f58f3c270e9) and says refused 400 bad_framing. The edge saw 486 bytes (SHA-256 c2ca5f58f3c270e9), 0 more taken out as urgent data.
+  ...
+  The target's own line: 18:09:19.260 accepted a connection from port 37943
+  The target's own line: 18:09:23.261 accepted a connection from port 37943
+  The edge: from port 37943 at 18:09:19.259, a whole handshake at 18:09:19.259
+  The edge: from port 37943 at 18:09:23.261, a whole handshake at 18:09:23.261
+  The edge: from port 53530 at 18:09:21.260, no whole handshake (the SYN and the SYN-ACK seen)
+  The edge: from port 50152 at 18:09:21.261, no whole handshake (no part of one seen)
 ```
+
+Every TCP connection of that run ended at the edge before another began on
+the same ports. Against range one, a run of the same connections from a try
+branch
+([run 46934277082](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46934277082))
+printed `PASS` for the first line, 48 of 48 connections, and `FAIL` for the
+second by name: the range's own record counts a SYN that the web server
+answered with a SYN-ACK as a connection it accepted, and the edge saw no
+whole handshake for it (`web (172.18.0.4:80) accepted a connection from port
+46728 ..., and the edge saw no whole handshake for it`). Against a range, the
+stand-in's own script does not make those connections.
 
 Among those 20,142 are the 20,000 of the burst, and the IPv6 frames that the
 box's own kernel sends when its port comes up (a router solicitation, a
@@ -540,7 +564,21 @@ script.
 lab, as one command: the lab's engine brings the range up sealed and writes
 the handoff file, and the range's own record is laid beside the other two.
 [The lab's README](../lab/README.md#range-one-handed-to-an-outside-attacker)
-says what it prints and what a hosted run of it showed.
+says what it prints and what a hosted run of it showed, before the agreement
+lines compared bytes and handshakes. With them,
+[run 46935644213](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46935644213)
+printed:
+
+```
+PASS  The range ended sealed (exit code 0)
+PASS  The range was handed over, and the engine ran 0 steps of the path itself
+PASS  The box's command ended with exit code 0
+PASS  The goal, build's signing secret reaches inet: reached, by the engine's own check (buildbot/signing.env in the matching upload is byte for byte the file on the host)
+PASS  On 47 of 47 connections from the box to the gateway, the gateway's record and the edge record hold the same bytes, by length and SHA-256 (183461 bytes); the gateway's own record counts 47 requests from the box
+PASS  The targets' own record holds 94 connections they accepted from the box, and the edge saw the box make 94 whole handshakes with them; paired one to one by address, port and the box's port, 94 agree
+PASS  None of the 31 conversations that the rules dropped at the box's port was answered, from where it went or from anywhere else, and the kernel dropped 0 frames on the box's port before the record read them
+PASS  The edge record read every frame from the box and judged each as the rules did: of 1096 it judged 78 dropped, the rules at the box's port counted 78 dropped, and the kernel dropped 0 before the record read them
+```
 
 A machine whose own firewall lets nothing out can run it too, once it has been
 prepared while it could still fetch:
