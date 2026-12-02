@@ -71,10 +71,13 @@ test("all major workspaces are reachable", async ({ page }) => {
   }
 });
 
-test("the scoreboard page says that no scoreboard has been recorded while none ships", async ({ page }) => {
+test("the Runs screen leads to the scoreboard page, which says that no scoreboard has been recorded while none ships", async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
-  await page.goto("./#/scoreboard");
+  await page.goto("./#/runs");
+  await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Scoreboard: the cases of one network side by side" }).click();
+  expect(new URL(page.url()).hash).toBe("#/scoreboard");
   await expect(page.getByRole("heading", { name: "Scoreboard", exact: true })).toBeVisible();
   await expect(page.getByText("No scoreboard has been recorded yet.")).toBeVisible();
   expect(consoleErrors).toEqual([]);
