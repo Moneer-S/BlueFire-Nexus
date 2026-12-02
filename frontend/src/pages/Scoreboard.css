@@ -99,7 +99,11 @@
 .sb-cost-line.is-none { color: var(--sb-muted); font-size: 12.5px; font-weight: 400; letter-spacing: 0; }
 .sb-cost-line span { color: var(--sb-muted-strong); }
 .sb-cost-guard + .sb-cost-guard { margin-top: 8px; }
+/* Two guards: each one's costs hang from its name on a rule of their own, so a name heads its own costs and never reads as the end of the other's. */
+.sb-cost-guard.is-named { margin-top: 4px; padding: 1px 0 2px 9px; border-left: 2px solid var(--sb-line-strong); }
+.sb-cost-guard.is-named + .sb-cost-guard.is-named { margin-top: 10px; }
 .sb-cost-of { margin: 2px 0 0; color: var(--sb-text-soft); font-size: 12px; font-weight: 650; }
+.sb-cost-guard.is-named .sb-cost-of { margin: 0 0 1px; color: var(--sb-text); font-size: 9.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
 /* Under the outcome: whether the runs of the case agreed. Runs that were not stopped at the same step, or did not
    end the same, are said nearly as large as the outcome; a difference that is no verdict is said smallest. */
 .sb-agree { margin: 2px 0 0; color: var(--sb-muted-strong); font-size: 12px; }

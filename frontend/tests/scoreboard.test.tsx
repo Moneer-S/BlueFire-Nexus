@@ -496,6 +496,21 @@ describe("the scoreboard page", () => {
     ]);
   });
 
+  it("sets each of two guards' costs apart under its own name, which heads them", async () => {
+    const board = house();
+    const both = caseOf(board, "door-both");
+    const run = fenceRun("both-run-1", "d2");
+    run.guard_costs = [lockCost(0, 12, "2.5"), fenceCost(30, "2.5")];
+    both.runs = [run];
+    mount(board);
+    const words = within(await band("A lock on the front door and A fence round the house")).getByText("The front door tried first").parentElement as HTMLElement;
+    const lines = (name: string) => Array.from(within(words).getByRole("group", { name }).querySelectorAll("p"), (line) => line.textContent ?? "");
+    expect(lines("A lock on the front door")).toEqual(["A lock on the front door", "0 of 12 ordinary visitors refused", "None of the 12 ordinary visitors from the street was refused in the 2.5 minutes of this run's ordinary day."]);
+    expect(lines("A fence round the house")).toEqual(["A fence round the house", "0 of 30 ordinary deliveries to the gate refused", "None of the 30 ordinary deliveries to the gate from the street was refused in the 2.5 minutes of this run's ordinary day."]);
+    // One guard's costs need no name over them: the band is named by it.
+    expect(within(await band("A lock on the front door")).queryAllByRole("group")).toEqual([]);
+  });
+
   it("says a cost that no run measured as not measured, never as 0", async () => {
     mount(house());
     expect(costLines(await band("A lock on the front door"), "The back yard")).toEqual(["What it cost ordinary work", "Not measured in this run"]);

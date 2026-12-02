@@ -166,7 +166,8 @@ function Case({ board, kase, run, kept }: { board: Scoreboard; kase: BoardCase; 
           <p className="sb-label">What it cost ordinary work</p>
           {guards.length === 0 ? <p className="sb-cost-line is-none">No guard was switched on</p> : guards.map((guard) => {
             const cost = costView(kase, guard.id);
-            return <div key={guard.name ?? guard.id} className="sb-cost-guard">
+            // With two guards, each guard's costs stand together under its name, set apart from the other's.
+            return <div key={guard.id} className={`sb-cost-guard${guards.length > 1 ? " is-named" : ""}`} {...(guards.length > 1 ? { role: "group", "aria-label": guard.name ?? guard.id } : {})}>
               {guards.length > 1 ? <p className="sb-cost-of">{guard.name ?? guard.id}</p> : null}
               {cost.counts.map((line, index) => <p key={index} className={`sb-cost-line${cost.measured ? "" : " is-unmeasured"}`}>{line.run ? <span>Run {line.run}: </span> : null}{line.text}</p>)}
               {cost.said.map((line, index) => <p key={index} className="sb-how">{line.run ? <><b>Run {line.run}.</b> </> : null}{line.text}</p>)}

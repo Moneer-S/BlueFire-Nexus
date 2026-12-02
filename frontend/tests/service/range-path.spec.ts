@@ -77,13 +77,13 @@ test("the path through range one is listed on Runs, plays across the range's hos
   await page.getByRole("link", { name: "Runs", exact: true }).click();
   const recorded = page.getByRole("region", { name: "Recorded runs" });
   const item = recorded.getByRole("listitem").filter({ has: page.locator(`a[href="#/runs/recorded/${path.id}"]`) });
-  const [first] = path.defenses;
+  const judge = path.defenses[0]?.name ?? "";
   await expect(item.getByRole("link")).toHaveText(path.case.title);
   await expect(item.getByText("Attack path", { exact: true })).toBeVisible();
   await expect(item.getByText(`Recorded on a GitHub-hosted runner, ${day(path.source.started)}`, { exact: true })).toBeVisible();
   await expect(item.getByText("Shipped with BlueFire", { exact: true })).toBeVisible();
-  await expect(item.getByText(`${first?.name ?? ""}, judged live: ${path.score.alerted} of ${path.score.steps} steps alerted, ${path.score.seen} seen, ${path.score.unseen} unseen`, { exact: true })).toBeVisible();
-  await expect(item.getByText(`The first alert from ${first?.name ?? ""} came after ${span(alert * 1000)}, ${race} before the attacker reached the goal`, { exact: true })).toBeVisible();
+  await expect(item.getByText(`${judge}, judged live: ${path.score.alerted} of ${path.score.steps} steps alerted, ${path.score.seen} seen, ${path.score.unseen} unseen`, { exact: true })).toBeVisible();
+  await expect(item.getByText(`The first alert from ${judge} came after ${span(alert * 1000)}, ${race} before the attacker reached the goal`, { exact: true })).toBeVisible();
 
   // It opens in the live view, at its first step, on a map of every host of the range.
   await item.getByRole("link", { name: path.case.title, exact: true }).click();
