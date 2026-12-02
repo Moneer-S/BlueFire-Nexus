@@ -779,6 +779,20 @@ def test_named_path_uses_its_default_or_an_explicit_route(tmp_path: Path) -> Non
     assert (selected.route, [step.id for step in selected.steps]) == ("web-door", ["s02"])
 
 
+def test_a_named_route_with_a_title_and_a_plain_sentence_runs_as_the_same_route(tmp_path: Path) -> None:
+    # The spec's reader takes the two for a recording's stages, so the path must load a route that has them.
+    spec = range_spec.load(RANGE_ONE)
+    document = named_path(("password-door", [a_step(id="s01")]))
+    document["routes"][0].update(title="The password door", plain="Guess a password, then work inward.")
+
+    plan = range_path.load(spec, document, technique(tmp_path, DOWNLOAD))
+
+    assert (plan.route, [step.id for step in plan.steps]) == ("password-door", ["s01"])
+    document["routes"][0]["summary"] = "not a key of a route"
+    with pytest.raises(range_spec.SpecError, match="path.routes item 1 has unknown keys: summary"):
+        range_path.load(spec, document, technique(tmp_path / "again", DOWNLOAD))
+
+
 def test_section_returns_only_the_default_or_selected_named_route() -> None:
     document = range_spec.read(RANGE_ONE.read_text(encoding="utf-8"))
     document["path"] = named_path(
