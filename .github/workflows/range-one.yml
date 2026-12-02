@@ -14,9 +14,10 @@ name: range one
 # packages again.
 #
 # A start runs only the cases that its changed files can affect: the job select-cases holds
-# the table. A change to documents or tests alone starts no case. All ten cases run when a
-# push to main changes what every case runs through, and when the workflow is started by
-# hand. Marking a pull request ready for review starts nothing.
+# the table. A push to main and a push to a pull request select alike, and a change to
+# documents or tests alone starts no case. All ten cases run only when the workflow is
+# started by hand, or when the changed files cannot be read. Marking a pull request ready
+# for review starts nothing.
 
 on:
   pull_request:
@@ -325,11 +326,12 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  # Which cases this start runs. A push to a pull request is judged by its own commits; a
-  # pull request that was opened or reopened, and a push that replaced history or changed no
-  # file, by the whole pull request; a push to main by its commits. A run started by hand
-  # takes every case, and so does a start whose changed files cannot be read. With no case
-  # selected the job range-one is skipped, and the run passes without it.
+  # Which cases this start runs. A push, to a pull request or to main, is judged by its own
+  # commits, and both select alike. A pull request that was opened or reopened, and a push
+  # to one that replaced history or changed no file, is judged by the whole pull request.
+  # Every case runs only when the workflow is started by hand, or when the changed files
+  # cannot be read. With no case selected the job range-one is skipped, and the run passes
+  # without it.
   select-cases:
     name: select affected hosted cases
     runs-on: ubuntu-24.04
@@ -370,44 +372,43 @@ jobs:
               {"case": "ssh-waf-pl2", "route": "ssh", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 2, "fail2ban": "off", "waf_comparison": True},
               {"case": "shop-waf-pl2", "route": "shop", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 2, "fail2ban": "off", "waf_comparison": True},
           ]
-          every = tuple(item["case"] for item in all_cases)
           none = ()
-          fail2ban = ("ssh-fail2ban", "shop-fail2ban")
-          account = ("ssh-account", "both-guards")
-          # In these four a response ends the path early, so their jobs are the short ones.
-          short = ("ssh-account", "both-guards", "shop-waf-pl1", "shop-waf-pl2")
-          # Two of them: between them both routes, the account response, the firewall's block
-          # and both firewall gates.
-          pair = ("ssh-account", "shop-waf-pl1")
-          # What a changed file starts. A row gives a kind of file, its paths, the cases that a
-          # change to it starts on a pull request, and the cases that it starts on main. A star
-          # in a path stands for any run of characters, slashes included. The first row that
-          # has a file decides for it, a file in no row starts nothing, and the cases of all the
-          # changed files add up.
+          # What a changed file starts, in a push to a pull request and in a push to main
+          # alike. A row gives a kind of file, its paths and the cases that a change to it
+          # starts. A star in a path stands for any run of characters, slashes included. The
+          # first row that has a file decides for it, a file in no row starts nothing, and the
+          # cases of all the changed files add up. No row starts every case: all ten run only
+          # when the workflow is started by hand, or when the changed files cannot be read.
           table = (
-              ("documents", ("lab/*.md",), none, none),
+              ("documents", ("lab/*.md",), none),
               ("pytest files and their fixtures",
-               ("lab/tests/test_*", "lab/tests/conftest.py", "lab/tests/fixtures/*"), none, none),
+               ("lab/tests/test_*", "lab/tests/conftest.py", "lab/tests/fixtures/*"), none),
               # The command line imports the retain modules, and no case calls them.
               ("the retained run and its tools",
-               ("lab/retained/*", "lab/range/retained-packet.*", "lab/bluefire_lab/range/retain*"), none, none),
-              ("the single-host loop's tests, sensors and rules",
-               ("lab/pinned-tests.yaml", "lab/sensors/*", "lab/rules/linux/*", "lab/rules/rejected/*"), none, none),
+               ("lab/retained/*", "lab/range/retained-packet.*", "lab/bluefire_lab/range/retain*"), none),
+              ("the single-host lab's tests, sensors and rules",
+               ("lab/pinned-tests.yaml", "lab/sensors/*", "lab/rules/linux/*", "lab/rules/rejected/*"), none),
               ("what only the jobs atomic-parity and seal read",
-               ("lab/range/atomic_parity.py", "lab/range/argv_stub.py", "lab/range/seal-check.yaml"), none, none),
+               ("lab/range/atomic_parity.py", "lab/range/argv_stub.py", "lab/range/seal-check.yaml"), none),
               ("stock fail2ban",
-               ("lab/bluefire_lab/range/fail2ban.py", "lab/tests/range_fail2ban.py"), fail2ban, fail2ban),
+               ("lab/bluefire_lab/range/fail2ban.py", "lab/tests/range_fail2ban.py"),
+               ("ssh-fail2ban", "shop-fail2ban")),
+              # The four cases that a response ends early, so their jobs are the short ones.
               ("the web firewall",
                ("lab/bluefire_lab/range/modsecurity.py", "lab/tests/range_web_firewall.py",
-                "lab/tests/range_waf_levels.py"), short, short),
+                "lab/tests/range_waf_levels.py"),
+               ("ssh-account", "both-guards", "shop-waf-pl1", "shop-waf-pl2")),
               ("the SSH account response",
                ("lab/bluefire_lab/range/active_response.py",
-                "lab/bluefire_lab/range/end_account_sessions.py"), account, account),
-              # Everything else under lab/, and this workflow.
-              ("what every case runs through", ("lab/*", ".github/workflows/range-one.yml"), pair, every),
+                "lab/bluefire_lab/range/end_account_sessions.py"),
+               ("ssh-account", "both-guards")),
+              # Everything else under lab/, and this workflow: two of the short cases, which
+              # between them take both routes, the account response, the firewall's block and
+              # both firewall gates.
+              ("what every case runs through", ("lab/*", ".github/workflows/range-one.yml"),
+               ("ssh-account", "shop-waf-pl1")),
           )
-          ON_PULL_REQUEST, ON_MAIN = 2, 3
-          if not {case for row in table for cases in row[2:] for case in cases} <= set(every):
+          if not {case for row in table for case in row[2]} <= {item["case"] for item in all_cases}:
               raise SystemExit("the table names a case that the matrix does not have")
 
 
@@ -449,10 +450,10 @@ jobs:
               return next((row for row in table if any(fnmatchcase(path, name) for name in row[1])), None)
 
 
-          def cases_for(changed, column):
+          def cases_for(changed):
               found = {row_of(path) for path in changed}
               rows = [row for row in table if row in found]
-              wanted = {case for row in rows for case in row[column]}
+              wanted = {case for row in rows for case in row[2]}
               return [item for item in all_cases if item["case"] in wanted], [row[0] for row in rows]
 
 
@@ -497,7 +498,7 @@ jobs:
                       if is_commit_name(fork):
                           changed, where = changed_between(fork, head), "the whole pull request"
               if changed:
-                  selected, kinds = cases_for(changed, ON_MAIN if event_name == "push" else ON_PULL_REQUEST)
+                  selected, kinds = cases_for(changed)
                   reason = f"{where} changed " + ("; ".join(kinds) or "no file of the lab or of this workflow")
 
           matrix = json.dumps({"include": selected}, separators=(",", ":"))

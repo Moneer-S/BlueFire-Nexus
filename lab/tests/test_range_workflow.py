@@ -427,6 +427,7 @@ def test_manual_run_selects_all_ten_cases_whatever_changed(tmp_path: Path) -> No
     assert "Reason: started by hand." in (tmp_path / "summary.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("event_name", ["pull_request", "push"])
 @pytest.mark.parametrize(
     ("changed_paths", "expected"),
     [
@@ -435,19 +436,44 @@ def test_manual_run_selects_all_ten_cases_whatever_changed(tmp_path: Path) -> No
         ("lab/bluefire_lab/range/fail2ban.py", FAIL2BAN_CASES),
         ("lab/bluefire_lab/range/modsecurity.py", SHORT_CASES),
         ("lab/bluefire_lab/range/active_response.py", ACCOUNT_CASES),
-        ("lab/range/range-one.yaml", ALL_CASES),
-        ("lab/bluefire_lab/range/engine.py", ALL_CASES),
-        (".github/workflows/range-one.yml", ALL_CASES),
-        (["lab/README.md", "lab/bluefire_lab/range/engine.py"], ALL_CASES),
+        ("lab/range/range-one.yaml", PAIR_CASES),
+        ("lab/bluefire_lab/range/engine.py", PAIR_CASES),
+        (".github/workflows/range-one.yml", PAIR_CASES),
+        (["lab/README.md", "lab/bluefire_lab/range/engine.py"], PAIR_CASES),
     ],
 )
-def test_push_to_main_selects_by_its_files_and_runs_all_ten_for_shared_changes(
-    tmp_path: Path, changed_paths: str | list[str], expected: list[dict]
+def test_push_to_main_and_push_to_a_pull_request_select_alike(
+    tmp_path: Path, event_name: str, changed_paths: str | list[str], expected: list[dict]
 ) -> None:
-    result = run_case_selector(tmp_path, changed_paths, event_name="push")
+    result = run_case_selector(tmp_path, changed_paths, event_name=event_name)
 
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {"include": expected}
+
+
+@pytest.mark.parametrize("event_name", ["pull_request", "push"])
+def test_no_push_selects_all_ten_cases(tmp_path: Path, event_name: str) -> None:
+    # A file of every row that starts a case. The two open cases and the two long firewall
+    # cases are left to a run started by hand.
+    result = run_case_selector(
+        tmp_path,
+        [
+            "lab/bluefire_lab/range/fail2ban.py",
+            "lab/bluefire_lab/range/modsecurity.py",
+            "lab/bluefire_lab/range/active_response.py",
+            "lab/bluefire_lab/range/engine.py",
+            "lab/range/range-one.yaml",
+            ".github/workflows/range-one.yml",
+        ],
+        event_name=event_name,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {
+        "include": cases(
+            "ssh-account", "both-guards", "ssh-fail2ban", "shop-fail2ban", "shop-waf-pl1", "shop-waf-pl2"
+        )
+    }
 
 
 @pytest.mark.parametrize(
