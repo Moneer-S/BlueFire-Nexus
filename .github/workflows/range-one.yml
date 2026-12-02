@@ -1088,7 +1088,7 @@ jobs:
             else
               any(.network.detectors[];
                 .id == "et-open"
-                and (.name | startswith("Published packet rules (lab/rules/et-open/SHA256SUMS at 11342)")))
+                and (.name | startswith("Published packet rules (lab/rules/et-open/SHA256SUMS at 11346)")))
             end)
             and any(.notes[];
               startswith("The detector ordered-credential is the repository-authored rule set lab/rules/ordered-credential/SHA256SUMS at version 1,"))

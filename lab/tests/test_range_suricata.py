@@ -1106,14 +1106,20 @@ def test_partial_rule_loading_keeps_real_results_and_bounded_reasons(tmp_path: P
     captures = tmp_path / "captures"
     captures.mkdir()
     write_pcap(captures / "eth0.pcap")
+    write_pcap(captures / "eth1.pcap")
 
     def runner(arguments: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
         output = output_folder(arguments)
-        write_eve(output / "eve.json", [network("flow", tx_id=None)])
+        capture = Path(option(arguments, "-r")).name
+        record = network("flow", flow_id=7 if capture == "eth0.pcap" else 8, tx_id=None)
+        record["pcap_filename"] = f"/captures/{capture}"
+        write_eve(output / "eve.json", [record])
+        # Each capture has a process of its own, so the same reason is logged at another second.
+        moment = "[1 - Suricata-Main] 2026-12-01 18:50:5" + ("7" if capture == "eth0.pcap" else "9")
         (output / "suricata.log").write_text(
-            "This is Suricata version 8.0.8 RELEASE running in SYSTEM mode\n"
-            "Error: detect: invalid signature in /rules/one.rules at line 1\n"
-            "1 rules successfully loaded, 1 rules failed\n"
+            f"{moment} Notice: suricata: This is Suricata version 8.0.8 RELEASE running in SYSTEM mode\n"
+            f"{moment} Error: detect: invalid signature in /rules/one.rules at line 1\n"
+            f"{moment} Info: detect: 2 rule files processed. 1 rules successfully loaded, 1 rules failed\n"
         )
         (output / "stats.log").write_text("decoder.pkts | Total | 1\n")
         return subprocess.CompletedProcess(arguments, 0, "", "")
