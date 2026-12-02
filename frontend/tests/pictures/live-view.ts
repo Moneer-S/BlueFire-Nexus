@@ -181,21 +181,24 @@ const unseen = first("unseen test", (step) => step.role === "test" && step.outco
 const seen = every("test seen with no alert", (step) => step.role === "test" && step.outcome === "seen" && matchedBy(step, "pinned") && matchedBy(step, "lab") && !launcherLine(step));
 const stopped = first("hardened rerun that was stopped", (step) => step.role === "hardened" && step.outcome === "stopped" && !launcherLine(step));
 
-// The attack path, and what the README says of it. Each sentence is checked here, so a later recording that no
-// longer bears it out fails with the sentence to change.
+// The attack path, and what the README and docs/LIVE_VIEW.md say of it. Each sentence is checked here, so a later
+// recording that no longer bears it out fails with the sentence to change.
 const CAPTION =
-  'The caption under the loop in README.md ("Stock Wazuh alerted on the password guessing; a tuned correlation alerted near the goal. ' +
-  "Public Sigma, ET Open and the combined AI-tool packs raised no counting alert. Every defense let the signing secret reach inet.\")";
+  "The loop at the top of README.md (\"The live view playing the run through range one's SSH door with no guard ... " +
+  'plays the password guessing until stock Wazuh alerts ... and the upload to the stand-in internet") and "The run on the front page" of ' +
+  "docs/LIVE_VIEW.md (\"Wazuh raised its first alert on it 01:18.1 into the run ... the goal, \"build's signing secret reaches inet\", was reached\")";
 const DEFENSE_SECTION =
-  'The section "Compare 5 defenses on the same run" of README.md ("Wazuh and the tuned rule alerted; the other 3 did not. ' +
-  'None stopped the attacker, and none raised a false alert on the ordinary activity in this run.")';
+  'The section "What happened in range one" of README.md ("Stock Wazuh, judged as the events arrived, alerted on 5 of the 11 steps through the SSH door ... ' +
+  "An ordered credential rule written in this repository, judged after the run, alerted on the copy from the build server ... " +
+  'No defense raised a false alert on ordinary work.") and its section "Judge one run by five defenses" ("stock Wazuh, judged live, and four rule sets judged after the run")';
 const NO_ALERT_PICTURE = "path-no-alert.png: the default Wazuh view late in step 9";
 const CHANGE_SECTION =
-  'The section "Change a defense, see before and after" of README.md ("new auditd settings took "Clear Bash history (echo)" from unseen to seen, ' +
+  'The section "Change a defense, see before and after" of docs/LIVE_VIEW.md ("new auditd settings took "Clear Bash history (echo)" from unseen to seen, ' +
   'then a rule written by hand from its event alerted on 4 steps that were seen. The score counts published rules only, so it still marks those 4 steps seen.")';
-const UNSEEN_SECTION = 'The section "Find what nobody saw" of README.md ("On the Runs screen, open the run on one Linux machine and press Analyse: the table lists first the one unseen test, "Clear Bash history (echo)".")';
+const UNSEEN_SECTION =
+  'The section "Find what nobody saw" of docs/LIVE_VIEW.md ("On the Runs screen, open the run on one Linux machine and press Analyse: the table lists first the one unseen test, "Clear Bash history (echo)".")';
 const HARDENING_SECTION =
-  'The section "See what hardening stopped" of README.md ("In Analyse, the Hardened tab lists these reruns, each marked stopped or not; ' +
+  'The section "See what hardening stopped" of docs/LIVE_VIEW.md ("In Analyse, the Hardened tab lists these reruns, each marked stopped or not; ' +
   'Watch from here on one shows it with the hardening change named, next to what the same test did without it.")';
 function untrue(sentence: string, reason: string, recording: string = PATH_RECORDING): never {
   throw new Error(`${sentence} is untrue of ${recording}: ${reason}. Change it with the recording, and the loop's plan or the picture if they no longer show it.`);
@@ -800,9 +803,9 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   const runPath = await link.getAttribute("href");
   if (!runPath?.startsWith("#/")) throw new Error(`The recorded run's link is ${runPath}.`);
 
-  // "Find what nobody saw" in the README: open the run on one Linux machine, press Analyse, and click the first row of
-  // the table, which is the unseen test: its detail opens beside the table, with "Fix this". At 1440 by 900, the size
-  // of the README's other pictures, where the live view beside the app's rail is 1440 px less the rail. The run plays
+  // "Find what nobody saw" in docs/LIVE_VIEW.md: open the run on one Linux machine, press Analyse, and click the first
+  // row of the table, which is the unseen test: its detail opens beside the table, with "Fix this". At 1440 by 900, the
+  // size of the other pictures of the app, where the live view beside the app's rail is 1440 px less the rail. The run plays
   // as it opens, and Analyse opens on the step on screen: a person who reads the screen first presses it on a test,
   // past the first canary, and lands on the tab of the tests. The picture is taken as that person gets there.
   await link.click();
@@ -822,7 +825,7 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   await expectWholeRows(page, "app-analyse.png");
   await picture(page, folder, "app-analyse.png");
 
-  // "See what hardening stopped" in the README: in Analyse, the Hardened tab, then Watch from here on a rerun that was
+  // "See what hardening stopped" in docs/LIVE_VIEW.md: in Analyse, the Hardened tab, then Watch from here on a rerun that was
   // stopped. Every cell of that tab is whole. The view then plays the rerun from its start; the picture is taken
   // paused late in it, as its address names that moment, the rerun told stopped with its hardening change named and
   // what the same test did without it.
