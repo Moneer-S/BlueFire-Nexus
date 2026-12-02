@@ -46,6 +46,7 @@ test("all major workspaces are reachable", async ({ page }) => {
     ["Experiments", "Experiments"],
     ["Build", demoScenario.title],
     ["Runs", "Runs"],
+    ["Scoreboard", "Scoreboard"],
     ["Compare", "Compare runs"],
     ["Behaviors", "Methods"],
     ["Detection Lab", "Detection Lab"],
@@ -68,6 +69,15 @@ test("all major workspaces are reachable", async ({ page }) => {
     await target.click();
     await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
   }
+});
+
+test("the scoreboard page says that no scoreboard has been recorded while none ships", async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
+  await page.goto("./#/scoreboard");
+  await expect(page.getByRole("heading", { name: "Scoreboard", exact: true })).toBeVisible();
+  await expect(page.getByText("No scoreboard has been recorded yet.")).toBeVisible();
+  expect(consoleErrors).toEqual([]);
 });
 
 test("Overview opens the exact experiment in the list without replacing the working draft", async ({ page }) => {

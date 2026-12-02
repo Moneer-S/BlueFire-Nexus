@@ -1,0 +1,213 @@
+/* The scoreboard page. Like the live view, whose marks and colours it shares,
+   it keeps its own dark palette whatever theme the app around it uses. Every
+   class starts with sb-. */
+
+.workbench-shell #main-content:has(> .sb) { max-width: none; padding: 0; }
+
+.sb {
+  --sb-ink-1000: #020913;
+  --sb-ink-950: #030e1a;
+  --sb-line: rgba(93, 151, 194, 0.21);
+  --sb-line-strong: rgba(101, 163, 212, 0.36);
+  --sb-text: #eef7ff;
+  --sb-text-soft: #d9e8f6;
+  --sb-muted: #90a6bc;
+  --sb-muted-strong: #b4c5d6;
+  --sb-blue-soft: #7bcaff;
+  --sb-flame: #ff7045;
+  --sb-amber-soft: #ffd27d;
+  --sb-green: #28d9b0;
+  --sb-green-soft: #8cf0d6;
+  --sb-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+  --sb-gutter: clamp(16px, 2vw, 32px);
+
+  min-height: calc(100dvh - var(--topbar-height, 60px));
+  padding: 16px var(--sb-gutter) 56px;
+  color: var(--sb-text);
+  background: radial-gradient(120% 900px at 42% 0%, #071a2b 0%, var(--sb-ink-950) 55%, var(--sb-ink-1000) 100%);
+  font-size: 14px;
+  line-height: 1.4;
+  font-feature-settings: "cv11", "ss01", "tnum", "calt" 0;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: dark;
+  animation: sb-in 220ms ease;
+}
+@keyframes sb-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .sb { animation: none; } }
+.sb a { color: inherit; }
+.sb a:focus-visible { outline: 2px solid var(--sb-blue-soft); outline-offset: 2px; }
+.sb code { font-family: var(--sb-mono); font-size: 0.92em; color: var(--sb-muted-strong); }
+.sb-none { max-width: 50em; margin: 72px auto; color: var(--sb-muted-strong); font-size: 15px; text-align: center; }
+.sb-label { margin: 0; color: var(--sb-muted); font-size: 9.5px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; }
+.sb-moment { text-decoration: underline; text-decoration-color: rgba(123, 202, 255, 0.4); text-underline-offset: 3px; }
+.sb-moment:hover { text-decoration-color: var(--sb-blue-soft); }
+
+/* ---------- head: what the page is, then the result as the largest line ---------- */
+
+.sb-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px 48px; padding-bottom: 12px; border-bottom: 1px solid var(--sb-line); }
+.sb-eyebrow { margin: 0; color: var(--sb-blue-soft); font-size: 10.5px; font-weight: 750; letter-spacing: 0.2em; line-height: 1.5; text-transform: uppercase; }
+.sb-eyebrow h1 { display: inline; margin: 0; font: inherit; letter-spacing: inherit; }
+.sb-eyebrow span { margin-left: 12px; color: var(--sb-text-soft); font-size: 13.5px; font-weight: 600; letter-spacing: -0.005em; text-transform: none; }
+.sb-what { margin: 3px 0 0; color: var(--sb-muted-strong); font-size: 13.5px; }
+.sb-lead { margin: 5px 0 0; font-size: clamp(20px, 1.38vw, 26px); font-weight: 650; line-height: 1.22; letter-spacing: -0.02em; text-wrap: balance; }
+.sb-ways { display: flex; flex-wrap: wrap; gap: 2px 28px; margin: 6px 0 0; color: var(--sb-muted); font-size: 12.5px; }
+.sb-ways b { margin-right: 6px; color: var(--sb-text-soft); font-weight: 650; }
+.sb-source { display: grid; gap: 4px; margin: 0; font-size: 12.5px; }
+.sb-source > div { display: grid; grid-template-columns: 74px auto; gap: 12px; align-items: baseline; }
+.sb-source dt { color: var(--sb-muted); font-size: 9.5px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; }
+.sb-source dd { margin: 0; color: var(--sb-muted-strong); }
+.sb-source a { color: var(--sb-blue-soft); text-underline-offset: 3px; }
+
+/* ---------- sections ---------- */
+
+.sb-section { margin-top: 12px; }
+.sb-section + .sb-section { margin-top: 28px; }
+.sb-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-bottom: 6px; }
+.sb-section-head h2 { margin: 0; color: var(--sb-muted-strong); font-size: 11.5px; font-weight: 750; letter-spacing: 0.2em; text-transform: uppercase; }
+.sb-section-head p { flex: 1; min-width: 20em; max-width: 100em; margin: 0; color: var(--sb-muted); font-size: 12.5px; }
+.sb-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; color: var(--sb-muted-strong); font-size: 12px; list-style: none; }
+.sb-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.sb-legend i { display: block; box-sizing: border-box; width: 11px; height: 11px; border-radius: 50%; }
+.sb-legend .is-took-effect { background: var(--sb-flame); }
+.sb-legend .is-stopped { background: repeating-linear-gradient(135deg, var(--sb-green) 0 2px, rgba(40, 217, 176, 0.32) 2px 4px); box-shadow: 0 0 0 1px var(--sb-green); }
+.sb-legend .is-no-effect { background: rgba(144, 166, 188, 0.14); border: 1.5px dotted var(--sb-muted); }
+.sb-legend .is-not-reached { width: 8px; height: 8px; border: 1px dashed rgba(101, 163, 212, 0.6); }
+
+/* ---------- the guards: one band per guard, one map per way in, the words beside the map ---------- */
+
+.sb-band { display: grid; grid-template-columns: 216px repeat(2, minmax(0, 1fr)); gap: 0 26px; padding: 9px 0 10px; border-top: 1px solid var(--sb-line); }
+.sb-band-guard h3 { margin: 3px 0 5px; font-size: 15.5px; font-weight: 650; line-height: 1.25; letter-spacing: -0.01em; text-wrap: balance; }
+.sb-band.is-open .sb-band-guard h3 { color: var(--sb-muted-strong); }
+.sb-guard-plain { margin: 0 0 4px; color: var(--sb-muted); font-size: 12px; line-height: 1.35; }
+.sb-case { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 0 16px; min-width: 0; }
+.sb-case.is-absent { display: block; }
+.sb-case-absent { margin: 0; color: var(--sb-muted); font-size: 12.5px; }
+.sb-case-absent .sb-label { display: block; margin-bottom: 3px; }
+.sb-words { min-width: 0; }
+.sb-outcome { margin: 2px 0 0; font-size: 17px; font-weight: 650; line-height: 1.2; letter-spacing: -0.015em; }
+.sb-outcome-time { margin: 1px 0 0; color: var(--sb-muted-strong); font-size: 12px; }
+.sb-how { margin: 3px 0 0; color: var(--sb-muted-strong); font-size: 12px; line-height: 1.38; }
+.sb-how-run { display: block; }
+.sb-how-run b { color: var(--sb-text-soft); font-weight: 650; }
+.sb-cost { margin-top: 6px; }
+.sb-cost-line { margin: 1px 0 0; font-size: 17px; font-weight: 650; line-height: 1.2; letter-spacing: -0.015em; }
+.sb-cost-line.is-unmeasured { color: var(--sb-muted-strong); }
+.sb-cost-line.is-measured { color: var(--sb-amber-soft); }
+.sb-cost-line.is-none { color: var(--sb-muted); font-size: 12.5px; font-weight: 400; letter-spacing: 0; }
+.sb-cost-line span { color: var(--sb-muted-strong); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.sb-cost-of { margin: 0 0 4px; color: var(--sb-muted); font-size: 11.5px; }
+/* Under the outcome: whether the runs of the case agreed. Runs that were not stopped at the same step, or did not
+   end the same, are said nearly as large as the outcome; a difference that is no verdict is said smallest. */
+.sb-agree { margin: 2px 0 0; color: var(--sb-muted-strong); font-size: 12px; }
+.sb-agree.is-agreed { color: var(--sb-green-soft); }
+.sb-agree.is-differed { color: var(--sb-amber-soft); font-size: 14.5px; font-weight: 650; line-height: 1.25; letter-spacing: -0.01em; }
+.sb-differs { margin: 3px 0 0; color: var(--sb-text-soft); font-size: 12px; line-height: 1.38; overflow-wrap: anywhere; }
+.sb-differs.is-minor { color: var(--sb-muted); font-size: 11px; }
+.sb-runs { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 6px 0 0; color: var(--sb-muted); font-size: 12px; }
+.sb-runs a { display: inline-flex; align-items: center; gap: 4px; color: var(--sb-blue-soft); font-weight: 600; text-decoration: none; }
+.sb-runs a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.sb-runs svg { width: 12px; height: 12px; }
+
+.sb-map { display: block; max-width: 100%; height: auto; margin-left: -2px; overflow: visible; }
+.sb-map text { font-family: Inter, system-ui, sans-serif; }
+.sb-lane-name { fill: var(--sb-muted-strong); font-size: 8.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+.sb-lane.is-idle .sb-lane-name { fill: rgba(144, 166, 188, 0.7); }
+.sb-lane-count { fill: var(--sb-muted); font-size: 8.5px; }
+.sb-link { fill: none; stroke-linecap: round; }
+.sb-link.is-run { stroke: var(--sb-flame); stroke-width: 2; }
+.sb-link.is-idle { stroke: rgba(101, 163, 212, 0.4); stroke-width: 1; stroke-dasharray: 2 4; }
+.sb-link.is-goal { stroke: #ffffff; stroke-width: 2; }
+.sb-node text { font-size: 9px; font-weight: 800; }
+.sb-node.is-took-effect circle { fill: var(--sb-flame); }
+.sb-node.is-took-effect text { fill: #1b0a04; }
+.sb-node.is-no-effect circle, .sb-node.is-not-attempted circle, .sb-node.is-inconclusive circle { fill: rgba(144, 166, 188, 0.12); stroke: var(--sb-muted); stroke-width: 1.5; stroke-dasharray: 1.5 2.5; }
+.sb-node.is-no-effect text, .sb-node.is-not-attempted text, .sb-node.is-inconclusive text { fill: var(--sb-muted-strong); }
+.sb-node.is-not-reached circle { fill: none; stroke: rgba(101, 163, 212, 0.55); stroke-width: 1; stroke-dasharray: 2 2; }
+.sb-node.is-stopped circle { stroke: var(--sb-green); stroke-width: 1.5; }
+.sb-node.is-stopped circle.sb-node-halo { fill: rgba(40, 217, 176, 0.1); stroke: rgba(40, 217, 176, 0.35); stroke-width: 1; }
+.sb-node-bar { fill: none; stroke: var(--sb-green); stroke-width: 3; stroke-linecap: round; }
+.sb-node.is-stopped text { fill: #ffffff; paint-order: stroke; stroke: rgba(3, 14, 26, 0.8); stroke-width: 2.5px; }
+.sb-node.is-stopped text.sb-node-word { fill: var(--sb-green-soft); font-size: 8px; font-weight: 750; letter-spacing: 0.16em; stroke: none; text-transform: uppercase; }
+.sb-map a:hover .sb-node-halo { stroke: var(--sb-green); }
+.sb-attacker circle { fill: #0a1c2d; stroke: var(--sb-flame); stroke-width: 1.5; }
+.sb-attacker path { fill: var(--sb-flame); }
+.sb-attacker text, .sb-goal text { fill: var(--sb-muted); font-size: 8.5px; }
+.sb-goal path { fill: none; stroke: var(--sb-muted-strong); stroke-width: 1.5; stroke-dasharray: 2.5 2.5; }
+.sb-goal.is-reached path { fill: #ffffff; stroke: #ffffff; stroke-dasharray: none; filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.55)); }
+.sb-goal.is-reached text { fill: #ffffff; font-weight: 700; }
+
+/* ---------- the defenses: as shipped, then a price list. One line runs down each: what alerts left of it, what it costs right of it. ---------- */
+
+.sb-doors { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px 40px; }
+@media (min-width: 1700px) { .sb-doors { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.sb-door-head { margin: 2px 0 6px; }
+.sb-door-head h3 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
+.sb-door-head p { margin: 1px 0 0; color: var(--sb-muted-strong); font-size: 12.5px; }
+.sb-door-head p.sb-door-note { color: var(--sb-text-soft); overflow-wrap: anywhere; }
+.sb-door-head p.sb-door-note.is-minor { color: var(--sb-muted); font-size: 11.5px; }
+.sb-defense { max-width: 900px; padding: 10px 0 10px; border-top: 1px solid var(--sb-line); }
+.sb-defense-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-bottom: 5px; }
+.sb-defense-head h4 { margin: 0; font-size: 14px; font-weight: 650; line-height: 1.28; }
+.sb-judged { display: inline-block; padding: 0 6px; border: 1px solid var(--sb-line-strong); border-radius: 3px; color: var(--sb-muted-strong); font-size: 9.5px; font-weight: 650; letter-spacing: 0.08em; line-height: 16px; text-transform: uppercase; white-space: nowrap; }
+.sb-judged.is-live { border-color: rgba(123, 202, 255, 0.6); color: var(--sb-blue-soft); }
+.sb-shipped { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+.sb-half { min-width: 0; }
+.sb-half.is-gain { padding-right: 16px; }
+.sb-half.is-cost { padding-left: 14px; border-left: 2px solid var(--sb-line-strong); }
+.sb-big { margin: 0; font-size: clamp(17px, 1.1vw, 20px); font-weight: 650; line-height: 1.2; letter-spacing: -0.015em; }
+.sb-big.is-alerted { color: var(--sb-flame); }
+.sb-big.is-nothing, .sb-big.is-unmeasured { color: var(--sb-muted-strong); }
+.sb-big.is-cost { color: var(--sb-amber-soft); }
+.sb-small { margin: 2px 0 6px; color: var(--sb-muted-strong); font-size: 12px; }
+.sb-prices { width: 100%; border-collapse: collapse; font-size: 12px; }
+.sb-prices caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.sb-prices th, .sb-prices td { padding: 3px 0; border-top: 1px solid rgba(93, 151, 194, 0.12); text-align: left; vertical-align: middle; }
+.sb-prices thead th { padding: 2px 0; border-top: 0; color: var(--sb-muted); font-size: 9px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+.sb-prices tbody th { padding-right: 10px; color: var(--sb-muted-strong); font-weight: 400; white-space: nowrap; }
+.sb-prices tr.is-shipped th { color: var(--sb-text); font-weight: 650; }
+.sb-prices .is-number { padding: 3px 12px 3px 8px; color: var(--sb-text-soft); font-weight: 650; text-align: right; white-space: nowrap; }
+.sb-prices thead .is-number { font-weight: 700; }
+.sb-prices .is-cost { width: 300px; padding-left: 14px; border-left: 2px solid var(--sb-line-strong); white-space: nowrap; }
+.sb-prices thead .is-cost { white-space: normal; }
+.sb-prices td.is-cost b { display: inline-block; width: 44px; color: var(--sb-amber-soft); font-weight: 700; text-align: right; }
+.sb-prices td.is-cost b.is-zero { color: rgba(144, 166, 188, 0.6); font-weight: 400; }
+.sb-prices td.is-cost i { display: inline-block; width: calc(100% - 56px); height: 7px; margin-left: 10px; border-radius: 2px; background: rgba(93, 151, 194, 0.09); vertical-align: middle; }
+.sb-prices td.is-cost u { display: block; height: 100%; border-radius: 2px; background: var(--sb-amber-soft); text-decoration: none; }
+.sb-prices + .sb-prices { margin-top: 6px; }
+.sb-strip { display: inline-flex; gap: 2px; }
+.sb-chip { display: inline-grid; box-sizing: border-box; place-items: center; width: 18px; height: 17px; border-radius: 3px; font-size: 10px; font-weight: 700; line-height: 1; text-decoration: none; }
+.sb-chip.is-begins { background: var(--sb-flame); color: #1b0a04; }
+.sb-chip.is-alerting { background: rgba(255, 112, 69, 0.24); color: #ffb9a3; }
+.sb-chip.is-quiet { border: 1px dashed rgba(101, 163, 212, 0.4); color: rgba(144, 166, 188, 0.75); font-weight: 500; }
+.sb-price-note { margin: 5px 0 0; color: var(--sb-muted); font-size: 11.5px; }
+/* A change to a defense that was run for real, under the defense it changed. */
+.sb-change { max-width: 900px; margin: 0 0 12px; padding: 9px 14px 8px; border: 1px solid var(--sb-line-strong); border-radius: 8px; background: rgba(123, 202, 255, 0.04); }
+.sb-change .sb-label { color: var(--sb-blue-soft); }
+.sb-change-what { margin: 2px 0 6px; font-size: 14.5px; font-weight: 650; letter-spacing: -0.01em; }
+.sb-prices tbody th.sb-change-run { white-space: normal; }
+.sb-change-run b { color: var(--sb-text); font-weight: 650; }
+.sb-change-cost { color: var(--sb-amber-soft); font-weight: 700; }
+.sb-change-cost.is-zero { color: var(--sb-muted-strong); font-weight: 400; }
+.sb-left-out { margin: 0; padding-left: 18px; color: var(--sb-muted-strong); font-size: 13px; }
+
+/* A laptop's width: the second run of a band goes under the first. */
+@media (max-width: 1500px) {
+  .sb-band { grid-template-columns: 204px minmax(0, 1fr); gap: 8px 22px; }
+  .sb-band-guard { grid-row: 1 / span 2; }
+  .sb-case { grid-column: 2; }
+  /* There is room beside the map for the outcome and the cost side by side. */
+  .sb-words { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 0 22px; }
+  .sb-words > .sb-label { grid-column: 1 / -1; }
+  .sb-paid > .sb-cost { margin-top: 2px; }
+}
+/* A narrow window: the guard above its runs, and each run's words under its map. */
+@media (max-width: 1000px) {
+  .sb-head { grid-template-columns: minmax(0, 1fr); }
+  .sb-band { grid-template-columns: minmax(0, 1fr); }
+  .sb-band-guard { grid-row: auto; }
+  .sb-case { grid-column: auto; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .sb-words { display: block; }
+  .sb-shipped { grid-template-columns: minmax(0, 1fr) 200px; }
+  .sb-prices .is-cost { width: 200px; }
+  .sb-prices { display: block; overflow-x: auto; }
+}

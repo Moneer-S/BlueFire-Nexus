@@ -1,0 +1,370 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, type RecordingSummary } from "../src/lib/api";
+import {
+  changesAgainst, costOf, guardRows, NOT_MEASURED, priceOf, readScoreboard, repeatsWords, stepsWords, stopWords, turnWords,
+  type BoardCase, type BoardRun, type RunDefense, type Scoreboard,
+} from "../src/lib/scoreboard";
+import { ScoreboardPage } from "../src/pages/Scoreboard";
+
+// A small scoreboard written here in the shape the lab writes one: a house with
+// two ways in, two guards and two defenses. No run made it and it is no result.
+
+function live(overrides: Partial<RunDefense> = {}): RunDefense {
+  return { id: "live", alerted: 0, seen: 0, unseen: 0, false_alerts: 0, first_alert_seconds: null, ...overrides };
+}
+
+function later(overrides: Partial<RunDefense> = {}): RunDefense {
+  return { id: "later", alerted: 0, seen: 0, unseen: 0, false_alerts: 0, first_alert_seconds: null, ...overrides };
+}
+
+const seen = { live: "seen", later: "seen" } as const;
+const stopped = { live: "stopped", later: "stopped" } as const;
+
+const openRun: BoardRun = {
+  run_id: "open-run-1",
+  recording_sha256: "a".repeat(64),
+  goal_reached: true,
+  goal_seconds: 61.5,
+  stops: [],
+  steps: [
+    { id: "d1", stage: "door", happened: "took effect", verdicts: { live: "alerted", later: "seen" } },
+    { id: "d2", stage: "door", happened: "took effect", verdicts: seen },
+    { id: "d3", stage: "door", happened: "took effect", verdicts: seen },
+  ],
+  not_reached: [],
+  guard_costs: [],
+  defenses: [
+    live({
+      alerted: 1, seen: 2, first_alert_seconds: 4.2,
+      alert_cost: {
+        unit: "alerts written",
+        scales: [{
+          id: "live-level", title: "Live rule level", order: "higher is more severe", counts_from: "10", unit: "alerts written",
+          levels: [
+            { level: "10", counts: true, on_steps: 1, on_ordinary: 0, on_neither: 0 },
+            { level: "7", counts: false, on_steps: 4, on_ordinary: 12, on_neither: 1 },
+            { level: "3", counts: false, on_steps: 2, on_ordinary: 30, on_neither: 0 },
+          ],
+        }],
+        steps: { d1: { scale: "live-level", level: "10" }, d2: { scale: "live-level", level: "7" }, d3: null },
+      },
+    }),
+    later({
+      seen: 3,
+      alert_cost: {
+        unit: "rule matches",
+        scales: [{ id: "later-level", title: "Later rule level", order: "higher is more severe", counts_from: "high", unit: "rule matches", levels: [{ level: "low", counts: false, on_steps: 1, on_ordinary: 200, on_neither: 0 }] }],
+        steps: { d1: { scale: "later-level", level: "low" }, d2: null, d3: null },
+      },
+    }),
+  ],
+};
+
+function lockRun(id: string, measured: boolean): BoardRun {
+  return {
+    run_id: id,
+    recording_sha256: "b".repeat(64),
+    goal_reached: false,
+    goal_seconds: null,
+    stops: [{ step: "d2", stage: "door", guard: "lock" }, { step: "y2", stage: "yard", guard: "lock" }],
+    steps: [
+      { id: "d1", stage: "door", happened: "took effect", verdicts: seen },
+      { id: "d2", stage: "door", happened: "blocked", verdicts: stopped },
+      { id: "y1", stage: "yard", happened: "took effect", verdicts: seen },
+      { id: "y2", stage: "yard", happened: "blocked", verdicts: stopped },
+    ],
+    not_reached: ["d3", "y3"],
+    guard_costs: measured ? [{ guard: "lock", plain: "5 of 23 ordinary visitors were refused.", ordinary: [{ what: "Visitors at the front door", tried: 23, refused: 5 }] }] : [],
+    defenses: [live({ seen: 2 }), later({ seen: 2 })],
+  };
+}
+
+function fenceRun(id: string, stopAt: "d2" | "d3"): BoardRun {
+  const ids = stopAt === "d2" ? ["d1", "d2"] : ["d1", "d2", "d3"];
+  return {
+    run_id: id,
+    recording_sha256: "c".repeat(64),
+    goal_reached: false,
+    goal_seconds: null,
+    stops: [{ step: stopAt, stage: "door", guard: "fence" }],
+    steps: ids.map((step) => ({ id: step, stage: "door", happened: step === stopAt ? "blocked" as const : "took effect" as const, verdicts: step === stopAt ? stopped : seen })),
+    not_reached: stopAt === "d2" ? ["d3"] : [],
+    guard_costs: [],
+    defenses: [live({ seen: ids.length - 1 }), later({ seen: ids.length - 1 })],
+  };
+}
+
+const lock = { id: "lock", name: "A lock on the front door", kind: "lock", plain: "Locks the door after 3 wrong keys." };
+const fence = { id: "fence", name: "A fence round the house", kind: "fence", plain: "Keeps the front door out of reach." };
+const WHERE = "Where the attacker was stopped differed: at d2 (by fence) in run 1; at d3 (by fence) in run 2.";
+const LEVEL = "The most severe level at which live matched step d2 differed: none in run 1; 7 (live-level) in run 2.";
+
+function house(): Scoreboard {
+  const cases: BoardCase[] = [
+    { id: "door-both", title: "The front door first, with both", first_stage: "door", guards: [lock, fence], runs: [fenceRun("both-run-1", "d2")], agreement: { runs: 1, differences: [] } },
+    { id: "door-open", title: "The front door first, with no guard", first_stage: "door", guards: [], runs: [openRun], agreement: { runs: 1, differences: [] } },
+    { id: "door-lock", title: "The front door first, with a lock", first_stage: "door", guards: [lock], runs: [lockRun("lock-run-1", true), lockRun("lock-run-2", false), lockRun("lock-run-3", true)], agreement: { runs: 3, same_stops: true, same_goal: true, same_verdicts: true, differences: [] } },
+    {
+      id: "yard-lock", title: "The back yard first, with a lock", first_stage: "yard", guards: [lock],
+      runs: [{ run_id: "yard-run-1", recording_sha256: "d".repeat(64), goal_reached: true, goal_seconds: 90, stops: [], steps: ["y1", "y2", "y3"].map((id) => ({ id, stage: "yard", happened: "took effect" as const, verdicts: seen })), not_reached: [], guard_costs: [], defenses: [live({ seen: 3 }), later({ seen: 3 })] }],
+      agreement: { runs: 1, differences: [] },
+    },
+    { id: "door-fence", title: "The front door first, with a fence", first_stage: "door", guards: [fence], runs: [fenceRun("fence-run-1", "d2"), fenceRun("fence-run-2", "d3")], agreement: { runs: 2, same_stops: false, same_goal: true, same_verdicts: false, differences: [WHERE, LEVEL] } },
+  ];
+  return {
+    schema: "bluefire.scoreboard/1",
+    title: "A house: five cases",
+    source: { repeats: 3, started: "2026-12-02T01:09:35Z", run_url: "https://github.com/example/house/actions/runs/7", commit: "e".repeat(40) },
+    stages: [{ id: "door", title: "The front door", plain: "Try keys at the front door." }, { id: "yard", title: "The back yard", plain: "Climb in over the back yard." }],
+    defenses: [{ id: "live", name: "Rules that watch live", judged: "live" }, { id: "later", name: "Rules read afterwards", judged: "after" }],
+    cases,
+    left_out: [],
+  };
+}
+
+const RAISED = "One rule of the live set raised to level 10.";
+
+/** The house with the keys a newer file holds: the goal, the plan, the step of a first alert, and a case that changed a defense. */
+function newerHouse(): Scoreboard {
+  const board = house();
+  const open = structuredClone(openRun);
+  (open.defenses[0] as RunDefense).first_alert_step = "d1";
+  caseOf(board, "door-open").runs = [open];
+  const raised = structuredClone(openRun);
+  raised.run_id = "raised-run-1";
+  raised.steps = raised.steps.map((step) => ({ ...step, verdicts: { "live-raised": step.id === "d3" ? "seen" as const : "alerted" as const, later: "seen" as const } }));
+  const cost = structuredClone((openRun.defenses[0] as RunDefense).alert_cost);
+  if (cost?.scales[0]?.levels[0]) cost.scales[0].levels[0].on_ordinary = 6;
+  raised.defenses = [live({ id: "live-raised", name: "Rules that watch live, one raised", judged: "live", alerted: 2, seen: 1, first_alert_seconds: 4.1, alert_cost: cost }), later({ name: "Rules read afterwards", judged: "after", seen: 3 })];
+  board.cases.push({ id: "door-raised", title: "The front door first, with one rule raised", first_stage: "door", guards: [], change: { plain: RAISED, against: "door-open" }, runs: [raised], agreement: { runs: 1, differences: [] } });
+  board.goal = { plain: "the silver leaves the house" };
+  board.plan = [{ id: "d1", stage: "door", title: "Try the keys" }, { id: "d2", stage: "door", title: "Open the cupboard" }, { id: "d3", stage: "door", title: "Carry the silver out" }, { id: "y1", stage: "yard", title: "Climb the wall" }, { id: "y2", stage: "yard", title: "Force the window" }, { id: "y3", stage: "yard", title: "Carry the silver out" }];
+  return board;
+}
+
+function caseOf(board: Scoreboard, id: string): BoardCase {
+  const found = board.cases.find((kase) => kase.id === id);
+  if (!found) throw new Error(`no case ${id}`);
+  return found;
+}
+
+function firstRun(kase: BoardCase): BoardRun {
+  const run = kase.runs[0];
+  if (!run) throw new Error(`no run of ${kase.id}`);
+  return run;
+}
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+describe("what the scoreboard's words say", () => {
+  it("lists the cases with no guard first, then each guard alone, then the guards together", () => {
+    expect(guardRows(house()).map((row) => row.name)).toEqual(["No guard", "A lock on the front door", "A fence round the house", "A lock on the front door and A fence round the house"]);
+  });
+
+  it("says once which guard stopped which step at which way in, and where the attacker turned", () => {
+    const board = house(), kase = caseOf(board, "door-lock"), run = firstRun(kase);
+    expect(stopWords(board, kase, run)).toBe("A lock on the front door stopped step 2 at the front door and step 4 at the back yard.");
+    expect(turnWords(board, run)).toBe("After the stop at the front door the attacker turned to the back yard.");
+    const through = caseOf(board, "yard-lock");
+    expect(stopWords(board, through, firstRun(through))).toBe("With A lock on the front door switched on, no step was stopped.");
+    expect(turnWords(board, firstRun(through))).toBeNull();
+  });
+
+  it("tells a stop in the guard's own words when the file holds them", () => {
+    const board = house(), kase = caseOf(board, "door-lock"), run = structuredClone(firstRun(kase));
+    run.stops = [{ step: "d2", stage: "door", guard: "lock", at: "the porch", plain: "The door had been locked, and the key did not turn." }, { step: "y2", stage: "yard", guard: "lock", plain: "The gate had been locked too." }];
+    expect(stopWords(board, kase, run)).toBe("Step 2 at the front door, on the porch: The door had been locked, and the key did not turn. Step 4 at the back yard: The gate had been locked too.");
+  });
+
+  it("reads a cost that was not measured as not measured, never as none", () => {
+    const board = house(), runs = caseOf(board, "door-lock").runs;
+    expect(costOf(runs[0] as BoardRun, "lock")).toMatchObject({ measured: true, plain: "5 of 23 ordinary visitors were refused." });
+    expect(costOf(runs[1] as BoardRun, "lock")).toEqual({ measured: false, plain: NOT_MEASURED, lines: [] });
+    expect(NOT_MEASURED).toBe("Not measured in this run");
+  });
+
+  it("says whether the runs of a case agreed, and says a difference in a level smaller than one in a stop", () => {
+    const board = house();
+    expect(repeatsWords(caseOf(board, "door-open"))).toEqual({ state: "once", head: "Run once", lines: [] });
+    expect(repeatsWords(caseOf(board, "door-lock"))).toEqual({ state: "agreed", head: "3 runs: the same stops and the same outcome in each", lines: [] });
+    expect(repeatsWords(caseOf(board, "door-fence"))).toEqual({ state: "differed", head: "The 2 runs were not stopped at the same step", lines: [{ text: WHERE, minor: false }, { text: LEVEL, minor: true }] });
+    const onlyLevel = { ...caseOf(board, "door-lock"), agreement: { runs: 3, same_stops: true, same_goal: true, same_verdicts: true, differences: [LEVEL] } };
+    expect(repeatsWords(onlyLevel)).toMatchObject({ state: "agreed", lines: [{ text: LEVEL, minor: true }] });
+  });
+
+  it("prices each lower bar: the steps that begin to alert there and what the ordinary day raised from there up", () => {
+    const run = openRun, price = priceOf(run.defenses[0] as RunDefense, run);
+    expect(price?.lists[0]?.rows).toEqual([
+      { key: "shipped", label: "As shipped, from level 10", shipped: true, begin: [1], alerting: [1], ordinary: 0 },
+      { key: "7", label: "From level 7", shipped: false, begin: [2], alerting: [1, 2], ordinary: 12 },
+      { key: "3", label: "From level 3", shipped: false, begin: [], alerting: [1, 2], ordinary: 42 },
+    ]);
+    expect(price).toMatchObject({ unmatched: [3], unit: "alerts written", ordinaryAsShipped: 0, ordinaryBelow: 42 });
+    expect(priceOf({ ...(run.defenses[0] as RunDefense), alert_cost: undefined }, run)).toBeNull();
+  });
+
+  it("sets a change to a defense that was run for real against the case it changed, each run by itself", () => {
+    const board = newerHouse();
+    const [view, ...others] = changesAgainst(board, caseOf(board, "door-open"));
+    expect(others).toEqual([]);
+    expect(view).toMatchObject({ plain: RAISED, defense: "live" });
+    expect(view?.before.map(({ number, of, name, judged, alerted, steps, ordinary, unit }) => ({ number, of, name, judged, alerted, steps, ordinary, unit }))).toEqual([
+      { number: 1, of: 1, name: "Rules that watch live", judged: "live", alerted: [1], steps: 3, ordinary: 0, unit: "alerts written" },
+    ]);
+    expect(view?.after.map(({ id, name, alerted, ordinary }) => ({ id, name, alerted, ordinary }))).toEqual([{ id: "live-raised", name: "Rules that watch live, one raised", alerted: [1, 2], ordinary: 6 }]);
+    // It is no case of its own among the guards, and nothing is compared where the file holds no such case.
+    expect(guardRows(board).map((row) => row.name)).toEqual(guardRows(house()).map((row) => row.name));
+    expect(changesAgainst(house(), caseOf(house(), "door-open"))).toEqual([]);
+  });
+
+  it("names steps by their numbers, neighbours as a range", () => {
+    expect(stepsWords([9, 10])).toBe("9 and 10");
+    expect(stepsWords([11, 2, 3, 4, 5])).toBe("2 to 5 and 11");
+    expect(stepsWords([3])).toBe("3");
+  });
+
+  it("refuses a file that is not a scoreboard", () => {
+    expect(() => readScoreboard({ schema: "bluefire.recording/1" })).toThrow("not a scoreboard");
+    expect(() => readScoreboard({ schema: "bluefire.scoreboard/1", title: "No cases" })).toThrow("lacks");
+  });
+});
+
+function summary(id: string): RecordingSummary {
+  return {
+    id, title: "A run", kind: "attack path",
+    source: { engine: "bluefire-lab", environment: "GitHub-hosted runner", started: "2026-12-02T01:09:35Z", finished: "2026-12-02T01:20:00Z" },
+    score: { steps: 3, took_effect: 3, alerted: 1, seen: 2, unseen: 0, stopped: 0 },
+    counts: { steps: 3, events: 3, alerts: 1 },
+    origin: { kind: "shipped", run_url: "https://github.com/example/house/actions/runs/7", note: "Shipped with BlueFire." },
+    running: false,
+  };
+}
+
+function mount(board: unknown, kept: string[] = []) {
+  vi.spyOn(api, "scoreboard").mockResolvedValue(board);
+  vi.spyOn(api, "recordings").mockResolvedValue({ recordings: kept.map(summary), unreadable_count: 0, omitted_count: 0 });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/scoreboard"]}><ScoreboardPage /></MemoryRouter></QueryClientProvider>);
+}
+
+/** The band of one guard: the article its heading is in. */
+async function band(name: string): Promise<HTMLElement> {
+  const heading = await screen.findByRole("heading", { name, level: 3 });
+  const article = heading.closest("article");
+  if (!article) throw new Error(`no band of ${name}`);
+  return article;
+}
+
+describe("the scoreboard page", () => {
+  it("says that no scoreboard has been recorded when none ships", async () => {
+    mount(null);
+    expect(await screen.findByText("No scoreboard has been recorded yet.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Scoreboard", level: 1 })).toBeInTheDocument();
+  });
+
+  it("says why a file that is not a scoreboard cannot be shown", async () => {
+    mount({ schema: "bluefire.recording/1" });
+    expect(await screen.findByText(/^The scoreboard cannot be shown\. The file is not a scoreboard/)).toBeInTheDocument();
+  });
+
+  it("says first what a reader is looking at, then how the runs ended", async () => {
+    mount(house());
+    expect(await screen.findByText("One network, 8 runs: which guard stopped the attacker, where, and what that cost ordinary work.")).toBeInTheDocument();
+    expect(screen.getByText("The attacker reached its goal in 2 of 8 runs: in 1 of 1 with no guard, and in 1 of 7 with a guard switched on.")).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 3 }).slice(0, 4).map((heading) => heading.textContent)).toEqual(["No guard", "A lock on the front door", "A fence round the house", "A lock on the front door and A fence round the house"]);
+  });
+
+  it("sets each run's cost beside its outcome, a missing one as not measured, and every run of a case by itself", async () => {
+    mount(house(), ["lock-run-1"]);
+    const locked = await band("A lock on the front door");
+    // The front door first: three runs, the second with no measured cost.
+    expect(within(locked).getByText("The attacker did not reach its goal")).toBeInTheDocument();
+    expect(within(locked).getByText("A lock on the front door stopped step 2 at the front door and step 4 at the back yard. After the stop at the front door the attacker turned to the back yard.")).toBeInTheDocument();
+    expect(within(locked).getAllByText("5 of 23 ordinary visitors were refused.")).toHaveLength(2);
+    expect(within(locked).getByText("3 runs: the same stops and the same outcome in each")).toBeInTheDocument();
+    // The back yard first: one run, the goal reached, the cost not measured.
+    expect(within(locked).getByText("The attacker reached its goal")).toBeInTheDocument();
+    expect(within(locked).getByText("01:30.0 into the run")).toBeInTheDocument();
+    expect(within(locked).getAllByText("Not measured in this run")).toHaveLength(2);
+    expect(within(locked).getByText("Run once")).toBeInTheDocument();
+    // A run opens in the live view at its stop only where its recording is kept.
+    expect(within(locked).getByRole("link", { name: "Open run 1 at the stop" })).toHaveAttribute("href", "/runs/recorded/lock-run-1?step=y2&at=0.97&paused=1");
+    expect(within(locked).getByText("Run 2: its recording is not kept here")).toBeInTheDocument();
+    expect(within(locked).queryByRole("link", { name: /run 2/i })).toBeNull();
+    expect(within(locked).getByText("Its recording is not kept here")).toBeInTheDocument();
+  });
+
+  it("says plainly that the runs of a case were not stopped at the same step, each run by itself", async () => {
+    mount(house());
+    const fenced = await band("A fence round the house");
+    expect(within(fenced).getByText("The 2 runs were not stopped at the same step")).toBeInTheDocument();
+    expect(within(fenced).getByText(/A fence round the house stopped step 2 at the front door\./)).toBeInTheDocument();
+    expect(within(fenced).getByText(/A fence round the house stopped step 3 at the front door\./)).toBeInTheDocument();
+    expect(within(fenced).getByText(WHERE)).toBeInTheDocument();
+    expect(within(fenced).getByText(LEVEL)).toBeInTheDocument();
+    expect(within(fenced).getByText("Not measured in these runs")).toBeInTheDocument();
+    expect(within(fenced).getByText("Not run with this guard in this range.")).toBeInTheDocument();
+  });
+
+  it("prices each defense on the run with no guard, as shipped and at each lower bar, in what its scale counts", async () => {
+    mount(house(), ["open-run-1"]);
+    const watching = (await screen.findByRole("heading", { name: "Rules that watch live", level: 4 })).closest("article") as HTMLElement;
+    expect(within(watching).getByText("Judged live")).toBeInTheDocument();
+    expect(within(watching).getByText("1 of 3 steps alerted")).toBeInTheDocument();
+    expect(within(watching).getByText("0 alerts on ordinary work")).toBeInTheDocument();
+    expect(within(watching).getByRole("columnheader", { name: "alerts on ordinary work" })).toBeInTheDocument();
+    const lower = within(watching).getByRole("row", { name: /^From level 7/ });
+    expect(within(lower).getByRole("link", { name: "2" })).toHaveAttribute("href", "/runs/recorded/open-run-1?step=d2&at=0.97&paused=1&defense=live");
+    expect(within(lower).getByText("2 of 3")).toBeInTheDocument();
+    expect(within(lower).getByText("12")).toBeInTheDocument();
+    expect(within(watching).getByText("Step 3 matched no rule at any level: no setting of the bar makes it alert.")).toBeInTheDocument();
+
+    const reading = screen.getByRole("heading", { name: "Rules read afterwards", level: 4 }).closest("article") as HTMLElement;
+    expect(within(reading).getByText("Judged after the run")).toBeInTheDocument();
+    expect(within(reading).getByText("0 rule matches on ordinary work")).toBeInTheDocument();
+    expect(within(reading).getByRole("columnheader", { name: "rule matches on ordinary work" })).toBeInTheDocument();
+    // The file holds no change to a defense, so the page has no block for one.
+    expect(screen.queryByText("A change to this defense, run for real")).toBeNull();
+  });
+
+  it("reads what a newer file holds: the goal, the step of a first alert, and a change to a defense run for real", async () => {
+    mount(newerHouse(), ["open-run-1"]);
+    expect(await screen.findByText("the silver leaves the house")).toBeInTheDocument();
+    // The case with the change is a run with no guard; the bands and the price lists stay those of the cases as shipped.
+    expect(screen.getByText("One network, 9 runs: which guard stopped the attacker, where, and what that cost ordinary work.")).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 3 }).filter((heading) => heading.textContent === "No guard")).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "First alert 00:04.2 into the run, on step 1" })).toHaveAttribute("href", "/runs/recorded/open-run-1?step=d1&at=0.97&paused=1&defense=live");
+
+    const change = screen.getByText("A change to this defense, run for real").parentElement as HTMLElement;
+    expect(within(change).getByText(RAISED)).toBeInTheDocument();
+    const before = within(change).getByRole("row", { name: /^Before\. Rules that watch live\. Judged live\./ });
+    expect(within(before).getByText("1 of 3")).toBeInTheDocument();
+    expect(within(before).getByText("0 alerts")).toBeInTheDocument();
+    expect(within(before).getByRole("link", { name: "Open the run" })).toHaveAttribute("href", "/runs/recorded/open-run-1?mode=analyse&defense=live");
+    const after = within(change).getByRole("row", { name: /^After\. Rules that watch live, one raised\. Judged live\. Its recording is not kept here/ });
+    expect(within(after).getByText("2 of 3")).toBeInTheDocument();
+    expect(within(after).getByText("6 alerts")).toBeInTheDocument();
+  });
+});
+
+describe("the scoreboard in the service's client", () => {
+  function answer(body: unknown) {
+    return vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }));
+  }
+
+  it("returns the shipped scoreboard as the service sends it, and null when none ships", async () => {
+    const fetch = answer({ schema_version: "bluefire.scoreboard-entry.v1", scoreboard: house() });
+    expect(await api.scoreboard()).toEqual(house());
+    expect(fetch.mock.calls[0]?.[0]).toBe("/api/v1/scoreboard");
+    answer({ schema_version: "bluefire.scoreboard-entry.v1", scoreboard: null });
+    expect(await api.scoreboard()).toBeNull();
+  });
+
+  it("refuses an answer that is not the service's scoreboard entry", async () => {
+    answer({ scoreboard: house() });
+    await expect(api.scoreboard()).rejects.toMatchObject({ code: "invalid_scoreboard_entry" });
+  });
+});
