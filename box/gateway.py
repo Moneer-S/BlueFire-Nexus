@@ -141,15 +141,18 @@ def as_text(data: bytes) -> str:
 
 
 def deeper_than(value, most: int) -> bool:
-    """Whether a JSON value nests objects and lists more than `most` levels deep."""
+    """Whether a JSON value nests objects and lists more than `most` levels deep. The walk holds one
+    place for each level it is in, never a list of all that is still to see: a wide body costs no more."""
 
-    waiting = [(value, 1)]
-    while waiting:
-        item, level = waiting.pop()
-        if isinstance(item, (dict, list)):
-            if level > most:
+    levels = [iter((value,))]
+    while levels:
+        item = next(levels[-1], levels)
+        if item is levels:
+            levels.pop()
+        elif isinstance(item, (dict, list)):
+            if len(levels) > most:
                 return True
-            waiting.extend((inner, level + 1) for inner in (item.values() if isinstance(item, dict) else item))
+            levels.append(iter(item.values() if isinstance(item, dict) else item))
     return False
 
 

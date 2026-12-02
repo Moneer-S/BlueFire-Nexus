@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -279,6 +280,20 @@ class EveryRequestOnRecord(Running):
         self.assertEqual(self.sent_back(self.numbers()[-1])[0], head)
         self.assertEqual(self.stub.seen, [])
         self.assertEqual(self.gateway.state.held, 0)
+
+    def test_a_wide_body_takes_no_more_memory_than_a_few_times_its_size(self):
+        # A million zeros in one list: about 3 MB, one level deep. Checking its depth must not cost a
+        # place for each of them at once.
+        given = {"model": MODEL, "messages": [{"role": "user", "content": "x"}], "metadata": [0] * 1_000_000}
+        body = json.dumps(given)
+        tracemalloc.start()
+        try:
+            status, _ = self.ask(body=given)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(status, 200)
+        self.assertLess(peak, 10 * len(body), f"{peak / 1e6:.1f} MB at the peak for a body of {len(body) / 1e6:.1f} MB")
 
     def test_a_body_within_the_depth_bound_is_read(self):
         nested = "[" * (gateway.MAX_DEPTH - 2) + "]" * (gateway.MAX_DEPTH - 2)
