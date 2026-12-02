@@ -247,6 +247,22 @@ the handoff file, and the range's own record is laid beside the other two.
 [The lab's README](../lab/README.md#range-one-handed-to-an-outside-attacker)
 says what it prints and what a hosted run of it showed.
 
+A machine whose own firewall lets nothing out can run it too, once it has been
+prepared while it could still fetch:
+
+```
+python3 box/against_range.py --prepare-only --work /var/tmp/box-range   # with a way out
+python3 box/against_range.py --route shop --work /var/tmp/box-range     # then with none
+```
+
+`--prepare-only` fetches and builds everything the run reads from outside and
+starts nothing: the guest image, the image the box's tries run in, the range's
+images, the two programs that judge the run, and the files the lab's engine
+would otherwise fetch when the range comes up (the published tests' files,
+the public rule sets and the layers of two pinned images). The run then
+reads all of it from the folder. What the folder lacks, the command tries to
+fetch before the range comes up, and with no way out it stops there.
+
 ### A brought-in tool
 
 To the box the stand-in is one tool among others. What the box starts, once

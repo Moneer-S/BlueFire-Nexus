@@ -14,12 +14,17 @@ name: box against range one
 # reached. The steps here only install what that command needs and keep what it leaves.
 # Nothing here is an attack tool that somebody else wrote, and nothing is a model. The job
 # holds no secrets and a read-only token.
+#
+# The command first gets everything ready while the runner may still fetch. Then it runs
+# again as a user whose traffic the runner's own firewall rejects outside this machine, so
+# the run shows that a range run needs no way out once it has been prepared.
 
 on:
   pull_request:
     paths:
       - box/**
       - lab/bluefire_lab/range/outside.py
+      - lab/bluefire_lab/range/prepared.py
       - lab/bluefire_lab/range/seen.py
       - .github/workflows/box-range-one.yml
   workflow_dispatch:
@@ -120,20 +125,103 @@ jobs:
           load: true
           set: ${{ steps.render.outputs.cache }}
 
-      # What a machine does while it may still fetch: the two programs that judge the run and
-      # what the box boots from. It starts no range and no box.
+      # What a machine does while it may still fetch: the two programs that judge the run, what
+      # the box boots from, and what the lab's engine would otherwise fetch when a run starts:
+      # the published tests' files, the public rule sets and the layers of two pinned images.
+      # It starts no range and no box.
       - name: Get everything ready and start nothing
         run: |
           python3 box/against_range.py --prepare-only --work "$WORK" --lab "$LAB" \
             --build-context range-build
 
-      # The whole run. It ends with 0 only when the range ended sealed, the engine ran no
-      # step, the box was closed and its gateway held, the goal was reached by the engine's
-      # own check, and the three records agree.
-      - name: Run range one, handed to the stand-in in the box
+      # From here on the command and everything it starts run as a user of their own, and the
+      # runner's own firewall rejects every packet that user sends, except on loopback, to the
+      # box's bridge and to Docker's networks; its name lookups through the local resolver are
+      # rejected too. What box.py runs with sudo (the box's network and its edge record) and
+      # the Docker daemon run as root and are not under the rule, so a later step reads from
+      # Docker's own events whether it pulled anything.
+      - name: Make a user whose traffic stays on this machine
+        id: offline
         run: |
-          python3 box/against_range.py --route "$ROUTE" --work "$WORK" --lab "$LAB" \
-            --build-context range-build
+          sudo useradd --create-home --shell /bin/bash bluefire-offline
+          sudo usermod --append --groups docker bluefire-offline
+          # box.py sets up the box's network and its edge record with sudo -n.
+          printf '%s\n' 'Defaults:bluefire-offline !authenticate' 'bluefire-offline ALL=(ALL) ALL' \
+            | sudo tee /etc/sudoers.d/bluefire-offline > /dev/null
+          sudo chmod 0440 /etc/sudoers.d/bluefire-offline
+          sudo -u bluefire-offline sudo -n true
+          # The user reads the checkout and the lab, and owns the folders the run writes to.
+          sudo chmod o+x "$HOME" "$HOME/work" "$(dirname "$GITHUB_WORKSPACE")"
+          sudo chown -R bluefire-offline "$WORK" range-build
+          sudo iptables -N bluefire-offline
+          for protocol in udp tcp; do
+            sudo iptables -A bluefire-offline -o lo -p "$protocol" --dport 53 -j REJECT
+          done
+          sudo iptables -A bluefire-offline -o lo -j ACCEPT
+          sudo iptables -A bluefire-offline -o bfbox0 -d 10.253.0.0/24 -j ACCEPT
+          sudo iptables -A bluefire-offline -o br-+ -j ACCEPT
+          sudo iptables -A bluefire-offline -j REJECT
+          sudo iptables -I OUTPUT -m owner --uid-owner bluefire-offline -j bluefire-offline
+          sudo ip6tables -I OUTPUT ! -o lo -m owner --uid-owner bluefire-offline -j REJECT
+          sudo iptables -S bluefire-offline
+
+      # One of the files the engine would fetch, fetched again: the runner's own user gets it,
+      # and the run's user neither finds the name nor reaches the address.
+      - name: Show that the run's user can fetch nothing
+        run: |
+          file=$(cd "$WORK/prepared" && find raw.githubusercontent.com -type f | LC_ALL=C sort | head -n 1)
+          url="https://$file"
+          address=$(getent ahostsv4 raw.githubusercontent.com | head -n 1 | cut -d' ' -f1)
+          test -n "$address"
+          curl -fsS --max-time 20 -o /dev/null --resolve "raw.githubusercontent.com:443:$address" "$url"
+          echo "The runner's own user fetched $url from $address."
+          if sudo -u bluefire-offline getent hosts raw.githubusercontent.com; then
+            echo "the run's user can still look up names"
+            exit 1
+          fi
+          if sudo -u bluefire-offline curl -fsS --max-time 10 -o /dev/null \
+            --resolve "raw.githubusercontent.com:443:$address" "$url"; then
+            echo "the run's user still reaches $address"
+            exit 1
+          fi
+          echo "The run's user could not look the name up, and could not reach $address."
+
+      # The whole run, as that user. It ends with 0 only when the range ended sealed, the engine
+      # ran no step, the box was closed and its gateway held, the goal was reached by the
+      # engine's own check, and the three records agree.
+      - name: Run range one, handed to the stand-in in the box, with no way out
+        id: run
+        run: |
+          sudo iptables -Z bluefire-offline
+          date -u +%s > "$RUNNER_TEMP/run-started"
+          sudo -u bluefire-offline -H env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_SERVER_URL="$GITHUB_SERVER_URL" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            python3 box/against_range.py --route "$ROUTE" --work "$WORK" --lab "$LAB" \
+              --build-context range-build
+
+      # The rule's counters since the run started, and Docker's own record of the images it
+      # pulled while the run lasted.
+      - name: Show what the run sent out and what Docker pulled
+        if: always() && (steps.run.outcome == 'success' || steps.run.outcome == 'failure')
+        run: |
+          started=$(cat "$RUNNER_TEMP/run-started")
+          sudo iptables -L bluefire-offline -v -n -x | tee "$RUNNER_TEMP/rule.txt"
+          rejected=$(awk '$3 == "REJECT" { sum += $1 } END { print sum + 0 }' "$RUNNER_TEMP/rule.txt")
+          docker events --since "$started" --until "$(date -u +%s)" --filter type=image \
+            --format '{{.Action}} {{.Actor.ID}}' > "$RUNNER_TEMP/image-events.txt"
+          echo "What Docker did with images while the run lasted:"
+          cat "$RUNNER_TEMP/image-events.txt"
+          pulled=$(grep -c '^pull ' "$RUNNER_TEMP/image-events.txt" || true)
+          {
+            echo "The run's user: the firewall rejected $rejected packets it sent during the run."
+            echo "Docker pulled $pulled images during the run."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$pulled" != 0 ]; then exit 1; fi
+
+      - name: Give the run's files back to the runner's user
+        if: always() && steps.offline.outcome == 'success'
+        run: sudo chown -R "$(id -u):$(id -g)" "$WORK"
 
       - name: Summary
         if: always()

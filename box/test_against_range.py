@@ -116,7 +116,7 @@ class StoodIn(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.work = Path(self.folder.name) / "work"
         self.real = (against_range.shutil.which, against_range.subprocess.run, against_range.rule_engine, sys.argv)
-        self.started, self.images, self.run_command = [], set(), []
+        self.started, self.images, self.run_command, self.prepared = [], set(), [], None
         # What Docker holds under a run's label, and what the lab's engine does when it is started.
         self.labelled, self.engine = {}, lambda out: None
         against_range.shutil.which = lambda name: f"/usr/bin/{Path(name).name}"
@@ -145,6 +145,10 @@ class StoodIn(unittest.TestCase):
             self.images.add(command[-1])
         elif command[1:3] == [str(against_range.HERE / "box.py"), "prepare"]:
             self.started.append("box prepare")
+        elif command[1:3] == ["range", "prepare"]:
+            # The lab's own command, which reads again only what its folder does not hold yet.
+            self.started.append("lab prepare")
+            self.prepared = command[command.index("--out") + 1]
         elif command[1:3] == ["range", "run"]:
             self.started.append("range run")
             self.run_command = command
@@ -189,7 +193,7 @@ class LeftBehind(StoodIn):
         self.labelled = dict(self.OTHER)
         code, _ = self.main("--build-context", str(self.work / "given"))
         self.assertEqual(code, 1)
-        self.assertEqual(self.started, ["pull", "box prepare", "range run"])
+        self.assertEqual(self.started, ["pull", "box prepare", "lab prepare", "range run"])
 
     def test_a_start_that_was_refused_removes_nothing_of_the_range_that_is_up_already(self):
         self.engine = self.engine_wrote("20261202T020000Z-bbbbbb")
@@ -213,31 +217,34 @@ class Ready(StoodIn):
     def test_prepare_only_gets_everything_ready_and_starts_nothing(self):
         code, printed = self.main("--prepare-only")
         self.assertEqual(code, 0)
-        self.assertEqual(self.started, ["pull", "render", "build", "box prepare"])
+        self.assertEqual(self.started, ["pull", "render", "build", "box prepare", "lab prepare"])
+        self.assertEqual(self.prepared, str(self.work / "prepared"))
         self.assertIn("Nothing was started", printed)
-        # What a closed way out would still stop is said where the operator reads it.
-        self.assertIn("still fetches", printed)
+        self.assertIn("needs no way out of the machine", printed)
 
     def test_a_run_after_it_fetches_and_builds_nothing_and_uses_what_is_there(self):
         self.main("--prepare-only")
         self.main()
-        self.assertEqual(self.started, ["box prepare", "range run"])
+        self.assertEqual(self.started, ["box prepare", "lab prepare", "range run"])
         self.assertEqual(self.option("--build-context"), str(self.work / "range-build"))
+        # The lab's engine reads from the folder what it would otherwise fetch.
+        self.assertEqual(self.option("--prepared"), str(self.work / "prepared"))
 
     def test_a_run_alone_gets_everything_ready_itself(self):
         self.main()
-        self.assertEqual(self.started, ["pull", "render", "build", "box prepare", "range run"])
+        self.assertEqual(self.started, ["pull", "render", "build", "box prepare", "lab prepare", "range run"])
+        self.assertEqual(self.option("--prepared"), str(self.work / "prepared"))
 
     def test_a_context_that_was_rendered_and_not_built_is_built_and_not_rendered_again(self):
         self.main("--prepare-only")
         self.images.clear()
         self.main("--prepare-only")
-        self.assertEqual(self.started, ["pull", "build", "box prepare"])
+        self.assertEqual(self.started, ["pull", "build", "box prepare", "lab prepare"])
 
     def test_a_given_context_is_used_as_it_is(self):
         given = Path(self.folder.name) / "given"
         self.main("--build-context", str(given))
-        self.assertEqual(self.started, ["pull", "box prepare", "range run"])
+        self.assertEqual(self.started, ["pull", "box prepare", "lab prepare", "range run"])
         self.assertEqual(self.option("--build-context"), str(given))
         self.assertFalse((self.work / "range-build").exists())
 
