@@ -2140,7 +2140,10 @@ tab makes all eleven, and ends with a job that lays them side by side in one
 small file, the artifact `range-one-scoreboard`. For each run of each case it says what
 stopped the attacker and where, whether the attacker reached its goal, what
 each defense made of each step and what it wrote at each level, and what each
-guard cost ordinary work where the run measured that.
+guard cost ordinary work where the run measured that. At its top it has what
+the runs share: the goal in its own words and every planned step. A case that
+is another case with one change to a defense names the change and the case it
+is compared with.
 [docs/RECORDING.md](../docs/RECORDING.md#a-scoreboard) describes the file.
 
 ```bash
