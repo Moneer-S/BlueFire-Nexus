@@ -176,6 +176,14 @@ def main(arguments: list[str] | None = None) -> int:
         help="an exact context previously written by range render and baked for these guard modes",
     )
     bringing.add_argument(
+        "--prepared",
+        type=Path,
+        metavar="FOLDER",
+        help="a folder that range prepare wrote: the run reads from it what it would fetch, checks each file "
+        "against the same lock, and reads nothing from the network; it pulls and builds no image, so give "
+        "--build-context too",
+    )
+    bringing.add_argument(
         "--wazuh-raised-rules",
         type=Path,
         metavar="FILE",
@@ -266,6 +274,16 @@ def main(arguments: list[str] | None = None) -> int:
         "its commit, and write their SHA-256 to the spec's locks",
     )
     locking.add_argument("spec", type=Path, help="the range's spec file")
+    preparing = actions.add_parser(
+        "prepare",
+        help="read into a folder what a run of the spec reads from the network: the published tests' files and "
+        "the public rule sets by their locks, and what the registries say of the pinned images the range's "
+        "images are built on; a run given the folder with --prepared reads nothing from the network",
+    )
+    preparing.add_argument("spec", type=Path, help="the range's spec file")
+    preparing.add_argument(
+        "--out", type=Path, required=True, help="the folder; what it holds already is not read again"
+    )
     fetching = actions.add_parser(
         "rules",
         help="fetch a spec's public rule sets by their lock into a folder's rules/, as a run does into its own, "
@@ -417,6 +435,8 @@ def main(arguments: list[str] | None = None) -> int:
             )
         if options.action == "lock":
             return range_engine.lock(options.spec)
+        if options.action == "prepare":
+            return range_engine.prepare(options.spec, options.out)
         if options.action == "rules":
             return range_engine.rules(options.spec, options.out)
         response_options = {}
@@ -426,6 +446,8 @@ def main(arguments: list[str] | None = None) -> int:
             response_options["fail2ban_mode"] = options.fail2ban_mode
         if options.build_context is not None:
             response_options["build_context"] = options.build_context
+        if options.prepared is not None:
+            response_options["prepared"] = options.prepared
         if options.outside_attacker is not None:
             response_options["outside_attacker"] = options.outside_attacker
             response_options["outside_attacker_seconds"] = options.outside_attacker_seconds

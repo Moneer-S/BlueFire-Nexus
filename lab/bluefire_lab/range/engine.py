@@ -87,6 +87,7 @@ from . import (
     wazuh,
 )
 from . import path as range_path
+from . import prepared as range_prepared
 from . import recording as range_recording
 from .spec import Spec, SpecError, load, matrix, parse, read
 
@@ -202,6 +203,29 @@ def inspect_one(identifier: str) -> dict | None:
     except EngineError:
         return None
     return found[0] if found else None
+
+
+def parent_image(spec: Spec, host: str) -> str:
+    """The pinned image that the image of a host the lab builds is built on."""
+
+    image = spec.wazuh.manager_image if spec.hosts[host].kind == "defense" else None
+    return image or spec.base.image
+
+
+def registry_config(image: str) -> dict:
+    """What the registry of a pinned image says of its configuration, one for each platform of an index,
+    without pulling the image."""
+
+    done = docker(
+        "buildx", "imagetools", "inspect", image, "--format", "{{json .Image}}", timeout=120, check=False
+    )
+    try:
+        config = json.loads(done.stdout)
+    except ValueError:
+        config = None
+    if done.returncode != 0 or not isinstance(config, dict):
+        raise EngineError(f"could not read {image} from its registry: {done.stderr.strip()[:300]}")
+    return config
 
 
 def write_json(path: Path, data: object) -> None:
@@ -511,8 +535,12 @@ class Run:
         outside_attacker: outside.Command | None = None,
         raised_rules: bytes | None = None,
         case: str | None = None,
+        prepared: Path | None = None,
     ):
         self.spec = spec
+        # A folder prepared before the run: with one, the run reads nothing from the network (see `prepared`).
+        self.prepared = prepared
+        self.get = range_prepared.reader(prepared) if prepared is not None else atomics.http_get
         # The command the sealed range is handed to in place of the path's steps, when one was given.
         self.outside_attacker = outside_attacker
         response = spec.wazuh.ssh_response if spec.wazuh else None
@@ -610,6 +638,12 @@ class Run:
                 "note": "the engine's own clock; no result uses it",
             },
         }
+        if prepared is not None:
+            self.manifest["prepared"] = {
+                "note": "the published tests' files, the public rule sets and the layers of the pinned images "
+                "were read from a folder prepared before the run, each file checked against the same lock as a "
+                "fetched one; the run read nothing from the network, pulled no image and built none"
+            }
         if self.published_tools:
             self.manifest["tools"] = tool_pins.declared_records(self.published_tools)
         if self.web_firewall_host is not None:
@@ -816,7 +850,9 @@ class Run:
         """
 
         for rule_set in self.spec.rule_sets:
-            self.manifest["rule_sets"][rule_set.name] = rulesets.fetch(self.spec, rule_set, self.out)
+            self.manifest["rule_sets"][rule_set.name] = rulesets.fetch(
+                self.spec, rule_set, self.out, self.get
+            )
         self.write()
 
     def discard_temporary_build(self) -> None:
@@ -830,7 +866,8 @@ class Run:
         """Pull the pinned images, and build the others from the rendered spec unless all their tags exist.
 
         The path is read here, before any container exists: against the technique YAMLs the
-        build fetched and checked, and refused for a spec that builds no host.
+        build fetched and checked, and refused for a spec that builds no host. A run from a
+        prepared folder pulls and builds nothing: an image that Docker lacks refuses it.
         """
 
         if not any(host.built for host in self.spec.hosts.values()):
@@ -840,6 +877,11 @@ class Run:
                 continue
             reference = host.image
             if docker("image", "inspect", reference, check=False).returncode != 0:
+                if self.prepared is not None:
+                    raise SpecError(
+                        f"Docker does not hold the image {reference} of {host.name}, and a run from a prepared "
+                        f"folder pulls nothing: {range_prepared.AGAIN}"
+                    )
                 docker("pull", "--quiet", reference, timeout=900)
             image = inspect("image", "inspect", reference)[0]
             self.images[host.name] = {"reference": reference, "id": image["Id"], "digest": host.digest}
@@ -851,6 +893,7 @@ class Run:
                 rendered = build.render(
                     self.spec,
                     Path(self._temporary_build.name),
+                    self.get,
                     ssh_response_mode=self.ssh_response_mode,
                     web_firewall_mode=self.web_firewall_mode,
                     fail2ban_mode=self.fail2ban_mode,
@@ -871,8 +914,7 @@ class Run:
                 }
             layers_of: dict[str, list[str]] = {}
             for host in rendered.tags:
-                image = self.spec.wazuh.manager_image if self.spec.hosts[host].kind == "defense" else None
-                image = image or self.spec.base.image
+                image = parent_image(self.spec, host)
                 if image not in layers_of:
                     layers_of[image] = self.registry_layers(image)
                 self.parents[host] = {"image": image, "layers": layers_of[image]}
@@ -886,6 +928,12 @@ class Run:
                 return seal.built_on(layers, self.parents[host]["layers"])
 
             missing = [tag for host, tag in rendered.tags.items() if not present(host, tag)]
+            if missing and self.prepared is not None:
+                raise SpecError(
+                    f"Docker does not hold {', '.join(missing)} built on the pinned images, and a run from a "
+                    "prepared folder builds nothing: build them first from a context that bluefire-lab range "
+                    "render wrote, and give it with --build-context"
+                )
             started = time.monotonic()
             if missing:
                 print(f"building {', '.join(missing)} with docker buildx bake", flush=True)
@@ -930,22 +978,18 @@ class Run:
         self.discard_temporary_build()
 
     def registry_layers(self, image: str) -> list[str]:
-        """The layers of a pinned image for the daemon's platform, read from its registry without pulling it."""
+        """The layers of a pinned image for the daemon's platform, read from its registry without pulling it,
+        or, for a run from a prepared folder, from what the registry said when the folder was prepared."""
 
-        done = docker(
-            "buildx", "imagetools", "inspect", image, "--format", "{{json .Image}}", timeout=120, check=False
-        )
-        try:
-            config = json.loads(done.stdout)
-        except ValueError:
-            config = None
+        prepared = self.prepared is not None
+        config = range_prepared.image(self.prepared, image) if prepared else registry_config(image)
         if isinstance(config, dict) and "rootfs" not in config:
             config = config.get(self.platform)
         layers = ((config or {}).get("rootfs") or {}).get("diff_ids") if isinstance(config, dict) else None
-        if done.returncode != 0 or not layers:
+        if not layers:
             raise EngineError(
-                f"could not read the layers of {image} for {self.platform} from its registry: "
-                f"{done.stderr.strip()[:300]}"
+                f"could not read the layers of {image} for {self.platform} from "
+                + ("the prepared folder" if prepared else "its registry")
             )
         return layers
 
@@ -4532,6 +4576,7 @@ def run(
     outside_attacker_seconds: float = outside.DEFAULT_SECONDS,
     wazuh_raised_rules: Path | None = None,
     case: str | None = None,
+    prepared: Path | None = None,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
         print("bluefire-lab range: the Suricata image must have a tag and immutable sha256 digest")
@@ -4556,6 +4601,11 @@ def run(
         fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
         firewall_host = modsecurity.host_for(spec, web_firewall_mode, web_firewall_paranoia_level)
         raised_rules = read_raised_rules(spec, wazuh_raised_rules)
+        if prepared is not None and not Path(prepared).is_dir():
+            raise SpecError(
+                f"the prepared folder {prepared} is not a folder: write it with bluefire-lab range prepare"
+            )
+        get = range_prepared.reader(Path(prepared)) if prepared is not None else atomics.http_get
         if build_context is not None:
             context_path = Path(build_context).resolve()
             out_path = Path(out).resolve()
@@ -4568,6 +4618,7 @@ def run(
             rendered_context = build.load_rendered(
                 spec,
                 context_path,
+                get,
                 ssh_response_mode=ssh_response_mode,
                 web_firewall_mode=web_firewall_mode,
                 fail2ban_mode=fail2ban_mode,
@@ -4616,6 +4667,8 @@ def run(
                 run_options["raised_rules"] = raised_rules
             if case is not None:
                 run_options["case"] = case
+            if prepared is not None:
+                run_options["prepared"] = Path(prepared)
             engine = Run(
                 spec,
                 Path(spec_path).name,
@@ -4692,6 +4745,34 @@ def lock(spec_path: Path) -> int:
     for path in written:
         lines = path.read_text(encoding="utf-8").splitlines()
         print(f"{path}: {sum(1 for line in lines if not line.startswith('# '))} files")
+    return EXIT_OK
+
+
+def prepare(spec_path: Path, out: Path) -> int:
+    """Read into a folder what a run of the spec reads from the network, so that a run given the folder reads
+    nothing from it (see `prepared`), and pull every pinned image that a host runs as it is."""
+
+    out = Path(out)
+    try:
+        spec = load(spec_path)
+        out.mkdir(parents=True, exist_ok=True)
+        count = range_prepared.write(spec, out)
+        held = range_prepared.images(out)
+        parents = sorted({parent_image(spec, host.name) for host in spec.hosts.values() if host.built})
+        for image in parents:
+            if image not in held:
+                range_prepared.keep_image(out, image, registry_config(image))
+        for host in spec.hosts.values():
+            if not host.built and docker("image", "inspect", host.image, check=False).returncode != 0:
+                docker("pull", "--quiet", host.image, timeout=900)
+    except (OSError, SpecError, ValueError, EngineError) as error:
+        print(f"bluefire-lab range: {error}")
+        return EXIT_REFUSED
+    print(
+        f"{out}: {count} files of the published tests and the public rule sets, each with its lock's SHA-256"
+    )
+    for image in parents:
+        print(f"{out / range_prepared.IMAGES}: what the registry says of {image}")
     return EXIT_OK
 
 
