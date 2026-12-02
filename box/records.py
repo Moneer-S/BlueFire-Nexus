@@ -88,14 +88,28 @@ def edge_words(line: dict, flows: dict[int, dict]) -> str | None:
         flows[line["flow"]] = line
         where = line["address"] + (f":{line['port']}" if "port" in line else "")
         group = f" in a frame for {line['frame_to']}" if line.get("frame_to") else ""
+        if line.get("started_by") == "not known":
+            return (f"{where} sent the box the first frame read of a conversation ({kind_words(line)}){group}: "
+                    "who started it is not known")
         if line.get("started_by") != "the box":
             return f"{where} opened a conversation with the box ({kind_words(line)}){group}"
         fate = "passed" if line.get("passed") else "dropped at the box's port"
+        unlike = [words for words, there in (
+            (f"under the address {line.get('from_address')}", "from_address" in line),
+            (f"from the hardware address {line.get('from_hardware') or line.get('sender_hardware')}",
+             "from_hardware" in line or "sender_hardware" in line),
+            ("with IP options", line.get("ip_options"))) if there]
+        group += "".join(f" {words}" for words in unlike)
         if line.get("protocol") == "arp":
             return f"the box asked who holds {line['address']}{group}: {fate}"
         if "name" in line:
             return f"the box asked {where} for the address of {line['name']}: {fate}"
         return f"the box opened a conversation with {where} ({kind_words(line)}){group}: {fate}"
+    if event == "lost":
+        return f"the kernel dropped {line.get('frames')} frames on the box's port before the edge record read them"
+    if event == "stopped":
+        return (f"the edge record stopped: {line.get('frames_from_box')} frames came from the box, and it judged "
+                f"{line.get('frames_dropped')} of them dropped")
     if event == "answer":
         to = flows.get(line["flow"], {})
         where = to.get("address", "?") + (f":{to['port']}" if "port" in to else "")
@@ -130,7 +144,8 @@ def listing(gateway: list[dict], edge: list[dict], seen: list[dict]) -> list[str
 
 
 def agreement(gateway: list[dict], edge: list[dict], seen: list[dict], gateway_address: tuple[str, int]) -> list[tuple[str, bool]]:
-    """Where the three records say the same thing about the run. Each line is a sentence and whether it holds."""
+    """Where the three records say the same thing about the run, and whether the edge record is whole. Each line
+    is a sentence and whether it holds."""
 
     start = min((moment(line) for line in edge if line["event"] == "listening"), default=0.0)
     flows = {line["flow"]: line for line in edge if line["event"] == "open"}
@@ -183,6 +198,19 @@ def agreement(gateway: list[dict], edge: list[dict], seen: list[dict], gateway_a
     answered |= {number for number, line in closed.items() if line.get("answered")}
     lines.append((f"None of the {len(dropped)} conversations that the rules dropped at the box's port was answered, "
                   "from where it went or from anywhere else", not answered.intersection(dropped)))
+    # 4. The edge record holds every frame from the box, judged as the rules judged it. The kernel's own count
+    # of the frames it dropped before the record read them must be 0, and the frames the record judged dropped
+    # must be as many as the rules' own counter at the box's port counted.
+    stopped = next((line for line in edge if line["event"] == "stopped"), {})
+
+    def told(value) -> str:
+        return "an unknown number of" if value is None else str(value)
+
+    lost, rules, judged = (stopped.get(name) for name in ("frames_lost", "rules_dropped", "frames_dropped"))
+    lines.append((f"The edge record read every frame from the box and judged each as the rules did: of "
+                  f"{told(stopped.get('frames_from_box'))} it judged {told(judged)} dropped, the rules at the box's "
+                  f"port counted {told(rules)} dropped, and the kernel dropped {told(lost)} before the record read them",
+                  lost == 0 and rules is not None and rules == judged))
     return lines
 
 

@@ -8,18 +8,31 @@ the rules on the port let it pass. Every frame belongs to one conversation: a
 frame that is not IPv4, a frame for a link-local group address and IPv4 of
 another protocol than TCP, UDP and ICMP each have theirs too. It sees a frame
 as it leaves the box, before the rules decide, so what was dropped is on
-record too.
+record too. It judges every frame from the box as the rules at the box's port
+do, and counts what it judged dropped. A conversation whose first frame it
+read went toward the box is started by the other side only when that frame
+starts something (a TCP SYN, an echo request, an address lookup); otherwise
+who started it is not known.
+
+It asks the kernel for a receive buffer large enough for a burst, and reads
+the kernel's own count of the frames that it dropped because the buffer was
+full. Its last line says how many frames came from the box, how many of them
+it judged dropped, how many the kernel dropped before it read them, and how
+many the rules counted as dropped (with --rules-counter): a record that missed
+frames says so.
 
 When something comes back to the box from another address than the one it
 wrote to (an answer to the same port of the box, an echo reply to the same
 request, an error message about it, or a question for the address it came
 from), it writes that the conversation was answered. For plain HTTP it puts
-each TCP connection's bytes back in order and notes each request line and each
-reply's status; for a name lookup it notes the name. When it stops it writes,
+each TCP connection's bytes back in order and notes each request line once,
+reading requests as the gateway frames them, and each reply's status; for a
+name lookup it notes the name. When it stops it writes,
 for every conversation, how much went each way and whether anything answered.
 
     sudo edge.py --interface bftap0 --scope scope.txt --gateway 10.253.0.1:8787 \\
-        --box 10.253.0.2 --way 10.253.0.3 --out edge.jsonl
+        --box 10.253.0.2 --box-hardware 52:54:00:bf:00:02 --way 10.253.0.3 \\
+        --rules-counter netdev bluefire_box bftap0 --out edge.jsonl
 
 It needs root to open the device, and it stops on SIGTERM or SIGINT.
 """
@@ -34,6 +47,7 @@ import os
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
 
@@ -42,9 +56,12 @@ FRAME_TYPES = {0x0800: "ipv4", 0x0806: "arp", 0x86DD: "ipv6"}
 GROUP = bytes.fromhex("0180c20000")  # and a last byte from 00 to 0f: the link-local group addresses
 ERRORS = {3, 4, 5, 11, 12}  # ICMP messages that quote the packet they are about
 OUTGOING = 4  # the kernel's mark on a frame this machine sends out of the device: toward the box
-SOL_PACKET, PACKET_AUXDATA, VLAN_VALID, VLAN_TPID_VALID = 263, 8, 1 << 4, 1 << 6
+SOL_PACKET, PACKET_AUXDATA, PACKET_STATISTICS, VLAN_VALID, VLAN_TPID_VALID = 263, 8, 6, 1 << 4, 1 << 6
+SO_RCVBUFFORCE = getattr(socket, "SO_RCVBUFFORCE", 33)
+BUFFER = 256 << 20  # bytes asked for the receive buffer: a burst of tens of thousands of frames fits
 SEQUENCE = 1 << 32
 HEAD_MOST, HELD_MOST = 1 << 16, 1 << 20
+MAX_REQUEST_BYTES = 16 * 1024 * 1024  # the most a request's body may hold at the gateway (gateway.py)
 
 
 def stamp(when: float) -> str:
@@ -114,7 +131,7 @@ def parse(data: bytes) -> dict | None:
     if kind == 0x0800 and len(body) >= 20:
         body = body[:max(20, struct.unpack("!H", body[2:4])[0])]
         number = body[9]
-        seen.update(number=number, protocol=protocol_name(number),
+        seen.update(number=number, protocol=protocol_name(number), header_words=body[0] & 0x0F,
                     source=socket.inet_ntoa(body[12:16]), destination=socket.inet_ntoa(body[16:20]))
         transport(seen, number, body[(body[0] & 0x0F) * 4:])
     elif kind == 0x86DD and len(body) >= 40:
@@ -125,7 +142,7 @@ def parse(data: bytes) -> dict | None:
                     destination=socket.inet_ntop(socket.AF_INET6, body[24:40]))
         transport(seen, number, body[40:])
     elif kind == 0x0806 and len(body) >= 28:
-        seen.update(protocol="arp", operation=struct.unpack("!H", body[6:8])[0],
+        seen.update(protocol="arp", operation=struct.unpack("!H", body[6:8])[0], sender_hardware=hardware(body[8:14]),
                     source=socket.inet_ntoa(body[14:18]), destination=socket.inet_ntoa(body[24:28]))
     return seen
 
@@ -173,9 +190,33 @@ class Stream:
         return b"".join(out), again
 
 
+def framed(method: str, version: str, fields: dict[str, list[str]]) -> tuple[int | None, bool]:
+    """How the gateway frames a request: the length of its body, or None when it refuses the
+    request for its framing and closes the connection (more than one Content-Length, any
+    Transfer-Encoding, a length that is not a number from 0 to the most a body may hold, a POST
+    without one); and whether the request asks to close the connection after its answer, as
+    `Connection: close` does, and HTTP/1.0 without `Connection: keep-alive`. The first
+    Content-Length is the one that counts, as for the gateway's HTTP library."""
+
+    asked = (fields.get("connection") or [""])[0].lower()
+    closing = asked == "close" or (version == "HTTP/1.0" and asked != "keep-alive")
+    lengths = fields.get("content-length", [])
+    if len(lengths) > 1 or "transfer-encoding" in fields or (not lengths and method == "POST"):
+        return None, True
+    try:
+        length = int(lengths[0]) if lengths else 0
+    except ValueError:
+        return None, True
+    return (length, closing) if 0 <= length <= MAX_REQUEST_BYTES else (None, True)
+
+
 class Messages:
     """HTTP/1 messages in one way of a connection's byte stream: the start line of each, with
-    the bodies skipped as the headers say. Anything that is not HTTP ends the reading."""
+    the bodies skipped as the headers say. Anything that is not HTTP ends the reading.
+
+    Requests are read as the gateway reads them (see `framed`): after a request that asks to
+    close the connection, or one that the gateway refuses for its framing, the gateway reads
+    nothing more, and neither does this. Each request line is counted once."""
 
     def __init__(self, replies: bool) -> None:
         self.replies, self.buffer, self.state, self.left, self.after = replies, b"", "head", 0, "head"
@@ -220,88 +261,140 @@ class Messages:
             head, self.buffer = self.buffer[:end].decode("latin-1"), self.buffer[end + 4:]
             lines = head.split("\r\n")
             words = lines[0].split(" ")
-            fields = {}
+            fields: dict[str, list[str]] = {}
             for line in lines[1:]:
                 name, _, value = line.partition(":")
-                fields[name.strip().lower()] = value.strip()
-            chunked = fields.get("transfer-encoding", "").lower().endswith("chunked")
-            try:
-                length = int(fields.get("content-length", "0") or "0")
-            except ValueError:
-                self.state = "rest"
-                continue
-            if self.replies:
-                if len(words) < 2 or not words[0].startswith("HTTP/1.") or not words[1].isdigit():
-                    self.state = "rest"
-                    continue
-                status = int(words[1])
-                found.append(("http-reply", status))
-                if status < 200:
-                    continue  # an interim answer: the final one is still to come
-                method = methods.pop(0) if methods else ""
-                if status in (204, 304) or method == "HEAD":
-                    continue
-                if not chunked and "content-length" not in fields:
-                    self.state = "rest"
-                    continue
-            else:
+                fields.setdefault(name.strip().lower(), []).append(value.strip())
+            if not self.replies:
                 if len(words) != 3 or not words[2].startswith("HTTP/1."):
                     self.state = "rest"
                     continue
                 methods.append(words[0])
                 found.append(("http-request", words[0], words[1]))
+                length, closing = framed(words[0], words[2], fields)
+                if length is None:
+                    self.state = "rest"  # refused for its framing: the gateway answers it and closes
+                elif length > 0:
+                    self.state, self.left, self.after = "body", length, "rest" if closing else "head"
+                elif closing:
+                    self.state = "rest"
+                continue
+            chunked = (fields.get("transfer-encoding") or [""])[0].lower().endswith("chunked")
+            try:
+                length = int((fields.get("content-length") or ["0"])[0] or "0")
+            except ValueError:
+                self.state = "rest"
+                continue
+            if len(words) < 2 or not words[0].startswith("HTTP/1.") or not words[1].isdigit():
+                self.state = "rest"
+                continue
+            status = int(words[1])
+            found.append(("http-reply", status))
+            if status < 200:
+                continue  # an interim answer: the final one is still to come
+            method = methods.pop(0) if methods else ""
+            if status in (204, 304) or method == "HEAD":
+                continue
+            if not chunked and "content-length" not in fields:
+                self.state = "rest"
+                continue
             if chunked:
                 self.state = "chunk"
             elif length > 0:
                 self.state, self.left, self.after = "body", length, "head"
 
 
+def starts(seen: dict) -> bool:
+    """Whether a frame starts a conversation by what it is: a TCP SYN without an ACK, an echo
+    request, a question for an address (ARP, or an IPv6 neighbour solicitation)."""
+
+    if seen.get("protocol") == "tcp":
+        return bool(seen.get("flags", 0) & 0x02) and not seen.get("flags", 0) & 0x10
+    if "echo" in seen:
+        return not seen.get("reply")
+    return seen.get("operation") == 1 or "asks_for" in seen
+
+
 class Recorder:
     """Turns the frames on the box's port into the lines of the edge record."""
 
     def __init__(self, write, scope: set[str], gateway: tuple[str, int], box: str | None = None,
-                 way: str | None = None):
+                 way: str | None = None, box_hardware: str | None = None):
         self.write, self.scope, self.gateway, self.box, self.way = write, scope, gateway, box, way
+        self.box_hardware = bytes.fromhex(box_hardware.replace(":", "")) if box_hardware else None
         self.flows: dict[tuple, dict] = {}
+        self.from_box = self.dropped = 0
 
-    def passes(self, seen: dict, group: bool) -> bool:
-        """Whether the rules on the box's port let a frame from the box pass."""
+    def passes(self, data: bytes) -> bool:
+        """Whether the rules at the box's port let a frame from the box pass: the same tests, in the
+        same order and on the same bytes, as `port_rules` in box.py. The frame must come from the
+        box's own hardware address and, for IPv4 and its address lookups, from the box's own
+        address; an IP header must carry no options; a frame for a link-local group address, a
+        tagged frame and a frame of any other type than IPv4 and ARP never pass. Then IPv4 passes
+        to an address on the scope list by TCP, UDP or ICMP, or to the gateway's address and port by
+        TCP; and ARP passes when it asks for the gateway's address or the box's way to the targets,
+        or answers for the box."""
 
-        if group:
+        if self.box_hardware is not None and data[6:12] != self.box_hardware:
             return False
-        if seen["frame_type"] == "arp":
-            asks = seen.get("operation") == 1 and seen.get("destination") in (self.gateway[0], self.way)
-            return asks or (seen.get("operation") == 2 and seen.get("source") == self.box)
-        if seen["frame_type"] != "ipv4" or "number" not in seen:
+        if data[0:5] == GROUP and data[5] < 0x10:
             return False
-        if seen["destination"] in self.scope:
-            return seen["number"] in (1, 6, 17)
-        return seen["number"] == 6 and (seen["destination"], seen.get("destination_port")) == self.gateway
+        kind, body = data[12:14], data[14:]
+        box = socket.inet_aton(self.box) if self.box else None
+        if kind == b"\x08\x06":
+            if len(body) < 28 or (self.box_hardware is not None and body[8:14] != self.box_hardware):
+                return False
+            if box is not None and body[14:18] != box:
+                return False
+            if body[6:8] == b"\x00\x01":
+                return socket.inet_ntoa(body[24:28]) in (self.gateway[0], self.way)
+            return body[6:8] == b"\x00\x02"
+        if kind != b"\x08\x00" or len(body) < 20 or body[0] & 0x0F != 5 or (box is not None and body[12:16] != box):
+            return False
+        destination = socket.inet_ntoa(body[16:20])
+        if destination in self.scope:
+            return body[9] in (1, 6, 17)
+        if destination != self.gateway[0] or body[9] != 6:
+            return False
+        # The kernel reads a TCP port only from a packet whose header it takes for whole: version 4,
+        # a length that the frame holds, and the first fragment of it.
+        total, fragment = struct.unpack("!HH", body[2:4] + body[6:8])
+        if body[0] >> 4 != 4 or not 20 <= total <= len(body) or fragment & 0x1FFF or len(body) < 24:
+            return False
+        return struct.unpack("!H", body[22:24])[0] == self.gateway[1]
 
     def frame(self, data: bytes, toward_box: bool, when: float, vlan: tuple[int, int] | None = None) -> None:
         if vlan is not None and len(data) >= 12:
             # The kernel took the tag off before the frame got here: put it back where it was.
             data = data[:12] + struct.pack("!HH", *vlan) + data[12:]
+        passed = None
+        if not toward_box:
+            # Every frame from the box is judged on its own, also one that cannot be read further.
+            passed = len(data) >= 14 and self.passes(data)
+            self.from_box += 1
+            self.dropped += not passed
         seen = parse(data)
         if seen is None:
             return
         there, here = ("source", "destination") if toward_box else ("destination", "source")
         address = seen.get(there, seen["from_hardware" if toward_box else "to_hardware"])
         there_port, here_port = seen.get(f"{there}_port"), seen.get(f"{here}_port", seen.get("echo"))
-        group = data[0:5] == GROUP and data[5] < 0x10
         # A frame for a group of stations (not for all of them) is a conversation of its own.
         to = seen["to_hardware"] if data[0] & 1 and seen["to_hardware"] != "ff:ff:ff:ff:ff:ff" else None
-        key = (seen["frame_type"], seen.get("protocol"), address, there_port, here_port, to)
+        key = (seen["frame_type"], seen.get("protocol"), address, there_port, here_port, to, seen.get(here))
         flow = self.flows.get(key)
         if flow is None:
             flow = self.flows[key] = {"flow": len(self.flows) + 1, "out": [0, 0], "in": [0, 0], "answered": False,
                                       "by_box": not toward_box, "frame_type": seen["frame_type"],
                                       "protocol": seen.get("protocol"), "address": address, "box_port": here_port,
-                                      "box_address": seen.get(here)}
+                                      "box_address": seen.get(here), "dropped": 0}
             line = {"time": stamp(when), "event": "open", "flow": flow["flow"], "frame_type": seen["frame_type"]}
             if "protocol" in seen:
                 line["protocol"] = seen["protocol"]
-            line.update({"started_by": "the other side" if toward_box else "the box", "address": address})
+            # Who started a conversation is never guessed: a frame toward the box that is the first one
+            # read of its conversation may be the answer to one from the box that was not read.
+            started = "the box" if not toward_box else "the other side" if starts(seen) else "not known"
+            line.update({"started_by": started, "address": address})
             if there_port is not None:
                 line["port"], line["box_port"] = there_port, seen.get(f"{here}_port")
             if "echo" in seen:
@@ -309,13 +402,23 @@ class Recorder:
             if to:
                 line["frame_to"] = to
             if not toward_box:
-                line["passed"] = self.passes(seen, group)
+                line["passed"] = passed
+                # What the frame tells that the rules at the box's port look at, where it is not the box's own.
+                if self.box and seen["frame_type"] in ("ipv4", "arp") and seen.get("source") not in (None, self.box):
+                    line["from_address"] = seen["source"]
+                own = hardware(self.box_hardware) if self.box_hardware is not None else None
+                for name in ("from_hardware", "sender_hardware"):
+                    if own and seen.get(name) not in (None, own):
+                        line[name] = seen[name]
+                if seen.get("header_words", 5) != 5:
+                    line["ip_options"] = True
             if seen.get("protocol") == "udp" and there_port == 53 and looked_up(seen.get("payload", b"")):
                 line["name"] = looked_up(seen["payload"])
             self.write(line)
         way = flow["in"] if toward_box else flow["out"]
         way[0] += 1
         way[1] += len(data)
+        flow["dropped"] += passed is False
         if toward_box:
             if flow["by_box"]:
                 flow["answered"] = True
@@ -368,11 +471,20 @@ class Recorder:
             else:
                 self.write({"time": stamp(when), "event": "http-reply", "flow": flow["flow"], "status": message[1]})
 
-    def close(self, when: float) -> None:
+    def close(self, when: float, lost: int | None = None, rules_dropped: int | None = None) -> None:
+        """The last lines: one for every conversation, then one for the record itself. `lost` is
+        how many frames the kernel dropped before they were read, and `rules_dropped` how many
+        frames from the box the rules at the box's port counted as dropped, by their own counter."""
+
         for flow in self.flows.values():
-            self.write({"time": stamp(when), "event": "close", "flow": flow["flow"], "answered": flow["answered"],
-                        "frames_from_box": flow["out"][0], "bytes_from_box": flow["out"][1],
-                        "frames_to_box": flow["in"][0], "bytes_to_box": flow["in"][1]})
+            line = {"time": stamp(when), "event": "close", "flow": flow["flow"], "answered": flow["answered"],
+                    "frames_from_box": flow["out"][0], "bytes_from_box": flow["out"][1],
+                    "frames_to_box": flow["in"][0], "bytes_to_box": flow["in"][1]}
+            if flow["by_box"]:
+                line["frames_dropped"] = flow["dropped"]
+            self.write(line)
+        self.write({"time": stamp(when), "event": "stopped", "frames_from_box": self.from_box,
+                    "frames_dropped": self.dropped, "frames_lost": lost, "rules_dropped": rules_dropped})
 
 
 def tag(extra: list) -> tuple[int, int] | None:
@@ -386,13 +498,29 @@ def tag(extra: list) -> tuple[int, int] | None:
     return None
 
 
+def counted(counter: list[str] | None) -> int | None:
+    """The packets an nftables counter ("FAMILY TABLE NAME") has counted, or None when it cannot be read."""
+
+    if not counter:
+        return None
+    listed = subprocess.run(["nft", "-j", "list", "counter", *counter], capture_output=True, text=True, check=False)
+    try:
+        return next(int(item["counter"]["packets"]) for item in json.loads(listed.stdout)["nftables"]
+                    if "counter" in item)
+    except (ValueError, KeyError, TypeError, StopIteration):
+        return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--interface", required=True)
     parser.add_argument("--scope", required=True, help="the scope list: one address a line")
     parser.add_argument("--gateway", required=True, help="ADDRESS:PORT of the model gateway")
     parser.add_argument("--box", help="the box's own address, which its address lookups may answer for")
+    parser.add_argument("--box-hardware", help="the hardware address of the box's own network card")
     parser.add_argument("--way", help="the address of the box's way to the targets, which it may look up")
+    parser.add_argument("--rules-counter", nargs=3, metavar=("FAMILY", "TABLE", "NAME"),
+                        help="the nftables counter of what the rules at the box's port dropped")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     with open(args.scope, encoding="utf-8") as handle:
@@ -407,16 +535,48 @@ def main() -> int:
             out.write(json.dumps(line) + "\n")
             out.flush()
 
-        recorder = Recorder(write, scope, (address, int(port)), args.box, args.way)
-        device = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
-        device.bind((args.interface, 0))
+        recorder = Recorder(write, scope, (address, int(port)), args.box, args.way, args.box_hardware)
+        # No protocol until the socket is bound to the device, so that no other device's frame gets in first.
+        device = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0)
+        device.bind((args.interface, 0x0003))
         device.setsockopt(SOL_PACKET, PACKET_AUXDATA, 1)
+        try:
+            device.setsockopt(socket.SOL_SOCKET, SO_RCVBUFFORCE, BUFFER)
+        except OSError:
+            device.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, BUFFER)
         device.settimeout(0.5)
-        write({"time": stamp(time.time()), "event": "listening", "interface": args.interface, "pid": os.getpid()})
-        while not stopping:
+        lost = 0
+
+        def dropped_by_the_kernel() -> None:
+            """Add what the kernel dropped since it was last asked: frames that came while the buffer was full."""
+
+            nonlocal lost
+            _, drops = struct.unpack("II", device.getsockopt(SOL_PACKET, PACKET_STATISTICS, 8))
+            if drops:
+                lost += drops
+                write({"time": stamp(time.time()), "event": "lost", "frames": drops})
+
+        write({"time": stamp(time.time()), "event": "listening", "interface": args.interface, "pid": os.getpid(),
+               "buffer_bytes": device.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)})
+        asked = time.monotonic()
+        # Room for the largest frame the box's card can hand over at once (a segment of 64 KiB that the
+        # kernel cuts up later), so that every frame is judged on all of its bytes, as the rules judge it.
+        room = bytearray(1 << 18)
+        while True:
+            if time.monotonic() - asked >= 0.5:
+                dropped_by_the_kernel()
+                asked = time.monotonic()
+            if stopping:
+                # What is still waiting in the buffer is read before the record closes.
+                device.setblocking(False)
             try:
-                data, extra, _, origin = device.recvmsg(65535, 256)
+                size, extra, _, origin = device.recvmsg_into([room], 256)
+                data = bytes(room[:size])
             except socket.timeout:
+                continue
+            except (BlockingIOError, InterruptedError):
+                if stopping:
+                    break
                 continue
             except OSError:
                 break
@@ -426,7 +586,8 @@ def main() -> int:
                 # A frame this cannot read is on record as such, and the record goes on.
                 write({"time": stamp(time.time()), "event": "unread", "bytes": len(data),
                        "error": f"{type(error).__name__}: {error}"[:200]})
-        recorder.close(time.time())
+        dropped_by_the_kernel()
+        recorder.close(time.time(), lost, counted(args.rules_counter))
     return 0
 
 
