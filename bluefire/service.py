@@ -128,6 +128,7 @@ from .receiver_defense_jobs import ReceiverDefenseJobs
 from .receiver_defense_service import ReceiverDefenseServiceMixin
 from .recording_deltas import DeltaLibrary
 from .recordings import RecordingLibrary
+from .scoreboard import entry as shipped_scoreboard
 from .registry import BehaviorRegistry, RegistryError, load_builtin_registry
 from .replay import ReplayError, ReplayRequest, prepare_replay
 from .replay_preparation import (
@@ -4654,6 +4655,9 @@ class BlueFireService(
 
     def import_recording_delta(self, request: Mapping[str, Any]) -> Mapping[str, Any]:
         return self.delta_library.import_delta(request)
+
+    def scoreboard(self) -> Mapping[str, Any]:
+        return shipped_scoreboard()
 
     def detail(self, run_id: str) -> Mapping[str, Any]:
         try:
