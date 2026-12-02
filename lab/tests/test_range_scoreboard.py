@@ -18,7 +18,7 @@ import pytest
 from test_range_score import rewrite, scored, turned_run
 
 from bluefire_lab.__main__ import main
-from bluefire_lab.range import recording, scoreboard
+from bluefire_lab.range import recording, scoreboard, wazuh
 
 FIRST = "20261101T000000Z-abcdef"
 SECOND = "20261101T010000Z-123456"
@@ -43,8 +43,14 @@ STOPPED = {
     "plain": "fail2ban had banned the attacker's address, and web refused the connection.",
 }
 TWELVE = {"scale": "wazuh-level", "level": "12"}
-# What a run's manifest holds when its manager ran a file that raises stock rules.
-RAISED = {"rules": ["31106", "31171"], "level": 12}
+# What a run's manifest holds when its manager ran the lab's file that raises two stock rules, as the
+# case shop-raised-rules runs it.
+RAISED = {
+    **wazuh.raised_rules(
+        (Path(__file__).parents[1] / "rules" / "wazuh-raised" / "raised_rules.xml").read_bytes()
+    ),
+    "in_place": True,
+}
 # Two parts of a scoreboard that case jobs of a hosted run wrote and uploaded, and that run.
 HOSTED = Path(__file__).parent / "fixtures" / "range" / "scoreboard"
 HOSTED_RUN = "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46785045876"
@@ -580,9 +586,15 @@ def test_a_case_with_a_change_names_it_the_case_it_is_compared_with_and_its_own_
         "plain": "Two stock Wazuh rules (31106 and 31171) raised to level 12.",
         "against": "ssh-fail2ban",
     }
-    # Its runs name their own defenses, which are not those of the other cases.
+    # Its runs name their own defenses, which are not those of the other cases: the manager's rules are
+    # not stock in it.
     [view] = case["runs"][0]["defenses"]
-    assert (view["name"], view["judged"]) == ("Wazuh with its stock rules", "live")
+    assert (view["id"], view["name"], view["judged"]) == (
+        "wazuh-raised",
+        "Wazuh with 2 of its rules raised to level 12",
+        "live",
+    )
+    assert [defense["id"] for defense in made["defenses"]] == ["wazuh-stock", "wazuh-raised"]
     assert "change" not in unchanged
     assert "name" not in unchanged["runs"][0]["defenses"][0]
     # The two cases have one title, so the summary tells them apart by the change.
@@ -605,7 +617,7 @@ def test_a_case_with_a_change_names_it_the_case_it_is_compared_with_and_its_own_
     assert scoreboard.build([changed])["cases"][0]["change"] == {
         "plain": "Two stock Wazuh rules (31106 and 31171) raised to level 12."
     }
-    one = {"rules": ["5710"], "level": 10}
+    one = {**RAISED, "rules": ["5710"], "level": 10}
     rewrite(changed, lambda manifest: manifest["defense"].update(raised_rules=one))
     assert scoreboard.build([changed])["cases"][0]["change"] == {
         "plain": "One stock Wazuh rule (5710) raised to level 10."

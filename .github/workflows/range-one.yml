@@ -379,7 +379,8 @@ jobs:
               {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               # shop-open again with one change: the manager loads the lab's file that raises two stock rules.
-              {"case": "shop-raised-rules", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False, "wazuh_raised_rules": "lab/rules/wazuh-raised/raised_rules.xml"},
+              # Its part of the scoreboard names shop-open as the case it is compared with ("against").
+              {"case": "shop-raised-rules", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False, "wazuh_raised_rules": "lab/rules/wazuh-raised/raised_rules.xml", "against": "shop-open"},
               {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "ssh-fail2ban", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "sshd", "waf_comparison": False},
@@ -533,9 +534,7 @@ jobs:
 
       # Each selected case as many times as a manually started run asked for, once otherwise.
       # A later run of a case gets a suffix for the names of its artifacts and a few words for
-      # the name of its job; with one run of each case both are empty. A case that is another
-      # case with one change to a defense also gets the name of that other case, which its part
-      # of the scoreboard then names as the case it is compared with.
+      # the name of its job; with one run of each case both are empty.
       - name: Repeat the selected cases
         id: repeat
         env:
@@ -552,15 +551,12 @@ jobs:
           if repeats not in ("1", "2", "3"):
               raise SystemExit("repeats must be 1, 2 or 3")
           repeats = int(repeats)
-          # The case with the raised Wazuh rules is shop-open with that one change.
-          compared_with = {"shop-raised-rules": "shop-open"}
           include = [
               {
                   **case,
                   "repeat": number,
                   "run_suffix": "" if number == 1 else f"-{number}",
                   "run_label": "" if repeats == 1 else f", run {number} of {repeats}",
-                  "against": compared_with.get(case["case"], ""),
               }
               for case in cases
               for number in range(1, repeats + 1)
@@ -1178,7 +1174,7 @@ jobs:
       # gate above has passed: the scoreboard holds no run that failed one.
       - name: Write this run's part of the scoreboard
         env:
-          # Empty in every case but one that is another case with one change to a defense.
+          # Empty in every case but the one that raises stock Wazuh rules: there, shop-open.
           AGAINST: ${{ matrix.against }}
         run: |
           against=()
