@@ -57,7 +57,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import recording as lab
-from . import block_proof, ecs, modsecurity, score, sigma, sqlmap_step, tool_pins
+from . import block_proof, ecs, modsecurity, score, sigma, sqlmap_step, tool_pins, wazuh
 from . import path as range_path
 from .spec import (
     FAIL2BAN_RESPONSE,
@@ -338,7 +338,7 @@ def detectors(folder: Path, manifest: dict, judged: list[dict]) -> list[dict]:
                 {
                     "id": identifier,
                     "name": lab.named("Wazuh", defense.get("wazuh_version"))
-                    + " stock rules with the lab's decoder for snoopy, on "
+                    + f" stock rules{wazuh.but_for_raised(defense)} with the lab's decoder for snoopy, on "
                     + str(defense.get("manager")),
                     "rules": rules_loaded(folder, defense.get("manager") or "manager"),
                     "when": score.LIVE,
