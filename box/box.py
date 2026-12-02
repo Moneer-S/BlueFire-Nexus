@@ -854,9 +854,9 @@ def started_gateway(work: Path, running: list, script: list[dict] | None = None,
 
 
 def stopped_gateway(process: subprocess.Popen, seconds: float = GATEWAY_STOP_SECONDS) -> None:
-    """Stop the gateway the way it stops itself: on SIGTERM it takes no new connection, cuts the open
-    ones, and puts what was still in progress on record with what it cost (a request whose body was
-    still coming, a reply still going out). Only a gateway that has not ended `seconds` later is killed."""
+    """Tell the gateway to stop with SIGTERM and give it `seconds` to end by itself, so that what was still
+    in progress when the box went away can be put on record with what it cost before the records are read.
+    Only a gateway that has not ended by then is killed."""
 
     if process.poll() is not None:
         return

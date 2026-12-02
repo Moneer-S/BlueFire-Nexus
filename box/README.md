@@ -457,14 +457,12 @@ paired one to one, the line fails and names them; it never guesses.
   frames it judged dropped are as many as the rules' own counter at the box's
   port counted. A record that missed frames says so here, with the numbers.
 
-When the box has powered off, `box.py` stops the gateway with SIGTERM before
-it reads the records. The gateway then takes no new connection, cuts the open
-ones, and gives each request still in progress 10 seconds to be put on record
-with what it cost: a body still coming ends short and is refused for it, and
-a reply still going out is cut where it stands and costs what was held for
-it. Only a gateway that has not ended 15 seconds later is killed. Before
-this, the gateway was killed outright, and such a request or reply was on no
-line of its record.
+When the box has powered off, `box.py` tells the gateway to stop with SIGTERM
+before it reads the records, and gives it 15 seconds to end by itself, so that
+a request or a reply still in progress when the box went away can be put on
+its record with what it cost. Only a gateway that has not ended by then is
+killed. Before, `box.py` killed it outright, and such a request or reply was
+on no line of the record.
 
 In [run 46873207744](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46873207744)
 the list had 20,430 lines. Three parts of it: where the box makes its own

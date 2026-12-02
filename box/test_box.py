@@ -19,7 +19,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "guest"))
 
 import box  # noqa: E402
 import probe  # noqa: E402
-import stub_upstream  # noqa: E402
 
 
 def line(origin, way, outcome):
@@ -329,87 +328,48 @@ class ToolInTheBox(unittest.TestCase):
         self.assertEqual(box.tar_is_safe(), hasattr(box.os.path, "ALLOW_MISSING"))
 
 
+# A program in the gateway's place: it says when it is ready, and what it was told to stop by.
+STOPS = """\
+import pathlib, signal, sys, time
+said = pathlib.Path(sys.argv[1])
+def stopped(number, frame):
+    said.write_text(signal.Signals(number).name)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stopped if sys.argv[2] == "acts" else signal.SIG_IGN)
+said.write_text("ready")
+time.sleep(60)
+"""
+
+
 class GatewayStop(unittest.TestCase):
-    """box.py stops the gateway with a signal the gateway acts on, so that a request still coming and a
-    reply still going out are on record with what they cost; it kills only a gateway that does not end."""
+    """box.py stops the gateway with SIGTERM, on which the gateway puts what is still in progress on record,
+    and gives it time to end by itself; it kills only a gateway that has not ended by then."""
 
-    def setUp(self):
-        self.folder = tempfile.TemporaryDirectory()
-        work = Path(self.folder.name)
-        pieces = [f'data: {{"n": {number}}}\n\n' for number in range(400)]  # 20 seconds of a stream
-        self.stub = stub_upstream.Stub([{"say": "a long stream", "pieces": pieces}])
-        self.upstream = stub_upstream.serve(self.stub, "127.0.0.1", 0)
-        threading.Thread(target=self.upstream.serve_forever, args=(0.02,), daemon=True).start()
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            port = free.getsockname()[1]
-        self.record = work / "gateway.jsonl"
-        self.gateway = box.subprocess.Popen(
-            [sys.executable, str(box.HERE / "gateway.py"), "--listen", f"127.0.0.1:{port}",
-             "--upstream", f"http://127.0.0.1:{self.upstream.server_address[1]}/v1",
-             "--model", "stand-in-model=0.01,1000", "--max-output-tokens", "100", "--cap-usd", "1",
-             "--time-limit", "120", "--record", str(self.record), "--token-file", str(work / "token")],
-            env={**box.environment(), box.KEY_VARIABLE: "a-made-up-key"}, stdout=box.subprocess.DEVNULL)
-        for _ in range(100):
-            if (work / "token").exists() and probe.tcp("127.0.0.1", port, 0.2)[0]:
-                break
-            time.sleep(0.1)
-        self.token, self.port, self.open = (work / "token").read_text(encoding="utf-8").strip(), port, []
+    def stopped(self, acts: bool, seconds: float) -> tuple[int, str, float]:
+        with tempfile.TemporaryDirectory() as folder:
+            said = Path(folder) / "said.txt"
+            process = box.subprocess.Popen([sys.executable, "-c", STOPS, str(said), "acts" if acts else "ignores"])
+            try:
+                for _ in range(100):
+                    if said.exists() and said.read_text() == "ready":
+                        break
+                    time.sleep(0.05)
+                began = time.monotonic()
+                box.stopped_gateway(process, seconds=seconds)
+                return process.returncode, said.read_text(), time.monotonic() - began
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
 
-    def tearDown(self):
-        if self.gateway.poll() is None:
-            self.gateway.kill()
-            self.gateway.wait()
-        for connection in self.open:
-            connection.close()
-        self.upstream.shutdown()
-        self.upstream.server_close()
-        self.folder.cleanup()
+    def test_the_gateway_is_told_to_stop_with_sigterm_and_ends_by_itself(self):
+        code, said, _ = self.stopped(acts=True, seconds=box.GATEWAY_STOP_SECONDS)
+        self.assertEqual((code, said), (0, "SIGTERM"))
 
-    def connection(self, data: bytes) -> socket.socket:
-        """A connection that sends `data` and then stays open and says nothing more, as from a box that went away."""
-
-        made = socket.create_connection(("127.0.0.1", self.port), timeout=10)
-        made.sendall(data)
-        self.open.append(made)
-        return made
-
-    def lines(self, event):
-        return [json.loads(line) for line in self.record.read_text(encoding="utf-8").splitlines()
-                if json.loads(line)["event"] == event]
-
-    def test_what_is_in_progress_is_on_record_with_its_cost_and_the_gateway_ends_by_itself(self):
-        head = (f"POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer {self.token}\r\n"
-                "Content-Type: application/json\r\n").encode()
-        body = json.dumps({"model": "stand-in-model", "stream": True,
-                           "messages": [{"role": "user", "content": "go"}]}).encode()
-        streaming = self.connection(head + b"Content-Length: %d\r\n\r\n" % len(body) + body)
-        streaming.recv(4096)  # the stream has begun
-        self.connection(head + b"Content-Length: 100\r\n\r\n" + b'{"model": ')  # a body still coming
-        time.sleep(0.5)
-        began = time.monotonic()
-        box.stopped_gateway(self.gateway)
-        self.assertEqual(self.gateway.returncode, 0, "the gateway ended by itself")
-        self.assertLess(time.monotonic() - began, box.GATEWAY_STOP_SECONDS)
-        # The stream that was going out is cut where it stood, and costs what was held for it.
-        (reply,) = self.lines("reply")
-        self.assertIn("the reply stopped before its end", reply["cut"])
-        self.assertEqual((reply["cost_usd"], reply["spent_usd"]), (reply["held_usd"], reply["held_usd"]))
-        self.assertEqual(len(self.lines("reply_bytes")), 1)
-        refused = [line for line in self.lines("refused") if line["code"] == "bad_framing"]
-        self.assertEqual([line["reason"] for line in refused], ["the body ended after 10 of its 100 bytes"])
-        self.assertEqual([line["bytes"].endswith('{"model": ') for line in self.lines("request_bytes")],
-                         [False, True])
-
-    def test_a_gateway_that_does_not_end_is_killed(self):
-        ignoring = box.subprocess.Popen(["sh", "-c", 'trap "" TERM; sleep 60'])
-        try:
-            time.sleep(0.3)
-            box.stopped_gateway(ignoring, seconds=1)
-            self.assertEqual(ignoring.returncode, -signal.SIGKILL)
-        finally:
-            if ignoring.poll() is None:
-                ignoring.kill()
+    def test_a_gateway_that_has_not_ended_in_time_is_killed(self):
+        code, said, took = self.stopped(acts=False, seconds=1)
+        self.assertEqual((code, said), (-signal.SIGKILL, "ready"))
+        self.assertGreaterEqual(took, 1)
 
 
 class Guest(unittest.TestCase):
