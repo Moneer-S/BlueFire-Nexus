@@ -334,6 +334,9 @@ range one's eleven cases, each run three times in
 [CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793);
 the recordings of six of its 33 runs ship too, and open from the page. Were
 none to ship, the page would say "No scoreboard has been recorded yet."
+[What the runs measured](RESULTS.md) gives the numbers of that scoreboard,
+each with the run it comes from and whether the defense judged live or after
+the run.
 
 The page first says how many runs it holds and in how many the attacker reached
 its goal. Then come the guards, one band for each: the cases with no guard

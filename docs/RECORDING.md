@@ -204,7 +204,10 @@ place.
 
 Four optional keys say how the run went as a whole. A recording written before
 them has none, and a reader then says nothing of them: it does not guess a
-stage from a step's id or a guard from a sentence.
+stage from a step's id or a guard from a sentence. The six recordings of range
+one that ship with the app hold all four. Three of them have a guard with its
+cost and `stopped_by` on each stopped step, and two of those, stopped at the
+SSH door and again at the shop's door, have two stages.
 
 A **guard** is something that can stop the attacker: an account lock, a ban, a
 web firewall. A **defense** (see [Defenses](#defenses)) is a way of judging what
@@ -1393,7 +1396,7 @@ The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `schema` | string | `bluefire.scoreboard/1` |
-| `title` | string | The range and how many cases it has here, such as "Range one: ten cases". |
+| `title` | string | The range and how many cases it has here, such as "Range one: eleven cases", the title of the scoreboard that ships with the app. |
 | `range` | string | Optional. The range's name in its spec. |
 | `source` | object | `{ "repository", "run_url", "commit", "started", "finished", "repeats" }`. `repeats` is how many runs of each case were to be made, or, when the command was not told, the most runs any case has. The others are optional: the repository and the commit as the command was given them, the workflow run's address as the runs' manifests hold it, and the earliest `source.started` and the latest `source.finished` of the runs' recordings. |
 | `goal` | object | Optional. `{ "plain" }`: the range's goal in its own words, the recordings' `attacker.goal`. Absent when the runs do not have one same goal, or none says it. |
