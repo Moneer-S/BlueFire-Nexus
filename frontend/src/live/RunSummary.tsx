@@ -3,7 +3,8 @@
 // recording, and where the recording comes from.
 
 import { useMemo } from "react";
-import type { Recording } from "./recording";
+import type { Recording, Score } from "./recording";
+import { goalWasReached } from "./recording";
 import type { Timeline } from "./playback";
 import type { RunFacts } from "./moment";
 import { firstAlertClock } from "./moment";
@@ -24,6 +25,18 @@ const ALERT_LEVELS = new Set(["high", "critical"]);
 function unseenLead(unit: string, count: number, judge?: string): string {
   if (judge) return count === 1 ? `${judge} did not see the ${unit}:` : `${judge} did not see ${count} ${unit}s:`;
   return count === 1 ? `The ${unit} nobody saw:` : `${count} ${unit}s nobody saw:`;
+}
+
+/**
+ * What the summary says under the attacker's goal. The score's own answer
+ * decides whether it was reached (`goalWasReached`), and the time is given
+ * where the recording has one: a goal reached in a recording whose time
+ * comparison is unverified has none. Only a recording that gives neither an
+ * answer nor a time is said not to say.
+ */
+export function goalSaid(score: Score): string {
+  if (goalWasReached(score)) return score.goal_seconds !== undefined ? `Reached ${elapsed(score.goal_seconds)} into the run.` : "Reached. Time unverified.";
+  return score.goal_reached === false ? "Not reached." : "The recording does not say it was reached.";
 }
 
 export function RunSummary({ recording, timeline, facts, judge, onSelect }: RunSummaryProps) {
@@ -146,7 +159,7 @@ export function RunSummary({ recording, timeline, facts, judge, onSelect }: RunS
             <dt>Goal</dt>
             <dd>
               <FreeText text={recording.attacker.goal} />
-              <small>{score.goal_seconds !== undefined ? `Reached ${elapsed(score.goal_seconds)} into the run.` : "The recording does not say it was reached."}</small>
+              <small>{goalSaid(score)}</small>
             </dd>
           </>
         ) : null}
