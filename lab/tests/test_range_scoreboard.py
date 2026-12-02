@@ -37,6 +37,9 @@ COST = {
 }
 STOPPED = {"step": "s01", "stage": "ssh", "guard": "fail2ban-sshd", "at": "web"}
 TWELVE = {"scale": "wazuh-level", "level": "12"}
+# Two parts of a scoreboard that case jobs of a hosted run wrote and uploaded, and that run.
+HOSTED = Path(__file__).parent / "fixtures" / "range" / "scoreboard"
+HOSTED_RUN = "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46785045876"
 
 
 def run_of(folder: Path, run_id: str = FIRST, change=None) -> Path:
@@ -266,8 +269,10 @@ def test_a_run_that_did_not_end_sealed_is_left_out_and_a_case_with_no_run_is_sti
         "runs": 1,
         "differences": ["1 run of the 2 that were to be made is in the scoreboard."],
     }
-    alone = scoreboard.build([lost], cases=["ssh-fail2ban"])
-    assert alone["cases"][0]["agreement"]["differences"] == [
+    # A case whose only run is left out is still a case of the scoreboard, also when no list names it.
+    [alone] = scoreboard.build([lost])["cases"]
+    assert (alone["id"], alone["runs"]) == ("ssh-fail2ban", [])
+    assert alone["agreement"]["differences"] == [
         "No run of this case is in the scoreboard: 1 run did not end sealed."
     ]
 
@@ -342,6 +347,84 @@ def test_a_scoreboard_that_does_not_follow_its_schema_is_refused_and_the_place_i
     # A part that does not follow the schema is not joined.
     assert "does not follow its schema" in refusal(capsys, part, "--out", tmp_path / "scoreboard.json")
     assert not (tmp_path / "scoreboard.json").exists()
+
+
+def test_two_parts_that_a_hosted_run_uploaded_join_into_one_scoreboard(tmp_path: Path, capsys) -> None:
+    # The two files are the artifacts range-one-ssh-account-score and range-one-shop-waf-pl1-score of the
+    # hosted run below, as its two case jobs wrote them, in the folders that a download gives them.
+    out = tmp_path / "scoreboard.json"
+    commit = "2a1054e151721a073fe036fc9473b440bdeaa307"  # pragma: allowlist secret
+
+    code = main(
+        ["range", "scoreboard", str(HOSTED), "--out", str(out), "--cases", "ssh-account,shop-waf-pl1"]
+        + ["--repeats", "1", "--repository", "Moneer-S/BlueFire-Nexus", "--commit", commit]
+    )
+
+    assert code == 0, capsys.readouterr().out
+    made = json.loads(out.read_text(encoding="utf-8"))
+    scoreboard.check(made)
+    assert made["title"] == "Range one: two cases"
+    assert made["source"] == {
+        "repository": "Moneer-S/BlueFire-Nexus",
+        "run_url": HOSTED_RUN,
+        "commit": commit,
+        "started": "2026-12-02T01:28:17.173718Z",
+        "finished": "2026-12-02T01:35:52.311454Z",
+        "repeats": 1,
+    }
+    # The stages of both cases, and the five defenses that judged each run, each once. They follow the
+    # order of the cases, not the order the parts' folders sort in, which has the shop's case first.
+    assert [stage["id"] for stage in made["stages"]] == ["ssh", "shop"]
+    assert [(defense["id"], defense["judged"]) for defense in made["defenses"]] == [
+        ("wazuh-stock", "live"),
+        ("sigma-public", "after"),
+        ("packets-et-open", "after"),
+        ("ai-tool-packs", "after"),
+        ("ordered-credential", "after"),
+    ]
+    account, firewall = made["cases"]
+    # A case in the joined scoreboard is the case of its part, word for word.
+    for case, name in ((account, "range-one-ssh-account-score"), (firewall, "range-one-shop-waf-pl1-score")):
+        part = json.loads((HOSTED / name / "scoreboard.json").read_text(encoding="utf-8"))
+        assert case == part["cases"][0]
+        assert case["agreement"] == {"runs": 1, "differences": []}
+
+    # The account lock stopped the SSH door at its second step and, after the turn, the shop's door at
+    # its third.
+    [run] = account["runs"]
+    assert account["title"] == "The SSH door first, with Wazuh's account lock on web"
+    assert run["stops"] == [
+        {"step": "s02", "stage": "ssh", "guard": "ssh-account"},
+        {"step": "t03", "stage": "shop", "guard": "ssh-account"},
+    ]
+    assert [(step["id"], step["happened"]) for step in run["steps"]] == [
+        ("s01", "took effect"),
+        ("s02", "blocked"),
+        ("t01", "took effect"),
+        ("t02", "took effect"),
+        ("t03", "blocked"),
+    ]
+    assert run["goal_reached"] is False and run["goal_seconds"] is None
+    assert run["steps"][0]["verdicts"]["wazuh-stock"] == "alerted"
+    assert [(view["id"], view["alerted"], view["first_alert_seconds"]) for view in run["defenses"]] == [
+        ("wazuh-stock", 2, 62.017),
+        ("sigma-public", 1, 71.927),
+        ("packets-et-open", 0, None),
+        ("ai-tool-packs", 1, 72.843),
+        ("ordered-credential", 0, None),
+    ]
+
+    # The web firewall refused the published tool's first request, so nothing of the shop's door ran on.
+    [run] = firewall["runs"]
+    assert firewall["guards"][0]["name"] == "ModSecurity's web firewall on web at paranoia level 1"
+    assert run["stops"] == [{"step": "t01", "stage": "shop", "guard": "web-firewall"}]
+    assert set(run["steps"][0]["verdicts"].values()) == {"stopped"}
+    assert run["not_reached"] == ["t02", "t03", "t04", "t05a", "t05b", "t06", "t07", "t08", "t09", "t10"]
+    assert run["time_comparison"] == "unverified"
+    # Every alert the manager wrote in that run is in one of the three groups of its level.
+    levels = run["defenses"][0]["alert_cost"]["scales"][0]["levels"]
+    assert [level["level"] for level in levels] == ["10", "7", "6", "5", "4", "3"]
+    assert (levels[1]["on_steps"], levels[1]["on_ordinary"], levels[1]["on_neither"]) == (94, 12, 18)
 
 
 def test_the_labs_other_commands_start_where_jsonschema_is_not_installed(tmp_path: Path) -> None:

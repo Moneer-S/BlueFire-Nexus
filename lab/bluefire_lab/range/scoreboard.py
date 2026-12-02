@@ -392,6 +392,19 @@ def join(
 
     range_name = one("range", [part.get("range") for part in parts])
     run_url = one("workflow run", [source.get("run_url") for source in sources])
+    named = {case["id"] for part in parts for case in part.get("cases") or []}
+    named |= {entry["case"] for part in parts for entry in part.get("left_out") or []}
+    order = list(dict.fromkeys(cases)) if cases else sorted(named)
+    strangers = sorted(named - {*order})
+    if strangers:
+        raise ScoreboardError(f"a run is of a case that was not to be made: {', '.join(strangers)}")
+    # The parts in the order of their cases, so that what is listed once (the stages, the defenses,
+    # a case's words) does not depend on the order the parts were found in.
+    place = {name: number for number, name in enumerate(order)}
+    parts = sorted(
+        parts,
+        key=lambda part: min((place[case["id"]] for case in part.get("cases") or []), default=len(order)),
+    )
     by_case: dict[str, dict] = {}
     left_out: dict[str, dict] = {}
     for part in parts:
@@ -404,10 +417,6 @@ def join(
                 kept["runs"].setdefault(run["run_id"], run)
         for entry in part.get("left_out") or []:
             left_out.setdefault(entry["run_id"], entry)
-    order = list(dict.fromkeys(cases)) if cases else sorted(by_case)
-    strangers = sorted(({*by_case} | {entry["case"] for entry in left_out.values()}) - {*order})
-    if strangers:
-        raise ScoreboardError(f"a run is of a case that was not to be made: {', '.join(strangers)}")
     listed = []
     for name in order:
         case = by_case.get(name) or {"runs": {}}

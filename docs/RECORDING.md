@@ -1227,7 +1227,7 @@ The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 | `title` | string | The range and how many cases it has here, such as "Range one: ten cases". |
 | `range` | string | Optional. The range's name in its spec. |
 | `source` | object | `{ "repository", "run_url", "commit", "started", "finished", "repeats" }`. `repeats` is how many runs of each case were to be made, or, when the command was not told, the most runs any case has. The others are optional: the repository and the commit as the command was given them, the workflow run's address as the runs' manifests hold it, and the earliest `source.started` and the latest `source.finished` of the runs' recordings. |
-| `stages` | array | The stages the runs entered, each once and as in a recording. |
+| `stages` | array | The stages the runs entered, each once and as in a recording, in the order the cases first enter them. |
 | `defenses` | array | Each defense that judged a run, once: `{ "id", "name", "judged" }` as in a recording. `judged` is `live` or `after`, and absent where the recording does not say. |
 | `cases` | array | The cases, in the order `--cases` gave them, or by id. See below. |
 | `left_out` | array | Each run that did not end sealed with exit code 0: `{ "case", "run_id", "plain" }`, where `plain` says how it ended and why. Such a run is not a result, and nothing of it is under `cases`. |
