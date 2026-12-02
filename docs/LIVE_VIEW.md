@@ -83,7 +83,8 @@ Linux machine shipped with the app is
   tooltip names their roles and says that none of them is a test or in the
   score of tests.
 - **Several defenses judge the same recorded step.** On an attack path, the
-  outcome of the run leads the head. The defense side of the map is headed
+  outcome of the run leads the head, under the race track (see "An attack
+  path's head says the outcome first" below). The defense side of the map is headed
   "Judged by" and names the chosen defense, then lists every defense with the
   current step's verdict and its alerted, seen, unseen and false-alert counts.
   Keys 1 through 8, or a row, choose a defense. The same step remains on
@@ -221,6 +222,41 @@ Linux machine shipped with the app is
   told, never the other way round. A file whose `score.first_alert_seconds`,
   or a step's `first_alert`, says otherwise is refused on import; the page
   shows what the alerts say.
+- **An attack path's head says the outcome first.** Under the race track, in
+  the race line's place and size, stands whether the attacker reached its goal:
+  "The attacker has not reached its goal." while the run plays, "The attacker
+  did not reach its goal." once it is over, and "The attacker reached its goal,
+  11:57.8 into the run." from the moment the goal is told; the goal's own words
+  are its tooltip. `score.goal_reached` decides it where the recording has it,
+  and `score.goal_seconds` gives only the time; a goal reached with no time, or
+  in a recording whose times are unverified, says "The attacker reached its
+  goal. Time unverified." Under it stands
+  where the attacker was stopped and by which guard, a sentence for each guard
+  that opens with its name: "Wazuh's account lock on web stopped step 2 at the
+  SSH door and step 5 at the shop's door." A run with no stop says "No step
+  stopped so far.", then "No step was stopped.", or "No guard was on in this
+  run." where the recording's list of guards is empty. The first alert is the detail under
+  that, smaller. A first alert on a step that a guard stopped says so ("first
+  alerted on step 2, which was stopped"): such a step counts as stopped, not as
+  alerted, so a defense can show a first alert beside 0 alerted, and the
+  table's column "Alerted" says the same in its tooltip. The outcome is said
+  once on each screen. Analyse leads with the same two lines, then lists the
+  guards (what each does, the steps it stopped and where, and what it cost
+  ordinary work, or "Not measured in this run."), then the defenses. A path
+  with no goal has no outcome to lead with, and its head leads with the first
+  alert as before. A recording whose `source.setup.time_comparison` is
+  `unverified` has no race track, no flag and no time: "Time unverified" stands
+  beside the first alert.
+- **Stages, and where the attacker turned.** Over the timeline each stage of
+  the run stands over its own steps with its number and its name, and once it
+  is over how much of its plan ran: "2 of 11 planned steps ran, 9 not reached".
+  The step's eyebrow names its stage. A stopped step's sentence names the guard
+  and gives the guard's own words ("Wazuh's account lock on web stopped this
+  step. The account webadmin had been locked on web, and web refused the
+  login."), and where the run turned, a line under it says where the attacker
+  went: "The attacker turned to the shop's door." The first step after a turn
+  says "The attacker turned here after step 2 was stopped at the SSH door."
+  The run's summary counts the planned steps that were never reached.
 - **A light takes a match's colour only once the match has fired.** What a
   sensor records travels as light to each rule engine. Where a rule engine ran
   live and raised a match a moment after the event, the event's light travels
@@ -287,16 +323,49 @@ same things as on one host, laid out for a network:
   map of one host "more" is said once ("+ 3 more for review · 1
   informational · launcher line, not counted"), so that the line keeps its
   reason inside the engine's box.
-- **The attack's path is the strongest line.** The hop of the step on screen
-  glows, with an arrowhead; each earlier hop keeps its arrowhead and grows
-  fainter the longer ago it was crossed. Beside each hop, never on its line and
-  a clear gap from it, lit or not, stand the numbers of the steps that crossed it ("5 · 9"), so the picture of
-  the goal tells the order of the attack. A step that stays on its host (no
+- **The attack's path is the strongest line.** The hops of one stage between
+  two hosts are one line, so two ways in to one host are two lines side by
+  side, each named once by its stage in small capitals ("THE SSH DOOR") where
+  the stage first sets out. A recording with no stages has one line for each
+  pair of hosts. The line of the step on screen glows, with an arrowhead; each
+  earlier one keeps its arrowhead and grows fainter the longer ago it was
+  crossed. Beside each line, never on it and a clear gap from it, lit or not,
+  stand the numbers of its steps ("5 · 9"), so the picture of the goal tells
+  the order of the attack. The layout places every line, its numbers and its
+  name for the whole run, so none of them moves from step to step; a stage's
+  name that finds no free place beside its line is left out, and the timeline
+  and the step's words still name the stage. A step that stays on its host (no
   `from`, or `from` the same host) lights a short bright arc on that host while
   it runs. The caption names a crossing step's hop in words beside its number:
   "from web to inet". A hop stays inside the map's drawn fields, under the
   column heads and above the fields' foot; where it has to go round a host's
   words, it takes the shorter way round.
+- **A guard stands at its host, and a stop is told where it happened.** Each
+  guard of the recording that names a host has an arc at that host, turned to
+  the lines that lead there, and a tag with its kind ("account lock", "web
+  firewall", or "guard" where the recording does not say); the tag's detail
+  gives the guard's name and what it does. A step that a guard stopped is drawn
+  on the line it tried: its own hop, or a hop of the session that carried its
+  command (`transport.hops`). That line ends at the guard's arc with a bar, and
+  the step's number keeps its place in the colour of a stop. From the step's
+  recorded end a card at the host tells the stop: "Stopped at web by Wazuh's
+  account lock on web", then the guard's own sentence (`stopped_by.plain`). The
+  host is the one the recording names (`stopped_by.at`), else the guard's host,
+  else the step's own. While the card stands, the host's badge makes way for
+  it, as the card says the badge's word; the guards' tags stay. What a guard
+  cost ordinary work is measured over the whole run, so the card says nothing
+  of it while the run plays; once the run is over, the card of its last step
+  adds "What it cost ordinary work" with the recording's own sentence
+  (`guards[].cost.plain`, which says how long the ordinary day it was counted
+  over was), and "Not measured in this run." for a guard whose recording gives
+  no such sentence: no figure is made up from counts, and none stands for an
+  unknown. The layout places the arcs, the tags and the cards with everything
+  else on the map, the same at every step, where they cover no host, name,
+  badge, count, other label or each other, and a tag keeps off the sensors'
+  lines and the links. In a map too short for a card to stand free, the card
+  stays whole inside the map and covers what it must. No recording that ships
+  with the app has a guard, so none of this is shown yet by a picture made in
+  CI.
 - **Each sensor's count is in words.** An agent that the defense's line names
   once has its count under its host's role: "agent · 8 events", or "agent ·
   1,404 kept" where the recording kept fewer of the step's events than were
@@ -313,10 +382,12 @@ same things as on one host, laid out for a network:
   the race line's time ("first alert 01:04.4").
 - **The goal is a place on the map.** The host where the path reached its goal
   has a white ring and a "goal reached" badge with the race line's white
-  diamond and its time ("goal reached 11:57.8"). The race line's sentence at
-  the goal says both facts, the attacker's first: "The attacker reached its
-  goal, “build's signing secret reaches inet”, 10 min 53 s after the first
-  alert, with no step stopped."
+  diamond and its time ("goal reached 11:57.8"). The head above the map says
+  the same at the goal, the outcome first: "The attacker reached its goal,
+  11:57.8 into the run.", under it "No step was stopped.", and under that the
+  first alert: "Wazuh with its stock
+  rules first alerted on step 1, 01:04.4 into the run, 10 min 53 s before the
+  goal."
 - **The step's words keep their room.** The log holds three lines on a
   network; lines a step leaves empty go to the story band below, which stands
   in the middle of its room, so no empty band opens between the log and the
@@ -368,14 +439,35 @@ A map of one host is drawn as before.
   [RECORDING.md](RECORDING.md)). A recording with defenses may hold 8 rule
   engines, of which each defense has at most 4: the map draws one defense's.
   A link from a host to itself, or one given twice, is refused the same way.
-- The map uses the room the screen gives it. A network that needs more room
-  than that makes the map taller, and the view then grows and the page
-  scrolls as in a small window: [Two modes](#two-modes) says where the play
-  button, the speeds, the clock and the timeline then stand, in the single
-  page and in the app, and
-  [What gives way in a short room](#what-gives-way-in-a-short-room) what goes
-  below the fold first. A map squeezed to no height by the rows around it
-  still claims the least height it needs.
+- **The view fits the window's height, by one rule.** Where the window is
+  shorter than the head, the map at its least height, the step's words and the
+  transport need, the whole watch view is drawn smaller by the ratio of the two
+  heights, to a hundredth, so all of it stands in the window at one size: the
+  step's words never fall under the fold, and nothing on the map is cut off or
+  scrolls. Once drawn smaller in a window, the view is not drawn larger again
+  from one step to the next in it; a new window size works the ratio out
+  again. The map itself is never drawn under its own size, and on a large
+  stage it is drawn larger, up to 1.25 times, while it fits the height it has.
+  Range one's map with five defenses needs 586 pixels at its own size, for the
+  defense with four rule engines over the list of defenses, so a window as
+  tall as 1080 pixels already draws that view a little smaller. The same rule
+  holds for a map of one host. Analyse is drawn at its own size: its tables
+  scroll in their own boxes. Only a small window (1100 pixels wide or less, or
+  700 high or less)
+  lets the view grow with what it holds and the page scroll:
+  [Two modes](#two-modes) says where the play button, the speeds, the clock
+  and the timeline then stand, and
+  [What gives way in a short room](#what-gives-way-in-a-short-room) what gives
+  way first. A map squeezed to no height by the rows around it still claims
+  the least height it needs.
+- **The list of defenses keeps clear of the defense host.** Where several
+  defenses judge the run, the list of them stands at the foot of the defense's
+  side, under the defense host's words where the side has room under its foot.
+  The words that go with the list ("Switching limit: a sensor event between
+  steps can move the clock and live counts back to that step's end. The
+  completed Analyse result stays final.") stand under the list in room of their
+  own, and where the side has none they are the list's tooltip: they never lie
+  on the defense host or its name.
 - **Columns fit the window.** Two columns stand at least 112 pixels apart, and
   far enough apart for a stack of sensors' names and counts beside a host. The
   last column stands far enough from a defense host for its sensors' words.
@@ -485,64 +577,32 @@ A map of one host is drawn as before.
   detail of a step that got through without an alert also has "Fix this",
   which opens the same page.
 
-In a small window, or a large one zoomed in, and wherever a network's map
-needs more height than the window gives, the view grows with what it holds
-and the page scrolls; at phone width its bands stack. The network map keeps
-its least width and scrolls sideways inside its own box; nothing else scrolls
-sideways. Nothing is cut off beyond reach.
+In a small window (1100 pixels wide or less, or 700 high or less), or a large
+one zoomed in, the view grows with what it holds and the page scrolls; at
+phone width its bands stack. The network map keeps its least width and
+scrolls sideways inside its own box; nothing else scrolls sideways. Nothing is
+cut off beyond reach.
 
-On the single replay page the step's words and the transport (the play
+In any larger window the view fits the window, on the single replay page and
+in the app alike: the head, the step's words and the transport (the play
 button, the speeds, the clock and the timeline) stand in the window without
-scrolling, the transport at its foot, when the window is high enough for
-them. The page of the attack path shows each of its 11 steps that way at
-1280 by 720, 1366 by 768, 1440 by 900 and 1920 by 1080. The page of the run
-on one Linux machine shows each of its 91 steps that way at 1440 by 900 and
-1920 by 1080, and at the two lower sizes all but the steps whose words take
-the most lines. At 1366 by 768 that is one step, the hardened rerun of test
-50, whose words hold a sentence of two lines, the note of a lab alert and
-the pair that names its change. At 1280 by 720 it is 39 steps: the 28
-reruns, each with its pair under its outcome, and 11 tests whose words hold
-a sentence of two lines and the note of a lab alert; the other 52 fit. On a
-step that does not fit, the map reaches down to the transport and the step's
-words are below the fold as a whole (see
-[What gives way in a short room](#what-gives-way-in-a-short-room)): the page
-scrolls by 273 pixels to them at 1366 by 768, and by 190 to 270 pixels at
-1280 by 720. In a lower window still, the page scrolls wherever the view
-needs more height than the window gives. Where it scrolls, the transport
-stays at the foot of the window while watching, as the rest scrolls under
-it, so playing, pausing and moving on the timeline stay in reach.
-
-The app's page of a recorded run stands under the app's top bar and a line
-that names the run, and needs a window 860 pixels high. At 1440 by 900 and
-1920 by 1080 it does not scroll, and shows the step's words and the transport
-as the single page does. In a lower window the page scrolls by what it lacks,
-and the transport reaches below the window until the page is scrolled: at
-1366 by 768 the page scrolls by 92 pixels and the transport is below the
-window, all but its top 2 or 3 pixels on the run on one Linux machine, and on
-the attack path the last line of the step's words is at the window's edge; at
-1280 by 720 it scrolls by 140
-pixels, and the hint is below the window with the transport, and on most
-steps the outcome's line is at the window's edge or below it. Scrolled to its
-end, the page shows the transport whole at the foot of the window. On a step
-whose words need more height than the view has there, the view's own box
-scrolls too, as the single page does: the map reaches down to the transport,
-and the step's words are below the fold as a whole. That is 2 of the 91
-steps of the run on one Linux machine at 1366 by 768, the hardened reruns of
-tests 16 and 50, which their changes did not stop, and 22 at 1280 by 720,
-all of them reruns. In a window 700 pixels high or lower the app's page
-takes the small window's layout of the single page: the transport stays at
-the foot of the window from the start, and a step's words that do not fit
-above it are below the fold as a whole.
+scrolling, the transport at its foot, and the map has the height left between
+them (see [How the map fits](#how-the-map-fits)). The app's page of a recorded
+run stands under the app's top bar and a line that names the run, and fits
+the window the same way down to a window 700 pixels high. At 1366 by 768 the
+app shows the attack path and the run on one Linux machine without scrolling
+the page or the map; where the view needs more height than that, it is drawn
+smaller as a whole (see [How the map fits](#how-the-map-fits)). In a small
+window the transport stays at the foot of
+the window while watching, as the rest scrolls under it, so playing, pausing
+and moving on the timeline stay in reach.
 
 ### What gives way in a short room
 
 The step's sentence, the line with its outcome (and "Fix this" where the step
 has it) and the hint under it never give way: the view takes no room from
 them. In watch mode they stand whole above the transport, without scrolling,
-on every step of both runs shipped with the app at 1440 by 900 and 1920 by
-1080, on the single page and in the app, and on the attack path's single page
-at 1366 by 768 and 1280 by 720 too. What a lower window does on the single
-page of the run on one Linux machine and in the app is said above. The band
+in every window larger than a small one (see above). The band
 that holds them keeps the height of its eyebrow, a
 sentence of two lines, the outcome's line and the hint at every step, so the
 map and the log stand still from step to step; a step whose words need more
@@ -560,20 +620,20 @@ in this order:
    all 19 in Analyse", "1,857 events recorded, 1,404 kept here, all 1,404 in
    Analyse", "1 event, listed in Analyse"; when some have, "N more in
    Analyse" counts those not shown.
-2. **The map takes less height**, down to its least: on a network, first the
-   height at which every row keeps room above its hosts for their badges, and
-   then, with the rows closer and a lower host's badge beside it, the least
-   height at which no host, name, count, badge or line lies on another any
-   more than at the roomier one.
-3. **Only then does the page scroll.** The map, never lower than its least
-   height, reaches down to the transport, so what does not fit, the step's
-   words, is below the fold as a whole and never cut in half by the
+2. **The map goes down to its least height**, the height at which no host,
+   name, count, badge or line lies on another. Below that, in a window the
+   view fills, the whole view is drawn smaller by the ratio of the window's
+   height to the height the view needs, so the step's words and the transport
+   stay in the window and the map is whole.
+3. **Only a small window lets the page scroll** (1100 pixels wide or less, or
+   700 high or less). There the map takes less height down to its least: on a
+   network, first the height at which every row keeps room above its hosts for
+   their badges, and then, with the rows closer and a lower host's badge
+   beside it, the least height at which no host, name, count, badge or line
+   lies on another any more than at the roomier one. Then the map, never lower
+   than its least height, reaches down to the transport, so what does not fit,
+   the step's words, is below the fold as a whole and never cut in half by the
    transport; scrolled to the end, every line of them stands whole above it.
-   This is the single page on the steps named above and in a lower window,
-   and the app's page in a window 700 pixels high or lower. Between that and
-   860 pixels the app's page scrolls for its own least height, and the view's
-   own box inside it scrolls this way where a step's words still do not fit,
-   as said above.
 
 The view measures its parts to decide this (`room.ts`); in a short window the
 band's words stand a little closer.

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { act, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveView } from "../src/live/LiveView";
-import { badgeBoxOf, defenseNoteBox, ENGINE_EDGE, layoutNetwork, leastHeights, markAlertedHosts, markGoalHost, pointOn, roleParts, zoneWidth } from "../src/live/networkLayout";
+import { badgeBoxOf, defenseNoteBox, ENGINE_EDGE, layoutNetwork, leastHeights, markAlertedHosts, markGoalHost, pointOn, roleParts, stopPlaces, zoneWidth } from "../src/live/networkLayout";
 import type { NetworkLayout } from "../src/live/networkLayout";
 import { planRoom } from "../src/live/room";
 import type { RoomParts } from "../src/live/room";
@@ -11,7 +11,7 @@ import { count, stepLabel, unitWord } from "../src/live/format";
 import { judgeAll } from "../src/live/defenses";
 import { EventLog } from "../src/live/EventLog";
 import { momentOf, runFacts, stepMatches } from "../src/live/moment";
-import { fitScale, hopsOf } from "../src/live/NetworkMap";
+import { doorsOf, fitScale } from "../src/live/NetworkMap";
 import { buildTimeline, frameAt, stepMatchesInFiringOrder } from "../src/live/playback";
 import { readRecording, timeOf } from "../src/live/recording";
 import type { Alert, Host, HostKind, Network, Recording, RecordingEvent } from "../src/live/recording";
@@ -29,25 +29,50 @@ describe("the watch view in a short room", () => {
   // above its host, and needs 319 px at the least.
   const parts = (room: number): RoomParts => ({ room, above: 147, band: 159, bar: 74, logHead: 34, logHeadAlone: 24, logLine: 26.6, most: 3, roomy: 365, least: 319 });
 
-  it("shows the log's three lines where the room holds them and the map at its roomy height", () => {
-    expect(planRoom(parts(900))).toEqual({ lines: 3, map: 365, scroll: false });
+  it("shows the log's three lines where the room holds them and the map at its roomy height, at the view's own size", () => {
+    expect(planRoom(parts(900))).toEqual({ lines: 3, map: 365, scroll: false, zoom: 1 });
   });
 
   it("gives up the log's lines first, one by one, while the map keeps its roomy height", () => {
     expect(planRoom(parts(850)).lines).toBe(2);
     expect(planRoom(parts(830)).lines).toBe(1);
-    expect(planRoom(parts(802))).toEqual({ lines: 0, map: 365, scroll: false });
+    expect(planRoom(parts(802))).toEqual({ lines: 0, map: 365, scroll: false, zoom: 1 });
   });
 
-  it("then lets the map go down to its least height, the step's words still above the transport", () => {
-    expect(planRoom(parts(760))).toEqual({ lines: 0, map: 319, scroll: false });
+  it("then lets the map go down to its least height, still at the view's own size", () => {
+    // The view needs 147 + 319 + 24 + 159 + 74 = 723 px with the map at its least.
+    expect(planRoom(parts(760))).toEqual({ lines: 0, map: 319, scroll: false, zoom: 1 });
+    expect(planRoom(parts(723)).zoom).toBe(1);
   });
 
-  it("only below that grows past the room, with the map reaching to the fold so the step's words are under it whole", () => {
-    const plan = planRoom(parts(700));
-    expect(plan.scroll).toBe(true);
-    // The story band starts where the transport stands, at the foot of the window, under the log's head: not cut in half by it.
-    expect(147 + plan.map + 24).toBe(700 - 74);
+  it("draws the whole view smaller in a window it fills that is shorter than that, so all of it stands in the window and the map keeps its least height", () => {
+    for (const room of [722, 700, 600, 500]) {
+      const plan = planRoom(parts(room));
+      expect(plan, `${room}`).toMatchObject({ lines: 0, map: 319, scroll: false });
+      // The head, the map, the log's head, the story band and the transport, drawn at the zoom, stand in the room.
+      const need = 147 + plan.map + 24 + 159 + 74;
+      expect(need * plan.zoom, `${room}`).toBeLessThanOrEqual(room);
+      // As large as that allows, to a hundredth.
+      expect(need * (plan.zoom + 0.01), `${room}`).toBeGreaterThan(room);
+    }
+  });
+
+  it("is drawn no larger than a size it is held to, and never smaller than half its own", () => {
+    expect(planRoom(parts(900), false, 0.9).zoom).toBe(0.9);
+    expect(planRoom(parts(200)).zoom).toBe(0.5);
+  });
+
+  describe("in a small window, where the view grows with what it holds", () => {
+    it("lets the map go down to its least height, the step's words still above the transport", () => {
+      expect(planRoom(parts(760), true)).toEqual({ lines: 0, map: 319, scroll: false, zoom: 1 });
+    });
+
+    it("only below that grows past the room, with the map reaching to the fold so the step's words are under it whole", () => {
+      const plan = planRoom(parts(700), true);
+      expect(plan.scroll).toBe(true);
+      // The story band starts where the transport stands, at the foot of the window, under the log's head: not cut in half by it.
+      expect(147 + plan.map + 24).toBe(700 - 74);
+    });
   });
 });
 
@@ -492,14 +517,17 @@ describe("a hop's numbers on the shipped path's map", () => {
     () => {
       const found: string[] = [];
       for (const { room, layout, value } of shippedLayouts("lab-range-one-path")) {
-        if (layout.single) continue;
+        // The numbers stand where the layout places them for the whole run, on the line the map draws for the hop.
+        const places = stopPlaces(layout);
+        if (!places) continue;
         for (let index = 0; index < value.steps.length; index += 1) {
-          for (const hop of hopsOf(value, layout, index)) {
-            const box = numbersBox(hop.numbers, hop.label);
+          for (const door of doorsOf(value, places, index)) {
+            const numbers = door.steps.map((item) => item.number).join(" · ");
+            const box = numbersBox(numbers, door.place.numbers);
             let nearest = Number.POSITIVE_INFINITY;
-            for (let u = 0; u <= 1; u += 0.005) nearest = Math.min(nearest, away(pointOn(hop.curve, u), box));
+            for (let u = 0; u <= 1; u += 0.005) nearest = Math.min(nearest, away(pointOn(door.place.curve, u), box));
             // The lit line is 3.2 px wide.
-            if (nearest < 1.6 + 3) found.push(`${room}, step ${index + 1}: "${hop.numbers}" ${nearest.toFixed(1)} px from its line`);
+            if (nearest < 1.6 + 3) found.push(`${room}, step ${index + 1}: "${numbers}" ${nearest.toFixed(1)} px from its line`);
           }
         }
       }

@@ -160,7 +160,11 @@ those shipped with BlueFire, then the imported ones, whatever their dates, each
 newest first. Each says what it is (a test list or an attack path), where and
 when it was recorded, "Shipped with BlueFire" or "Imported, not verified by
 BlueFire", its score in words, and "Still running" while its engine is still
-sending it. The runs of experiments from Build follow under **Experiment runs**.
+sending it. An attack path whose recording says whether the attacker reached
+its goal, or that a guard stopped a step, also says that outcome in the live
+view's words: "The attacker did not reach its goal. Wazuh's account lock on
+web stopped step 2 at the SSH door and step 5 at the shop's door." The runs of
+experiments from Build follow under **Experiment runs**.
 
 BlueFire ships one recorded attack path, listed first: **An attack path of 11
 steps through a network of 7 hosts**. Range one is a small network of

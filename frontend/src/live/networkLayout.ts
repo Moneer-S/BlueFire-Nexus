@@ -122,6 +122,50 @@ export interface DefenseSide {
   noteWidth: number;
   /** Where the list of defenses stands, when the map holds one (`StageHints.foot`): above the line about the sensors. */
   rows?: Box;
+  /**
+   * Where the words that go with the list (`StageHints.note`) stand: under it, in room of their own. Absent where
+   * that room would put the list on the defense host or its words: they are then left out.
+   */
+  limit?: Box;
+}
+
+/** The height of one line of the words under the list of defenses: 10 px words. */
+const LIST_NOTE_LINE = 13;
+
+/**
+ * Puts the list of defenses on the defense's side, above the line about the sensors, and the words that go with it
+ * under it. Those words take the free room under the side's foot, down to the map's, and the side is that much
+ * taller; where that room is short they push the list up, and where the list would then lie on a defense host or
+ * its words, they are left out and the list stays where it was.
+ */
+function placeList(side: DefenseSide, listTall: number, note: string | undefined, H: number, hosts: readonly HostNode[]): void {
+  const left = Math.round(side.box[0] + 16);
+  const right = Math.round(side.box[2] - 16);
+  const foot = side.box[3];
+  const rowsAt = (footY: number, under: number): Box => {
+    const rowsFoot = Math.round(footY - DEFENSE_NOTE - 2 - 6 - under);
+    return [left, rowsFoot - listTall, right, rowsFoot];
+  };
+  const plain = rowsAt(foot, 0);
+  const lowerBy = (by: number, rows: Box): void => {
+    side.box = [side.box[0], side.box[1], side.box[2], foot + by];
+    if (side.note) side.note = { x: side.note.x, y: side.note.y + by };
+    side.rows = rows;
+  };
+  // The list stands under the defense hosts' words where the side has room under its foot for that.
+  const free = Math.max(0, Math.floor(H - 4 - foot));
+  const words = hosts.filter((node) => node.host.kind === "defense").flatMap((node) => [circleBox(node, BADGE.ring - 1), labelBox(node)]);
+  const under = maxOf(words.filter((box) => box[0] < right && box[2] > left).map((box) => box[3] + 4), 0);
+  const clear = Math.min(free, Math.max(0, Math.ceil(under - plain[1])));
+  lowerBy(clear, rowsAt(foot + clear, 0));
+  if (!note) return;
+  const tall = Math.ceil(textWidth(note, 10) / Math.max(120, right - left - 10)) * LIST_NOTE_LINE + 6;
+  const lower = clear + Math.min(tall, free - clear);
+  const rows = rowsAt(foot + lower, tall);
+  // Pushed up for want of room under the foot, the list must not come to lie on a defense host or its words: its words are left out then.
+  if (lower - clear < tall && words.some((box) => overlap(rows, box) > 0)) return;
+  lowerBy(lower, rows);
+  side.limit = [left, rows[3] + 3, right, rows[3] + tall - 3];
 }
 
 /** The room the line at the foot of the defense's side takes: two lines of 11.5 px words. */
@@ -242,6 +286,8 @@ export interface NetworkLayout {
    * sensor, badge or link label. Empty for one host and no defense host.
    */
   silenceAt: Map<string, Point>;
+  /** What the run's stops ask of this map (`hintStops`), on a network: `stopPlaces` says where each thing stands. */
+  stops?: StopAsk;
 }
 
 /** The bottom of the column heads: nothing of the field but a badge reaches above it. */
@@ -494,6 +540,8 @@ export function markGoalHost(network: Network, id: string): void {
 export interface StageHints {
   engines: number[];
   list: string[];
+  /** Words that go with the list and stand under it, in room the layout keeps for them. */
+  note?: string;
 }
 
 const STAGE = new WeakMap<Network, StageHints>();
@@ -852,8 +900,7 @@ export function layoutNetwork(network: Network, width: number, height: number, s
     const foot = H - 4;
     const noteX = Math.round(left + 16);
     defenseSide = { box: [left, HEADS_BOTTOM + 4, right, foot], note: { x: noteX, y: Math.round(foot - DEFENSE_NOTE - 2) }, noteWidth: Math.round(right - 16 - noteX) };
-    const rowsFoot = Math.round(foot - DEFENSE_NOTE - 8);
-    defenseSide.rows = [noteX, rowsFoot - listTall, Math.round(right - 16), rowsFoot];
+    placeList(defenseSide, listTall, STAGE.get(network)?.note, H, [...hosts.values()]);
   }
   return {
     width: W,
@@ -2373,6 +2420,7 @@ function placeMany(network: Network, width: number, height: number, extra: numbe
   // Every link may carry the attack's path, and a hop's numbers stand beside its line: a network's name keeps clear of both.
   const anyLinkPoints = linkPoints.flat();
   const zoneLabels: Box[] = [];
+  const rooms = cardRooms(network, hostList);
   for (const { zone, members, box, hidden } of fields) {
     const words = zoneName(zone);
     if (hidden) {
@@ -2399,7 +2447,8 @@ function placeMany(network: Network, width: number, height: number, extra: numbe
       // A hop's numbers stand 13 px off its line, 24 by 16 px: no line runs within their reach of the name.
       !anyLinkPoints.some((point) => inBox(point, [place[0] - 28, place[1] - 22, place[2] + 28, place[3] + 22])) &&
       !linkLabelPoints.some((point) => inBox(point, place, 3));
-    const chosen = corners.find(free) ?? null;
+    // A corner outside the room over a host where the card of a stop stands comes first: the card then covers no field's name.
+    const chosen = corners.find((place) => free(place) && rooms.every((room) => overlap(place, room) === 0)) ?? corners.find(free) ?? null;
     if (chosen) {
       labels.push(chosen);
       zoneLabels.push(chosen);
@@ -2433,11 +2482,8 @@ function placeMany(network: Network, width: number, height: number, extra: numbe
     // The line starts at the field's inner left, under the defense host it names, and takes the field's inner width.
     const noteX = Math.round(left + 16);
     defenseSide = { box, note: { x: noteX, y: Math.round(foot - DEFENSE_NOTE - 2) }, noteWidth: Math.round(box[2] - 16 - noteX) };
-    // The list of defenses, where the map holds one: above that line, as wide as it.
-    if (listTall > 0) {
-      const rowsFoot = Math.round(foot - DEFENSE_NOTE - 2 - 6);
-      defenseSide.rows = [noteX, rowsFoot - listTall, Math.round(box[2] - 16), rowsFoot];
-    }
+    // The list of defenses, where the map holds one: above that line, as wide as it, with the words that go with it under it.
+    if (listTall > 0) placeList(defenseSide, listTall, stage?.note, H, [...hosts.values()]);
   }
   // Some recordings have no dedicated defense host. Their rule engines and
   // collection junction still form the defense side and hold the same list.
@@ -2447,7 +2493,8 @@ function placeMany(network: Network, width: number, height: number, extra: numbe
     const foot = drawnZones.length > 0 ? Math.max(...drawnZones.map((zone) => zone.box[3])) : H - 4;
     const box: Box = [left, HEADS_MANY + 4, W - ENGINE_EDGE + 14, foot];
     const noteX = Math.round(left + 16);
-    defenseSide = { box, note: { x: noteX, y: Math.round(foot - DEFENSE_NOTE - 2) }, noteWidth: Math.round(box[2] - 16 - noteX), rows: [noteX, Math.round(foot - DEFENSE_NOTE - 8 - listTall), Math.round(box[2] - 16), Math.round(foot - DEFENSE_NOTE - 8)] };
+    defenseSide = { box, note: { x: noteX, y: Math.round(foot - DEFENSE_NOTE - 2) }, noteWidth: Math.round(box[2] - 16 - noteX) };
+    placeList(defenseSide, listTall, stage?.note, H, [...hosts.values()]);
   }
 
 
@@ -2537,5 +2584,381 @@ function placeMany(network: Network, width: number, height: number, extra: numbe
     silence: { x: (sensorRight + junction.x) / 2, y: centerY },
     silenceAt,
     hushCovers,
+    stops: STOPS.get(network)?.ask,
   };
+}
+
+// ---------- stops on a network's map: the doors, the guards and the card of a stop ----------
+
+/** How far out from a host's edge its first guard's arc is drawn; each further guard of the host stands `GUARD_STEP` further out. */
+export const GUARD_OUT = 21;
+export const GUARD_STEP = 7;
+
+/**
+ * What a run's stops ask the map to place besides its network, the same for
+ * the whole run, so that nothing moves from step to step.
+ */
+export interface StopAsk {
+  /**
+   * The doors of the whole run, in the order they first open: the hops of one
+   * stage between one pair of hosts, the way they run. `numbers` are all the
+   * steps the door will carry by the end of the run, as the map writes them,
+   * and `title` its stage's name where the door is the stage's way in.
+   */
+  doors: { key: string; from: string; to: string; title: string | null; numbers: string }[];
+  /** The guards, in the recording's order: the host each stands at and the words on its tag. */
+  guards: { id: string; host: string; words: string }[];
+  /** The largest card a stop at each host shows. */
+  cards: { host: string; width: number; height: number }[];
+}
+
+export interface DoorPlace {
+  /** The door's line, from the host the steps came from to the host they came to. */
+  curve: Curve;
+  /** Where on the line the door is: where the line meets the arc of the guard at the host it leads to. */
+  gate: number;
+  /** The middle of the numbers of its steps. */
+  numbers: Point;
+  /** The middle of its stage's name, for the stage's way in. Null also where the name finds no free place beside the line. */
+  title: Point | null;
+}
+
+export interface GuardPlace {
+  /** The guard's arc round its host: its radius, and where it starts and ends, in degrees clockwise from the right. */
+  r: number;
+  from: number;
+  to: number;
+  /** The box of its tag. */
+  tag: Box;
+}
+
+export interface StopPlaces {
+  doors: Map<string, DoorPlace>;
+  guards: Map<string, GuardPlace>;
+  /** The box of the card of a stop at each host. */
+  cards: Map<string, Box>;
+}
+
+const STOPS = new WeakMap<Network, { ask: StopAsk; key: string }>();
+
+/**
+ * Says what a run's stops ask of the map of `network` (`StopAsk`). The layout
+ * keeps the room above a host for the card of a stop there, as it keeps a
+ * badge's, and places the doors, the guards and the cards (`stopPlaces`). An
+ * ask that differs from the last drops the layouts kept for the network.
+ */
+export function hintStops(network: Network, ask: StopAsk): void {
+  const key = JSON.stringify(ask);
+  if (STOPS.get(network)?.key === key) return;
+  STOPS.set(network, { ask, key });
+  keptLayouts.delete(network);
+}
+
+/** How far out from its centre a host's guards reach: its outermost arc. */
+function guardReach(node: HostNode, ask: StopAsk): number {
+  return node.r + GUARD_OUT + GUARD_STEP * Math.max(0, ask.guards.filter((guard) => guard.host === node.host.id).length - 1);
+}
+
+/** The room over each host a step is stopped at, where the card of the stop stands when nothing else is there: over the host's arcs, as wide and tall as the card. */
+function cardRooms(network: Network, hosts: readonly HostNode[]): Box[] {
+  const ask = STOPS.get(network)?.ask;
+  if (!ask) return [];
+  return ask.cards.flatMap((card): Box[] => {
+    const node = hosts.find((item) => item.host.id === card.host);
+    if (!node) return [];
+    const foot = node.y - guardReach(node, ask) - 5;
+    return [[node.x - card.width / 2, foot - card.height, node.x + card.width / 2, foot]];
+  });
+}
+
+/** The numbers of a door's steps as the map draws them at 11 px: a figure 7 px wide, the dot 4, a space 3, and 12 px tall. */
+function numbersSize(numbers: string): { w: number; h: number } {
+  return { w: [...numbers].reduce((sum, char) => sum + (/\d/.test(char) ? 7 : char === " " ? 3 : 4), 0), h: 12 };
+}
+
+/** A stage's name on its door: 10.5 px capitals, spaced. */
+function titleSize(title: string): { w: number; h: number } {
+  return { w: Math.ceil(title.length * 8.4) + 4, h: 13 };
+}
+
+/** The words on a guard's tag, with its mark before them: 10.5 px capitals in a pill. */
+function tagSize(words: string): { w: number; h: number } {
+  return { w: Math.ceil(words.length * 7.6) + 32, h: 18 };
+}
+
+/** A curve moved sideways by `distance`, more in its middle than at its ends: two doors between the same hosts part and meet again. */
+function besideCurve(curve: Curve, distance: number): Curve {
+  if (distance === 0) return curve;
+  const [a, b, c, d] = curve;
+  const length = Math.hypot(d.x - a.x, d.y - a.y) || 1;
+  const normal = { x: -(d.y - a.y) / length, y: (d.x - a.x) / length };
+  const move = (point: Point, share: number): Point => ({ x: point.x + normal.x * distance * share, y: point.y + normal.y * distance * share });
+  return [move(a, 0.5), move(b, 1.3), move(c, 1.3), move(d, 0.5)];
+}
+
+/** Pixels between two doors that share a pair of hosts, at the middle of their lines. */
+const DOOR_GAP = 26;
+
+/** The least distance from a point to a box: 0 inside it. */
+function awayFrom(point: Point, box: Box): number {
+  return Math.hypot(Math.max(box[0] - point.x, 0, point.x - box[2]), Math.max(box[1] - point.y, 0, point.y - box[3]));
+}
+
+/**
+ * Everything a network's map shows, always or at some step, as boxes: what a
+ * word or a card placed on the map must not cover. `words` are the hosts'
+ * names, roles and counts, the sensors and their words, the links' and
+ * fields' names, the heads, and the defense's side with its rule engines;
+ * `hosts` each host with the ring it wears when lit; `badges` the place of
+ * the badge of each host that wears one.
+ */
+function thingsOf(layout: NetworkLayout): { words: Box[]; hosts: Box[]; badges: Box[]; wires: Point[] } {
+  const names = layout.hosts.map(labelBox);
+  const sensors = layout.sensors.flatMap((node): Box[] => [node.over ? countBox(node.x, node.y, node.above, node.side) : smallWords(node), circleBox(node, 3)]);
+  const labels: Box[] = [];
+  for (const item of layout.links) {
+    if (!item.told || !item.link.label || item.zone !== null) continue;
+    const w = textWidth(item.link.label, 11) + 16;
+    labels.push([item.label.x - w / 2, item.label.y - 9, item.label.x + w / 2, item.label.y + 9]);
+  }
+  for (const zone of layout.zones) if (zone.drawn && zone.label) labels.push([zone.label.x, zone.label.y - 8, zone.label.x + zoneWidth(zone.words), zone.label.y + 8]);
+  // The defense's side is one thing: its head, the rule engines with their matches, the list of defenses and the line about the sensors.
+  const side: Box[] = layout.defenseSide ? [layout.defenseSide.box] : layout.detectors.map((node): Box => [node.x - node.r - 4, node.y - node.r - 4, layout.width, node.y + 70]);
+  const heads: Box = [0, 0, layout.width, HEADS_MANY];
+  // The sensors' lines, and every link the map always draws: a link of a field is drawn only where a door runs.
+  const wires = [...layout.sensorToJunction.values(), ...layout.hostToSensor.values(), ...layout.links.filter((item) => item.zone === null).map((item) => item.curve)].flatMap((curve) => samples(curve, 24));
+  // Only a host a step runs on, or the goal's, ever wears a badge.
+  const badges = layout.hosts.filter((node) => BADGED.has(node.host) || GOAL.has(node.host)).map(badgeBoxOf);
+  return { words: [...names, ...sensors, ...labels, ...side, heads], hosts: layout.hosts.map((node) => circleBox(node, BADGE.ring)), badges, wires };
+}
+
+const PLACED = new WeakMap<NetworkLayout, StopPlaces>();
+
+/**
+ * Where the layout puts what the run's stops ask for (`hintStops`): null for a
+ * map of one host, or when nothing was asked. Worked out once for a layout.
+ */
+export function stopPlaces(layout: NetworkLayout): StopPlaces | null {
+  if (layout.single || !layout.stops) return null;
+  let placed = PLACED.get(layout);
+  if (!placed) {
+    placed = placeStops(layout, layout.stops);
+    PLACED.set(layout, placed);
+  }
+  return placed;
+}
+
+/**
+ * Places what a run's stops add to a network's map, each where it covers
+ * nothing the map shows: the doors, side by side where two stages share a
+ * pair of hosts, with their steps' numbers and their stage's name; each
+ * guard's arc at its host, facing the doors that lead to it, and its tag; and
+ * the card of a stop at each host a step was stopped at. The places rest on
+ * the layout and the whole run alone, so they are the same at every step.
+ */
+function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
+  const W = layout.width;
+  const H = layout.height;
+  const nodes = new Map(layout.hosts.map((node) => [node.host.id, node]));
+  const things = thingsOf(layout);
+  const inSide = (id: string): boolean => nodes.get(id)?.host.kind === "defense";
+  const off = (box: Box): boolean => box[0] < 4 || box[2] > W - 4 || box[1] < HEADS_MANY || box[3] > H - 2;
+
+  // The doors. Lanes of one pair of hosts stand side by side: of the ways to spread them, the one whose lines keep furthest from every word and host.
+  const pairs = new Map<string, StopAsk["doors"]>();
+  for (const door of ask.doors) {
+    const key = door.from < door.to ? `${door.from}\n${door.to}` : `${door.to}\n${door.from}`;
+    pairs.set(key, [...(pairs.get(key) ?? []), door]);
+  }
+  const lanes = new Map<string, Curve>();
+  for (const group of pairs.values()) {
+    const first = group[0];
+    const base = first ? linkBetween(layout, first.from, first.to) : null;
+    if (!first || !base) continue;
+    const count = group.length;
+    const centred = group.map((_, index) => (index - (count - 1) / 2) * DOOR_GAP);
+    const shifts = count === 1 ? [0] : [0, DOOR_GAP / 2, -DOOR_GAP / 2, DOOR_GAP, -DOOR_GAP];
+    const ends = [nodes.get(first.from), nodes.get(first.to)];
+    let best: { score: number; curves: Curve[] } | null = null;
+    shifts.forEach((shift, order) => {
+      const curves = centred.map((beside) => besideCurve(base.curve, beside + shift));
+      let score = order * 0.5;
+      for (const curve of curves) {
+        for (const point of samples(curve, 40)) {
+          // Room for a door's words between its line and the nearest word: a line that only clears a word leaves them none.
+          for (const box of things.words) score += Math.max(0, 9 - awayFrom(point, box)) / 3;
+          for (const node of layout.hosts) if (!ends.includes(node) && within(point, node, node.r + BADGE.ring + 4)) score += 4;
+        }
+      }
+      if (!best || score < best.score) best = { score, curves };
+    });
+    const chosen = (best as { score: number; curves: Curve[] } | null)?.curves ?? [];
+    group.forEach((door, index) => {
+      const curve = chosen[index];
+      if (!curve) return;
+      // A door that runs the other way than its pair's first is the same line, read from its other end.
+      lanes.set(door.key, door.from === first.from ? curve : [curve[3], curve[2], curve[1], curve[0]]);
+    });
+  }
+  const doorPoints = [...lanes.values()].flatMap((curve) => samples(curve, 60));
+
+  // The card of a stop: over its host, where the badge stands, or the nearest place that covers nothing.
+  const cards = new Map<string, Box>();
+  for (const card of ask.cards) {
+    const node = nodes.get(card.host);
+    if (!node) continue;
+    const reach = guardReach(node, ask) + 5;
+    const { width: w, height: h } = card;
+    const label = labelBox(node);
+    const own = circleBox(node, reach - node.r);
+    const candidates: Box[] = [
+      [node.x - w / 2, node.y - reach - h, node.x + w / 2, node.y - reach],
+      [node.x - w * 0.25, node.y - reach - h, node.x + w * 0.75, node.y - reach],
+      [node.x - w * 0.75, node.y - reach - h, node.x + w * 0.25, node.y - reach],
+      [node.x - w / 2, label[3] + 6, node.x + w / 2, label[3] + 6 + h],
+      [node.x + reach + 6, node.y - h / 2, node.x + reach + 6 + w, node.y + h / 2],
+      [node.x - reach - 6 - w, node.y - h / 2, node.x - reach - 6, node.y + h / 2],
+    ];
+    for (let y = HEADS_MANY + 2; y <= H - 2 - h; y += 12) for (let x = 6; x <= W - 6 - w; x += 16) candidates.push([x, y, x + w, y + h]);
+    // The host's own badge makes way for the card, which says the badge's word; every other host's keeps its place.
+    const ownBadge = badgeBoxOf(node);
+    const taken = [
+      ...things.words.filter((box) => !(inSide(card.host) && layout.defenseSide && box === layout.defenseSide.box)),
+      ...things.hosts.filter((_, index) => layout.hosts[index] !== node),
+      ...things.badges.filter((box) => !box.every((value, index) => value === ownBadge[index])),
+      label,
+      own,
+    ];
+    let best: { score: number; box: Box } | null = null;
+    candidates.forEach((box, index) => {
+      const centre = { x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2 };
+      // A place inside the map always comes before one that leaves it: in a room too short for the card to stand free, it covers what it must and stays whole.
+      let score = (index < 6 ? index * 0.5 : 4 + Math.hypot(centre.x - node.x, centre.y - node.y) / 20) + (off(box) ? 1e9 : 0);
+      for (const other of taken) {
+        if (best && score >= best.score) return;
+        score += overlap(box, other) * 10;
+      }
+      // A door's line under the card would hide where the step was stopped; a sensor's line may run under it.
+      for (const point of doorPoints) if (inBox(point, box, 2)) score += 40;
+      for (const point of things.wires) if (inBox(point, box)) score += 0.05;
+      if (!best || score < best.score) best = { score, box };
+    });
+    const placed = (best as { score: number; box: Box } | null)?.box;
+    if (placed) cards.set(card.host, placed.map(Math.round) as Box);
+  }
+
+  // The guards: each an arc at its host, turned to the doors that lead there, and a tag where it covers nothing.
+  const guards = new Map<string, GuardPlace>();
+  const placedTags: Box[] = [];
+  for (const node of layout.hosts) {
+    const own = ask.guards.filter((guard) => guard.host === node.host.id);
+    if (own.length === 0) continue;
+    // Where the doors meet the host, as angles from its centre; with none, the arc faces up.
+    const angles = ask.doors.flatMap((door) => {
+      const curve = door.to === node.host.id ? lanes.get(door.key) : undefined;
+      if (!curve) return [];
+      const point = pointOn(curve, 0.92);
+      return [(Math.atan2(point.y - node.y, point.x - node.x) * 180) / Math.PI];
+    });
+    const middle = angles.length > 0 ? (Math.atan2(angles.reduce((sum, angle) => sum + Math.sin((angle * Math.PI) / 180), 0), angles.reduce((sum, angle) => sum + Math.cos((angle * Math.PI) / 180), 0)) * 180) / Math.PI : -90;
+    const half = 46 + Math.min(30, maxOf(angles.map((angle) => Math.abs(((angle - middle + 540) % 360) - 180)), 0));
+    const reach = guardReach(node, ask);
+    own.forEach((guard, index) => {
+      const r = node.r + GUARD_OUT + GUARD_STEP * index;
+      const size = tagSize(guard.words);
+      let best: { score: number; box: Box } | null = null;
+      // Round the host, from beside the arc's ends on, and further out where the nearest places are taken: the tag's near edge stands on a circle round the host.
+      // Last, just off the line straight across from the doors, where a sensor's line often leaves the host.
+      const turns = [half + 14, -half - 14, half + 34, -half - 34, half + 58, -half - 58, 180, 135, -135, 90, -90, 0, 160, -160, 150, -150];
+      [6, 22, 40, 60].forEach((further, ring) => {
+        turns.forEach((turn, order) => {
+          const angle = ((middle + turn) * Math.PI) / 180;
+          const at = { x: node.x + (reach + further) * Math.cos(angle), y: node.y + (reach + further) * Math.sin(angle) };
+          const x0 = Math.cos(angle) < -0.3 ? at.x - size.w : Math.cos(angle) > 0.3 ? at.x : at.x - size.w / 2;
+          const y0 = Math.sin(angle) < -0.5 ? at.y - size.h : Math.sin(angle) > 0.5 ? at.y : at.y - size.h / 2;
+          const box: Box = [x0, y0, x0 + size.w, y0 + size.h];
+          const near: Box = [box[0] - 4, box[1] - 6, box[2] + 4, box[3] + 6];
+          let score = order * 0.6 + ring * 2.5 + (off(box) ? 100_000 : 0);
+          // The tag stays on the map while the card of a stop stands beside it: it keeps clear of the card's place too.
+          for (const other of [...things.words, ...things.badges, ...cards.values(), ...placedTags]) score += overlap(near, other) * 10;
+          // Clear of every host and the ring it wears when lit, and of its own host's arcs: measured to the circle, not to its box.
+          for (const other of layout.hosts) {
+            const clear = other === node ? reach + 3 : other.r + BADGE.ring;
+            score += Math.max(0, clear - awayFrom(other, box)) * 60;
+          }
+          for (const point of doorPoints) score += Math.max(0, 7 - awayFrom(point, box)) * 40;
+          // A sensor's line under the tag reads as crossed out: a place further round the host comes first.
+          for (const point of things.wires) if (inBox(point, box, 3)) score += 25;
+          if (!best || score < best.score) best = { score, box };
+        });
+      });
+      const tag = ((best as { score: number; box: Box } | null)?.box ?? [node.x, node.y, node.x + size.w, node.y + size.h]).map(Math.round) as Box;
+      placedTags.push(tag);
+      guards.set(guard.id, { r, from: middle - half, to: middle + half, tag });
+    });
+  }
+
+  // The doors' words: the numbers of a door's steps near the host they lead to, its stage's name near where they set out, each beside its line.
+  const doors = new Map<string, DoorPlace>();
+  const placedWords: Box[] = [];
+  // `clear` says whether the place found covers no word, host, badge, card or tag and lies inside the map.
+  const beside = (curve: Curve, size: { w: number; h: number }, wanted: number): { point: Point; box: Box; clear: boolean } | null => {
+    let best: { score: number; point: Point; box: Box; clear: boolean } | null = null;
+    const own = Array.from({ length: 101 }, (_, index) => pointOn(curve, index / 100));
+    const taken = [...things.words, ...things.hosts, ...things.badges, ...cards.values(), ...placedTags, ...placedWords];
+    for (let u = 0.12; u <= 0.881; u += 0.04) {
+      const on = pointOn(curve, u);
+      const ahead = pointOn(curve, Math.min(1, u + 0.02));
+      const length = Math.hypot(ahead.x - on.x, ahead.y - on.y) || 1;
+      const normal = { x: -(ahead.y - on.y) / length, y: (ahead.x - on.x) / length };
+      for (const side of [-1, 1]) {
+        // Off the line by the reach of the words' box along the line's normal, then further where the line bends near.
+        let away = (size.w / 2) * Math.abs(normal.x) + (size.h / 2) * Math.abs(normal.y) + 6;
+        const boxAt = (distance: number): Box => {
+          const x = on.x + normal.x * side * distance;
+          const y = on.y + normal.y * side * distance;
+          return [x - size.w / 2, y - size.h / 2, x + size.w / 2, y + size.h / 2];
+        };
+        while (away < 60 && own.some((point) => awayFrom(point, boxAt(away)) < 6)) away += 1;
+        const box = boxAt(away);
+        const near: Box = [box[0] - 4, box[1] - 3, box[2] + 4, box[3] + 3];
+        // The place asked for is the best, above the line reads first; covering a word or a line costs far more than standing further along.
+        let score = Math.abs(u - wanted) * 12 + (box[1] > on.y ? 0.5 : 0) + (off(box) ? 100_000 : 0);
+        for (const other of taken) score += overlap(near, other) * 10;
+        for (const point of doorPoints) score += Math.max(0, 6 - awayFrom(point, box)) * 30;
+        for (const point of things.wires) if (inBox(point, box, 2)) score += 2;
+        if (!best || score < best.score) best = { score, point: { x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2 }, box, clear: !off(box) && taken.every((other) => overlap(box, other) === 0) };
+      }
+    }
+    return best;
+  };
+  // The numbers of every door first: they stand where the steps arrive. Then the stages' names.
+  const numbersAt = new Map<string, Point>();
+  for (const door of ask.doors) {
+    const curve = lanes.get(door.key);
+    const found = curve ? beside(curve, numbersSize(door.numbers), 0.72) : null;
+    if (!curve) continue;
+    if (found) placedWords.push(found.box);
+    numbersAt.set(door.key, found?.point ?? pointOn(curve, 0.72));
+  }
+  for (const door of ask.doors) {
+    const curve = lanes.get(door.key);
+    const to = nodes.get(door.to);
+    const numbers = numbersAt.get(door.key);
+    if (!curve || !to || !numbers) continue;
+    // Where the line meets the arc of the first guard of the host it leads to: found from the far end back.
+    let gate = 0.9;
+    for (let u = 1; u > 0.4; u -= 0.005) {
+      const point = pointOn(curve, u);
+      if (Math.hypot(point.x - to.x, point.y - to.y) >= to.r + GUARD_OUT) {
+        gate = u;
+        break;
+      }
+    }
+    // A stage's name that finds no free place beside its line is left out: the timeline and the step's words name the stage too.
+    const name = door.title === null ? null : beside(curve, titleSize(door.title), 0.28);
+    if (name?.clear) placedWords.push(name.box);
+    doors.set(door.key, { curve, gate, numbers, title: name?.clear ? name.point : null });
+  }
+  return { doors, guards, cards };
 }

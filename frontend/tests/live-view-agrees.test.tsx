@@ -74,7 +74,9 @@ describe("the end of the run, however it is reached", () => {
     // At once, before another frame plays: the view is at its end.
     const atEnd = () => {
       expect(text(container, ".lv-score-label")).toBe("steps alerted");
-      expect(text(container, ".lv-winning")).toBe("The attacker reached its goal, “Reach the last host”, 21 s after the first alert, with no step stopped.");
+      expect(text(container, ".lv-winning")).toBe("The attacker reached its goal, 00:21.0 into the run.");
+      expect(text(container, ".lv-path-where")).toBe("No step was stopped.");
+      expect(text(container, ".lv-path-detail")).toBe("The defense raised its first alert on step 1, 00:00.5 into the run, 21 s before the goal.");
       expect(container.querySelector(".lv-race .lv-track > .lv-flag.is-goal")).not.toBeNull();
     };
     atEnd();
@@ -92,7 +94,7 @@ describe("one clock, one name, on an attack path", () => {
     const value = path(3);
     const watch = open(value, { step: "1", at: 1.5, paused: true });
     expect(text(watch.container, ".lv-clock span")).toMatch(/^\d\d:\d\d\.\d into the run$/);
-    expect(text(watch.container, ".lv-winning")).toBe("The defense raised its first alert on step 1, 00:00.5 into the run.");
+    expect(text(watch.container, ".lv-path-detail")).toBe("The defense raised its first alert on step 1, 00:00.5 into the run.");
     expect(watch.container.textContent).not.toContain("after the first step began");
     watch.unmount();
     const analyse = open(value, { mode: "analyse" });
