@@ -3784,7 +3784,14 @@ class Run:
         archive = raw / self.spec.manager / "var" / "ossec" / "logs" / "archives"
         found = wazuh.events(wazuh.daily_files(archive)) if archive.exists() else []
         record["jobs"] = activity.count(
-            self.spec.activity, logs, found, self.addresses(), record["go"], record["stop"], counters
+            self.spec.activity,
+            logs,
+            found,
+            self.addresses(),
+            record["go"],
+            record["stop"],
+            counters,
+            run_start(self.out, self.manifest),
         )
         self.write()
 
@@ -4297,7 +4304,19 @@ def scored(
             if isinstance(entry, dict) and isinstance(entry.get("lock"), dict)
         },
         rules_raised=wazuh.but_for_raised(manifest.get("defense")),
+        since=run_start(out, manifest),
     )
+
+
+def run_start(out: Path, manifest: dict) -> float | None:
+    """The start of the run on the Docker daemon's clock, before the range had a container, as its
+    recording gives it (`recording.run_times`), or None when the run's files do not say."""
+
+    try:
+        started, _ = range_recording.run_times(out, manifest)
+        return datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp()
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
 
 
 def write_recording(out: Path, manifest: dict) -> None:

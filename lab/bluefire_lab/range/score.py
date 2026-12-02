@@ -643,13 +643,17 @@ def origins(
     go: dict[str, float] | None = None,
     stop: dict[str, float] | None = None,
     cleanups: list[Stretch] | None = None,
+    since: float | None = None,
 ) -> list[tuple[str, str | None]]:
     """The origin of each event, and the job's name for an ordinary one, in the order given.
 
-    An event of none of these is `unattributed` here: `ties` gives it to a step if it can.
+    `since` is the start of the run, which `activity.attribute` takes. An event
+    of none of these is `unattributed` here: `ties` gives it to a step if it can.
     """
 
-    sorted_ = activity.attribute(jobs, events, addresses or {}, go or {}, stop or {}) if jobs and go else {}
+    sorted_ = (
+        activity.attribute(jobs, events, addresses or {}, go or {}, stop or {}, since) if jobs and go else {}
+    )
     names = {job.name for job in jobs.jobs} if jobs else set()
     found: list[tuple[str, str | None]] = []
     for index, event in enumerate(events):
@@ -680,12 +684,13 @@ def attributed(
     cleanups: list[Stretch],
     uses: set[tuple[str, str]] | None,
     names: dict[str, str] | None = None,
+    since: float | None = None,
 ) -> list[tuple[str, str | None, str | None, str | None]]:
     """Each line's origin, job, step and tie: `origins`, then `tie` for what is left."""
 
     found = []
     for line, (origin, job) in zip(
-        lines, origins(lines, run_id, jobs, addresses, go, stop, cleanups), strict=True
+        lines, origins(lines, run_id, jobs, addresses, go, stop, cleanups, since), strict=True
     ):
         step = tied_by = None
         if origin == UNATTRIBUTED and steps:
@@ -2456,12 +2461,14 @@ def record(
     packet_capture: dict | None = None,
     suricata_image: str | None = None,
     rules_raised: str = "",
+    since: float | None = None,
 ) -> tuple[dict, dict | None]:
     """Write events.ecs.ndjson and alerts.ecs.ndjson from the manager's copied logs, and score the run.
 
     `logs` is the manager's copied logs folder, `path` the manifest's record of
-    the path, `uses` the (host, account) pairs the path uses and `names` each
-    host's container name. With a path,
+    the path, `uses` the (host, account) pairs the path uses, `names` each
+    host's container name and `since` the start of the run on the Docker
+    daemon's clock, when it is known (`activity.written_before`). With a path,
     the steps are written to steps.ecs.ndjson too, and the score has `path`,
     what the defense made of each step and the race (see `path_score`).
     Returns the manifest's `ecs` section, whose `error` says why the conversion
@@ -2516,8 +2523,8 @@ def record(
         record_ = activity_record or {}
         go, stop = record_.get("go") or {}, record_.get("stop") or {}
         steps, cleanups = stretches(path, out)
-        found = attributed(events, run_id, jobs, addresses, go, stop, steps, cleanups, uses, names)
-        own = attributed(alerts, run_id, jobs, addresses, go, stop, steps, cleanups, uses, names)
+        found = attributed(events, run_id, jobs, addresses, go, stop, steps, cleanups, uses, names, since)
+        own = attributed(alerts, run_id, jobs, addresses, go, stop, steps, cleanups, uses, names, since)
         picked, matched = alert_origins(alerts, events, found, own)
         places = matched_events(alerts, events)
         ids = [f"archive-{number}" for number in range(1, len(events) + 1)]

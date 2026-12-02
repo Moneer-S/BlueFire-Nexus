@@ -1171,15 +1171,19 @@ jobs:
 
       # What the scoreboard needs of this run, a few kilobytes of its manifest and recording, so
       # that the last job downloads no run folder. It is written and uploaded only once every
-      # gate above has passed: the scoreboard holds no run that failed one.
+      # gate above has passed: the scoreboard holds no run that failed one. The run's place among
+      # the runs of its case is this job's repeat index, so run 2 in the scoreboard is the job
+      # named "run 2 of 3" and the artifacts with the suffix -2.
       - name: Write this run's part of the scoreboard
         env:
           # Empty in every case but the one that raises stock Wazuh rules: there, shop-open.
           AGAINST: ${{ matrix.against }}
+          REPEAT: ${{ matrix.repeat }}
         run: |
           against=()
           if [ -n "$AGAINST" ]; then against=(--against "$AGAINST"); fi
-          "$LAB" range scoreboard "$OUT/run" --out "$RUNNER_TEMP/scoreboard/scoreboard.json" "${against[@]}"
+          "$LAB" range scoreboard "$OUT/run" --out "$RUNNER_TEMP/scoreboard/scoreboard.json" \
+            --repeat "$REPEAT" "${against[@]}"
 
       - name: Upload this run's part of the scoreboard
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1221,8 +1225,9 @@ jobs:
   # this same workflow run is the before. The lab's own comparison of the two recordings says
   # what it can credit to the change and what it cannot, and the two runs' own alert lines are
   # counted beside it. It runs whenever both cases ran, whatever else this start selected.
-  # Where a start by hand made each case more than once, it takes the first run of each, whose
-  # artifact has the name without a number, and its summary says so.
+  # Where a start by hand made each case more than once, it takes run 1 of each, the job whose
+  # repeat index is 1 and whose artifact has the name without a number, which is run 1 in the
+  # scoreboard too, and its summary says so.
   raised-rules-compare:
     name: raised Wazuh rules, before against after
     needs: [select-cases, range-one]
@@ -1262,7 +1267,7 @@ jobs:
           REPEATS: ${{ needs.select-cases.outputs.repeats }}
         run: |
           if [ "$REPEATS" != "1" ]; then
-            echo "This start made each case $REPEATS times. This job compares the first run of shop-open with the first run of shop-raised-rules." >> "$GITHUB_STEP_SUMMARY"
+            echo "This start made each case $REPEATS times. This job compares run 1 of shop-open with run 1 of shop-raised-rules: the jobs named run 1 of $REPEATS, which the scoreboard calls run 1." >> "$GITHUB_STEP_SUMMARY"
             echo >> "$GITHUB_STEP_SUMMARY"
           fi
           mkdir -p "$RUNNER_TEMP/compare/before" "$RUNNER_TEMP/compare/after"
