@@ -22,7 +22,28 @@
     "repeats": {"type": "integer", "minimum": 0}
    }
   },
+  "goal": {
+   "description": "The range's goal in its own words. Absent when the runs do not have one same goal.",
+   "type": "object",
+   "required": ["plain"],
+   "additionalProperties": false,
+   "properties": {"plain": {"$ref": "#/$defs/text"}}
+  },
   "stages": {"type": "array", "items": {"$ref": "#/$defs/stage"}},
+  "plan": {
+   "description": "Every planned step of every stage a run entered, a stage's steps together.",
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": ["id"],
+    "additionalProperties": false,
+    "properties": {
+     "id": {"$ref": "#/$defs/id"},
+     "stage": {"$ref": "#/$defs/id"},
+     "title": {"$ref": "#/$defs/text"}
+    }
+   }
+  },
   "defenses": {
    "type": "array",
    "items": {
@@ -91,6 +112,16 @@
     "plain": {"$ref": "#/$defs/text"},
     "first_stage": {"$ref": "#/$defs/id"},
     "guards": {"type": "array", "items": {"$ref": "#/$defs/guard"}},
+    "change": {
+     "description": "Only on a case that is another case with one change to a defense: the change, and the case it is compared with.",
+     "type": "object",
+     "required": ["plain"],
+     "additionalProperties": false,
+     "properties": {
+      "plain": {"$ref": "#/$defs/text"},
+      "against": {"$ref": "#/$defs/case_id"}
+     }
+    },
     "runs": {"type": "array", "items": {"$ref": "#/$defs/run"}},
     "agreement": {
      "type": "object",
@@ -127,7 +158,8 @@
        "step": {"$ref": "#/$defs/id"},
        "stage": {"$ref": "#/$defs/id"},
        "guard": {"$ref": "#/$defs/id"},
-       "at": {"$ref": "#/$defs/text"}
+       "at": {"$ref": "#/$defs/text"},
+       "plain": {"$ref": "#/$defs/text"}
       }
      }
     },
@@ -182,11 +214,14 @@
       "additionalProperties": false,
       "properties": {
        "id": {"$ref": "#/$defs/id"},
+       "name": {"$ref": "#/$defs/text"},
+       "judged": {"enum": ["live", "after"]},
        "alerted": {"$ref": "#/$defs/count"},
        "seen": {"$ref": "#/$defs/count"},
        "unseen": {"$ref": "#/$defs/count"},
        "false_alerts": {"type": ["integer", "null"], "minimum": 0},
        "first_alert_seconds": {"$ref": "#/$defs/seconds"},
+       "first_alert_step": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,64}$"},
        "alert_cost": {"$ref": "#/$defs/alert_cost"}
       }
      }
