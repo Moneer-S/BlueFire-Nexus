@@ -286,6 +286,12 @@ def main(arguments: list[str] | None = None) -> int:
     boarding.add_argument(
         "--summary", type=Path, help="a file to add the scoreboard's summary to, as Markdown"
     )
+    boarding.add_argument(
+        "--against",
+        metavar="CASE",
+        help="with one run folder whose run changed a defense: the case that is the same but for that "
+        "change, which the scoreboard then names as the case this one is compared with",
+    )
     retaining = actions.add_parser(
         "retain",
         help=(
@@ -349,6 +355,7 @@ def main(arguments: list[str] | None = None) -> int:
                 repository=options.repository,
                 commit=options.commit,
                 summary=options.summary,
+                against=options.against,
             )
         if options.action == "retain":
             return range_retain.main(options.run, options.spec, options.out)

@@ -1206,7 +1206,7 @@ of its recording, and every value of a run is copied from that recording.
 
 `bluefire-lab range scoreboard <path>... --out <file> [--cases <a,b,c>]
 [--repeats <1|2|3>] [--repository <owner/name>] [--commit <sha>] [--summary
-<file>]` writes it, and starts nothing. A path is a run folder, of which the
+<file>] [--against <case>]` writes it, and starts nothing. A path is a run folder, of which the
 command reads `manifest.json` and `recording.json` alone, a scoreboard written
 earlier, or a folder that holds either up to two folders deep. In the range's
 workflow each case's job writes the scoreboard of its own run, a few
@@ -1220,7 +1220,9 @@ The command checks what it writes, and every scoreboard it is given, against
 the JSON schema in `lab/bluefire_lab/range/scoreboard.schema.json`, and writes
 nothing that does not follow it. It refuses runs of two ranges or of two
 workflow runs, a run that was given no case, and, with `--cases`, a run of a
-case that is not among them.
+case that is not among them. `--against` goes with the one run folder of a
+run that changed a defense, where that case's job writes its part: it names
+the case that is the same but for the change.
 
 The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 
@@ -1230,7 +1232,9 @@ The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 | `title` | string | The range and how many cases it has here, such as "Range one: ten cases". |
 | `range` | string | Optional. The range's name in its spec. |
 | `source` | object | `{ "repository", "run_url", "commit", "started", "finished", "repeats" }`. `repeats` is how many runs of each case were to be made, or, when the command was not told, the most runs any case has. The others are optional: the repository and the commit as the command was given them, the workflow run's address as the runs' manifests hold it, and the earliest `source.started` and the latest `source.finished` of the runs' recordings. |
+| `goal` | object | Optional. `{ "plain" }`: the range's goal in its own words, the recordings' `attacker.goal`. Absent when the runs do not have one same goal, or none says it. |
 | `stages` | array | The stages the runs entered, each once and as in a recording, in the order the cases first enter them. |
+| `plan` | array | Optional. Every planned step of every stage a run entered, each once: `{ "id", "stage", "title" }` as in a recording's `plan`. A stage's steps stand together in their planned order, the stages in the order of `stages`. A run's `not_reached` names ids of it. |
 | `defenses` | array | Each defense that judged a run, once: `{ "id", "name", "judged" }` as in a recording. `judged` is `live` or `after`, and absent where the recording does not say. |
 | `cases` | array | The cases, in the order `--cases` gave them, or by id. See below. |
 | `left_out` | array | Each run that did not end sealed with exit code 0: `{ "case", "run_id", "plain" }`, where `plain` says how it ended and why. Such a run is not a result, and nothing of it is under `cases`. |
@@ -1243,12 +1247,22 @@ The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 | `title`, `plain` | string | The recording's `case.title` and `case.plain`, from the first run of the case. Absent for a case with no run. |
 | `first_stage` | string | The id of the stage the case's runs began on. Absent for a case with no run. |
 | `guards` | array | The guards that were on, each as in a recording without its `cost`. Empty when none was on, and absent for a case with no run. |
-| `runs` | array | One entry for each run of the case, in the order the runs started. |
+| `change` | object | Only on a case that is another case with one change to a defense: `{ "plain", "against" }`. `plain` is the change in one sentence, such as "Two stock Wazuh rules (31106 and 31171) raised to level 12.", made from what the run's manifest records of it. `against` is the id of the case that is the same but for the change; it is optional, and given by the workflow with `--against`. |
+| `runs` | array | One entry for each run of the case. See below for their order. |
 | `agreement` | object | Where the runs agreed. See below. |
 
 A guard is listed with its case, not once for the whole scoreboard, because
 two cases can word one guard differently: the web firewall has one id, and its
 name gives the paranoia level, which is 1 in some cases and 2 in others.
+
+A case's runs are in the order they started, which a run's id begins with. A
+sentence of `agreement` that says "run 2" means the second to start, which
+need not be the job that the workflow named run 2.
+
+A case with a `change` has the title of the case it changes, and its defenses
+are its own: the defense that runs the changed rules has another id and name
+than in the other cases (`wazuh-raised`, not `wazuh-stock`). So each entry of
+its runs' `defenses` carries that defense's `name` and `judged` as well.
 
 **A run** has:
 
@@ -1260,11 +1274,16 @@ name gives the paranoia level, which is 1 in some cases and 2 in others.
 | `time_comparison` | string | Only `unverified`, as in the recording's `source.setup`. The run then has no seconds. |
 | `goal_reached` | boolean | The recording's `score.goal_reached`. |
 | `goal_seconds` | number or null | The recording's `score.goal_seconds`, null where it has none. |
-| `stops` | array | Each step a guard stopped, in order: `{ "step", "stage", "guard", "at" }`, from the step's `stage` and `stopped_by`. All but `step` are optional. Empty when nothing was stopped. |
+| `stops` | array | Each step a guard stopped, in order: `{ "step", "stage", "guard", "at", "plain" }`, from the step's `stage` and `stopped_by`: the guard, the host where the step was refused, and what happened in one sentence. All but `step` are optional, and `at` is there only when the run says where. Empty when nothing was stopped. |
 | `steps` | array | Each step that ran, in order: `{ "id", "stage", "happened", "verdicts" }`. `happened` is the step's `happened.answer`, and `verdicts` holds each defense's `outcome` for the step under the defense's id. |
 | `not_reached` | array of strings | The ids of the planned steps that did not run. Absent when the recording has no `plan`. |
-| `guard_costs` | array | `{ "guard", "plain", "ordinary" }` for each guard whose `cost` the recording holds. Empty when it holds none, which does not mean that the guards cost nothing. |
-| `defenses` | array | For each defense of the recording, `{ "id", "alerted", "seen", "unseen", "false_alerts", "first_alert_seconds", "alert_cost" }`, from its `score` and its `alert_cost`. `false_alerts` and `first_alert_seconds` are null where the recording has none. |
+| `guard_costs` | array | `{ "guard", "plain", "ordinary" }` for each guard whose `cost` the recording holds, as it holds it. Empty when it holds none: the run did not measure what its guards cost, which does not mean that they cost nothing, and no zero is written for it. |
+| `defenses` | array | For each defense of the recording, `{ "id", "alerted", "seen", "unseen", "false_alerts", "first_alert_seconds", "first_alert_step", "alert_cost" }`, from its `score`, its verdicts and its `alert_cost`. `false_alerts` and `first_alert_seconds` are null where the recording has none. `first_alert_step` is the id of the step of the defense's first alert, the step whose `first_alert` is the earliest, and null when it alerted on no step; a recording whose time comparison is unverified gives the step and no seconds. In a case with a `change`, also `name` and `judged`. |
+
+`alerted` counts the steps whose outcome is `alerted`, and a step that a guard
+stopped has the outcome `stopped` also when a rule alerted on it. So a defense
+can have a first alert, with its step and its seconds, beside `alerted` 0: the
+alert was on a step that was stopped.
 
 **`agreement`** is `{ "runs", "same_stops", "same_goal", "same_verdicts",
 "differences" }`. `runs` is how many runs of the case the scoreboard holds. The

@@ -35,8 +35,16 @@ COST = {
     "plain": "5 of 23 ordinary SSH logins were refused.",
     "ordinary": [{"what": "SSH logins from the staff machine", "tried": 23, "refused": 5}],
 }
-STOPPED = {"step": "s01", "stage": "ssh", "guard": "fail2ban-sshd", "at": "web"}
+STOPPED = {
+    "step": "s01",
+    "stage": "ssh",
+    "guard": "fail2ban-sshd",
+    "at": "web",
+    "plain": "fail2ban had banned the attacker's address, and web refused the connection.",
+}
 TWELVE = {"scale": "wazuh-level", "level": "12"}
+# What a run's manifest holds when its manager ran a file that raises stock rules.
+RAISED = {"rules": ["31106", "31171"], "level": 12}
 # Two parts of a scoreboard that case jobs of a hosted run wrote and uploaded, and that run.
 HOSTED = Path(__file__).parent / "fixtures" / "range" / "scoreboard"
 HOSTED_RUN = "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46785045876"
@@ -75,8 +83,17 @@ def test_a_run_folder_is_one_run_of_its_case_and_says_what_its_recording_says(tm
     assert made["source"]["repeats"] == 1
     assert [stage["id"] for stage in made["stages"]] == ["ssh", "shop"]
     assert made["defenses"] == [{"id": "wazuh-stock", "name": "Wazuh with its stock rules", "judged": "live"}]
+    # What the runs share stands once, at the top: the goal in its own words and every planned step.
+    assert made["goal"] == {"plain": "the system's name is written down"}
+    assert made["plan"] == [
+        {"id": "s01", "stage": "ssh", "title": "SSH Credential Stuffing From Linux"},
+        {"id": "s03", "stage": "ssh", "title": "List OS Information"},
+        {"id": "t01", "stage": "shop", "title": "SSH Credential Stuffing From Linux"},
+        {"id": "t02", "stage": "shop", "title": "List OS Information"},
+    ]
     [case] = made["cases"]
     assert case["id"] == "ssh-fail2ban"
+    assert "change" not in case
     assert case["title"] == "The SSH door first, with fail2ban on web's SSH server"
     assert case["first_stage"] == "ssh"
     # The case's guards are without what they cost: that is a run's, and is in the run.
@@ -102,6 +119,7 @@ def test_a_run_folder_is_one_run_of_its_case_and_says_what_its_recording_says(tm
         "unseen": 1,
         "false_alerts": 0,
         "first_alert_seconds": None,
+        "first_alert_step": None,
         "alert_cost": json.loads(data)["defenses"][0]["alert_cost"],
     }
     # One run has nothing to agree with.
@@ -425,6 +443,143 @@ def test_two_parts_that_a_hosted_run_uploaded_join_into_one_scoreboard(tmp_path:
     levels = run["defenses"][0]["alert_cost"]["scales"][0]["levels"]
     assert [level["level"] for level in levels] == ["10", "7", "6", "5", "4", "3"]
     assert (levels[1]["on_steps"], levels[1]["on_ordinary"], levels[1]["on_neither"]) == (94, 12, 18)
+
+
+def test_a_defenses_first_alert_names_its_step_also_when_a_guard_stopped_that_step() -> None:
+    # Two steps as a recording tells them: a guard stopped the first, and a rule alerted on it all the same.
+    stopped = {"guard": "web-firewall", "plain": "The web firewall answered the request with HTTP 403."}
+    told = {
+        "id": FIRST,
+        "steps": [
+            {"id": "t01", "stage": "shop", "happened": {"answer": "blocked"}, "stopped_by": stopped},
+            {"id": "t02", "stage": "shop", "happened": {"answer": "took effect"}},
+        ],
+        "score": {"goal_reached": False},
+        "defenses": [
+            {
+                "id": "sigma-public",
+                "name": "Public Sigma rules on host logs",
+                "judged": "after",
+                "steps": {
+                    # Half a second apart, and the earlier time is written without its fraction.
+                    "t01": {"outcome": "stopped", "first_alert": "2026-12-02T01:23:57Z"},
+                    "t02": {"outcome": "alerted", "first_alert": "2026-12-02T01:23:57.5Z"},
+                },
+                "score": {"alerted": 1, "seen": 0, "unseen": 0, "first_alert_seconds": 72.187},
+            },
+            {
+                "id": "packets-et-open",
+                "steps": {"t01": {"outcome": "stopped"}, "t02": {"outcome": "seen"}},
+                "score": {"alerted": 0, "seen": 1, "unseen": 0},
+            },
+        ],
+    }
+
+    run = scoreboard.run_entry(told, "0" * 64)
+
+    # The stop carries the run's own sentence, and no host: this recording does not say where.
+    assert run["stops"] == [{"step": "t01", "stage": "shop", **stopped}]
+    # The run measured no guard's cost, so none is written: an absent cost is not a cost of zero.
+    assert run["guard_costs"] == []
+    first, second = run["defenses"]
+    assert (first["first_alert_seconds"], first["first_alert_step"]) == (72.187, "t01")
+    # A defense that alerted on nothing has no first alert, and says so with null.
+    assert (second["first_alert_seconds"], second["first_alert_step"]) == (None, None)
+    # The defenses of an ordinary case are named once, at the top of the scoreboard.
+    assert "name" not in first and "judged" not in first
+
+    # With the stopped step alone, the defense has a first alert beside no step counted as alerted.
+    del told["steps"][1], told["defenses"][0]["steps"]["t02"]
+    told["defenses"][0]["score"]["alerted"] = 0
+    alone = scoreboard.run_entry(told, "0" * 64)["defenses"][0]
+    assert (alone["alerted"], alone["first_alert_step"]) == (0, "t01")
+
+
+def test_a_case_with_a_change_names_it_the_case_it_is_compared_with_and_its_own_defenses(
+    tmp_path: Path, capsys
+) -> None:
+    def raised(manifest: dict) -> None:
+        manifest["case"] = "ssh-raised-rules"
+        manifest["defense"]["raised_rules"] = dict(RAISED)
+
+    changed = run_of(tmp_path / "changed", SECOND, raised)
+    plain = run_of(tmp_path / "plain")
+    for name, folder, more in (
+        ("ssh-raised-rules", changed, ["--against", "ssh-fail2ban"]),
+        ("ssh-fail2ban", plain, []),
+    ):
+        out = tmp_path / "parts" / f"range-one-{name}-score" / "scoreboard.json"
+        assert main(["range", "scoreboard", str(folder), "--out", str(out), *more]) == 0
+    capsys.readouterr()
+
+    made = scoreboard.build([tmp_path / "parts"], cases=["ssh-fail2ban", "ssh-raised-rules"])
+
+    unchanged, case = made["cases"]
+    assert case["change"] == {
+        "plain": "Two stock Wazuh rules (31106 and 31171) raised to level 12.",
+        "against": "ssh-fail2ban",
+    }
+    # Its runs name their own defenses, which are not those of the other cases.
+    [view] = case["runs"][0]["defenses"]
+    assert (view["name"], view["judged"]) == ("Wazuh with its stock rules", "live")
+    assert "change" not in unchanged
+    assert "name" not in unchanged["runs"][0]["defenses"][0]
+    # The two cases have one title, so the summary tells them apart by the change.
+    assert (
+        "| `ssh-raised-rules`: The SSH door first, with fail2ban on web's SSH server. Two stock Wazuh rules "
+        "(31106 and 31171) raised to level 12. Compared with `ssh-fail2ban`. |"
+    ) in scoreboard.markdown(made)
+
+    # The case to compare with is given with the one run folder of a run that changed a defense.
+    out = tmp_path / "refused.json"
+    assert "this run's manifest records no change" in refusal(
+        capsys, plain, "--out", out, "--against", "ssh-open"
+    )
+    assert "is given with that run's folder alone" in refusal(
+        capsys, changed, plain, "--out", out, "--against", "ssh-fail2ban"
+    )
+    assert "is not a case's name" in refusal(capsys, changed, "--out", out, "--against", "SSH open")
+    assert not out.exists()
+    # Without it, the change is still said, with no case to compare with.
+    assert scoreboard.build([changed])["cases"][0]["change"] == {
+        "plain": "Two stock Wazuh rules (31106 and 31171) raised to level 12."
+    }
+    one = {"rules": ["5710"], "level": 10}
+    rewrite(changed, lambda manifest: manifest["defense"].update(raised_rules=one))
+    assert scoreboard.build([changed])["cases"][0]["change"] == {
+        "plain": "One stock Wazuh rule (5710) raised to level 10."
+    }
+
+
+def test_the_plan_and_the_goal_at_the_top_are_those_of_all_the_runs(tmp_path: Path) -> None:
+    both = scoreboard.from_run(run_of(tmp_path / "run"))
+    # A second case that entered the shop's door alone, listed first.
+    shop = copy.deepcopy(both)
+    shop["cases"][0].update(id="shop-open", first_stage="shop")
+    shop["cases"][0]["runs"][0]["run_id"] = SECOND
+    shop["stages"] = [stage for stage in shop["stages"] if stage["id"] == "shop"]
+    shop["plan"] = [step for step in shop["plan"] if step.get("stage") == "shop"]
+
+    made = scoreboard.join([both, shop], cases=["shop-open", "ssh-fail2ban"])
+    scoreboard.check(made)
+
+    # A stage's steps stand together, the stages in the order the cases enter them, each step once.
+    assert [stage["id"] for stage in made["stages"]] == ["shop", "ssh"]
+    assert [(step["id"], step["stage"]) for step in made["plan"]] == [
+        ("t01", "shop"),
+        ("t02", "shop"),
+        ("s01", "ssh"),
+        ("s03", "ssh"),
+    ]
+    assert made["goal"] == {"plain": "the system's name is written down"}
+
+    # Runs of two goals have no one sentence: the scoreboard then gives none.
+    shop["goal"] = {"plain": "the shop's customers are read"}
+    assert "goal" not in scoreboard.join([both, shop])
+    # A part written before these keys has neither, and takes none from the others away.
+    del shop["goal"], shop["plan"]
+    older = scoreboard.join([both, shop], cases=["ssh-fail2ban", "shop-open"])
+    assert older["goal"] == both["goal"] and older["plan"] == both["plan"]
 
 
 def test_the_labs_other_commands_start_where_jsonschema_is_not_installed(tmp_path: Path) -> None:
