@@ -366,7 +366,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert 'contains("packet-capture was incomplete")' in defense_gate
     assert '"packet drops"' not in defense_gate
     assert '{name: "sqlmap", version: "1.8.4-1", role: "executor"}' in recording_gate
-    assert upload["name"] == "range-one-${{ matrix.case }}-run"
+    assert upload["name"] == "range-one-${{ matrix.case }}-run${{ matrix.run_suffix }}"
     assert upload["path"] == "${{ runner.temp }}/range-one-${{ matrix.case }}"
 
     gate_names = {step.get("name") for step in job["steps"]}
@@ -414,7 +414,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert '| sort) == ["left", "middle", "right"]' in host_gate
 
 
-def test_the_raised_rules_case_is_shop_open_with_one_file_and_is_compared_with_it() -> None:
+def test_the_raised_rules_case_is_shop_open_with_one_file_and_is_compared_with_it(tmp_path: Path) -> None:
     document = workflow()
     by_name = {item["case"]: item for item in ALL_CASES}
     stock, raised = by_name["shop-open"], dict(by_name["shop-raised-rules"])
@@ -448,10 +448,173 @@ def test_the_raised_rules_case_is_shop_open_with_one_file_and_is_compared_with_i
         step["with"]["name"] for step in compare["steps"] if "download-artifact" in step.get("uses", "")
     ]
     assert downloads == ["range-one-shop-open-run", "range-one-shop-raised-rules-run"]
-    said = named_step(compare, "Compare the two recordings")["run"]
+    comparing = named_step(compare, "Compare the two recordings")
+    said = comparing["run"]
     assert 'bluefire-lab" compare' in said and "--change detectors:pinned --two-runners" in said
+    # With more than one run of each case, its summary names the runs it compared.
+    assert comparing["env"]["REPEATS"] == "${{ needs.select-cases.outputs.repeats }}"
+    assert "compares the first run of shop-open with the first run of shop-raised-rules" in said
     assert "lab/tests/range_raised_rules.py" in named_step(compare, "Count each run's own alerts")["run"]
     assert named_step(compare, "Upload the comparison")["with"]["name"] == "range-one-raised-rules-compare"
+
+    # Where a manual run makes each case more than once, the job still finds both cases in the
+    # matrix, and the two names it downloads are those the first run of each case uploads under.
+    assert repeated(tmp_path, RAISED_RULES_CASES, "2").returncode == 0
+    matrix = outputs(tmp_path)["matrix"]
+    assert '"case":"shop-open"' in matrix and '"case":"shop-raised-rules"' in matrix
+    upload = named_step(job, "Upload the run")["with"]["name"]
+    assert [
+        upload.replace("${{ matrix.case }}", entry["case"]).replace(
+            "${{ matrix.run_suffix }}", entry["run_suffix"]
+        )
+        for entry in json.loads(matrix)["include"]
+        if entry["repeat"] == 1
+    ] == downloads
+
+
+def repeated(tmp_path: Path, cases: list[dict], repeats: str) -> subprocess.CompletedProcess[str]:
+    """Run the step that repeats the selected cases, as the workflow does; its outputs go to output.txt."""
+
+    script = named_step(workflow()["jobs"]["select-cases"], "Repeat the selected cases")["run"]
+    source = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    return subprocess.run(
+        [sys.executable, "-", str(tmp_path / "output.txt")],
+        input=source,
+        text=True,
+        capture_output=True,
+        check=False,
+        env={**os.environ, "MATRIX": json.dumps({"include": cases}), "REPEATS": repeats},
+    )
+
+
+def outputs(tmp_path: Path) -> dict[str, str]:
+    lines = (tmp_path / "output.txt").read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines)
+
+
+def test_every_run_but_a_manual_one_makes_each_selected_case_once(tmp_path: Path) -> None:
+    document = workflow()
+    step = named_step(document["jobs"]["select-cases"], "Repeat the selected cases")
+
+    assert document["on"]["workflow_dispatch"]["inputs"]["repeats"] == {
+        "description": "How many times to run every case",
+        "type": "choice",
+        "options": ["1", "2", "3"],
+        "default": "1",
+    }
+    # Only a manually started run has the input: every other run repeats nothing.
+    assert step["env"]["REPEATS"] == "${{ inputs.repeats || '1' }}"
+    assert repeated(tmp_path, ALL_CASES, "1").returncode == 0
+    found = outputs(tmp_path)
+    assert json.loads(found["matrix"]) == {
+        "include": [{**case, "repeat": 1, "run_suffix": "", "run_label": ""} for case in ALL_CASES]
+    }
+    assert found["cases"] == ",".join(case["case"] for case in ALL_CASES)
+    assert found["repeats"] == "1"
+
+
+def test_a_manual_run_can_make_every_case_three_times_under_names_of_their_own(tmp_path: Path) -> None:
+    job = workflow()["jobs"]["range-one"]
+
+    assert repeated(tmp_path, FAIL2BAN_CASES, "3").returncode == 0
+    found = outputs(tmp_path)
+    include = json.loads(found["matrix"])["include"]
+    assert [
+        (entry["case"], entry["repeat"], entry["run_suffix"], entry["run_label"]) for entry in include
+    ] == [
+        ("ssh-fail2ban", 1, "", ", run 1 of 3"),
+        ("ssh-fail2ban", 2, "-2", ", run 2 of 3"),
+        ("ssh-fail2ban", 3, "-3", ", run 3 of 3"),
+        ("shop-fail2ban", 1, "", ", run 1 of 3"),
+        ("shop-fail2ban", 2, "-2", ", run 2 of 3"),
+        ("shop-fail2ban", 3, "-3", ", run 3 of 3"),
+    ]
+    # A repeat is the same case with the same settings, and nothing else of a case changes.
+    assert all(
+        {key: entry[key] for key in case} == case
+        for case in FAIL2BAN_CASES
+        for entry in include
+        if entry["case"] == case["case"]
+    )
+    assert found["cases"] == "ssh-fail2ban,shop-fail2ban"
+    assert found["repeats"] == "3"
+    # Two runs of one case upload under different names: an artifact's name is taken once in a run.
+    assert job["name"] == "range one's ${{ matrix.case }} path, sealed and watched${{ matrix.run_label }}"
+    names = [
+        named_step(job, step)["with"]["name"]
+        for step in ("Upload the run", "Upload this run's part of the scoreboard")
+    ]
+    assert names == [
+        "range-one-${{ matrix.case }}-run${{ matrix.run_suffix }}",
+        "range-one-${{ matrix.case }}-score${{ matrix.run_suffix }}",
+    ]
+
+
+@pytest.mark.parametrize("repeats", ["0", "4", "two", ""])
+def test_a_number_of_repeats_other_than_one_two_or_three_is_refused(tmp_path: Path, repeats: str) -> None:
+    result = repeated(tmp_path, ALL_CASES, repeats)
+
+    assert result.returncode != 0
+    assert "repeats must be 1, 2 or 3" in result.stderr
+    assert not (tmp_path / "output.txt").exists()
+
+
+def test_the_scoreboard_is_made_from_the_parts_of_a_run_that_selected_every_case(tmp_path: Path) -> None:
+    document = workflow()
+    cases, board = document["jobs"]["range-one"], document["jobs"]["scoreboard"]
+
+    selected = document["jobs"]["select-cases"]["outputs"]
+    # The case jobs run the repeated cases; the last job is told which cases and how many runs were to be.
+    assert selected["matrix"] == "${{ steps.repeat.outputs.matrix }}"
+    assert selected["cases"] == "${{ steps.repeat.outputs.cases }}"
+    assert selected["repeats"] == "${{ steps.repeat.outputs.repeats }}"
+    assert selected["full"] == "${{ steps.select.outputs.full }}"
+    assert board["needs"] == ["select-cases", "range-one"]
+    # It runs when a case's job failed, and says then that the case has fewer runs than were to be made.
+    assert board["if"] == "${{ !cancelled() && needs.select-cases.outputs.full == 'true' }}"
+
+    # A case's job writes its part after its last gate and uploads it only when every step before passed.
+    names = [step.get("name") for step in cases["steps"]]
+    part = names.index("Write this run's part of the scoreboard")
+    assert names[part - 1] == "The complete run artifact stays bounded"
+    assert names[part + 1] == "Upload this run's part of the scoreboard"
+    assert "if" not in cases["steps"][part] and "if" not in cases["steps"][part + 1]
+    assert (
+        '"$LAB" range scoreboard "$OUT/run" --out "$RUNNER_TEMP/scoreboard/scoreboard.json"'
+        in cases["steps"][part]["run"]
+    )
+    assert cases["steps"][part + 1]["with"]["path"] == "${{ runner.temp }}/scoreboard/scoreboard.json"
+
+    download = named_step(board, "Download every run's part")["with"]
+    write = named_step(board, "Write the scoreboard")
+    assert download == {"pattern": "range-one-*-score*", "path": "${{ runner.temp }}/parts"}
+    assert write["env"] == {
+        "CASES": "${{ needs.select-cases.outputs.cases }}",
+        "REPEATS": "${{ needs.select-cases.outputs.repeats }}",
+        "COMMIT": "${{ github.event.pull_request.head.sha || github.sha }}",
+    }
+    assert 'range scoreboard "$RUNNER_TEMP/parts"' in write["run"]
+    assert '--cases "$CASES" --repeats "$REPEATS"' in write["run"]
+    assert named_step(board, "Upload the scoreboard")["with"]["name"] == "range-one-scoreboard"
+
+
+@pytest.mark.parametrize(
+    ("event_name", "full"), [("workflow_dispatch", "true"), ("pull_request", "false"), ("push", "false")]
+)
+def test_only_a_run_that_selected_every_case_is_said_to_be_full(
+    tmp_path: Path, event_name: str, full: str
+) -> None:
+    # A file that every case runs through: a push that changes it starts two cases, not all eleven.
+    result = run_case_selector(tmp_path, "lab/bluefire_lab/range/engine.py", event_name=event_name)
+
+    assert result.returncode == 0, result.stderr
+    assert outputs(tmp_path)["full"] == full
+
+
+def test_a_run_that_selected_no_case_repeats_none(tmp_path: Path) -> None:
+    assert repeated(tmp_path, [], "1").returncode == 0
+
+    assert outputs(tmp_path) == {"matrix": '{"include":[]}', "cases": "", "repeats": "1"}
 
 
 def test_pr_triggers_and_concurrency_keep_each_head_push_independent() -> None:

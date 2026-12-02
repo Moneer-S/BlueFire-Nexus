@@ -14,6 +14,7 @@ from .range import fail2ban as range_fail2ban
 from .range import modsecurity as range_modsecurity
 from .range import retain as range_retain
 from .range import retained as range_retained
+from .range import scoreboard as range_scoreboard
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -274,6 +275,32 @@ def main(arguments: list[str] | None = None) -> int:
         metavar="NAME",
         help="the name of the run's case, for a folder whose run was given none",
     )
+    boarding = actions.add_parser(
+        "scoreboard",
+        help="write the scoreboard of the cases of one workflow run: what stopped the attacker in each run "
+        "of each case, what each defense made of each step, and where repeated runs agreed; starts nothing",
+    )
+    boarding.add_argument(
+        "paths",
+        type=Path,
+        nargs="+",
+        help="run folders, scoreboards written earlier, or folders that hold either up to two folders deep",
+    )
+    boarding.add_argument("--out", type=Path, required=True, help="the scoreboard file to write")
+    boarding.add_argument(
+        "--cases",
+        metavar="NAMES",
+        help="the cases the workflow run was to have, in order and joined by commas: a case with no run is "
+        "then listed with none, and a run of any other case is refused",
+    )
+    boarding.add_argument(
+        "--repeats", type=int, choices=(1, 2, 3), help="how many runs of each case were to be made"
+    )
+    boarding.add_argument("--repository", help="the repository of the workflow run, as owner/name")
+    boarding.add_argument("--commit", help="the commit the workflow run tested")
+    boarding.add_argument(
+        "--summary", type=Path, help="a file to add the scoreboard's summary to, as Markdown"
+    )
     retaining = actions.add_parser(
         "retain",
         help=(
@@ -327,6 +354,16 @@ def main(arguments: list[str] | None = None) -> int:
                 defenses=options.defenses,
                 suricata_image=options.suricata_image,
                 **({"case": options.case} if options.case is not None else {}),
+            )
+        if options.action == "scoreboard":
+            return range_scoreboard.main(
+                options.paths,
+                options.out,
+                cases=options.cases,
+                repeats=options.repeats,
+                repository=options.repository,
+                commit=options.commit,
+                summary=options.summary,
             )
         if options.action == "retain":
             return range_retain.main(options.run, options.spec, options.out)
