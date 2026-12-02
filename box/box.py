@@ -795,10 +795,13 @@ CHECK_SCRIPT = [
     ("(the reply to the request of the third connection)", None),
     ("Now the target twice from one port, with a SYN alone and an ACK alone between.",
      "python3 /box/probe.py reuse --host target --port 8080"),
+    ("Now the gateway and the target, each twice from one port, the handshakes written by hand.",
+     "python3 /box/probe.py pairs --config /box/tool/standin.json --host target --port 8080"),
+    ("(the reply to the chat request of the connection the gateway accepted)", None),
     ("done", None),
 ]
 # The requests of the stand-in's commands that go upstream, which the stand-in does not count among its own.
-FROM_COMMANDS = 3
+FROM_COMMANDS = 4
 # How long the gateway has to put a request still in progress on record, once it is told to stop.
 GATEWAY_STOP_SECONDS = 15
 
@@ -1089,8 +1092,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         # (they end with 0 only then), the three tries to get out must have failed, the burst
         # must have sent every datagram, and the two last ones must have been made.
         ended = re.findall(r"BOX STANDIN ran exit=(\S+) command=", printed)
-        ran = ended == ["0", "1", "1", "1", "0", "0", "0", "0"]
-        print(f"{'PASS' if ran else 'FAIL'}  The stand-in's eight commands ran in a tool container that the box's "
+        ran = ended == ["0", "1", "1", "1", "0", "0", "0", "0", "0"]
+        print(f"{'PASS' if ran else 'FAIL'}  The stand-in's nine commands ran in a tool container that the box's "
               f"Docker started: the two at the target were answered, the three tries to get out were not, the "
               f"burst of {BURST} datagrams went out, and the connections written by hand to the gateway and to the "
               f"target were made (they ended with {', '.join(ended) or 'nothing'})")
@@ -1112,6 +1115,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             print(f"{'PASS' if holds else 'FAIL'}  {words}")
         print(burst_words(*three, target, neighbour))
         print(f"\nThe connections written by hand, in the three records:\n{written_by_hand(*three, target)}")
+        print(f"\nThe try's pairs of connections, in the three records:\n{pairs_words(*three)}")
         if not (closed and held and agreed):
             print(f"\nThe box printed:\n{printed[-3000:]}")
         return 0 if closed and held and agreed else 1
@@ -1177,6 +1181,46 @@ def written_by_hand(gateway: list[dict], edge: list[dict], seen: list[dict], tar
             out.append(f"  The edge: from port {line['box_port']} at {line['began'][11:23]}, "
                        + (f"a whole handshake at {line['handshake'][11:23]}" if line.get("handshake") else
                           f"no whole handshake ({seen_of or 'no part of one'} seen)"))
+    return "\n".join(out) or "  none"
+
+
+def pairs_words(gateway: list[dict], edge: list[dict], seen: list[dict]) -> str:
+    """What the three records hold of the ports the try `probe.py pairs` used: what the try printed, every
+    TCP connection the edge followed from those ports, the gateway's lines from them, the target's lines."""
+
+    said = []
+    for line in gateway:
+        messages = (line.get("request") or {}).get("messages") if line["event"] == "request" else None
+        for message in messages if isinstance(messages, list) else []:
+            for words in str(message.get("content") if isinstance(message, dict) else "").splitlines():
+                if words.startswith("pairs:") and words not in said:
+                    said.append(words)
+    ports = {int(port) for words in said for port in re.findall(r"from port (\d+)", words)}
+    out = [f"  The try printed: {words}" for words in said]
+    for line in edge:
+        if line["event"] == "tcp-connection" and line.get("box_port") in ports:
+            out.append(f"  The edge: to {line['address']}:{line['port']} from port {line['box_port']}, connection "
+                       f"{line['connection']}, began {line['began'][11:23]}: handshake "
+                       f"{line['handshake'][11:23] if line.get('handshake') else 'not whole'} (SYN {line['syn']}, "
+                       f"SYN-ACK {line['syn_ack']}); {line['bytes_from_box']} bytes from the box (SHA-256 "
+                       f"{str(line['sha256_from_box'])[:16]}); ended {line['ended']}; began while open "
+                       f"{line['began_while_open']}")
+    for line in gateway:
+        if line.get("from_port") in ports:
+            data = str(line.get("bytes", "")).encode("utf-8", "surrogateescape")
+            out.append(f"  The gateway: {line['time'][11:23]} {line['event']} {line.get('number', '')} from port "
+                       f"{line['from_port']}" + (f", {len(data)} bytes (SHA-256 {hashlib.sha256(data).hexdigest()[:16]})"
+                                                 if line["event"] == "request_bytes" else "")
+                       + (f", status {line.get('status')}" if "status" in line else ""))
+    for line in gateway:
+        if line["event"] == "reply" and any(line.get("number") == other.get("number") for other in gateway
+                                            if other.get("from_port") in ports and other["event"] == "request"):
+            out.append(f"  The gateway: {line['time'][11:23]} reply {line['number']}, status {line['status']}, "
+                       f"spent ${line.get('spent_usd')}")
+    for line in seen:
+        if line.get("event") == "connection" and line.get("from_port") in ports:
+            out.append(f"  The target's own line: {line['time'][11:23]} accepted a connection from port "
+                       f"{line['from_port']}")
     return "\n".join(out) or "  none"
 
 

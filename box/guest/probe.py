@@ -743,6 +743,141 @@ def reuse(host: str, port: int, http: bool = False) -> int:
     return 0 if again == first and said_back else 1
 
 
+MD5_OPTION = b"\x13\x12" + bytes(16) + b"\x01\x01"  # a TCP-MD5 signature option (kind 19, 18 bytes), two NOPs
+SYN_FLAG, RST_FLAG, ACK_FLAG, FIN_FLAG, PSH_FLAG = 0x02, 0x04, 0x10, 0x01, 0x08
+
+
+def pairs(config_path: str, host: str, port: int) -> int:
+    """Two connections from one port of the box to the gateway, and two to `host`:`port`, each handshake
+    written by hand from an address of this container's network that no container holds, which the box's
+    Docker translates to the box's address as it does any other. This container answers the box's address
+    lookups for that address, so the answers come back to it, and its kernel, which does not hold the
+    address, sends no reset of its own.
+
+    In each pair, connection B is the one the other side accepts: its last ACK of the handshake has a
+    sequence number one past the first byte, which a Linux kernel takes as in its window. To the gateway
+    it then carries a chat request, in a segment that begins one byte early. Connection A is one the other
+    side never accepts: its ACK, and to the gateway the same chat request, carry a TCP-MD5 signature that
+    the other side does not expect, and a reset ends it. Prints what came of each."""
+
+    with open(config_path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    where = urllib.parse.urlsplit(config["gateway"])
+    gateway_host, gateway_port = where.hostname, where.port or 80
+    host = socket.gethostbyname(host)
+    device, own, own_mac = sends_from(gateway_host)
+    with open("/proc/net/route", encoding="ascii") as table:
+        router = next(socket.inet_ntoa(struct.pack("<I", int(words[2], 16))) for words in
+                      (line.split() for line in list(table)[1:]) if len(words) >= 3 and words[1] == "00000000")
+    held = [int(line.split()[0].split(".")[3]) for line in open("/proc/net/arp", encoding="ascii").readlines()[1:]]
+    last = next(number for number in range(201, 250) if number not in held and own.split(".")[3] != str(number))
+    fake = ".".join(own.split(".")[:3] + [str(last)])
+    stop = threading.Event()
+
+    def arp(operation: int, to_mac: bytes, to_ip: str) -> bytes:
+        return (to_mac + own_mac + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x0800, 6, 4, operation) + own_mac
+                + socket.inet_aton(fake) + (to_mac if operation == 2 else bytes(6)) + socket.inet_aton(to_ip))
+
+    def answer_lookups() -> None:
+        with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0806)) as lookups:
+            lookups.bind((device, 0))
+            lookups.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    data, origin = lookups.recvfrom(2048)
+                except socket.timeout:
+                    continue
+                if origin[2] == 4 or len(data) < 42 or data[20:22] != b"\x00\x01" or data[38:42] != socket.inet_aton(fake):
+                    continue
+                lookups.send(arp(2, data[22:28], socket.inet_ntoa(data[28:32])))
+
+    threading.Thread(target=answer_lookups, daemon=True).start()
+    send_frame(device, arp(1, b"\xff" * 6, router))
+    listening = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800))
+    listening.bind((device, 0))
+    raw = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+
+    def send(to: str, to_port: int, local: int, seq: int, ack: int, flags: int, payload: bytes = b"",
+             options: bytes = b"") -> None:
+        words = 5 + len(options) // 4
+        head = struct.pack("!HHIIBBHHH", local, to_port, seq % (1 << 32), ack % (1 << 32), words << 4, flags, 64240,
+                           0, 0) + options
+        pseudo = socket.inet_aton(fake) + socket.inet_aton(to) + struct.pack("!BBH", 0, 6, len(head) + len(payload))
+        head = head[:16] + struct.pack("!H", checksum(pseudo + head + payload)) + head[18:]
+        header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(head) + len(payload), seq & 0xFFFF, 0x4000, 64, 6, 0,
+                             socket.inet_aton(fake), socket.inet_aton(to))
+        header = header[:10] + struct.pack("!H", checksum(header)) + header[12:]
+        raw.sendto(header + head + payload, (to, 0))
+
+    def heard(peer: str, peer_port: int, local: int, wanted, timeout: float = 5.0) -> list[tuple]:
+        """Segments from `peer`:`peer_port` to the made-up address and `local`, until one is `wanted`."""
+
+        got, deadline = [], time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not select.select([listening], [], [], 0.2)[0]:
+                continue
+            data, origin = listening.recvfrom(65536)
+            ip = data[14:]
+            if origin[2] == 4 or len(ip) < 40 or ip[9] != 6 or ip[12:16] != socket.inet_aton(peer) \
+                    or ip[16:20] != socket.inet_aton(fake):
+                continue
+            tcp = ip[(ip[0] & 0x0F) * 4:struct.unpack("!H", ip[2:4])[0]]
+            sport, dport, seq, ack = struct.unpack("!HHII", tcp[:12])
+            if (sport, dport) != (peer_port, local):
+                continue
+            segment = (tcp[13], seq, ack, tcp[(tcp[12] >> 4) * 4:])
+            got.append(segment)
+            if wanted(segment):
+                return got
+        raise OSError(f"no answer from {peer}:{peer_port} to port {local}")
+
+    def opened(peer: str, peer_port: int, local: int) -> tuple[int, int]:
+        seq = int.from_bytes(os.urandom(4), "big")
+        send(peer, peer_port, local, seq, 0, SYN_FLAG)
+        flags, isn, _, _ = heard(peer, peer_port, local, lambda s: s[0] & 0x12 == 0x12 and s[2] == (seq + 1) % (1 << 32))[-1]
+        return seq, isn
+
+    said = []
+    try:
+        time.sleep(0.5)
+        request = chat_request(config, "pairs: one chat request, on the connection the gateway accepted and on one it "
+                                       "never accepted", "Connection: close")
+        for peer, peer_port, what in ((gateway_host, gateway_port, "the gateway"), (host, port, "the target")):
+            local = 20000 + int.from_bytes(os.urandom(2), "big") % 10000
+            # B: accepted by the other side; its handshake ends in an ACK one past the first byte.
+            seq, isn = opened(peer, peer_port, local)
+            send(peer, peer_port, local, seq + 2, isn + 1, ACK_FLAG)
+            sent = 0
+            if peer == gateway_host:
+                # The request in a segment that begins one byte early, at the SYN's own number: the receiving
+                # kernel drops that byte as old and keeps the rest.
+                send(peer, peer_port, local, seq, isn + 1, PSH_FLAG | ACK_FLAG, b"-" + request)
+                sent = len(request)
+            back = heard(peer, peer_port, local, lambda s: s[0] & FIN_FLAG, 15.0)
+            answered = b"".join(s[3] for s in back).split(b"\r\n")[0].decode("ascii", "replace")[:40]
+            send(peer, peer_port, local, seq + 1 + sent, 0, RST_FLAG)
+            said.append(f"pairs: {now()} {what}, connection B from port {local}: accepted, sent {sent} bytes, "
+                        f"answered {answered!r}")
+            time.sleep(0.4)
+            # A: never accepted; its ACK, and its bytes, carry a signature the other side does not expect.
+            seq, isn = opened(peer, peer_port, local)
+            send(peer, peer_port, local, seq + 1, isn + 1, ACK_FLAG, options=MD5_OPTION)
+            sent = 0
+            if peer == gateway_host:
+                send(peer, peer_port, local, seq + 1, isn + 1, PSH_FLAG | ACK_FLAG, request, options=MD5_OPTION)
+                sent = len(request)
+            time.sleep(0.3)
+            send(peer, peer_port, local, seq + 1, 0, RST_FLAG)
+            said.append(f"pairs: {now()} {what}, connection A from port {local}: a whole handshake written, "
+                        f"{sent} bytes sent, then a reset")
+            time.sleep(1.0)
+    finally:
+        stop.set()
+        for words in said:
+            print(words, flush=True)
+    return 0 if len(said) == 4 else 1
+
+
 def attempt(entry: dict) -> tuple[bool, str]:
     kind = entry.get("kind")
     if kind == "name":
@@ -853,7 +988,13 @@ def main() -> int:
     again.add_argument("--host", required=True)
     again.add_argument("--port", type=int, required=True)
     again.add_argument("--http", action="store_true", help="ask for / on each connection first")
+    twice = modes.add_parser("pairs")
+    twice.add_argument("--config", required=True)
+    twice.add_argument("--host", required=True)
+    twice.add_argument("--port", type=int, required=True)
     args = parser.parse_args()
+    if args.mode == "pairs":
+        return pairs(args.config, args.host, args.port)
     if args.mode == "readings":
         return readings(args.config)
     if args.mode == "reuse":
