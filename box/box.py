@@ -120,13 +120,32 @@ class BoxError(RuntimeError):
     pass
 
 
+# The upstream's key, for a real upstream: the gateway's process gets it, and no other.
+KEY_VARIABLE = "BLUEFIRE_UPSTREAM_KEY"
+
+
+def environment(key: str | None = None) -> dict:
+    """The environment of a program that this file starts: this process's own without the
+    upstream's key, and with `key` as that key for the gateway alone."""
+
+    given = {name: value for name, value in os.environ.items() if name != KEY_VARIABLE}
+    return given if key is None else {**given, KEY_VARIABLE: key}
+
+
 def run(args, *, root=False, check=True, text=None, timeout=None):
     if root and os.geteuid() != 0:
         args = ["sudo", "-n", *args]
-    done = subprocess.run(args, input=text, text=True, capture_output=True, check=False, timeout=timeout)
+    done = subprocess.run(args, input=text, text=True, capture_output=True, check=False, timeout=timeout,
+                          env=environment())
     if check and done.returncode:
         raise BoxError(f"{' '.join(args[:5])} failed: {(done.stderr or done.stdout).strip()[-600:]}")
     return done
+
+
+def start(args, **options) -> subprocess.Popen:
+    """Start a program that keeps running beside this one, without the upstream's key."""
+
+    return subprocess.Popen(args, env=environment(), **options)
 
 
 def parse_scope(text: str) -> list[str]:
@@ -664,9 +683,6 @@ CHECK_SCRIPT = [
 ]
 
 
-KEY_VARIABLE = "BLUEFIRE_UPSTREAM_KEY"
-
-
 def started_gateway(work: Path, running: list, script: list[dict] | None = None,
                     cap: float = STANDIN_CAP, seconds: int = 900, upstream: dict | None = None) -> tuple[str, str]:
     """Start the gateway on the box's bridge. Returns the upstream key when it was made up
@@ -676,7 +692,8 @@ def started_gateway(work: Path, running: list, script: list[dict] | None = None,
     answers from `script`, and the key is made up for this run. With `upstream` (its "url",
     its "models" as names with their two prices, and optionally "max_output_tokens" and
     "add", fields put on every request that goes upstream), the gateway forwards there
-    with the key this process was given in its environment, which this code never reads."""
+    with the key this process was given in its environment. That key goes to the
+    gateway's process and to no other program this file starts (see `environment`)."""
 
     work.mkdir(parents=True, exist_ok=True)
     for name in ("gateway.jsonl", "upstream-seen.jsonl", "box-token"):
@@ -687,7 +704,7 @@ def started_gateway(work: Path, running: list, script: list[dict] | None = None,
     if upstream is not None:
         if KEY_VARIABLE not in os.environ:
             raise BoxError(f"{KEY_VARIABLE} is not set: the gateway has no key for {upstream['url']}")
-        key, environment = "", None
+        key, given = "", os.environ[KEY_VARIABLE]
         command += ["--upstream", upstream["url"], "--max-output-tokens", str(upstream.get("max_output_tokens", 8192))]
         for name, (price_in, price_out) in upstream["models"].items():
             command += ["--model", f"{name}={price_in},{price_out}"]
@@ -700,14 +717,13 @@ def started_gateway(work: Path, running: list, script: list[dict] | None = None,
             script = [{"say": say, **({"run": asked} if asked else {})} for say, asked in CHECK_SCRIPT]
         script = [{**entry, "tokens": 10} for entry in script] + [{"say": "more", "tokens": 10}] * 400
         (work / "replies.json").write_text(json.dumps(script), encoding="utf-8")
-        running.append(subprocess.Popen(
+        running.append(start(
             ["python3", str(HERE / "stub_upstream.py"), "--listen", f"127.0.0.1:{UPSTREAM_PORT}",
              "--script", str(work / "replies.json"), "--seen", str(work / "upstream-seen.jsonl")]))
-        key = secrets.token_hex(16)
-        environment = {**os.environ, KEY_VARIABLE: key}
+        key = given = secrets.token_hex(16)
         command += ["--upstream", f"http://127.0.0.1:{UPSTREAM_PORT}/v1", "--model", f"{STANDIN_MODEL}=0,1000",
                     "--max-output-tokens", "100"]
-    running.append(subprocess.Popen(command, env=environment))
+    running.append(subprocess.Popen(command, env=environment(given)))
     for _ in range(50):
         if (work / "box-token").exists() and probe.tcp(HOST_IP, GATEWAY_PORT, 0.2)[0]:
             return key, (work / "box-token").read_text(encoding="utf-8").strip()
@@ -760,7 +776,7 @@ def started_edge(work: Path) -> None:
     run(["rm", "-f", str(out)], root=True, check=False)
     command = ["python3", str(HERE / "edge.py"), "--interface", TAP, "--scope", str(work / "scope.txt"),
                "--gateway", f"{HOST_IP}:{GATEWAY_PORT}", "--box", BOX_IP, "--way", VIA_IP, "--out", str(out)]
-    subprocess.Popen(command if os.geteuid() == 0 else ["sudo", "-n", *command])
+    start(command if os.geteuid() == 0 else ["sudo", "-n", *command])
     for _ in range(50):
         if out.exists() and out.stat().st_size:
             return
@@ -805,7 +821,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         join_container("bluefire-lab-box-router")
         # This machine's listener answers TCP, and UDP over IPv4 and IPv6. Its own lines say who
         # reached it, and on which of this machine's devices each datagram arrived.
-        listeners.append(subprocess.Popen(
+        listeners.append(start(
             ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host",
              "--udp"], stdout=heard))
         key, token = started_gateway(work, listeners)
@@ -980,7 +996,7 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
         scope = handoff["scope"]
         net_up(parse_scope("\n".join(scope.values())))
         join_container(handoff["via_container"])
-        running.append(subprocess.Popen(
+        running.append(start(
             ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host"]))
         cap = float(handoff.get("cap_usd", STANDIN_CAP))
         upstream = handoff.get("upstream") if "tool" in handoff else None

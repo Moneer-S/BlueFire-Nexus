@@ -292,7 +292,10 @@ machine, outside the box. Nothing in this repository sets that mark, names
 such a tool, or fetches one, and checks in `test_box.py` show the refusals.
 
 For such a run the gateway forwards to a real upstream, with the key from its
-own environment. The operator can put fields of their own on every request
+own environment. `box.py` gives that key to the gateway's process alone: no
+other program it starts (QEMU, the listeners, the edge record, the Docker and
+network commands) has it in its environment, which a check in `test_box.py`
+shows. The operator can put fields of their own on every request
 that goes upstream, for example which hosts an aggregator may send it to; the
 box can neither set nor change them.
 

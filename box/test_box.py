@@ -179,6 +179,48 @@ class BroughtIn(unittest.TestCase):
         box.allowed_image("somebody/attack-tool:latest")
 
 
+class Key(unittest.TestCase):
+    """The upstream's key goes to the gateway's process, and to no other program that box.py starts."""
+
+    KEY = "upstream-key-of-this-check"
+
+    def setUp(self):
+        self.was = box.os.environ.get(box.KEY_VARIABLE)
+        box.os.environ[box.KEY_VARIABLE] = self.KEY
+
+    def tearDown(self):
+        box.os.environ.pop(box.KEY_VARIABLE, None)
+        if self.was is not None:
+            box.os.environ[box.KEY_VARIABLE] = self.was
+
+    def test_no_program_that_box_starts_has_it(self):
+        shown = [sys.executable, "-c", f"import os; print(os.environ.get('{box.KEY_VARIABLE}', 'not there'))"]
+        self.assertEqual(box.run(shown).stdout.strip(), "not there")
+        child = box.start(shown, stdout=box.subprocess.PIPE, text=True)
+        self.assertEqual(child.communicate(timeout=60)[0].strip(), "not there")
+
+    def test_the_gateway_alone_gets_it(self):
+        started = []
+
+        class Started:
+            def __init__(self, args, env=None, **options):
+                started.append((args, env or box.os.environ))
+                if "--token-file" in args:
+                    Path(args[args.index("--token-file") + 1]).write_text("token", encoding="utf-8")
+
+        real = box.subprocess.Popen, box.probe.tcp
+        box.subprocess.Popen, box.probe.tcp = Started, lambda *args: (True, "")
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                box.started_gateway(Path(folder), [], upstream={"url": "https://upstream.example/v1",
+                                                                "models": {"a-model": (1, 2)}})
+                made_up, _ = box.started_gateway(Path(folder), [])
+        finally:
+            box.subprocess.Popen, box.probe.tcp = real
+        keys = [(Path(args[1]).name, env.get(box.KEY_VARIABLE)) for args, env in started]
+        self.assertEqual(keys, [("gateway.py", self.KEY), ("stub_upstream.py", None), ("gateway.py", made_up)])
+
+
 class ToolInTheBox(unittest.TestCase):
     """What the box starts, and what comes back out of it."""
 
