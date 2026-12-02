@@ -60,3 +60,24 @@ for 2 raised to level 12 (31106, 31171)".
 
 The case `shop-raised-rules` of the `range one` workflow runs this, and the
 job after it compares it with the case `shop-open` of the same workflow run.
+
+## What one pair of runs gave
+
+In [run 46782373664](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46782373664)
+the two cases ran side by side, each on a runner of its own. Its artifact
+`range-one-raised-rules-compare` holds the counts.
+
+| | `shop-open`, stock rules | `shop-raised-rules`, this file |
+| --- | --- | --- |
+| The sqlmap step, t01 | seen, no alert at level 12 or higher | alerted |
+| First alert at level 12 or higher | none | rule 31106, 1.441 s after the step started |
+| Alerts of rules 31106 and 31171 on the step | 31 and 28, at level 6 | 31 and 28, at level 12 |
+| Alerts of the two rules on anything else | 0 | 0 |
+| Alerts at level 12 or higher on ordinary work | 0 | 0 |
+| The path reached its goal | 668.534 s after t01 started | 669.377 s after t01 started |
+
+The manager's rules alerted on none of the other 10 steps in either run, and
+no rule counted on ordinary work in either: the change added 0 alerts at level
+12 or higher there (8,894 ordinary events in the run without it, 8,906 in the
+run with it). The alert stops nothing, so the path reached its goal in both
+runs. This is one pair of runs: variation between runs is not yet shown.

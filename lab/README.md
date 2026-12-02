@@ -1967,6 +1967,17 @@ change and what stayed the same are not recorded, and each case builds its own
 images with fresh SSH keys, so the images differ as well. What the change did
 is read from the counts.
 
+In [run 46782373664](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46782373664)
+the manager with stock rules saw the sqlmap step `t01` and raised no alert at
+level 12 or higher on the whole route. The manager with the two rules raised
+alerted on `t01` 1.441 s after the step started, first by rule 31106: 59
+alerts at level 12 on that step (31 of rule 31106, 28 of rule 31171), none on
+the other 10 steps and none on ordinary work. Ordinary work has 0 alerts at
+level 12 or higher in both runs, so the change added 0 there. The path
+reached its goal in both, 668.534 s and 669.377 s after its first step
+started: the manager only alerts. `delta.md` of that run lists `t01` as
+"seen to alerted", with no verdict. This is one pair of runs.
+
 **A match.** Each match is an alert of the detector `sigma`, at the time of
 the event it matched and with no `raised` time, at the rule's own level; it
 counts as an alert at `high` or `critical`. It is tied as the manager's alerts
