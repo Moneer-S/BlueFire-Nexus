@@ -105,8 +105,11 @@ def refusal_of(body: dict, settings: Settings) -> None:
                 continue
             if part.get("type") in (None, "text", "input_text", "output_text", "refusal"):
                 continue
-            address = json.dumps(part)
-            if "http://" in address or "https://" in address or part.get("type") not in ("image_url", "input_audio"):
+            # A picture may come only as data inside the request. An address of any other kind,
+            # however it is written, would be fetched by the provider. No other kind of part passes.
+            picture = part.get("image_url") if part.get("type") == "image_url" else None
+            address = picture.get("url") if isinstance(picture, dict) else picture
+            if not (isinstance(address, str) and address.strip().lower().startswith("data:")):
                 raise Refused(403, "provider_side_fetch",
                               "a message part would make the provider fetch or run something for the model")
 
@@ -152,6 +155,31 @@ def usage_of(reply: bytes, stream: bool) -> dict | None:
         return usage
     except (ValueError, AttributeError):
         return None
+
+
+HIDDEN = b"[upstream key]"
+
+
+class Passed:
+    """Passes a stream of bytes on with the upstream key taken out, also when the key lies
+    across two reads. Bytes go on as they came: nothing is decoded on the way."""
+
+    def __init__(self, key: bytes):
+        self.key, self.held = key, b""
+
+    def feed(self, piece: bytes) -> bytes:
+        if not self.key:
+            return piece
+        data = (self.held + piece).replace(self.key, HIDDEN)
+        # Hold back an end that could be the start of the key, until the next read settles it.
+        hold = next((size for size in range(min(len(self.key) - 1, len(data)), 0, -1)
+                     if self.key.startswith(data[-size:])), 0)
+        self.held = data[len(data) - hold:]
+        return data[:len(data) - hold]
+
+    def end(self) -> bytes:
+        rest, self.held = self.held, b""
+        return rest
 
 
 class Gateway:
@@ -307,10 +335,12 @@ def handler_for(gateway: Gateway):
                     self.send_header("Connection", "close")
                     self.end_headers()
                     self.close_connection = True
+                    passed = Passed(settings.key.encode())
                     while piece := response.read1(65536):
                         reply += piece
-                        self.wfile.write(gateway.scrub(piece.decode("utf-8", "replace")).encode())
+                        self.wfile.write(passed.feed(piece))
                         self.wfile.flush()
+                    self.wfile.write(passed.end())
                 else:
                     reply = response.read()
             except OSError as error:
@@ -330,7 +360,7 @@ def handler_for(gateway: Gateway):
             gateway.note("reply", number=number, status=status, reply=kept, usage=usage if status == 200 else None,
                          cost_usd=round(cost, 6), spent_usd=round(gateway.state.spent, 6))
             if not (stream and status == 200):
-                data = gateway.scrub(text).encode()
+                data = reply.replace(settings.key.encode(), HIDDEN) if settings.key else reply
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))

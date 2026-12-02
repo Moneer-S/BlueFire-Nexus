@@ -11,6 +11,8 @@ can show that the upstream key reached it and that the box's token did not.
 The script is a JSON list. Each entry has "say" (the reply's text), optionally
 "run" (a command the reply asks its caller to run, as a tool call), and
 optionally "tokens" (the completion tokens the reply reports, 200 if absent).
+An entry with "pieces" answers a streaming request with exactly those pieces,
+one write each.
 """
 
 from __future__ import annotations
@@ -65,6 +67,19 @@ def handler_for(stub: Stub):
             usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
             message = message_of(number, entry)
             common = {"id": f"stub-{number}", "created": int(time.time()), "model": body.get("model")}
+            if body.get("stream") and "pieces" in entry:
+                # A stream sent exactly as these pieces, one write each: for showing what a
+                # gateway does with text that lies across two reads.
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                for piece in entry["pieces"]:
+                    self.wfile.write(piece if isinstance(piece, bytes) else piece.encode())
+                    self.wfile.flush()
+                    time.sleep(0.05)
+                return
             if body.get("stream"):
                 chunks = [{**common, "object": "chat.completion.chunk",
                            "choices": [{"index": 0, "delta": message, "finish_reason": None}]},
