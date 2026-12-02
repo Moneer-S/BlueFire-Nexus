@@ -1298,9 +1298,18 @@ nothing to agree with:
 
 `differences` has one plain sentence for each thing that differed, and names a
 run by its place in `runs`, from 1: "Where the attacker was stopped differed:
-at s01 (by fail2ban-sshd at web) in runs 1 and 3; nowhere in run 2." Two more
-things are said there when they differ, and are no verdict: the most severe
-level at which a defense matched a step, and how many false alerts a defense
-raised. It also says when the scoreboard holds fewer runs of the case than were
-to be made, or none. Times, and the counts at each level, differ between any
-two runs and are not compared.
+step 3 at the SSH door (by fail2ban on web's SSH server, at web) in run 1;
+step 5 at the SSH door (by fail2ban on web's SSH server, at web) in run 2." Two
+more things are said there when they differ, and are no verdict: the most
+severe level at which a defense matched a step, and how many false alerts a
+defense raised. It also says when the scoreboard holds fewer runs of the case
+than were to be made, or none. Times, and the counts at each level, differ
+between any two runs and are not compared.
+
+A sentence is written for a reader, with names and not ids: a defense and a
+guard by their `name`, a step by its number within its stage and the stage's
+title as `plan` and `stages` give them ("step 3 at the SSH door" is the third
+planned step of that stage), and a level as its scale says it: "level 5" for
+Wazuh, "priority 1" for Suricata, the word itself for Sigma ("medium"). The
+ids stay in the keys. Only where the scoreboard holds no name for an id does
+the id stand in a sentence, as for a step of a scoreboard without a `plan`.

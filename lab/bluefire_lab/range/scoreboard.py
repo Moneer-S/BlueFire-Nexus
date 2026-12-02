@@ -325,21 +325,78 @@ def _stops(entry: dict) -> list:
     return [[stop["step"], stop.get("guard"), stop.get("at")] for stop in entry["stops"]]
 
 
-def _stopped_at(stops: list) -> str:
-    if not stops:
-        return "nowhere"
-    said = []
-    for step, guard, at in stops:
-        by = " ".join(part for part in (f"by {guard}" if guard else "", f"at {at}" if at else "") if part)
-        said.append(f"{step} ({by})" if by else str(step))
-    return "at " + ", ".join(said)
+def _listed(items: list[str]) -> str:
+    return ", ".join(items[:-1]) + (" and " if len(items) > 1 else "") + items[-1]
 
 
-def _level(found: dict | None) -> str:
-    return f"{found['level']} ({found['scale']})" if found else "none"
+class Names:
+    """The names a reader knows, for the sentences of a scoreboard: its keys hold the ids.
+
+    A defense and a guard are called by their names. A step is called by its
+    number within its stage and the stage's title, as the plan gives them:
+    "step 3 at the SSH door". Where the scoreboard has no name for an id, as
+    for a step of a scoreboard without a plan, the id stands in.
+    """
+
+    def __init__(self, plan=(), stages=(), defenses=(), guards=()):
+        titles = {stage["id"]: stage.get("title") for stage in stages}
+        places: dict[str | None, int] = {}
+        self.steps: dict[str, str] = {}
+        for step in plan:
+            stage = step.get("stage")
+            places[stage] = places.get(stage, 0) + 1
+            title = titles.get(stage)
+            # A title such as "The SSH door" stands inside a sentence: "at the SSH door".
+            where = (
+                f" at {title[0].lower() + title[1:] if title.startswith('The ') else title}" if title else ""
+            )
+            self.steps[step["id"]] = f"step {places[stage]}{where}"
+        self.defenses = {entry["id"]: entry["name"] for entry in defenses if entry.get("name")}
+        self.guards = {entry["id"]: entry["name"] for entry in guards if entry.get("name")}
+
+    def step(self, identifier: str) -> str:
+        return self.steps.get(identifier) or f"step {identifier}"
+
+    def defense(self, identifier: str) -> str:
+        return self.defenses.get(identifier) or identifier
+
+    def guard(self, identifier: str) -> str:
+        return self.guards.get(identifier) or identifier
+
+    def stopped_at(self, stops: list) -> str:
+        """Where a run was stopped, from `_stops`: each step with the guard that stopped it and the host."""
+
+        if not stops:
+            return "nowhere"
+        said = []
+        for step, guard, at in stops:
+            by = ", ".join(
+                part
+                for part in (f"by {self.guard(guard)}" if guard else "", f"at {at}" if at else "")
+                if part
+            )
+            said.append(f"{self.step(step)} ({by})" if by else self.step(step))
+        return _listed(said)
 
 
-def agreement(runs: list[dict], expected: int | None = None) -> dict:
+def case_names(plan: list[dict], stages: list[dict], defenses: list[dict], case: dict) -> Names:
+    """The names for the sentences of one case: the scoreboard's plan, stages and defenses, the
+    case's own guards, and the defenses its runs name themselves when it is a case with a change."""
+
+    own = [view for run in case.get("runs") or [] for view in run["defenses"] if view.get("name")]
+    return Names(plan, stages, [*defenses, *own], case.get("guards") or [])
+
+
+def _level(found: dict | None, nouns: dict[str, str]) -> str:
+    """A step's most severe level as a reader says it: "level 5", "priority 1", or the level's own word."""
+
+    if not found:
+        return "none"
+    level = str(found["level"])
+    return f"{nouns.get(found['scale'], 'level')} {level}" if level.isdigit() else level
+
+
+def agreement(runs: list[dict], expected: int | None = None, names: Names | None = None) -> dict:
     """Where the runs of one case agreed and where they did not.
 
     `runs` are the case's entries in order; a sentence names a run by its
@@ -349,9 +406,12 @@ def agreement(runs: list[dict], expected: int | None = None) -> dict:
     made the same of each. Two more things are said when they differ and are
     no verdict: the most severe level at which a defense matched a step, and
     how many false alerts a defense raised. Times and the counts at each level
-    differ between any two runs, and are not compared.
+    differ between any two runs, and are not compared. A sentence calls a
+    defense, a guard and a step as `names` does, and holds no id that `names`
+    has a name for.
     """
 
+    names = names or Names()
     found: dict = {"runs": len(runs)}
     differences = []
     if expected is not None and len(runs) < expected:
@@ -364,7 +424,7 @@ def agreement(runs: list[dict], expected: int | None = None) -> dict:
         stops = _said(
             "Where the attacker was stopped differed",
             {number: _stops(run) for number, run in numbered.items()},
-            _stopped_at,
+            names.stopped_at,
         )
         goal = _said(
             "Whether the attacker reached its goal differed",
@@ -375,12 +435,15 @@ def agreement(runs: list[dict], expected: int | None = None) -> dict:
         steps = list(dict.fromkeys(step for held in of.values() for step in held))
         verdicts = []
         for step in steps:
+            called = names.step(step)
             ran = [number for number, held in of.items() if step in held]
             if len(ran) < len(runs):
                 missed = [number for number in of if number not in ran]
-                verdicts.append(f"Step {step} ran in {_runs(ran)} and not in {_runs(missed)}.")
+                verdicts.append(
+                    f"{called[:1].upper()}{called[1:]} ran in {_runs(ran)} and not in {_runs(missed)}."
+                )
             happened = _said(
-                f"What happened at step {step} differed",
+                f"What happened at {called} differed",
                 {number: of[number][step]["happened"] for number in ran},
                 str,
             )
@@ -391,7 +454,7 @@ def agreement(runs: list[dict], expected: int | None = None) -> dict:
             for defense in dict.fromkeys(name for number in ran for name in of[number][step]["verdicts"]):
                 verdicts.append(
                     _said(
-                        f"What {defense} made of step {step} differed",
+                        f"What {names.defense(defense)} made of {called} differed",
                         {number: of[number][step]["verdicts"].get(defense) for number in ran},
                         lambda outcome: outcome or "no verdict",
                     )
@@ -404,21 +467,28 @@ def agreement(runs: list[dict], expected: int | None = None) -> dict:
                 for view in run["defenses"]
                 if view["id"] == defense
             }
+            # What a scale calls its levels, from its title: "Wazuh rule level", "Suricata rule priority".
+            nouns = {
+                scale["id"]: scale["title"].split()[-1].lower()
+                for view in views.values()
+                for scale in (view.get("alert_cost") or {}).get("scales", [])
+            }
             for step in steps:
                 rest.append(
                     _said(
-                        f"The most severe level at which {defense} matched step {step} differed",
+                        f"The most severe level at which {names.defense(defense)} matched "
+                        f"{names.step(step)} differed",
                         {
                             number: view["alert_cost"]["steps"][step]
                             for number, view in views.items()
                             if step in (view.get("alert_cost") or {}).get("steps", {})
                         },
-                        _level,
+                        lambda found, nouns=nouns: _level(found, nouns),
                     )
                 )
             rest.append(
                 _said(
-                    f"How many false alerts {defense} raised differed",
+                    f"How many false alerts {names.defense(defense)} raised differed",
                     {number: view["false_alerts"] for number, view in views.items()},
                     lambda number: "unknown" if number is None else str(number),
                 )
@@ -488,12 +558,17 @@ def join(
                 kept["runs"].setdefault(run["run_id"], run)
         for entry in part.get("left_out") or []:
             left_out.setdefault(entry["run_id"], entry)
+    stages = union("stages")
+    # Every planned step of every stage a run entered: a stage's steps together, the stages in their order.
+    stage_place = {stage["id"]: place for place, stage in enumerate(stages)}
+    plan = sorted(union("plan"), key=lambda step: stage_place.get(step.get("stage"), len(stages)))
+    defenses = union("defenses")
     listed = []
     for name in order:
         case = by_case.get(name) or {"runs": {}}
         # A run's id begins with the time it started, so this is the order the runs were made in.
         runs = [case["runs"][run_id] for run_id in sorted(case["runs"])]
-        said = agreement(runs, repeats)
+        said = agreement(runs, repeats, case_names(plan, stages, defenses, {**case, "runs": runs}))
         if not runs:
             left = sum(1 for entry in left_out.values() if entry["case"] == name)
             said["differences"] = [
@@ -503,10 +578,6 @@ def join(
         words = {key: case[key] for key in CASE_WORDS if key in case}
         listed.append({"id": name, **words, "runs": runs, "agreement": said})
     number = NUMBERS[len(listed)] if len(listed) < len(NUMBERS) else str(len(listed))
-    stages = union("stages")
-    # Every planned step of every stage a run entered: a stage's steps together, the stages in their order.
-    stage_place = {stage["id"]: place for place, stage in enumerate(stages)}
-    plan = sorted(union("plan"), key=lambda step: stage_place.get(step.get("stage"), len(stages)))
     # The goal in its own words where the runs have one goal: runs of two goals have no one sentence.
     goals = {(part.get("goal") or {}).get("plain") for part in parts} - {None}
     return lab.known(
@@ -525,7 +596,7 @@ def join(
         goal={"plain": goals.pop()} if len(goals) == 1 else None,
         stages=stages,
         plan=plan or None,
-        defenses=union("defenses"),
+        defenses=defenses,
         cases=listed,
         left_out=sorted(left_out.values(), key=lambda entry: (entry["case"], entry["run_id"])),
     )
@@ -625,10 +696,12 @@ def markdown(scoreboard: dict) -> str:
         "| Case | Runs | Goal reached | Stopped | Where the runs differed |",
         "|---|---|---|---|---|",
     ]
+    shared = (scoreboard.get("plan") or [], scoreboard.get("stages") or [], scoreboard.get("defenses") or [])
     for case in scoreboard["cases"]:
         runs = case["runs"]
         goal = ", ".join("yes" if run["goal_reached"] else "no" for run in runs) or "no run"
-        stopped = "; ".join(_stopped_at(_stops(run)) for run in runs) or "no run"
+        names = case_names(*shared, case)
+        stopped = "; ".join(names.stopped_at(_stops(run)) for run in runs) or "no run"
         said = case["agreement"]["differences"]
         differed = " ".join(said) if said else ("nowhere" if len(runs) > 1 else "one run, nothing to compare")
         name = f"`{case['id']}`" + (f": {case['title']}" if case.get("title") else "")
