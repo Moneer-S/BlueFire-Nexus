@@ -1911,6 +1911,40 @@ at or before the terminal event; the alert time and `labels.event_id` name
 that last real event, and ordered evidence IDs remain attached. This is the
 separate `ordered-credential` defense, not another stock public pack.
 
+**Stock Wazuh rules raised, as a run of its own.** `bluefire-lab range run`
+and `range render` take `--wazuh-raised-rules <file>`: a local rules file in
+which every rule replaces a stock rule of the same id (`overwrite="yes"`, the
+way Wazuh's documentation changes a stock rule) and all get one level. The lab
+refuses a file that adds a rule of its own or gives two levels. It copies the
+file into the manager's image as
+`/var/ossec/etc/rules/bluefire_raised_rules.xml`, beside Wazuh's own
+`local_rules.xml`, and changes nothing else. After the run it copies the
+manager's local rules out again: `defense.local_rules` in `manifest.json` has
+the SHA-256 of each file, and `defense.raised_rules.in_place` says whether the
+lab's file was there, byte for byte. Such a run never calls its first defense
+stock. Its id is `wazuh-raised`, its name says how many rules were raised and
+to which level, and wherever its records name the manager's rules they say,
+for example, "stock rules but for 2 raised to level 12 (31106, 31171)".
+[`rules/wazuh-raised/`](rules/wazuh-raised/README.md) holds the one such file
+the lab has, and says why it raises those two rules.
+
+The workflow's case `shop-raised-rules` is the case `shop-open` with that one
+change. The job "raised Wazuh rules, before against after" then takes both
+cases of the same workflow run. It runs
+[`bluefire-lab compare`](#comparing-two-recordings) on the two recordings with
+the manager's rules as the declared change, and it counts each run's own alert
+lines with `tests/range_raised_rules.py`: the first step's outcome, the first
+alert, and the alerts at the alert level on ordinary work, before and after.
+The artifact `range-one-raised-rules-compare` holds both recordings,
+`delta.json`, `delta.md` and the counts.
+
+`compare` pairs the steps of two range cases and lists each step that moved,
+and gives no verdict on them yet: `delta.md` says why. A range recording gives
+the manager's rules no digest and its sensors' settings none, so the declared
+change and what stayed the same are not recorded, and each case builds its own
+images with fresh SSH keys, so the images differ as well. What the change did
+is read from the counts.
+
 **A match.** Each match is an alert of the detector `sigma`, at the time of
 the event it matched and with no `raised` time, at the rule's own level; it
 counts as an alert at `high` or `critical`. It is tied as the manager's alerts

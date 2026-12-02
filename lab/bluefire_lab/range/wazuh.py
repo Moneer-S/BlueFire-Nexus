@@ -7,14 +7,24 @@ commands the engine ran there; running those commands is the job of `engine`.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import re
+import xml.etree.ElementTree as ElementTree
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
+from .spec import WAZUH_RULES, Defense
+
 ARCHIVES = "/var/ossec/logs/archives/archives.json"
 ALERTS = "/var/ossec/logs/alerts/alerts.json"
+# The manager's folder of local rules, and the one file a run adds to it when it raises stock rules.
+LOCAL_RULES = "/var/ossec/etc/rules"
+RAISED_RULES = LOCAL_RULES + "/bluefire_raised_rules.xml"
+# What a defense that runs the manager's rules is called once some of them are raised: it is not stock.
+RAISED_ID = "wazuh-raised"
 AGENT_STATE = "/var/ossec/var/run/wazuh-agentd.state"
 OSSEC_LOG = "/var/ossec/logs/ossec.log"
 REALTIME_STARTED = "Real-time file integrity monitoring started"
@@ -28,6 +38,78 @@ LOST_WARNINGS = {
     "real-time inotify queue full": "inotify kernel queue is full",
 }
 VERSION = re.compile(r"Wazuh v([0-9]+\.[0-9]+\.[0-9]+)")
+
+
+class RaisedRulesError(ValueError):
+    """A file of raised rules holds something other than stock rules overwritten at one level."""
+
+
+def raised_rules(data: bytes) -> dict:
+    """What a local rules file that raises stock rules does: which rules, and the one level it gives them.
+
+    Every rule in it must carry overwrite="yes", Wazuh's documented way of changing a stock rule, so
+    the file adds no rule of its own. The record is what a run's manifest holds of the file: its
+    SHA-256, the rule ids, the level, and what the defense that runs the manager's rules is then called.
+    """
+
+    try:
+        root = ElementTree.fromstring(b"<rules>" + data + b"</rules>")
+    except ElementTree.ParseError as error:
+        raise RaisedRulesError(f"the raised rules are not readable as XML: {error}") from error
+    found: list[tuple[str, str]] = []
+    for group in root:
+        if group.tag != "group":
+            raise RaisedRulesError(f"the raised rules hold <{group.tag}> outside a rule group")
+        for rule in group:
+            identifier, level = rule.get("id") or "", rule.get("level") or ""
+            if rule.tag != "rule" or not identifier.isdigit() or not level.isdigit():
+                raise RaisedRulesError(
+                    "the raised rules hold something other than rules with an id and a level"
+                )
+            if rule.get("overwrite") != "yes":
+                raise RaisedRulesError(
+                    f'rule {identifier} of the raised rules has no overwrite="yes": the file changes stock '
+                    "rules and adds none"
+                )
+            found.append((identifier, level))
+    identifiers = [identifier for identifier, _ in found]
+    levels = {int(level) for _, level in found}
+    if not found or len(set(identifiers)) != len(identifiers) or len(levels) != 1:
+        raise RaisedRulesError(
+            "the raised rules must give each of one or more different rules one same level"
+        )
+    level = levels.pop()
+    return {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "file": RAISED_RULES,
+        "rules": identifiers,
+        "level": level,
+        "defense": {
+            "id": RAISED_ID,
+            "name": f"Wazuh with {len(identifiers)} of its rules raised to level {level}",
+        },
+    }
+
+
+def raised_defenses(defenses: tuple[Defense, ...], raised: dict) -> tuple[Defense, ...]:
+    """The defenses as they judge a run whose manager ran raised rules: the one that runs the
+    manager's rules is named for what it then is, never stock."""
+
+    named = raised["defense"]
+    return tuple(
+        replace(defense, id=named["id"], name=named["name"]) if WAZUH_RULES in defense.rules else defense
+        for defense in defenses
+    )
+
+
+def but_for_raised(defense: dict | None) -> str:
+    """What a run's records add wherever they call the manager's rules stock: nothing, or which of
+    them the run raised, as in "stock rules but for 2 raised to level 12 (31106, 31171)"."""
+
+    raised = (defense or {}).get("raised_rules")
+    if not raised:
+        return ""
+    return f" but for {len(raised['rules'])} raised to level {raised['level']} ({', '.join(raised['rules'])})"
 
 
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")

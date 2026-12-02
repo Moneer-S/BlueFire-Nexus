@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from bluefire_lab.range import engine, recording, rulesets, score, sigma
+from bluefire_lab.range import engine, recording, rulesets, score, sigma, wazuh
 from bluefire_lab.range import spec as range_spec
 
 RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
@@ -1927,6 +1927,42 @@ def test_a_spec_that_names_no_defense_has_the_one_its_agents_and_live_rules_make
     made = json.loads((folder / recording.FILE).read_text())
     assert "defenses" not in made and [d["id"] for d in made["network"]["detectors"]] == ["pinned"]
     assert not any("defenses judged" in note for note in made["notes"])
+
+
+def test_a_run_whose_manager_ran_raised_rules_never_calls_its_defense_stock(tmp_path: Path) -> None:
+    folder = small_run(tmp_path)
+    raised = wazuh.raised_rules(
+        (RANGE_ONE.parents[1] / "rules" / "wazuh-raised" / "raised_rules.xml").read_bytes()
+    )
+    rewrite(folder, lambda m: m["defense"].update(raised_rules=raised))
+
+    manifest = scored(folder)
+
+    first = manifest["score"]["defenses"][0]
+    assert (first["id"], first["name"]) == ("wazuh-raised", "Wazuh with 2 of its rules raised to level 12")
+    assert [found["id"] for found in manifest["score"]["defenses"][1:]] == [
+        "sigma-public",
+        "packets-et-open",
+        "ai-tool-packs",
+        "ordered-credential",
+    ]
+    made = json.loads((folder / recording.FILE).read_text())
+    assert made["defenses"][0]["id"] == "wazuh-raised"
+    assert made["network"]["detectors"][0]["name"] == (
+        "Wazuh 4.14.10 stock rules but for 2 raised to level 12 (31106, 31171) with the lab's decoder for "
+        "snoopy, on manager"
+    )
+    but_for = "stock rules but for 2 raised to level 12 (31106, 31171)"
+    written = (folder / "score.md").read_text()
+    assert f"Wazuh 4.14.10 {but_for}, live" in written and f", the {but_for} raised these alerts" in written
+    assert any(
+        "The defense is the stock Wazuh rules but for 2 raised to level 12" in note for note in made["notes"]
+    )
+    assert "Wazuh with its stock rules" not in json.dumps(made) + written
+    # The same run folder without the record is the stock defense again.
+    rewrite(folder, lambda m: m["defense"].pop("raised_rules"))
+    assert scored(folder)["score"]["defenses"][0]["id"] == "wazuh-stock"
+    assert "but for" not in (folder / "score.md").read_text()
 
 
 def test_a_run_made_before_its_spec_named_defenses_is_judged_by_those_of_another_spec(

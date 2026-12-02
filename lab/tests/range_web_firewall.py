@@ -79,6 +79,7 @@ def validate(case: str, manifest: dict, run: Path) -> dict:
         in {
             "ssh-open",
             "shop-open",
+            "shop-raised-rules",
             "ssh-account",
             "both-guards",
             "ssh-fail2ban",
