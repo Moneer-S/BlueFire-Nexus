@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Iterator
@@ -129,6 +130,33 @@ def test_the_route_serves_the_shipped_scoreboard_whole_and_only_reads(
     assert unauthenticated[0] in {401, 403}
     # The route wrote nothing: the file is as the test left it.
     assert json.loads(shipped.read_text(encoding="utf-8")) == board
+
+
+def test_the_scoreboard_that_ships_is_served_and_opens_each_run_shipped_beside_it(
+    service: BlueFireService,
+) -> None:
+    """The Scoreboard page opens a run in the live view where the app keeps its recording:
+    each range run shipped with the app is a run of the shipped scoreboard, the same file,
+    and the first run of its case, the one the page draws and prices."""
+
+    payload = (ROOT / "bluefire" / "data" / "scoreboard.json").read_bytes()
+    entry = scoreboard.entry()
+    board = entry["scoreboard"]
+    runs = {run["run_id"]: run for case in board["cases"] for run in case["runs"]}
+    first = {case["id"]: case["runs"][0]["run_id"] for case in board["cases"] if case["runs"]}
+    kept = {item["id"] for item in service.recordings()["recordings"]}
+    folder = ROOT / "bluefire" / "data" / "recordings"
+    range_files = sorted(folder.glob("range-one-*.json"))
+
+    assert board == json.loads(payload)
+    assert range_files
+    for path in range_files:
+        recording = json.loads(path.read_bytes())
+        run = runs[recording["id"]]
+        assert run["recording_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert recording["id"] in kept
+        assert run["goal_reached"] == recording["score"]["goal_reached"]
+        assert first[recording["case"]["id"]] == recording["id"]
 
 
 @pytest.mark.parametrize(

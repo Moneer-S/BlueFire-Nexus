@@ -344,6 +344,7 @@ def _a_step_at_a_level_its_scale_does_not_list(value: dict[str, Any]) -> list[st
 def _a_goal_reached_for_one_defense_only(value: dict[str, Any]) -> list[str]:
     value["score"]["goal_reached"] = True
     value["defenses"][0]["score"]["goal_reached"] = True
+    value["defenses"][1]["score"].pop("goal_reached", None)
     return [
         "defenses[1].score.goal_reached differs from defenses[0].score.goal_reached: the goal was "
         "reached for every defense or for none."
@@ -393,9 +394,9 @@ def test_a_shipped_recording_whose_rule_set_ran_at_no_time_the_format_has_is_ref
 ) -> None:
     # A list or an object cannot be in a set, and comparing the times of a judged defense's rule
     # sets as a set made the import end in a TypeError that it does not catch.
-    shipped = ROOT / "bluefire" / "data" / "recordings" / "lab-range-one-path.json"
+    shipped = ROOT / "bluefire" / "data" / "recordings" / "range-one-ssh-open.json"
     recording = json.loads(shipped.read_text(encoding="utf-8"))
-    recording["id"] = "lab-range-one-path-changed"
+    recording["id"] = "range-one-ssh-open-changed"
     recording["defenses"][0]["judged"] = "live"
     recording["network"]["detectors"][0]["when"] = when
 

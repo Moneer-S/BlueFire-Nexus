@@ -20,8 +20,8 @@ from tests_platform.test_api import json_body, request, running_server
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = ROOT / "bluefire" / "data" / "recordings" / "lab-linux-host.json"
 SHIPPED_RUN = "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45227119895"
-SHIPPED_PATH = ROOT / "bluefire" / "data" / "recordings" / "lab-range-one-path.json"
-SHIPPED_PATH_RUN = "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46056792800"
+SHIPPED_PATH = ROOT / "bluefire" / "data" / "recordings" / "range-one-ssh-open.json"
+SHIPPED_PATH_RUN = "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793"
 
 
 def small_recording(recording_id: str = "rec-small") -> dict[str, Any]:
@@ -169,8 +169,12 @@ def test_the_shipped_lab_recording_is_listed_with_its_origin_and_read_back_whole
 
     assert listed["unreadable_count"] == 0
     # The example, the two runs of the pair shipped with the app, the run evaluated twice,
-    # listed once by its first file, and the path through range one: all shipped.
-    assert [item["origin"]["kind"] for item in listed["recordings"]] == ["shipped"] * 5
+    # listed once by its first file, and the runs through range one: each shipped file is
+    # listed, once for each id, as shipped.
+    folder = ROOT / "bluefire" / "data" / "recordings"
+    shipped_ids = {json.loads(path.read_bytes())["id"] for path in folder.glob("*.json")}
+    assert sorted(item["id"] for item in listed["recordings"]) == sorted(shipped_ids)
+    assert {item["origin"]["kind"] for item in listed["recordings"]} == {"shipped"}
     [entry] = [item for item in listed["recordings"] if item["id"] == json.loads(SHIPPED.read_bytes())["id"]]
     assert entry["origin"] == {
         "kind": "shipped",
@@ -261,9 +265,9 @@ def test_the_shipped_path_through_range_one_is_listed_and_served_as_its_ci_run_w
         for alert in counted_ordered
     ] == [("s08", "pinned", "Credential Search Followed By Remote Archive Collection")]
     expected = [
-        ("wazuh-stock", ["pinned"], (1, 10, 0, 0)),
+        ("wazuh-stock", ["pinned"], (5, 6, 0, 0)),
         ("sigma-public", ["sigma"], (0, 11, 0, 0)),
-        ("packets-et-open", ["et-open"], (0, 6, 5, 0)),
+        ("packets-et-open", ["et-open"], (0, 11, 0, 0)),
         (
             "ai-tool-packs",
             ["aipt-sigma", "aipt-suricata", "agentic-sigma", "agentic-suricata"],
@@ -281,6 +285,45 @@ def test_the_shipped_path_through_range_one_is_listed_and_served_as_its_ci_run_w
     ] == expected
     assert all(defense["score"]["false_alerts"] == 0 for defense in whole["defenses"])
     assert all(defense["ordinary"]["events"] > 0 for defense in whole["defenses"])
+
+
+@pytest.mark.parametrize(
+    ("name", "stops"),
+    [
+        # Wazuh's account lock stopped step 2 at the SSH door; the attacker turned to the
+        # shop's door, where the lock stopped its third step, step 5 of the run.
+        (
+            "range-one-ssh-account.json",
+            [
+                {"test": 2, "stage": "The SSH door", "guard": "Wazuh's account lock on web"},
+                {"test": 5, "stage": "The shop's door", "guard": "Wazuh's account lock on web"},
+            ],
+        ),
+        # fail2ban stopped the first step at the SSH door, and the second at the shop's door.
+        (
+            "range-one-ssh-fail2ban.json",
+            [
+                {"test": 1, "stage": "The SSH door", "guard": "fail2ban on web's SSH server"},
+                {"test": 3, "stage": "The shop's door", "guard": "fail2ban on web's SSH server"},
+            ],
+        ),
+        # The web firewall stopped the one step it let start, the first at the shop's door.
+        (
+            "range-one-shop-waf-pl1.json",
+            [{"test": 1, "stage": "The shop's door", "guard": "Web firewall in front of the shop on web"}],
+        ),
+    ],
+)
+def test_a_shipped_run_that_a_guard_stopped_is_listed_with_where_and_by_which_guard(
+    service: BlueFireService, name: str, stops: list[dict[str, Any]]
+) -> None:
+    whole = json.loads((ROOT / "bluefire" / "data" / "recordings" / name).read_bytes())
+    [entry] = [item for item in service.recordings()["recordings"] if item["id"] == whole["id"]]
+
+    assert entry["origin"]["run_url"] == SHIPPED_PATH_RUN
+    assert entry["score"]["goal_reached"] is False and "goal_seconds" not in entry["score"]
+    assert entry["stops"] == stops
+    assert entry["score"]["stopped"] == len(stops)
 
 
 def test_a_recording_is_imported_listed_and_read_back_whole(
@@ -1692,15 +1735,10 @@ def test_the_command_line_imports_and_lists_a_recording_file(
         "The recording is not valid: The file is not UTF-8 JSON: NaN is not a JSON number"
     )
     assert listed == 0
-    assert [item["origin"]["kind"] for item in listed_output["recordings"]] == [
-        "shipped",
-        "shipped",
-        "shipped",
-        "shipped",
-        "shipped",
-        "imported",
-    ]
-    assert listed_output["recordings"][5]["id"] == "rec-small"
+    # The shipped recordings, then the one imported.
+    *shipped, last = listed_output["recordings"]
+    assert shipped and {item["origin"]["kind"] for item in shipped} == {"shipped"}
+    assert (last["origin"]["kind"], last["id"]) == ("imported", "rec-small")
 
 
 # Each kind of character the format refuses outside free text, then NUL and half of a pair.

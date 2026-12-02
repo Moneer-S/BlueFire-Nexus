@@ -20,7 +20,7 @@ from bluefire.application_errors import APIError
 from bluefire.service import BlueFireService
 
 ROOT = Path(__file__).resolve().parents[1]
-SHIPPED_PATH = ROOT / "bluefire" / "data" / "recordings" / "lab-range-one-path.json"
+SHIPPED_PATH = ROOT / "bluefire" / "data" / "recordings" / "range-one-ssh-open.json"
 VERDICT = (
     "visibility",
     "outcome",
@@ -192,14 +192,17 @@ def test_one_run_judged_by_two_defenses_is_imported_and_read_back_whole(
 
 
 def test_a_defense_counts_only_what_its_own_sensors_recorded() -> None:
-    recording = with_packet_capture(judged_twice())
-    last = recording["steps"][-1]["id"]
+    before = judged_twice()
+    last = before["steps"][-1]["id"]
+    agents = before["defenses"][0]["steps"][last]["visibility"]["events"]
+    recording = with_packet_capture(before)
 
     assert recordings.validate_recording(recording) is recording
-    # The capture's event is the second defense's alone: the first counts one event of the
-    # step, the second two.
-    assert recording["defenses"][0]["steps"][last]["visibility"]["events"] == 1
-    assert recording["defenses"][1]["steps"][last]["visibility"]["events"] == 2
+    # The capture's event is the second defense's alone: the first counts the events the
+    # agents recorded of the step, the second those and the capture's.
+    assert agents > 0
+    assert recording["defenses"][0]["steps"][last]["visibility"]["events"] == agents
+    assert recording["defenses"][1]["steps"][last]["visibility"]["events"] == agents + 1
 
 
 def test_an_alert_is_judged_by_the_defense_that_has_its_rule_set_and_recorded_its_events() -> None:
@@ -384,8 +387,14 @@ def _false_alerts_without_ordinary_activity(value: dict[str, Any]) -> list[str]:
 
 
 def _an_event_on_another_host_than_its_sensor(value: dict[str, Any]) -> list[str]:
-    # Both defenses hold the event, and what is wrong with it does not depend on either.
-    index = next(i for i, event in enumerate(value["events"]) if event["step"] == "s06")
+    # Both defenses hold the event, and what is wrong with it does not depend on either. No
+    # alert matched it, so no alert's host disagrees with it as well.
+    matched = {event for alert in value["alerts"] for event in alert["events"]}
+    index = next(
+        i
+        for i, event in enumerate(value["events"])
+        if event["step"] == "s06" and event["id"] not in matched
+    )
     value["events"][index]["host"] = "db"
     return [f"events[{index}].host is not the host its sensor runs on."]
 
