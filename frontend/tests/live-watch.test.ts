@@ -3,7 +3,7 @@ import { layoutNetwork, travelPath } from "../src/live/networkLayout";
 import type { Network } from "../src/live/recording";
 import { buildTimeline, frameAt, outcomeAt, PLAYBACK_RULE } from "../src/live/playback";
 import { timeOf } from "../src/live/recording";
-import { firstAlertOnScreen, lateWords, momentOf, revealTime, runFacts, scoreOnScreen, stepMatches } from "../src/live/moment";
+import { firstAlertOnScreen, lateWords, momentOf, revealTime, scoreOnScreen, stepMatches } from "../src/live/moment";
 import { whoIsWinning } from "../src/live/RaceLine";
 import { middleCut } from "../src/live/format";
 import { alert, at as atSecond, event, recording, step } from "./live-fixture";
@@ -155,7 +155,7 @@ describe("the watch view's words and numbers", () => {
     const after = at(told + 0.05);
     expect(scoreOnScreen(timeline, before.frame, before.moment).unseen).toBe(0);
     expect(scoreOnScreen(timeline, after.frame, after.moment).unseen).toBe(1);
-    expect(whoIsWinning(run, after.frame, scoreOnScreen(timeline, after.frame, after.moment), runFacts(run, timeline))).toBe("1 of 2 tests so far got through without an alert, 1 unseen.");
+    expect(whoIsWinning(after.frame, scoreOnScreen(timeline, after.frame, after.moment))).toBe("1 of 2 tests so far got through without an alert, 1 unseen.");
   });
 
   it("counts an alerted step when its alert reaches the rule engine, as the caption says it", () => {

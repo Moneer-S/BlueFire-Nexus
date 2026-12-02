@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
-import { day, span } from "../../src/live/format";
+import { day, elapsed, span } from "../../src/live/format";
 import { launchService } from "./start-service";
 
 // The path through range one that ships with the app, in the real service: it
@@ -97,7 +97,10 @@ test("the path through range one is listed on Runs, plays across the range's hos
   for (let moved = 1; moved < path.steps.length; moved += 1) await page.keyboard.press("ArrowRight");
   if (last.plain) await expect(page.getByText(last.plain, { exact: true })).toBeVisible();
   await page.keyboard.press("End");
-  await expect(page.getByText(`The attacker reached its goal, “${path.attacker.goal}”, ${race} after the first alert, with no step stopped.`, { exact: true })).toBeVisible();
+  // The head leads with the outcome and the goal's time; that no step was stopped stands under it, then the first alert.
+  await expect(page.getByText(`The attacker reached its goal, ${elapsed(goal)} into the run.`, { exact: true })).toBeVisible();
+  await expect(page.getByText("No step was stopped.", { exact: true })).toBeVisible();
+  await expect(page.getByText(new RegExp(` first alerted on step 1, .* into the run, ${race} before the goal\\.$`))).toBeVisible();
 
   // A step seen with no alert: Fix this says to start with a rule, and where a range's rules and sensors are set.
   await page.goto(page.url().replace(/(#\/runs\/recorded\/[A-Za-z0-9_-]+).*$/, `$1?step=${seen.id}&at=1&paused=1`));

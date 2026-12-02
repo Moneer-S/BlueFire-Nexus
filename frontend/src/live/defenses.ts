@@ -10,6 +10,7 @@ import { firstAlertClock, firstAlertOnScreen, momentOf, runFacts, scoreOnScreen,
 import type { RunFacts } from "./moment";
 import { span, stepLabel } from "./format";
 import { hintStage, markQuietSensors } from "./networkLayout";
+import { timeUnverified } from "./stops";
 
 export interface Judged {
   defense: Defense;
@@ -22,6 +23,9 @@ export interface Judged {
   when: string;
 }
 
+/** What switching the defense that judges can do to the clock while watching: said under the list of defenses, in room the map keeps for it. */
+export const SWITCHING_LIMIT = "Switching limit: a sensor event between steps can move the clock and live counts back to that step's end. The completed Analyse result stays final.";
+
 /** Every defense of a recording judged by two or more. */
 export function judgeAll(recording: Recording): Judged[] {
   const defenses = defensesOf(recording);
@@ -33,7 +37,7 @@ export function judgeAll(recording: Recording): Judged[] {
     const timeline = buildTimeline(view);
     const stage: Network = { ...recording.network, detectors: view.network.detectors };
     markQuietSensors(stage);
-    hintStage(stage, { engines, list });
+    hintStage(stage, { engines, list, note: SWITCHING_LIMIT });
     const after = view.network.detectors.length > 0 && view.network.detectors.every((detector) => detector.when === "after the run");
     const when = view.network.detectors.length === 0 ? "Recorded the events; no rule set ran" : after ? "Judged the recorded events after the run" : "Judged the events as they arrived";
     return {
@@ -79,10 +83,13 @@ export interface Tally {
   seen: number;
   unseen: number;
   steps: (Outcome | "running" | null)[];
-  firstAlert: { seconds: number | null; step: string; real: number } | null;
+  /** The first alert: when, on which step, and whether a guard stopped that step, which then counts as stopped and not as alerted. */
+  firstAlert: { seconds: number | null; step: string; real: number; stopped: boolean } | null;
   falseAlerts: number | null | undefined;
   final: boolean;
   goalSeconds: number | undefined;
+  /** True when the recording's times were not shown to be on one clock: no time to the first alert is given. */
+  unverified: boolean;
   made: string;
   when: string;
 }
@@ -108,6 +115,7 @@ export function tallyOf(judged: Judged, time: number, analyse: boolean): Tally {
     name: defense.name,
     key: judged.index + 1,
     goalSeconds: view.score.goal_seconds,
+    unverified: timeUnverified(view),
     made: judged.made,
     when: judged.when,
   };
@@ -116,6 +124,7 @@ export function tallyOf(judged: Judged, time: number, analyse: boolean): Tally {
     seconds: firstAlertClock(view, facts, first)?.seconds ?? null,
     step: stepLabel(view, first.step),
     real: first.real,
+    stopped: first.step.outcome === "stopped",
   });
   if (analyse) {
     const outcomes = view.steps.map((step) => step.outcome);
@@ -150,12 +159,19 @@ export function tallyOf(judged: Judged, time: number, analyse: boolean): Tally {
   };
 }
 
-/** A defense's first alert set against the goal, in the product's plain words. */
+/**
+ * A defense's first alert set against the goal, in the product's plain words.
+ * A first alert on a step that a guard stopped says so: the step counts as
+ * stopped in the defense's counts, not as alerted. For a recording whose
+ * times were not shown to be on one clock (`unverified`), no time is given.
+ */
 export function firstAlertWords(tally: Tally, elapsedOf: (seconds: number) => string, goalTold: boolean): { when: string; against: string } {
   const first = tally.firstAlert;
-  const goal = goalTold ? tally.goalSeconds : undefined;
+  const unverified = tally.unverified;
+  const goal = goalTold && !unverified ? tally.goalSeconds : undefined;
   if (!first) return { when: tally.final ? "no alert" : "no alert yet", against: goal !== undefined && tally.final ? "the goal was reached with none" : "" };
-  const when = first.seconds === null ? `on ${first.step}` : `${elapsedOf(first.seconds)} on ${first.step}`;
+  const where = `${first.step}${first.stopped ? ", which was stopped" : ""}`;
+  const when = first.seconds === null || unverified ? `on ${where}` : `${elapsedOf(first.seconds)} on ${where}`;
   if (goal === undefined || first.seconds === null) return { when, against: "" };
   const gap = span(Math.abs(goal - first.seconds) * 1000);
   return { when, against: first.seconds <= goal ? `${gap} before the goal` : `${gap} after the goal` };

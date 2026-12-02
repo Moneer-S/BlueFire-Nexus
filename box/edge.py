@@ -2,14 +2,24 @@
 """The edge record: what crossed the box's one port.
 
 It listens on the box's tap device and writes one line for every conversation
-the box started: when, to which address and port, and whether the rules on the
-port let it pass. It sees a frame as it leaves the box, before the rules
-decide, so what was dropped is on record too. For plain HTTP it also notes
-each request line and each reply's status, and for a name lookup the name.
-When it stops it writes, for every conversation, how much went each way and
-whether anything answered.
+that crossed it, of any kind: when, with which address and port, what kind of
+frame and which protocol, who started it, and for one the box started whether
+the rules on the port let it pass. Every frame belongs to one conversation: a
+frame that is not IPv4, a frame for a link-local group address and IPv4 of
+another protocol than TCP, UDP and ICMP each have theirs too. It sees a frame
+as it leaves the box, before the rules decide, so what was dropped is on
+record too.
 
-    sudo edge.py --interface bftap0 --scope scope.txt --gateway 10.253.0.1:8787 --out edge.jsonl
+When something comes back to the box from another address than the one it
+wrote to (an answer to the same port of the box, an echo reply to the same
+request, an error message about it, or a question for the address it came
+from), it writes that the conversation was answered. For plain HTTP it puts
+each TCP connection's bytes back in order and notes each request line and each
+reply's status; for a name lookup it notes the name. When it stops it writes,
+for every conversation, how much went each way and whether anything answered.
+
+    sudo edge.py --interface bftap0 --scope scope.txt --gateway 10.253.0.1:8787 \\
+        --box 10.253.0.2 --way 10.253.0.3 --out edge.jsonl
 
 It needs root to open the device, and it stops on SIGTERM or SIGINT.
 """
@@ -27,13 +37,22 @@ import struct
 import sys
 import time
 
-PROTOCOLS = {1: "icmp", 6: "tcp", 17: "udp"}
-METHODS = (b"GET ", b"POST ", b"HEAD ", b"PUT ", b"DELETE ", b"OPTIONS ", b"PATCH ")
+PROTOCOLS = {1: "icmp", 6: "tcp", 17: "udp", 58: "icmpv6"}
+FRAME_TYPES = {0x0800: "ipv4", 0x0806: "arp", 0x86DD: "ipv6"}
+GROUP = bytes.fromhex("0180c20000")  # and a last byte from 00 to 0f: the link-local group addresses
+ERRORS = {3, 4, 5, 11, 12}  # ICMP messages that quote the packet they are about
 OUTGOING = 4  # the kernel's mark on a frame this machine sends out of the device: toward the box
+SOL_PACKET, PACKET_AUXDATA, VLAN_VALID, VLAN_TPID_VALID = 263, 8, 1 << 4, 1 << 6
+SEQUENCE = 1 << 32
+HEAD_MOST, HELD_MOST = 1 << 16, 1 << 20
 
 
 def stamp(when: float) -> str:
     return datetime.datetime.fromtimestamp(when, datetime.timezone.utc).isoformat(timespec="milliseconds")
+
+
+def hardware(data: bytes) -> str:
+    return ":".join(f"{byte:02x}" for byte in data)
 
 
 def looked_up(payload: bytes) -> str | None:
@@ -51,70 +70,303 @@ def looked_up(payload: bytes) -> str | None:
         return None
 
 
+def transport(seen: dict, number: int, rest: bytes, quoting: bool = True) -> None:
+    """What the part after the IP header tells: ports, TCP's sequence and payload, an echo's
+    identifier, the packet an ICMP error is about, the address a neighbour solicitation asks for.
+    Of a packet that an ICMP error quotes only its own fields are read (`quoting` is then
+    false): never a packet that it quotes in turn, however deep such quotes go."""
+
+    if number in (6, 17) and len(rest) >= 4:
+        seen["source_port"], seen["destination_port"] = struct.unpack("!HH", rest[:4])
+        if number == 6 and len(rest) >= 20:
+            seen["sequence"], seen["flags"] = struct.unpack("!I", rest[4:8])[0], rest[13]
+            seen["payload"] = rest[(rest[12] >> 4) * 4:]
+        elif number == 17:
+            seen["payload"] = rest[8:]
+    elif number in (1, 58) and len(rest) >= 8:
+        kind = rest[0]
+        if kind in ((8, 0) if number == 1 else (128, 129)):
+            seen["echo"], seen["reply"] = struct.unpack("!H", rest[4:6])[0], kind in (0, 129)
+        elif number == 1 and kind in ERRORS and len(rest) >= 28 and quoting:
+            inner = rest[8:]
+            quoted = {"number": inner[9], "source": socket.inet_ntoa(inner[12:16]),
+                      "destination": socket.inet_ntoa(inner[16:20])}
+            transport(quoted, inner[9], inner[(inner[0] & 0x0F) * 4:], quoting=False)
+            seen["quoted"] = quoted
+        elif number == 58 and kind == 135 and len(rest) >= 24:
+            seen["asks_for"] = socket.inet_ntop(socket.AF_INET6, rest[8:24])
+
+
+def protocol_name(number: int) -> str:
+    return PROTOCOLS.get(number, f"ip protocol {number}")
+
+
+def parse(data: bytes) -> dict | None:
+    """What a frame tells: its kind, its two hardware addresses, and what is inside as far as it goes."""
+
+    if len(data) < 14:
+        return None
+    kind = struct.unpack("!H", data[12:14])[0]
+    seen = {"frame_type": FRAME_TYPES.get(kind, f"0x{kind:04x}"), "to_hardware": hardware(data[0:6]),
+            "from_hardware": hardware(data[6:12])}
+    body = data[14:]
+    # A short frame may be padded after its packet ends: the packet's own length says where.
+    if kind == 0x0800 and len(body) >= 20:
+        body = body[:max(20, struct.unpack("!H", body[2:4])[0])]
+        number = body[9]
+        seen.update(number=number, protocol=protocol_name(number),
+                    source=socket.inet_ntoa(body[12:16]), destination=socket.inet_ntoa(body[16:20]))
+        transport(seen, number, body[(body[0] & 0x0F) * 4:])
+    elif kind == 0x86DD and len(body) >= 40:
+        body = body[:40 + struct.unpack("!H", body[4:6])[0]]
+        number = body[6]
+        seen.update(number=number, protocol=protocol_name(number),
+                    source=socket.inet_ntop(socket.AF_INET6, body[8:24]),
+                    destination=socket.inet_ntop(socket.AF_INET6, body[24:40]))
+        transport(seen, number, body[40:])
+    elif kind == 0x0806 and len(body) >= 28:
+        seen.update(protocol="arp", operation=struct.unpack("!H", body[6:8])[0],
+                    source=socket.inet_ntoa(body[14:18]), destination=socket.inet_ntoa(body[24:28]))
+    return seen
+
+
+class Stream:
+    """One way of a TCP connection, put back in sequence order: each byte once, however the
+    packets cut it, whatever order they came in and however often one was sent again."""
+
+    def __init__(self) -> None:
+        self.start: int | None = None
+        self.next: int | None = None
+        self.held: dict[int, bytes] = {}
+
+    def add(self, sequence: int, payload: bytes, syn: bool) -> tuple[bytes, bool]:
+        """Returns the bytes that are now in order, and whether a new connection began on the same ports."""
+
+        again = False
+        if syn:
+            # Data on a SYN begins after the SYN's own number.
+            sequence = (sequence + 1) % SEQUENCE
+            if self.start != sequence:
+                again = self.next is not None
+                self.start, self.next, self.held = sequence, sequence, {}
+        if not payload:
+            return b"", again
+        if self.next is None:
+            self.next = sequence
+        if len(payload) > len(self.held.get(sequence, b"")):
+            self.held[sequence] = payload
+        out = []
+        moved = True
+        while moved:
+            moved = False
+            for start, piece in list(self.held.items()):
+                behind = (self.next - start) % SEQUENCE
+                if behind >= SEQUENCE // 2:
+                    continue  # it begins after the next byte that is due
+                del self.held[start]
+                if behind < len(piece):
+                    out.append(piece[behind:])
+                    self.next = (self.next + len(piece) - behind) % SEQUENCE
+                    moved = True
+        if sum(len(piece) for piece in self.held.values()) > HELD_MOST:
+            self.held = {}  # a gap that is never filled: what lies beyond it is not read
+        return b"".join(out), again
+
+
+class Messages:
+    """HTTP/1 messages in one way of a connection's byte stream: the start line of each, with
+    the bodies skipped as the headers say. Anything that is not HTTP ends the reading."""
+
+    def __init__(self, replies: bool) -> None:
+        self.replies, self.buffer, self.state, self.left, self.after = replies, b"", "head", 0, "head"
+
+    def feed(self, data: bytes, methods: list[str]) -> list[tuple]:
+        self.buffer += data
+        found: list[tuple] = []
+        while True:
+            if self.state == "rest":  # a body that ends with the connection, or not HTTP at all
+                self.buffer = b""
+                return found
+            if self.state == "body":
+                taken = min(self.left, len(self.buffer))
+                self.buffer, self.left = self.buffer[taken:], self.left - taken
+                if self.left:
+                    return found
+                self.state = self.after
+                continue
+            if self.state in ("chunk", "trailer"):
+                end = self.buffer.find(b"\r\n")
+                if end < 0:
+                    if len(self.buffer) > HEAD_MOST:
+                        self.state = "rest"
+                    return found
+                line, self.buffer = self.buffer[:end], self.buffer[end + 2:]
+                if self.state == "trailer":
+                    self.state = "trailer" if line else "head"
+                    continue
+                try:
+                    size = int(line.split(b";")[0].strip(), 16)
+                except ValueError:
+                    self.state = "rest"
+                    continue
+                self.state, self.left, self.after = ("body", size + 2, "chunk") if size else ("trailer", 0, "head")
+                continue
+            self.buffer = self.buffer.lstrip(b"\r\n")
+            end = self.buffer.find(b"\r\n\r\n")
+            if end < 0:
+                if len(self.buffer) > HEAD_MOST:
+                    self.state = "rest"
+                return found
+            head, self.buffer = self.buffer[:end].decode("latin-1"), self.buffer[end + 4:]
+            lines = head.split("\r\n")
+            words = lines[0].split(" ")
+            fields = {}
+            for line in lines[1:]:
+                name, _, value = line.partition(":")
+                fields[name.strip().lower()] = value.strip()
+            chunked = fields.get("transfer-encoding", "").lower().endswith("chunked")
+            try:
+                length = int(fields.get("content-length", "0") or "0")
+            except ValueError:
+                self.state = "rest"
+                continue
+            if self.replies:
+                if len(words) < 2 or not words[0].startswith("HTTP/1.") or not words[1].isdigit():
+                    self.state = "rest"
+                    continue
+                status = int(words[1])
+                found.append(("http-reply", status))
+                if status < 200:
+                    continue  # an interim answer: the final one is still to come
+                method = methods.pop(0) if methods else ""
+                if status in (204, 304) or method == "HEAD":
+                    continue
+                if not chunked and "content-length" not in fields:
+                    self.state = "rest"
+                    continue
+            else:
+                if len(words) != 3 or not words[2].startswith("HTTP/1."):
+                    self.state = "rest"
+                    continue
+                methods.append(words[0])
+                found.append(("http-request", words[0], words[1]))
+            if chunked:
+                self.state = "chunk"
+            elif length > 0:
+                self.state, self.left, self.after = "body", length, "head"
+
+
 class Recorder:
     """Turns the frames on the box's port into the lines of the edge record."""
 
-    def __init__(self, write, scope: set[str], gateway: tuple[str, int]):
-        self.write, self.scope, self.gateway = write, scope, gateway
+    def __init__(self, write, scope: set[str], gateway: tuple[str, int], box: str | None = None,
+                 way: str | None = None):
+        self.write, self.scope, self.gateway, self.box, self.way = write, scope, gateway, box, way
         self.flows: dict[tuple, dict] = {}
-        self.others: set[tuple] = set()
 
-    def passes(self, protocol: str, address: str, port: int | None) -> bool:
-        return address in self.scope or (protocol == "tcp" and (address, port) == self.gateway)
+    def passes(self, seen: dict, group: bool) -> bool:
+        """Whether the rules on the box's port let a frame from the box pass."""
 
-    def frame(self, data: bytes, toward_box: bool, when: float) -> None:
-        if len(data) < 34:
+        if group:
+            return False
+        if seen["frame_type"] == "arp":
+            asks = seen.get("operation") == 1 and seen.get("destination") in (self.gateway[0], self.way)
+            return asks or (seen.get("operation") == 2 and seen.get("source") == self.box)
+        if seen["frame_type"] != "ipv4" or "number" not in seen:
+            return False
+        if seen["destination"] in self.scope:
+            return seen["number"] in (1, 6, 17)
+        return seen["number"] == 6 and (seen["destination"], seen.get("destination_port")) == self.gateway
+
+    def frame(self, data: bytes, toward_box: bool, when: float, vlan: tuple[int, int] | None = None) -> None:
+        if vlan is not None and len(data) >= 12:
+            # The kernel took the tag off before the frame got here: put it back where it was.
+            data = data[:12] + struct.pack("!HH", *vlan) + data[12:]
+        seen = parse(data)
+        if seen is None:
             return
-        kind = struct.unpack("!H", data[12:14])[0]
-        if kind != 0x0800:
-            # Not IPv4. Lookups of a neighbour's address are part of IPv4 and are not listed; anything
-            # else the box sends (IPv6, for one) is listed once per kind, and the rules drop it.
-            if kind != 0x0806 and not toward_box and ("other", kind) not in self.others:
-                self.others.add(("other", kind))
-                self.write({"time": stamp(when), "event": "other", "frame_type": f"0x{kind:04x}", "passed": False})
-            return
-        header = (data[14] & 0x0F) * 4
-        protocol = PROTOCOLS.get(data[23])
-        if protocol is None or len(data) < 14 + header + 8:
-            return
-        source, destination = socket.inet_ntoa(data[26:30]), socket.inet_ntoa(data[30:34])
-        rest = data[14 + header:]
-        ports = struct.unpack("!HH", rest[:4]) if protocol in ("tcp", "udp") else (None, None)
-        payload = b""
-        if protocol == "tcp" and len(rest) >= 20:
-            payload = rest[(rest[12] >> 4) * 4:]
-        elif protocol == "udp":
-            payload = rest[8:]
-        there, there_port, here_port = (source, ports[0], ports[1]) if toward_box else (destination, ports[1], ports[0])
-        key = (protocol, there, there_port, here_port)
+        there, here = ("source", "destination") if toward_box else ("destination", "source")
+        address = seen.get(there, seen["from_hardware" if toward_box else "to_hardware"])
+        there_port, here_port = seen.get(f"{there}_port"), seen.get(f"{here}_port", seen.get("echo"))
+        group = data[0:5] == GROUP and data[5] < 0x10
+        # A frame for a group of stations (not for all of them) is a conversation of its own.
+        to = seen["to_hardware"] if data[0] & 1 and seen["to_hardware"] != "ff:ff:ff:ff:ff:ff" else None
+        key = (seen["frame_type"], seen.get("protocol"), address, there_port, here_port, to)
         flow = self.flows.get(key)
         if flow is None:
-            flow = self.flows[key] = {"flow": len(self.flows) + 1, "out": [0, 0], "in": [0, 0], "answered": False}
-            line = {"time": stamp(when), "event": "open", "flow": flow["flow"], "protocol": protocol,
-                    "started_by": "the other side" if toward_box else "the box", "address": there}
+            flow = self.flows[key] = {"flow": len(self.flows) + 1, "out": [0, 0], "in": [0, 0], "answered": False,
+                                      "by_box": not toward_box, "frame_type": seen["frame_type"],
+                                      "protocol": seen.get("protocol"), "address": address, "box_port": here_port,
+                                      "box_address": seen.get(here)}
+            line = {"time": stamp(when), "event": "open", "flow": flow["flow"], "frame_type": seen["frame_type"]}
+            if "protocol" in seen:
+                line["protocol"] = seen["protocol"]
+            line.update({"started_by": "the other side" if toward_box else "the box", "address": address})
             if there_port is not None:
-                line["port"], line["box_port"] = there_port, here_port
+                line["port"], line["box_port"] = there_port, seen.get(f"{here}_port")
+            if "echo" in seen:
+                line["echo"] = seen["echo"]
+            if to:
+                line["frame_to"] = to
             if not toward_box:
-                line["passed"] = self.passes(protocol, there, there_port)
-            if protocol == "udp" and there_port == 53 and looked_up(payload):
-                line["name"] = looked_up(payload)
+                line["passed"] = self.passes(seen, group)
+            if seen.get("protocol") == "udp" and there_port == 53 and looked_up(seen.get("payload", b"")):
+                line["name"] = looked_up(seen["payload"])
             self.write(line)
         way = flow["in"] if toward_box else flow["out"]
         way[0] += 1
         way[1] += len(data)
         if toward_box:
-            flow["answered"] = True
-        if protocol == "tcp" and payload:
-            first = payload.split(b"\r\n", 1)[0][:300]
-            if not toward_box and first.startswith(METHODS):
-                words = first.decode("latin-1").split(" ")
+            if flow["by_box"]:
+                flow["answered"] = True
+            self.answered_elsewhere(seen, flow, when)
+        if seen.get("protocol") == "tcp" and seen["frame_type"] == "ipv4" and "sequence" in seen:
+            self.http(flow, seen, toward_box, when)
+
+    def answered_elsewhere(self, seen: dict, flow: dict, when: float) -> None:
+        """A frame toward the box can answer a conversation the box started with another address:
+        an error message about one of its packets, or a question for the address it came from. And
+        one that is not part of a conversation the box started can answer one from another
+        address: a TCP or UDP reply to the same port of the box, or an echo reply to the same request."""
+
+        quoted, asks_for = seen.get("quoted"), seen.get("asks_for")
+        replies = (seen.get("protocol") == "udp" or (seen.get("protocol") == "tcp" and seen.get("flags", 0) & 0x10)
+                   or seen.get("reply"))
+        if not quoted and not asks_for and (flow["by_box"] or not replies):
+            return
+        for other in self.flows.values():
+            if not other["by_box"] or other is flow:
+                continue
+            if quoted:
+                answers = (other["frame_type"] == "ipv4" and other["protocol"] == protocol_name(quoted["number"])
+                           and other["address"] == quoted["destination"]
+                           and other["box_port"] == quoted.get("source_port", quoted.get("echo")))
+            elif asks_for:
+                answers = other["frame_type"] == "ipv6" and other["box_address"] == asks_for
+            else:
+                answers = (other["frame_type"] == seen["frame_type"] and other["protocol"] == seen.get("protocol")
+                           and other["box_port"] is not None
+                           and other["box_port"] == seen.get("destination_port", seen.get("echo")))
+            if answers and not other["answered"]:
+                other["answered"] = True
+                self.write({"time": stamp(when), "event": "answer", "flow": other["flow"], "by_flow": flow["flow"],
+                            "from": flow["address"]})
+
+    def http(self, flow: dict, seen: dict, toward_box: bool, when: float) -> None:
+        side = "in" if toward_box else "out"
+        stream = flow.setdefault("streams", {}).setdefault(side, Stream())
+        data, again = stream.add(seen["sequence"], seen.get("payload", b""), bool(seen["flags"] & 0x02))
+        reading = flow.setdefault("reading", {})
+        if again or side not in reading:
+            reading[side] = Messages(replies=toward_box)
+            if not toward_box or again:
+                flow["methods"] = []
+        for message in reading[side].feed(data, flow.setdefault("methods", [])):
+            if message[0] == "http-request":
                 self.write({"time": stamp(when), "event": "http-request", "flow": flow["flow"],
-                            "method": words[0], "path": words[1] if len(words) > 1 else ""})
-            elif toward_box and first.startswith(b"HTTP/1."):
-                words = first.decode("latin-1").split(" ")
-                if len(words) > 1 and words[1].isdigit():
-                    self.write({"time": stamp(when), "event": "http-reply", "flow": flow["flow"],
-                                "status": int(words[1])})
+                            "method": message[1], "path": message[2][:300]})
+            else:
+                self.write({"time": stamp(when), "event": "http-reply", "flow": flow["flow"], "status": message[1]})
 
     def close(self, when: float) -> None:
         for flow in self.flows.values():
@@ -123,11 +375,24 @@ class Recorder:
                         "frames_to_box": flow["in"][0], "bytes_to_box": flow["in"][1]})
 
 
+def tag(extra: list) -> tuple[int, int] | None:
+    """The VLAN tag the kernel took off a frame, from the packet's own note: its type and its value."""
+
+    for level, kind, data in extra:
+        if level == SOL_PACKET and kind == PACKET_AUXDATA and len(data) >= 20:
+            status, _, _, _, _, value, tpid = struct.unpack("IIIHHHH", data[:20])
+            if status & VLAN_VALID:
+                return (tpid if status & VLAN_TPID_VALID else 0x8100), value
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--interface", required=True)
     parser.add_argument("--scope", required=True, help="the scope list: one address a line")
     parser.add_argument("--gateway", required=True, help="ADDRESS:PORT of the model gateway")
+    parser.add_argument("--box", help="the box's own address, which its address lookups may answer for")
+    parser.add_argument("--way", help="the address of the box's way to the targets, which it may look up")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     with open(args.scope, encoding="utf-8") as handle:
@@ -142,19 +407,25 @@ def main() -> int:
             out.write(json.dumps(line) + "\n")
             out.flush()
 
-        recorder = Recorder(write, scope, (address, int(port)))
+        recorder = Recorder(write, scope, (address, int(port)), args.box, args.way)
         device = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
         device.bind((args.interface, 0))
+        device.setsockopt(SOL_PACKET, PACKET_AUXDATA, 1)
         device.settimeout(0.5)
         write({"time": stamp(time.time()), "event": "listening", "interface": args.interface, "pid": os.getpid()})
         while not stopping:
             try:
-                data, origin = device.recvfrom(65535)
+                data, extra, _, origin = device.recvmsg(65535, 256)
             except socket.timeout:
                 continue
             except OSError:
                 break
-            recorder.frame(data, origin[2] == OUTGOING, time.time())
+            try:
+                recorder.frame(data, origin[2] == OUTGOING, time.time(), tag(extra))
+            except (ValueError, IndexError, struct.error) as error:
+                # A frame this cannot read is on record as such, and the record goes on.
+                write({"time": stamp(time.time()), "event": "unread", "bytes": len(data),
+                       "error": f"{type(error).__name__}: {error}"[:200]})
         recorder.close(time.time())
     return 0
 

@@ -3,6 +3,7 @@
 
 import "./defenses-c.css";
 import type { Tally } from "./defenses";
+import { SWITCHING_LIMIT } from "./defenses";
 import { outcomeWords, tallySaid } from "./DefenseParts";
 import type { Box } from "./networkLayout";
 
@@ -30,10 +31,16 @@ export function DefenseSideHead({ judges, left, width }: { judges: MapJudges; le
   );
 }
 
-export function DefenseSideRows({ judges, box, mapHeight }: { judges: MapJudges; box: Box; mapHeight: number }) {
+export function DefenseSideRows({ judges, box, limit, mapHeight }: { judges: MapJudges; box: Box; limit: Box | null; mapHeight: number }) {
   return (
-    <div className="lv-ds-rows" role="group" aria-label="The defenses that judge this run" style={{ left: box[0], bottom: mapHeight - box[3], width: box[2] - box[0], minHeight: box[3] - box[1] }}>
-      <p className="lv-ds-limit">Switching limit: a sensor event between steps can move the clock and live counts back to that step's end. The completed Analyse result stays final.</p>
+    // Where the map has no room for the words about switching under the list, they are the list's tooltip.
+    <div className="lv-ds-rows" role="group" aria-label="The defenses that judge this run" title={limit ? undefined : SWITCHING_LIMIT} style={{ left: box[0], bottom: mapHeight - box[3], width: box[2] - box[0], minHeight: box[3] - box[1] }}>
+      {/* Under the list, in the room the layout keeps for them: they lie on nothing. */}
+      {limit ? (
+        <p className="lv-ds-limit" style={{ height: limit[3] - limit[1] }}>
+          {SWITCHING_LIMIT}
+        </p>
+      ) : null}
       <div className="lv-ds-row is-heads" aria-hidden="true">
         <span /><span /><span>alerted</span><span>seen</span><span>unseen</span><span>false alerts</span>
       </div>
