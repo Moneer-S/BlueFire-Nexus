@@ -1787,6 +1787,35 @@ files on `web`, `db` and `build`; the packet capture on `web` recorded the
 range traffic for the three packet rule sets. The artifact keeps that raw
 telemetry and the packets so the after-run judgments can be checked again.
 
+## Range one: the scoreboard of its cases
+
+The workflow runs range one in ten cases: each of its two ways in, with no
+guard and with one or two guards switched on. A workflow run that selected
+every case ends with a job that lays them side by side in one small file, the
+artifact `range-one-scoreboard`. For each run of each case it says what
+stopped the attacker and where, whether the attacker reached its goal, what
+each defense made of each step and what it wrote at each level, and what each
+guard cost ordinary work where the run measured that.
+[docs/RECORDING.md](../docs/RECORDING.md#a-scoreboard) describes the file.
+
+```bash
+bluefire-lab range scoreboard <run folders or scoreboards>... --out scoreboard.json
+```
+
+The command reads the `manifest.json` and `recording.json` of each run folder
+and starts nothing. A run that did not end sealed is listed as left out, with
+the reason, and none of it is counted. In the workflow each case's job writes
+the scoreboard of its own run once all of its checks have passed, and uploads
+it as `range-one-<case>-score`. The last job joins those, so a case whose job
+failed has no run in the scoreboard, and the scoreboard says so.
+
+One run of a case is one sample. A run started by hand from the Actions tab
+takes `repeats` (1, 2 or 3) and makes every case that many times. The
+scoreboard then says, for each case, whether its runs had the same stops, the
+same goal result and the same verdicts, and names each thing that differed in
+a plain sentence. Not yet shown: a workflow run that made each case more than
+once.
+
 ## Range one: its defenses
 
 A defense is a named thing in the spec (`defenses`, see

@@ -29,7 +29,18 @@ on:
     paths:
       - lab/**
       - .github/workflows/range-one.yml
+  # A manually started run can make every case more than once, so that its scoreboard says
+  # where the runs of one case agreed. Every other run makes each case once.
   workflow_dispatch:
+    inputs:
+      repeats:
+        description: How many times to run every case
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "3"
+        default: "1"
 
 permissions:
   contents: read
@@ -329,7 +340,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
+      matrix: ${{ steps.repeat.outputs.matrix }}
+      cases: ${{ steps.repeat.outputs.cases }}
+      repeats: ${{ steps.repeat.outputs.repeats }}
+      full: ${{ steps.select.outputs.full }}
     steps:
       - name: Checkout the full comparison history
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -475,9 +489,45 @@ jobs:
           matrix = json.dumps({"include": selected}, separators=(",", ":"))
           with output_path.open("a", encoding="utf-8") as output:
               output.write(f"matrix={matrix}\n")
+              output.write(f"full={'true' if selected is all_cases else 'false'}\n")
           with summary_path.open("a", encoding="utf-8") as summary:
               names = ", ".join(item["case"] for item in selected)
               summary.write(f"Selected hosted cases: {names}. Reason: {reason}.\n")
+          PY
+
+      # Each selected case as many times as a manually started run asked for, once otherwise.
+      # A later run of a case gets a suffix for the names of its artifacts and a few words for
+      # the name of its job; with one run of each case both are empty.
+      - name: Repeat the selected cases
+        id: repeat
+        env:
+          MATRIX: ${{ steps.select.outputs.matrix }}
+          REPEATS: ${{ inputs.repeats || '1' }}
+        run: |
+          python3 -I - "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import os
+          import sys
+
+          cases = json.loads(os.environ["MATRIX"])["include"]
+          repeats = os.environ["REPEATS"]
+          if repeats not in ("1", "2", "3"):
+              raise SystemExit("repeats must be 1, 2 or 3")
+          repeats = int(repeats)
+          include = [
+              {
+                  **case,
+                  "repeat": number,
+                  "run_suffix": "" if number == 1 else f"-{number}",
+                  "run_label": "" if repeats == 1 else f", run {number} of {repeats}",
+              }
+              for case in cases
+              for number in range(1, repeats + 1)
+          ]
+          with open(sys.argv[1], "a", encoding="utf-8") as output:
+              output.write("matrix=" + json.dumps({"include": include}, separators=(",", ":")) + "\n")
+              output.write("cases=" + ",".join(case["case"] for case in cases) + "\n")
+              output.write(f"repeats={repeats}\n")
           PY
 
   # Range one's seven hosts on its three networks (lab/range/range-one.yaml), built from the
@@ -495,7 +545,7 @@ jobs:
   # the events the agents recorded. The path alone can take about 25 minutes: s01 has a timeout
   # of 600 s, and the two port scans, which try every port, run to their timeout of 300 s each.
   range-one:
-    name: range one's ${{ matrix.case }} path, sealed and watched
+    name: range one's ${{ matrix.case }} path, sealed and watched${{ matrix.run_label }}
     needs: select-cases
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -1075,6 +1125,21 @@ jobs:
             exit 1
           fi
 
+      # What the scoreboard needs of this run, a few kilobytes of its manifest and recording, so
+      # that the last job downloads no run folder. It is written and uploaded only once every
+      # gate above has passed: the scoreboard holds no run that failed one.
+      - name: Write this run's part of the scoreboard
+        run: |
+          "$LAB" range scoreboard "$OUT/run" --out "$RUNNER_TEMP/scoreboard/scoreboard.json"
+
+      - name: Upload this run's part of the scoreboard
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: range-one-${{ matrix.case }}-score${{ matrix.run_suffix }}
+          path: ${{ runner.temp }}/scoreboard/scoreboard.json
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Summary
         if: always()
         run: |
@@ -1118,7 +1183,58 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: range-one-${{ matrix.case }}-run
+          name: range-one-${{ matrix.case }}-run${{ matrix.run_suffix }}
           path: ${{ runner.temp }}/range-one-${{ matrix.case }}
           retention-days: 30
+          if-no-files-found: error
+
+  # The scoreboard: one small file that lays the cases side by side. For each run of each case
+  # it says what stopped the attacker and where, whether the goal was reached, what each defense
+  # made of each step and what it wrote at each level, and, where a case ran more than once,
+  # where its runs agreed. It is made only by a workflow run that selected every case, from the
+  # parts the cases' jobs uploaded. A case whose job failed has no part, and the scoreboard says
+  # that the case has fewer runs than were to be made.
+  scoreboard:
+    name: the scoreboard of range one's cases
+    needs: [select-cases, range-one]
+    if: ${{ !cancelled() && needs.select-cases.outputs.full == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the lab
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
+
+      - name: Download every run's part
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: range-one-*-score*
+          path: ${{ runner.temp }}/parts
+
+      # The command checks the scoreboard against its schema before it writes it.
+      - name: Write the scoreboard
+        env:
+          CASES: ${{ needs.select-cases.outputs.cases }}
+          REPEATS: ${{ needs.select-cases.outputs.repeats }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/parts"
+          "$RUNNER_TEMP/venv/bin/bluefire-lab" range scoreboard "$RUNNER_TEMP/parts" \
+            --out "$RUNNER_TEMP/scoreboard/scoreboard.json" \
+            --cases "$CASES" --repeats "$REPEATS" \
+            --repository "$GITHUB_REPOSITORY" --commit "$COMMIT" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the scoreboard
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: range-one-scoreboard
+          path: ${{ runner.temp }}/scoreboard/scoreboard.json
+          retention-days: 90
           if-no-files-found: error
