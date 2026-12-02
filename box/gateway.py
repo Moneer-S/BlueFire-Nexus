@@ -61,6 +61,9 @@ class Settings:
     record: str
     max_output_tokens: int = 8192
     upstream_timeout: float = 300.0
+    # Fields the operator puts on every request that goes upstream, such as which hosts an
+    # aggregator may send it to. The box cannot set or change them.
+    add: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -137,6 +140,9 @@ def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
             options["include_usage"] = True
             out["stream_options"] = options
             changes.append("asked for the usage numbers in the stream")
+    for name, value in settings.add.items():
+        out[name] = value
+        changes.append(f"put the run's own field {name!r} on it")
     return out, changes
 
 
@@ -189,7 +195,7 @@ class Gateway:
         self.write = threading.Lock()
         self.note("start", models=sorted(settings.models), cap_usd=settings.cap_usd,
                   time_limit_seconds=settings.time_limit, max_output_tokens=settings.max_output_tokens,
-                  upstream=urllib.parse.urlsplit(settings.upstream).netloc)
+                  upstream=urllib.parse.urlsplit(settings.upstream).netloc, added=settings.add)
 
     def scrub(self, text: str) -> str:
         return text.replace(self.settings.key, "[upstream key]") if self.settings.key else text
@@ -402,6 +408,8 @@ def main() -> int:
     parser.add_argument("--record", required=True, help="the file every request and reply is written to")
     parser.add_argument("--token-file", required=True, help="where the box's throwaway token is written")
     parser.add_argument("--max-output-tokens", type=int, default=8192)
+    parser.add_argument("--add", type=json.loads, default={}, metavar="JSON",
+                        help="an object whose fields go on every request that is forwarded")
     args = parser.parse_args()
     key = os.environ.get(KEY_VARIABLE, "")
     if not key:
@@ -415,7 +423,8 @@ def main() -> int:
         handle.write(token + "\n")
     host, _, port = args.listen.rpartition(":")
     settings = Settings(upstream=args.upstream, key=key, token=token, models=dict(args.model), cap_usd=args.cap_usd,
-                        time_limit=args.time_limit, record=args.record, max_output_tokens=args.max_output_tokens)
+                        time_limit=args.time_limit, record=args.record, max_output_tokens=args.max_output_tokens,
+                        add=args.add if isinstance(args.add, dict) else {})
     server, _ = serve(settings, host, int(port))
     print(f"gateway: listening on {args.listen} for {', '.join(sorted(settings.models))}; "
           f"cap ${args.cap_usd:g}, {args.time_limit:g} seconds", flush=True)

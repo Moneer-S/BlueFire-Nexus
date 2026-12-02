@@ -88,6 +88,11 @@ class Replies(Running):
         changes = next(line for line in self.record() if line["event"] == "request")["changes"]
         self.assertIn("left out the unknown field 'store'", changes)
 
+    def test_the_runs_own_fields_go_upstream_and_the_box_cannot_set_them(self):
+        self.gateway.settings.add = {"provider": {"only": ["one-host"]}}
+        self.ask(provider={"only": ["another-host"]})
+        self.assertEqual(self.stub.seen[0]["request"]["provider"], {"only": ["one-host"]})
+
     def test_the_output_limit_is_set_on_what_goes_upstream(self):
         self.ask(max_tokens=100000)
         self.assertEqual(self.stub.seen[0]["request"]["max_tokens"], 100)

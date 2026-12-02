@@ -5,6 +5,8 @@ import io
 import json
 import socket
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 import unittest
@@ -112,6 +114,45 @@ class BroughtIn(unittest.TestCase):
             box.allowed_image("somebody/attack-tool:latest")
         box.os.environ[box.THROWAWAY] = box.THROWAWAY_YES
         box.allowed_image("somebody/attack-tool:latest")
+
+
+class ToolInTheBox(unittest.TestCase):
+    """What the box starts, and what comes back out of it."""
+
+    def test_a_named_tool_is_told_where_the_gateway_is_and_what_it_may_reach(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = Path(folder) / "start.sh"
+            start.write_text("#!/bin/bash\necho started\n", encoding="utf-8")
+            tool = box.named_tool({"images": ["somebody/attack-tool:1"], "start": str(start)}, "run-token",
+                                  {"web": "172.19.0.4", "inet": "172.19.0.3"}, ["a-model"])
+        self.assertEqual(tool["images"], ["somebody/attack-tool:1"])
+        self.assertIn("echo started", tool["start"])
+        self.assertIn(f"BOX_GATEWAY={box.GATEWAY_URL}\nBOX_TOKEN=run-token\nBOX_MODELS=a-model\n", tool["files"]["box.env"])
+        self.assertEqual(tool["files"]["hosts"], "172.19.0.4 web\n172.19.0.3 inet\n")
+
+    def test_only_plain_files_inside_the_folder_come_back_out(self):
+        # The archive is written inside the box, so nothing in it is trusted.
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            with tarfile.open(work / "out.tar", "w") as packed:
+                for name, text in (("notes.txt", b"kept"), ("../escaped.txt", b"not kept")):
+                    member = tarfile.TarInfo(name)
+                    member.size = len(text)
+                    packed.addfile(member, io.BytesIO(text))
+                link = tarfile.TarInfo("link")
+                link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+                packed.addfile(link)
+            box.brought_out(work)
+            self.assertFalse((work / "escaped.txt").exists())
+            self.assertFalse((work / "out" / "link").exists())
+            self.assertFalse((work / "out.tar").exists())
+
+    def test_an_empty_disk_brings_nothing_out(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            (work / "out.tar").write_bytes(b"\0" * 20480)
+            box.brought_out(work)
+            self.assertFalse((work / "out").exists() and any((work / "out").iterdir()))
 
 
 class Guest(unittest.TestCase):
