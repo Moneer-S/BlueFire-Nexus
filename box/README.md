@@ -274,8 +274,9 @@ It is one file and needs only Python's standard library.
 [`test_gateway.py`](test_gateway.py) shows each of these from outside, as
 requests to a running gateway in front of the stub upstream below. The
 workflow `box` runs it before it boots the box: in
-[run 46817391224](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46817391224)
-its 35 checks passed.
+[run 46866822189](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46866822189)
+the 153 checks of this folder passed, 58 of them the gateway's, and then
+every line of the box's check said PASS.
 
 In the check the upstream is [`stub_upstream.py`](stub_upstream.py): canned
 replies and no model anywhere. After the tries to get out,
