@@ -435,7 +435,9 @@ def test_a_named_route_can_have_a_title_and_one_plain_sentence_for_a_recording()
     for key, words in (("title", ""), ("plain", "Two\nlines."), ("title", 7)):
         refused = named_routes(("password-door", [route_step("s01", "T1000", "left")]))
         refused["routes"][0][key] = words
-        with pytest.raises(range_spec.SpecError, match=f"route password-door: {key} must be one line of text"):
+        with pytest.raises(
+            range_spec.SpecError, match=f"route password-door: {key} must be one line of text"
+        ):
             range_spec.parse(a_spec(path=refused))
 
 
