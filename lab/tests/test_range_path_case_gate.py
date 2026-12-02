@@ -243,6 +243,21 @@ REFUSED = "Failed password for webadmin from 172.18.0.1 port 44886 ssh2"
 ACCEPTED = "Accepted password for webadmin from 172.18.0.1 port 44894 ssh2"
 
 
+def test_the_case_that_raises_wazuh_rules_runs_the_whole_shop_route_as_the_open_one_does() -> None:
+    steps = [step("t01"), *(transported(step(identifier)) for identifier in gate.SHOP[1:])]
+    manifest = a_manifest("shop", list(gate.SHOP), steps, [], {"passed": True})
+
+    gate.validate("shop-raised-rules", manifest)
+    gate.transports("shop-raised-rules", manifest)
+    # Its web firewall only watches, so the case switches on no guard.
+    gate.guards("shop-raised-rules", {**manifest, "guards": []})
+
+    # Raising a rule stops nothing, so a stop in this case is not its result.
+    manifest["path"]["steps"][3] = blocked("t04", prerequisite_passed=True)
+    with pytest.raises(ValueError, match="unattempted or inconclusive step"):
+        gate.validate("shop-raised-rules", manifest)
+
+
 def test_shop_prerequisite_ban_is_a_valid_measured_stop() -> None:
     stop_index = gate.SHOP.index("t09")
     steps = [step(identifier) for identifier in gate.SHOP[:stop_index]]

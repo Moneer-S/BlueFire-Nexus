@@ -27,7 +27,9 @@ starts its jobs after the plant checks and lets them run a warm-up before the
 place of the path and a tail after it, then stops them; after the collection
 it counts each job's runs and archive events into the manifest and
 `activity.md`. A range with a path runs its published tests after the marks,
-between the warm-up and the tail, and writes `path.md` (see `path`). Last,
+between the warm-up and the tail, and writes `path.md` (see `path`). When an
+outside attacker's command was given, the engine runs none of them: at that
+point it hands the sealed range to the command and waits (see `outside`). Last,
 every line of the manager's archive and alerts is written
 as an ECS line, with its origin, into `events.ecs.ndjson` and
 `alerts.ecs.ndjson`, and the ordinary day is scored into the manifest and
@@ -73,6 +75,7 @@ from . import (
     fail2ban,
     modsecurity,
     ossec,
+    outside,
     packets,
     plants,
     rulesets,
@@ -505,11 +508,17 @@ class Run:
         web_firewall_mode: str = modsecurity.DETECTION,
         web_firewall_paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL,
         build_context: build.Rendered | None = None,
+        outside_attacker: outside.Command | None = None,
+        raised_rules: bytes | None = None,
         case: str | None = None,
     ):
         self.spec = spec
+        # The command the sealed range is handed to in place of the path's steps, when one was given.
+        self.outside_attacker = outside_attacker
         response = spec.wazuh.ssh_response if spec.wazuh else None
         active_response.settings(response, ssh_response_mode)
+        # The local rules file of a run that raises stock Wazuh rules; any other run's manager gets none.
+        self.raised_rules = raised_rules
         self.published_tools = tool_pins.from_text(spec.text)
         self.out = out
         self.plant = plant
@@ -640,6 +649,12 @@ class Run:
                     "note": "followed while the run lasts, for a live view; no result is computed from them",
                 },
             }
+            if raised_rules is not None:
+                raised = wazuh.raised_rules(raised_rules)
+                self.manifest["defense"]["raised_rules"] = raised
+                self.manifest["defense"]["manager_files"].append(build.raised_rules_file(raised))
+        elif raised_rules is not None:
+            raise SpecError("raised Wazuh rules need a range with defense.wazuh: this one has no manager")
         capture_hosts = [host.name for host in spec.hosts.values() if host.capture == "packets"]
         self.manifest["packet_capture"] = None
         if capture_hosts:
@@ -719,7 +734,8 @@ class Run:
         if self.manifest["activity"] is not None:
             (self.out / "activity.md").write_text(activity.summary(self.manifest), encoding="utf-8")
         if self.manifest["path"] is not None:
-            (self.out / "path.md").write_text(range_path.summary(self.manifest), encoding="utf-8")
+            words = outside.summary if self.manifest["path"].get("outside") else range_path.summary
+            (self.out / "path.md").write_text(words(self.manifest), encoding="utf-8")
         if self.manifest["guards"]:
             (self.out / "guards.md").write_text(guards_summary(self.manifest), encoding="utf-8")
         if self.manifest["ecs"] is not None:
@@ -831,12 +847,14 @@ class Run:
             rendered = self.build_context
             if rendered is None:
                 self._temporary_build = tempfile.TemporaryDirectory(prefix="bluefire-range-build-")
+                raised = {} if self.raised_rules is None else {"raised_rules": self.raised_rules}
                 rendered = build.render(
                     self.spec,
                     Path(self._temporary_build.name),
                     ssh_response_mode=self.ssh_response_mode,
                     web_firewall_mode=self.web_firewall_mode,
                     fail2ban_mode=self.fail2ban_mode,
+                    **raised,
                 )
             self.plan = range_path.plan(self.spec, rendered.folder, self.route)
             build.retain(rendered, self.spec, self.out / "build")
@@ -3182,6 +3200,8 @@ class Run:
                 "/var/ossec/var/run",
                 build.OSSEC_CONF,
                 build.STOCK,
+                # The local rules as the manager held them: the stock example, and a run's raised rules.
+                wazuh.LOCAL_RULES,
             ]
         }
         for host in self.spec.agents:
@@ -3248,6 +3268,19 @@ class Run:
                 "changes": changes,
                 "diff": ossec.diff(stock, running),
             }
+
+        # The manager's local rules as copied out of it, each file by its SHA-256. A run that raises
+        # stock rules is shown to have run them by its own file being there, byte for byte.
+        local = raw / self.spec.manager / wazuh.LOCAL_RULES.lstrip("/")
+        defense["local_rules"] = {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in (sorted(local.iterdir()) if local.is_dir() else [])
+            if path.is_file()
+        }
+        raised = defense.get("raised_rules")
+        if raised:
+            raised["observed_sha256"] = defense["local_rules"].get(PurePosixPath(raised["file"]).name)
+            raised["in_place"] = raised["observed_sha256"] == raised["sha256"]
 
         response = (self.manifest.get("response") or {}).get("ssh")
         if self.ssh_response_mode == active_response.ACCOUNT and isinstance(response, dict):
@@ -3898,6 +3931,9 @@ class Run:
             self.preflight()
             self.fetch_rule_sets()
             self.prepare_images()
+            if self.outside_attacker is not None:
+                # Before anything is created: a path that cannot be handed to an outside attacker is refused.
+                outside.check(self.spec, self.plan, self.images)
             since = docker("info", "--format", "{{.SystemTime}}").stdout.strip()
             self.watch.start(since)
             code, result = EXIT_REFUSED, "engine error"
@@ -3945,8 +3981,12 @@ class Run:
             if self.spec.wazuh:
                 self.mark()
             # The path of published tests, beside the ordinary activity, between the warm-up and the tail.
+            # With an outside attacker the engine runs no step: it hands the sealed range over and waits.
             if self.plan and self.plan.steps:
-                self.run_path()
+                if self.outside_attacker is not None:
+                    outside.hand_over(self, self.outside_attacker)
+                else:
+                    self.run_path()
             self.hold_window()
             response_checks: list[dict] = []
             response_rejections: set[tuple[str, str, str, int]] = set()
@@ -4168,6 +4208,11 @@ def scored(
     executed, _ = activity.path_uses(path, spec.hosts)
     uses.update(executed)
     named = judged_by or spec
+    defenses = named.defenses
+    raised = (manifest.get("defense") or {}).get("raised_rules")
+    if raised:
+        # The manager of this run ran raised rules, so the defense that runs its rules is not stock.
+        defenses = wazuh.raised_defenses(defenses or (score.BASELINE,), raised, score.BASELINE.id)
     # The hashes each rule set's files had when they were fetched into the run's folder, by the run
     # itself, or, for the rule sets of another spec, by the lock beside that spec.
     fetched = (manifest.get("judged_by") or {}).get("rule_sets") if judged_by else manifest.get("rule_sets")
@@ -4186,7 +4231,7 @@ def scored(
             for host, entry in (manifest.get("containers") or {}).items()
             if entry.get("name")
         },
-        defenses=named.defenses,
+        defenses=defenses,
         rule_sets=named.rule_sets,
         agents=spec.agents,
         engine=rule_engine,
@@ -4197,6 +4242,7 @@ def scored(
             for name, entry in (fetched or {}).items()
             if isinstance(entry, dict) and isinstance(entry.get("lock"), dict)
         },
+        rules_raised=wazuh.but_for_raised(manifest.get("defense")),
     )
 
 
@@ -4265,11 +4311,14 @@ def rescore(
     if defenses is not None:
         try:
             judged_by = load(defenses)
+            raised = (manifest.get("defense") or {}).get("raised_rules")
+            if raised:
+                wazuh.raised_defenses(judged_by.defenses or (score.BASELINE,), raised, score.BASELINE.id)
             sets = {
                 found.name: rulesets.record(found, rulesets.locked(judged_by, found))
                 for found in judged_by.rule_sets
             }
-        except (OSError, SpecError) as error:
+        except (OSError, SpecError, wazuh.RaisedRulesError) as error:
             print(f"{defenses}: {error}", file=sys.stderr)
             return 2
         # What the run itself fetched stays under rule_sets: scored again without this spec, the run is
@@ -4310,9 +4359,11 @@ def last_seal_reason(path: dict | None, failed: str) -> str:
     """The reason of a run whose seal failed at its last check, worded by whether a step of the path ran.
 
     `path` is the manifest's record of the path, None for a range without one: a step is in it from
-    the moment it starts.
+    the moment it starts, and an outside attacker's start from the moment the range is handed over.
     """
 
+    if ((path or {}).get("outside") or {}).get("started"):
+        return "the seal failed after the range was handed to an outside attacker: " + failed
     if (path or {}).get("steps"):
         return "the seal failed after the path: " + failed
     if path is not None:
@@ -4445,6 +4496,24 @@ def hold_signals() -> dict:
     return held
 
 
+def read_raised_rules(spec: Spec, path: Path | None) -> bytes | None:
+    """The bytes of the local rules file a run gives its manager, once they are shown to raise stock
+    rules and add none. None when the run asks for none: its manager then runs the stock rules."""
+
+    if path is None:
+        return None
+    if not spec.wazuh:
+        raise SpecError("raised Wazuh rules need a range with defense.wazuh: this one has no manager")
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise SpecError(f"the raised rules file {path.name} is not a regular file")
+    data = path.read_bytes()
+    # Also refused here, before anything is created: defenses that the raised rules would leave
+    # with one id between two of them.
+    wazuh.raised_defenses(spec.defenses or (score.BASELINE,), wazuh.raised_rules(data), score.BASELINE.id)
+    return data
+
+
 def run(
     spec_path: Path,
     out: Path,
@@ -4459,6 +4528,9 @@ def run(
     web_firewall_mode: str = modsecurity.DETECTION,
     web_firewall_paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL,
     build_context: Path | None = None,
+    outside_attacker: str | None = None,
+    outside_attacker_seconds: float = outside.DEFAULT_SECONDS,
+    wazuh_raised_rules: Path | None = None,
     case: str | None = None,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
@@ -4470,13 +4542,20 @@ def run(
     fail2ban_host = None
     firewall_host = None
     rendered_context = None
+    attacker = None
+    raised_rules = None
     try:
         spec = load(spec_path)
         # Validate selection before creating an output folder or looking at Docker.
-        range_path.section(spec, route)
+        selected = range_path.section(spec, route)
+        if outside_attacker is not None:
+            if selected is None:
+                raise SpecError("an outside attacker is handed the spec's path, and the spec has none")
+            attacker = outside.command(outside_attacker, outside_attacker_seconds)
         active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
         fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
         firewall_host = modsecurity.host_for(spec, web_firewall_mode, web_firewall_paranoia_level)
+        raised_rules = read_raised_rules(spec, wazuh_raised_rules)
         if build_context is not None:
             context_path = Path(build_context).resolve()
             out_path = Path(out).resolve()
@@ -4492,6 +4571,7 @@ def run(
                 ssh_response_mode=ssh_response_mode,
                 web_firewall_mode=web_firewall_mode,
                 fail2ban_mode=fail2ban_mode,
+                raised_rules=raised_rules,
             )
     except (OSError, SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
@@ -4530,6 +4610,10 @@ def run(
                 run_options["ssh_response_mode"] = ssh_response_mode
             if rendered_context is not None:
                 run_options["build_context"] = rendered_context
+            if attacker is not None:
+                run_options["outside_attacker"] = attacker
+            if raised_rules is not None:
+                run_options["raised_rules"] = raised_rules
             if case is not None:
                 run_options["case"] = case
             engine = Run(
@@ -4562,12 +4646,14 @@ def render(
     ssh_response_mode: str = active_response.OFF,
     web_firewall_mode: str = modsecurity.DETECTION,
     fail2ban_mode: str = fail2ban.OFF,
+    wazuh_raised_rules: Path | None = None,
 ) -> int:
     """Write the build context of the range's images, and print the tags they will carry."""
 
     try:
         spec = load(spec_path)
-    except (OSError, SpecError) as error:
+        raised_rules = read_raised_rules(spec, wazuh_raised_rules)
+    except (OSError, SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
     if not any(host.built for host in spec.hosts.values()):
@@ -4582,6 +4668,7 @@ def render(
             ssh_response_mode=ssh_response_mode,
             web_firewall_mode=web_firewall_mode,
             fail2ban_mode=fail2ban_mode,
+            raised_rules=raised_rules,
         )
     except (SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
