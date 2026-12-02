@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -112,6 +113,40 @@ class BroughtIn(unittest.TestCase):
             box.allowed_image("somebody/attack-tool:latest")
         box.os.environ[box.THROWAWAY] = box.THROWAWAY_YES
         box.allowed_image("somebody/attack-tool:latest")
+
+
+class Way(unittest.TestCase):
+    """What the box changes inside the container that is its way to the targets, and puts back."""
+
+    def setUp(self):
+        self.real, self.ran = box.run, []
+
+        def run(args, **options):
+            self.ran.append(args)
+            printed = "4242\n" if args[0] == "docker" else "0\n" if args[4:6] == ["sysctl", "-n"] else ""
+            return subprocess.CompletedProcess(args, 0, printed, "")
+
+        box.run = run
+
+    def tearDown(self):
+        box.run = self.real
+
+    def inside(self):
+        return [args[4:] for args in self.ran if args[:4] == ["nsenter", "--target", "4242", "--net"]]
+
+    def test_the_rules_are_there_before_the_container_forwards(self):
+        was = box.join_container("bluefire-lab-r1-attacker")
+        self.assertEqual(was, "0")
+        self.assertLess(self.inside().index(["nft", "-f", "-"]),
+                        self.inside().index(["sysctl", "-q", "-w", "net.ipv4.ip_forward=1"]))
+
+    def test_a_container_that_outlives_the_run_gets_its_forwarding_setting_back(self):
+        # A range checks, after its attacker has left, that none of its hosts forwards packets.
+        was = box.join_container("bluefire-lab-r1-attacker")
+        del self.ran[:]
+        box.leave_container("bluefire-lab-r1-attacker", was)
+        self.assertEqual(self.inside(), [["sysctl", "-q", "-w", "net.ipv4.ip_forward=0"],
+                                         ["nft", "delete", "table", "ip", f"{box.TABLE}_way"]])
 
 
 class Guest(unittest.TestCase):
