@@ -100,18 +100,19 @@ test("the path through range one is listed on Runs, plays across the range's hos
   for (let moved = 1; moved < path.steps.length; moved += 1) await page.keyboard.press("ArrowRight");
   if (last.plain) await expect(page.getByText(last.plain, { exact: true })).toBeVisible();
   await page.keyboard.press("End");
-  // The head leads with the outcome and the goal's time; that no step was stopped stands under it, then the first alert.
+  // The head leads with the outcome and the goal's time; that no guard was on stands under it, then the first alert.
   await expect(page.getByText(`The attacker reached its goal, ${elapsed(goal)} into the run.`, { exact: true })).toBeVisible();
-  await expect(page.getByText("No step was stopped.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No guard was on in this run.", { exact: true })).toBeVisible();
   await expect(page.getByText(new RegExp(` first alerted on step 1, .* into the run, ${race} before the goal\\.$`))).toBeVisible();
 
-  // A step seen with no alert: Fix this says to start with a rule, and where a range's rules and sensors are set.
+  // A step seen with no alert: Fix this says which rule that matched it below alert level to start from, and where a
+  // range's rules and sensors are set.
   await page.goto(page.url().replace(/(#\/runs\/recorded\/[A-Za-z0-9_-]+).*$/, `$1?step=${seen.id}&at=1&paused=1`));
   if (seen.plain) await expect(page.getByText(seen.plain, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Fix this", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: seen.title })).toBeFocused();
   const start = page.getByRole("region", { name: "Where to start" });
-  await expect(start).toContainText("A sensor recorded this step, but no rule raised an alert. Start with a rule");
+  await expect(start).toContainText("A sensor recorded this step, but no rule raised an alert. To alert here, start from the rule");
   // The step is named as the live view names it, by its place in the run.
   await expect(page.getByText(`step ${path.steps.indexOf(seen) + 1}`, { exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: /^What was already tried/ })).toContainText("No comparison has moved this step yet.");
