@@ -76,6 +76,9 @@ RULES_LOADED = re.compile(r"\b([0-9]+) rules successfully loaded\b", re.IGNORECA
 RULES_FAILED = re.compile(r"\b([0-9]+) rules failed\b", re.IGNORECASE)
 STAT_NAME = re.compile(r"[A-Za-z0-9_.-]+\Z")
 LOAD_ERROR = re.compile(r"\b(?:error|failed|failure|invalid signature)\b", re.IGNORECASE)
+# What Suricata writes before each log message: its thread and the time. The time differs from one
+# capture's process to the next, and the reason for a rule that did not load does not.
+LOG_PREFIX = re.compile(r"\A\[[^\]]*\]\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+")
 MAX_LOAD_ERRORS = 20
 MAX_LOAD_ERROR_LENGTH = 300
 
@@ -830,7 +833,7 @@ def _engine_result(path: Path, rules_enabled: bool) -> tuple[str, int, int, list
     if failed:
         summary = f"{loaded} rules successfully loaded, {failed} rules failed"
         for line in log.splitlines():
-            reason = line.strip()
+            reason = LOG_PREFIX.sub("", line.strip())
             if (
                 reason
                 and summary not in reason
