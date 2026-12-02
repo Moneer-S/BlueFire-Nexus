@@ -294,9 +294,9 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     ]
     defense_gate = named_step(job, "Every defense has a complete or measured incomplete result")["run"]
     recording_gate = named_step(job, "Every step is scored, and the recording plays")["run"]
-    fail2ban_gate = named_step(job, "The stock fail2ban result and ordinary cost were observed")
-    legacy_waf_gate = named_step(job, "The web firewall and its audit evidence were observed")
-    waf_gate = named_step(job, "The WAF level result and ordinary cost were observed")
+    transport_gate = named_step(job, "Later tests reached web through their opened SSH door")["run"]
+    guards_gate = named_step(job, "Each guard is in the manifest with its cost to ordinary work")["run"]
+    summary = named_step(job, "Summary")["run"]
     upload = named_step(job, "Upload the run")["with"]
 
     assert 'echo "OUT=$RUNNER_TEMP/range-one-$CASE"' in install
@@ -309,15 +309,15 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert '--web-firewall-mode "$WEB_FIREWALL"' in run
     assert '--web-firewall-paranoia-level "$WEB_FIREWALL_PL"' in run
     assert '--fail2ban-mode "$FAIL2BAN"' in run
-    assert fail2ban_gate["if"] == "matrix.fail2ban == 'sshd'"
-    assert "range_fail2ban.py \\" in fail2ban_gate["run"]
-    assert '"$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/fail2ban-cost.json"' in fail2ban_gate["run"]
-    assert legacy_waf_gate["if"] == "matrix.waf_comparison == false"
-    assert waf_gate["if"] == "matrix.waf_comparison == true"
-    assert "range_waf_levels.py \\" in waf_gate["run"]
-    assert '"$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/waf-level-cost.json"' in waf_gate["run"]
     assert "--build-context range-build" in run
     assert 'range_path_case.py "$CASE" "$OUT/run/manifest.json"' in path_gate
+    assert '"$CASE" "$OUT/run/manifest.json" --transport' in transport_gate
+    assert '"$OUT/run/raw/hosts/web/var/log/auth.log"' in transport_gate
+    assert '"$CASE" "$OUT/run/manifest.json" --guards' in guards_gate
+    # What a guard cost ordinary work is the lab's own measurement, in the manifest and guards.md:
+    # no step of the workflow computes it or writes a cost file.
+    assert "for part in path guards plants activity score defense packets seal; do" in summary
+    assert not [step["name"] for step in job["steps"] if "cost.json" in step.get("run", "")]
     assert '.result == "sealed"' in delivery_gate
     assert ".plants.passed == true" in delivery_gate
     assert ".judged == false" in defense_gate
@@ -340,11 +340,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "The defense saw every mark and every line, and every plant is in place",
         "Every packet capture is reconciled and bounded",
         "Every job of the ordinary activity ran and reached the archive",
-        "The SSH response and ordinary cost were observed",
-        "The stock fail2ban result and ordinary cost were observed",
-        "The web firewall and its audit evidence were observed",
-        "The WAF level result and ordinary cost were observed",
-        "Ordinary browsing responses and refusals were measured",
+        "Each guard is in the manifest with its cost to ordinary work",
         "Every archived event and alert is an ECS line, and the ordinary day is scored",
         "Every step is scored, and the recording plays",
         "Every defense has a complete or measured incomplete result",

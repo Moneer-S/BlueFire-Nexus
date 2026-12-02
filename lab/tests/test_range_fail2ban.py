@@ -436,6 +436,7 @@ def test_fresh_stock_ban_requires_ticket_nft_denial_control_and_trigger_window()
     assert attempt["journal"] == {
         "records": 5,
         "failed_records": 5,
+        "accepted_records": 0,
         "transports": ["syslog"],
     }
     assert attempt["fail2ban"]["ban_records"] == 1
@@ -514,7 +515,12 @@ def test_a_preexisting_real_ban_can_prove_a_later_ssh_door_without_new_failures(
     assert attempt["proved"] is False
     assert attempt["reason"] == "published-step-denial-absent"
     assert attempt["ticket"]["before_banned"] is True
-    assert attempt["journal"] == {"records": 0, "failed_records": 0, "transports": []}
+    assert attempt["journal"] == {
+        "records": 0,
+        "failed_records": 0,
+        "accepted_records": 0,
+        "transports": [],
+    }
     assert attempt["fail2ban"]["ban_records"] == 0
     proved = fail2ban.prove_attempt(
         attempt,
@@ -622,55 +628,143 @@ def test_nft_set_must_be_the_ip_source_operand() -> None:
     assert fail2ban.nft_ban(nft_ruleset(source, address_field="daddr"), source) is None
 
 
-def ordinary_jobs() -> list[dict]:
-    return [
+def guessing_denial(**changes) -> dict:
+    receipt = {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "reason": "connection-refused",
+        "refused_connections": 467,
+    }
+    receipt.update(changes)
+    return receipt
+
+
+def sshd_record(message: str, pid: str = "947") -> str:
+    return json.dumps(
         {
-            "name": name,
-            "source_host": source,
-            "target_host": target,
-            "account": account,
-            "runs": 2 if name != "monitor" else 1,
-            "successes": 1,
+            "_TRANSPORT": "syslog",
+            "SYSLOG_IDENTIFIER": "sshd",
+            "_COMM": "sshd",
+            "_PID": pid,
+            "MESSAGE": message,
         }
-        for name, source, target, account in fail2ban.ORDINARY_JOBS
-    ]
-
-
-def test_ordinary_cost_uses_launched_runs_accepts_and_refusals() -> None:
-    record = fail2ban.ordinary_record(
-        source_host="client",
-        source_ip="172.20.0.8",
-        status_text=jail_status(),
-        nft_text=nft_ruleset(),
-        tcp=fail2ban.parse_tcp(0, "SSH-2.0-test\n"),
-        jobs=ordinary_jobs(),
     )
 
-    assert [job["name"] for job in record["jobs"]] == [
-        "admin",
-        "mistyped-admin",
-        "staff1-login",
-        "staff2-login",
-        "staff3-login",
-        "monitor",
-    ]
-    assert record["jobs"][0]["runs"] == 2
-    assert record["jobs"][0]["successes"] == 1
-    assert record["jobs"][0]["refused"] == 1
-    assert record["jobs"][-1]["refused"] == 0
-    assert "account_locked" not in record
 
-    invalid = ordinary_jobs()
-    invalid[0]["successes"] = 3
-    with pytest.raises(fail2ban.EvidenceError, match="invalid counts"):
-        fail2ban.ordinary_record(
-            source_host="client",
-            source_ip="172.20.0.8",
-            status_text=jail_status(),
-            nft_text=nft_ruleset(),
-            tcp=fail2ban.parse_tcp(0, "SSH-2.0-test\n"),
-            jobs=invalid,
+def test_a_guessing_test_is_stopped_when_the_ban_began_in_it_still_held_and_web_accepted_nothing() -> None:
+    source = "172.20.0.4"
+    accepted = sshd_record(f"Accepted password for webadmin from {source} port 5000 ssh2")
+
+    def prove(journal: str, *, before: bool = False, receipt: dict | None = None) -> dict | None:
+        attempt = fail2ban.parse_attempt(
+            parsed_cursor(source, banned=before),
+            finish_text(source, banned=True, journal=journal, daemon=f"2026 [sshd] Ban {source}\n"),
+            attacker_tcp=fail2ban.parse_tcp(1, "", tcp_refusal()),
+            control_tcp=fail2ban.parse_tcp(0, "SSH-2.0-test\n"),
+            control=control_record(),
         )
+        return fail2ban.prove_attempt(
+            attempt,
+            step="s01",
+            source_host="attacker",
+            target_host="web",
+            source_ip=source,
+            ssh_denial=receipt or guessing_denial(),
+        )
+
+    proved = prove(journal_lines(source))
+
+    assert proved is not None and proved["proved"] is True and proved["reason"] is None
+    assert proved["ssh_denial"] == guessing_denial()
+    assert proved["journal"]["accepted_records"] == 0 and proved["fail2ban"]["ban_records"] == 1
+    # A login that web accepted from the address in the step is the guessing getting in, not a stop.
+    assert prove(journal_lines(source) + "\n" + accepted) is None
+    # A ban that was already there did not begin during this guessing.
+    assert prove("", before=True) is None
+    with pytest.raises(fail2ban.EvidenceError, match="counts no refused connection"):
+        prove(journal_lines(source), receipt=guessing_denial(refused_connections=0))
+    with pytest.raises(fail2ban.EvidenceError, match="wrong fields"):
+        prove(journal_lines(source), receipt=guessing_denial(exit_code=255))
+
+
+def test_the_first_refused_password_of_the_window_names_one_auth_log_line() -> None:
+    source = "172.20.0.4"
+    journal = "\n".join(
+        [
+            sshd_record(f"Invalid user ADMN from {source} port 49006", "947"),
+            sshd_record(f"Failed password for invalid user ADMN from {source} port 49006 ssh2", "947"),
+            sshd_record(f"Failed password for root from {source} port 49022 ssh2", "949"),
+        ]
+    )
+    ending = f"sshd[947]: Failed password for invalid user ADMN from {source} port 49006 ssh2"
+    line = f"101:2026-12-01T18:36:57.312773+00:00 web {ending}\n"
+
+    assert fail2ban.first_failed_login(journal, source) == ending
+    assert fail2ban.first_failed_login(journal, "172.20.0.40") is None
+    assert "grep -n -F" in fail2ban.failed_login_probe(ending) and "/var/log/auth.log" in (
+        fail2ban.failed_login_probe(ending)
+    )
+    assert fail2ban.failed_login_line(line, ending, "web") == {
+        "time": "2026-12-01T18:36:57.312773+00:00",
+        "raw": {"host": "web", "path": "/var/log/auth.log", "line": 101},
+    }
+    # No line, two lines, or a line that only holds the text somewhere else: nothing is named.
+    assert fail2ban.failed_login_line("", ending, "web") is None
+    assert fail2ban.failed_login_line(line + line, ending, "web") is None
+    assert fail2ban.failed_login_line(f"7:2026 web cron[1]: said {ending}\n", ending, "web") is None
+
+
+def test_the_guard_says_what_the_stock_jail_does_in_one_sentence() -> None:
+    assert fail2ban.guard() == {
+        "id": "fail2ban-sshd",
+        "name": "fail2ban on web's SSH server",
+        "kind": "ban",
+        "host": "web",
+        "plain": (
+            "Refuses every SSH connection from an address for 10 minutes once 5 logins from it have "
+            "failed within 10 minutes; stock settings."
+        ),
+        "stock": True,
+    }
+
+
+def test_refused_ordinary_logins_are_explained_by_the_ban_of_their_source_in_the_jails_own_log() -> None:
+    staff, attacker = "172.20.0.8", "172.20.0.4"
+    log = (
+        f"2026-12-01 18:36:57,968 fail2ban.actions        [43]: NOTICE  [sshd] Ban {attacker}\n"
+        f"2026-12-01 18:45:05,968 fail2ban.filter         [43]: INFO    [sshd] Found {staff} - 2026-12-01 18:45:05\n"
+        f"2026-12-01 18:45:06,385 fail2ban.actions        [43]: NOTICE  [sshd] Ban {staff}\n"
+    )
+    auth = [
+        # More than the jail's ten minutes before the ban: not one of the passwords that led to it.
+        f"2026-12-01T18:34:00.000000+00:00 web sshd[1]: Failed password for siteadmin from {staff} port 1 ssh2",
+        *[
+            f"2026-12-01T18:4{minute}:27.{number}00000+00:00 web sshd[2]: "
+            f"Failed password for siteadmin from {staff} port {number} ssh2"
+            for minute, number in ((0, 1), (0, 2), (0, 3), (3, 4))
+        ],
+        f"2026-12-01T18:45:05.968000+00:00 web sshd[3]: Failed password for siteadmin from {staff} port 5 ssh2",
+        f"2026-12-01T18:45:00.000000+00:00 web sshd[4]: Failed password for root from {attacker} port 6 ssh2",
+    ]
+    jobs = {"siteadmin": ("mistyped-admin", True), "ops": ("admin", False)}
+
+    bans = fail2ban.ordinary_bans(log, auth, {staff: "the staff machine"})
+
+    # Only the staff machine's ban is an ordinary source's; the attacker's is the path's.
+    assert bans == [
+        {"source": "the staff machine", "time": "18:45:06", "failed_logins": 5, "accounts": {"siteadmin": 5}}
+    ]
+    banned = (
+        "fail2ban banned the address of the staff machine at 18:45:06 after 5 refused passwords from it "
+        "within 10 minutes (5 for siteadmin, wrong passwords that the ordinary job mistyped-admin types on "
+        "purpose)"
+    )
+    assert fail2ban.cost_cause(5, bans, jobs) == f": {banned}"
+    # A ban that came too late in the day to refuse a login is still said.
+    assert fail2ban.cost_cause(0, bans, jobs) == f", although {banned}"
+    assert fail2ban.cost_cause(0, [], jobs) == ""
+    assert fail2ban.cost_cause(2, [], jobs) == "; fail2ban's own log shows no ban of their source"
 
 
 def test_raw_journal_and_nft_parsers_reject_malformed_or_unrelated_evidence() -> None:

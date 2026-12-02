@@ -25,6 +25,10 @@ manager's archive, and its events in the archive by tag, address, path,
 account and folder. Only the logs of watched hosts are read, so every job acts
 on a host with an agent, and the loader refuses two jobs whose lines could not
 be told apart.
+
+What a guard did to this work is counted from the same files: the status of
+each answer to an http job's requests, and how many of the logins an ssh job
+started its target did not accept (`ordinary_requests`, `ordinary_logins`).
 """
 
 from __future__ import annotations
@@ -69,6 +73,10 @@ INET = re.compile(r"(\S+) (GET|POST) (\S+) ([0-9]{3}) ([0-9]+(?:\.[0-9]+)?)\Z")
 SSH_FROM = re.compile(r"\bfrom (\S+) port [0-9]+\b")
 # The request of an nginx line, in the access log and in the error log alike: its path is group 1.
 REQUEST = re.compile(r'"[A-Z]+ (\S+) HTTP/[0-9.]+"')
+# The status nginx's access log writes after the request.
+STATUS = re.compile(r'"[A-Z]+ \S+ HTTP/[0-9.]+" ([0-9]{3}) ')
+# The plain name of a host that ordinary jobs run from, in a sentence about what a guard cost them.
+PLAIN_SOURCES = {"client": "the staff machine"}
 
 
 @dataclass(frozen=True)
@@ -959,6 +967,34 @@ def _requested(line: str) -> str | None:
     return found.group(1) if found else None
 
 
+def responses(job: Job, lines: list[str], addresses: list[str], start: float, end: float) -> dict:
+    """The status of each answer to an http job's requests between the go and the stop, by path.
+
+    The same access log lines as `runs` counts. Whatever status the server
+    gave is kept: a page that fails is a result too.
+    """
+
+    found: dict[str, dict[str, int]] = {}
+    for line in lines:
+        matched, status = NGINX.match(line), STATUS.search(line)
+        path = _requested(line)
+        if not matched or not status or matched.group(1) not in addresses or path not in job.paths:
+            continue
+        when = _nginx_time(matched.group(2))
+        if when is None or not math.floor(start) <= when <= end:
+            continue
+        statuses = found.setdefault(path, {})
+        statuses[status.group(1)] = statuses.get(status.group(1), 0) + 1
+    return {path: found[path] for path in job.paths if path in found}
+
+
+def launched(text: str | None) -> int | None:
+    """How many runs a loop job started, from its own counter file, or None when it holds no count."""
+
+    fields = (text or "").split()
+    return int(fields[0]) if len(fields) == 1 and fields[0].isdigit() else None
+
+
 def event_time(event: dict) -> tuple[float, bool] | None:
     """When an archive event happened, the same time its ECS line carries, and whether it is to the second.
 
@@ -1140,6 +1176,7 @@ def count(
     addresses: dict[str, list[str]],
     go: dict[str, float],
     stop: dict[str, float],
+    counters: dict[str, str | None] | None = None,
 ) -> dict:
     """Each job's runs and its events in the archive, between the go and the stop of its host.
 
@@ -1149,6 +1186,12 @@ def count(
     the lines of the same log that reached the archive: the proof that a run
     itself was seen. Cron's session lines of a cron job's account are counted
     apart, since they do not tell one entry of the account from another.
+
+    An http job also gets the status of each answer, by path (`responses`).
+    An ssh job also gets how many logins it started, from its own counter file
+    (`counters`, by the job's name), and how many of those the target did not
+    accept ("refused"): a login in flight at the stop is accepted up to
+    `GRACE` seconds after it.
     """
 
     found = {}
@@ -1179,6 +1222,14 @@ def count(
         else:
             own = addresses.get(job.host, [])
             entry["runs"] = runs(job, lines, own, start, end)
+            if job.do == "http":
+                entry["responses"] = responses(job, lines, own, start, end)
+            if job.do == "ssh":
+                started = launched((counters or {}).get(job.name))
+                entry["launched"] = started
+                entry["refused"] = (
+                    None if started is None else max(started - runs(job, lines, own, start, end + GRACE), 0)
+                )
             archive_host, archive_log = archived_from(job)
             archived = [
                 event.get("full_log") or ""
@@ -1196,6 +1247,76 @@ def count(
         entry["archive events"] += 1
         entry["archive events by source"][how] = entry["archive events by source"].get(how, 0) + 1
     return found
+
+
+def _from(jobs: list[Job]) -> str:
+    """The plain names of the hosts that some jobs run from."""
+
+    hosts = dict.fromkeys(job.host for job in jobs)
+    return " and ".join(PLAIN_SOURCES.get(host, host) for host in hosts)
+
+
+def ordinary_logins(activity: Activity, counted: dict, target: str) -> dict | None:
+    """The ordinary SSH logins to one host that a run tried, and how many of them were refused.
+
+    From `count`: a login was tried when its job's own counter says a run
+    started, and refused when sshd on the target logged no accepted login for
+    it. None when a job's count is missing, so that no number is made up.
+    """
+
+    jobs = [job for job in activity.jobs if job.do == "ssh" and job.target == target]
+    entries = [counted.get(job.name) or {} for job in jobs]
+    if not jobs or any(
+        type(entry.get("launched")) is not int or type(entry.get("refused")) is not int for entry in entries
+    ):
+        return None
+    return {
+        "what": f"SSH logins from {_from(jobs)}",
+        "tried": sum(entry["launched"] for entry in entries),
+        "refused": sum(entry["refused"] for entry in entries),
+    }
+
+
+def ordinary_requests(activity: Activity, counted: dict, target: str) -> tuple[dict, dict[str, int]] | None:
+    """The ordinary HTTP requests to one host that a run made, and how many were answered 403.
+
+    From `count`'s `responses`, with the refused requests by path beside it.
+    None when a job's answers were not counted.
+    """
+
+    jobs = [job for job in activity.jobs if job.do == "http" and job.target == target]
+    entries = [counted.get(job.name) or {} for job in jobs]
+    if not jobs or any(not isinstance(entry.get("responses"), dict) for entry in entries):
+        return None
+    tried, refused = 0, {}
+    for entry in entries:
+        for path, statuses in entry["responses"].items():
+            tried += sum(statuses.values())
+            if statuses.get("403"):
+                refused[path] = refused.get(path, 0) + statuses["403"]
+    return (
+        {
+            "what": f"HTTP requests to {target} from {_from(jobs)}",
+            "tried": tried,
+            "refused": sum(refused.values()),
+        },
+        refused,
+    )
+
+
+def refused_words(line: dict, minutes: object) -> str:
+    """How a guard's cost sentence opens: how many of the ordinary tries were refused, in how long a day.
+
+    `line` is `ordinary_logins` or the first part of `ordinary_requests`. The
+    length of the ordinary day is said with the count, since a guard that acts
+    late in a day costs a short day nothing.
+    """
+
+    tried, refused, what = line["tried"], line["refused"], line["what"]
+    day = f" in the {minutes} minutes of this run's ordinary day" if minutes else ""
+    if refused:
+        return f"{refused} of the {tried} ordinary {what} were refused{day}"
+    return f"None of the {tried} ordinary {what} was refused{day}"
 
 
 def started(go: dict[str, float]) -> str | None:
@@ -1260,5 +1381,23 @@ def summary(manifest: dict) -> str:
             "archive. Cron opens a session for every cron entry of an account each minute, before the go "
             "and after the stop too, so its session lines are counted apart and not as any one job's.",
         ]
+        for name, entry in jobs.items():
+            if entry.get("responses"):
+                answers = "; ".join(
+                    f"`{path}` " + ", ".join(f"{status} {count} times" for status, count in statuses.items())
+                    for path, statuses in entry["responses"].items()
+                )
+                lines += ["", f"The answers to {name}'s requests, by path: {answers}."]
+        logins = [
+            f"{name} {entry['launched']} and {entry['refused']}"
+            for name, entry in jobs.items()
+            if entry.get("launched") is not None and entry.get("refused") is not None
+        ]
+        if logins:
+            lines += [
+                "",
+                "Logins each ssh job started, from its own counter, and how many of them its target did not "
+                f"accept: {', '.join(logins)}.",
+            ]
         lines.append("")
     return "\n".join(lines)

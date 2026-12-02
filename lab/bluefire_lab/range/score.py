@@ -99,6 +99,7 @@ from ..recording import outcome as score_word
 from ..report import count
 from . import activity, ecs, packets, rulesets, sigma, suricata, wazuh
 from .spec import (
+    FAIL2BAN_RESPONSE,
     PACKET_CAPTURE,
     SSH_ACCOUNT_RESPONSE,
     WAZUH_AGENT,
@@ -1274,28 +1275,53 @@ def response_clock_lines(
     checked, outside, missing = 0, 0, 0
     for record in records:
         block = record.get("block")
-        if (
-            record.get("happened") != "blocked"
-            or not isinstance(block, dict)
-            or block.get("response") != SSH_ACCOUNT_RESPONSE
-        ):
+        if record.get("happened") != "blocked" or not isinstance(block, dict):
             continue
         evidence = block.get("evidence")
-        effects = (
-            [
-                item
-                for item in evidence
+        if block.get("response") == FAIL2BAN_RESPONSE:
+            # A guessing test that fail2ban stopped: its proof names the auth.log line of the first
+            # password that web refused in the step's journal window. A refused connection of the
+            # lab's own SSH hop leaves no line on web, and so nothing to compare.
+            named = [
+                item["ssh_denial"]["failed_login"]
+                for item in (evidence if isinstance(evidence, list) else [])
                 if isinstance(item, dict)
-                and item.get("kind") == "ssh-password-denied"
                 and item.get("step") == record.get("id")
+                and isinstance(item.get("ssh_denial"), dict)
+                and isinstance(item["ssh_denial"].get("failed_login"), dict)
             ]
-            if isinstance(evidence, list)
-            else []
-        )
+            if not named:
+                continue
+            effects = [
+                {
+                    "source": item.get("source_host"),
+                    "target": item.get("target_host"),
+                    "account": r"(?:invalid user )?\S+",
+                    "source_ip": item.get("source_ip"),
+                    "auth": named[0],
+                }
+                for item in evidence
+                if isinstance(item, dict) and item.get("step") == record.get("id")
+            ]
+        elif block.get("response") == SSH_ACCOUNT_RESPONSE:
+            effects = (
+                [
+                    item
+                    for item in evidence
+                    if isinstance(item, dict)
+                    and item.get("kind") == "ssh-password-denied"
+                    and item.get("step") == record.get("id")
+                ]
+                if isinstance(evidence, list)
+                else []
+            )
+        else:
+            continue
         if block.get("result") != "pass" or len(effects) != 1:
             missing += 1
             continue
         effect = effects[0]
+        guessed = block.get("response") == FAIL2BAN_RESPONSE
         auth = effect.get("auth")
         ref = auth.get("raw") if isinstance(auth, dict) else None
         target, account, source_ip = (
@@ -1307,8 +1333,11 @@ def response_clock_lines(
         number = ref.get("line") if isinstance(ref, dict) else None
         if (
             effect.get("source") != "attacker"
-            or (record.get("id"), account, effect.get("exit_code"))
-            not in (("s02", "webadmin", 5), ("t03", "release-manager", 255))
+            or (
+                not guessed
+                and (record.get("id"), account, effect.get("exit_code"))
+                not in (("s02", "webadmin", 255), ("t03", "release-manager", 255))
+            )
             or not isinstance(target, str)
             or HOST_TOKEN.fullmatch(target) is None
             or not isinstance(account, str)
@@ -1337,7 +1366,8 @@ def response_clock_lines(
             continue
         wanted = (
             rf"^{re.escape(stamp)} {re.escape(target)} sshd\[\d+\]: "
-            rf"Failed password for {re.escape(account)} from {re.escape(source_ip)} port \d+ ssh2$"
+            rf"Failed password for {account if guessed else re.escape(account)} "
+            rf"from {re.escape(source_ip)} port \d+ ssh2$"
         )
         if re.fullmatch(wanted, line) is None:
             missing += 1

@@ -813,7 +813,8 @@ def selected_path_steps(spec: dict, path: dict) -> list[dict]:
         declared_step = by_step.get(step_id, (None, None, {}))[2]
         response_ids = blocked_response_candidates(declared_step)
         proof = record.get("block")
-        if not isinstance(proof, dict) or set(proof) != {"response", "result", "basis", "evidence"}:
+        # `at`, the host that refused the step, is in a block since the path executor records it.
+        if not isinstance(proof, dict) or set(proof) - {"at"} != {"response", "result", "basis", "evidence"}:
             raise ValueError(f"manifest blocked step {step_id!r} has no closed positive proof")
         evidence = proof.get("evidence")
         valid_evidence = (

@@ -3,11 +3,13 @@
 import copy
 import json
 import math
+import re
 import shutil
 import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -1073,3 +1075,113 @@ def test_monitor_and_offsite_upload_are_cron_gated_tagged_and_counted_from_their
     assert (counted["offsite-backup"]["runs"], counted["offsite-backup"]["archived runs"]) == (1, 1)
     assert counted["offsite-backup"]["runs counted from"] == "inet: /var/log/inet/access.log"
     assert counted["offsite-backup"]["archive events by source"] == {"snoopy, by tag": 1}
+
+
+SEARCHES = ("/search.php?q=boots", "/search.php?q=red%20scarf", "/search.php?q=o%27neill%20jacket")
+# 2026-12-01T18:36:00Z, the go of the excerpts below, and a stop one minute later.
+GO, STOP = 1796150160.0, 1796150220.0
+
+
+def test_range_one_browses_and_searches_the_shop_with_three_fixed_queries() -> None:
+    jobs = loaded().activity.jobs
+    browse = next(job for job in jobs if job.name == "browse")
+
+    assert browse.paths == ("/", "/?item=1", "/?item=2", "/?item=3", "/cart", "/missing", *SEARCHES)
+    # The search page reads its query from q: boots, red scarf and o'neill jacket.
+    assert [parse_qs(urlsplit(path).query)["q"] for path in SEARCHES] == [
+        ["boots"],
+        ["red scarf"],
+        ["o'neill jacket"],
+    ]
+    # Eleven jobs of nine kinds: the three staff logins are one kind of job for three accounts.
+    kinds = {re.sub(r"[0-9]+", "", job.name) for job in jobs}
+    assert (len(jobs), len(kinds)) == (11, 9)
+
+
+def access(address: str, path: str, status: int, second: int) -> str:
+    return f'{address} - - [01/Dec/2026:18:36:{second:02d} +0000] "GET {path} HTTP/1.1" {status} 512 "-" "curl/8.5.0"'
+
+
+def test_the_status_of_each_answer_to_an_http_job_is_kept_by_path_whatever_it_is() -> None:
+    spec = loaded(selected_jobs("browse"))
+    lines = [
+        access("10.0.0.4", "/", 200, 1),
+        access("10.0.0.4", SEARCHES[2], 403, 2),
+        access("10.0.0.4", SEARCHES[2], 500, 3),
+        access("10.0.0.4", SEARCHES[0], 200, 4),
+        # Another address, a path the job does not fetch, and a request after the stop: not its answers.
+        access("10.0.0.9", "/", 200, 5),
+        access("10.0.0.4", "/search.php?q=Blue%20mug", 200, 6),
+        access("10.0.0.4", "/", 200, 59).replace("18:36:59", "18:37:01"),
+    ]
+
+    counted = activity.count(
+        spec.activity,
+        {("web", activity.NGINX_ACCESS): lines},
+        [],
+        {"client": ["10.0.0.4"]},
+        {"client": GO},
+        {"client": STOP},
+    )
+
+    assert counted["browse"]["runs"] == 4
+    assert counted["browse"]["responses"] == {
+        "/": {"200": 1},
+        SEARCHES[0]: {"200": 1},
+        SEARCHES[2]: {"403": 1, "500": 1},
+    }
+    # Only a 403 is a refusal: a page that fails by itself is not the firewall's doing.
+    assert activity.ordinary_requests(spec.activity, counted, "web") == (
+        {"what": "HTTP requests to web from the staff machine", "tried": 4, "refused": 1},
+        {SEARCHES[2]: 1},
+    )
+    assert activity.ordinary_requests(spec.activity, {"browse": {"runs": None}}, "web") is None
+    text = activity.summary({"range": "range-one", "activity": {"jobs": counted, "schedule": {}}})
+    assert f"`{SEARCHES[2]}` 403 1 times, 500 1 times" in text
+
+
+def accepted_key(account: str, moment: str) -> str:
+    return f"2026-12-01T18:{moment}+00:00 web sshd[9]: Accepted publickey for {account} from 10.0.0.4 port 5 ssh2: ED25519 SHA256:x"
+
+
+def test_an_ssh_jobs_refused_logins_are_its_own_started_runs_that_the_target_did_not_accept() -> None:
+    spec = loaded(selected_jobs("admin", "staff1-login"))
+    lines = [
+        accepted_key("ops", "36:01.000000"),
+        accepted_key("ops", "36:40.000000"),
+        # In flight at the stop, and accepted two seconds after it: a login that worked.
+        accepted_key("ops", "37:02.000000"),
+        accepted_key("staff1", "36:05.000000"),
+        # Another address is not this job's login.
+        accepted_key("staff1", "36:06.000000").replace("10.0.0.4", "10.0.0.9"),
+    ]
+
+    def counted(counters: dict) -> dict:
+        return activity.count(
+            spec.activity,
+            {("web", activity.AUTH_LOG): lines},
+            [],
+            {"client": ["10.0.0.4"]},
+            {"client": GO},
+            {"client": STOP},
+            counters,
+        )
+
+    found = counted({"admin": "5\n", "staff1-login": "1\n"})
+
+    assert (found["admin"]["runs"], found["admin"]["launched"], found["admin"]["refused"]) == (2, 5, 2)
+    assert (found["staff1-login"]["launched"], found["staff1-login"]["refused"]) == (1, 0)
+    assert activity.ordinary_logins(spec.activity, found, "web") == {
+        "what": "SSH logins from the staff machine",
+        "tried": 6,
+        "refused": 2,
+    }
+    assert activity.ordinary_logins(spec.activity, found, "build") is None
+    assert "admin 5 and 2, staff1-login 1 and 0" in activity.summary(
+        {"range": "range-one", "activity": {"jobs": found, "schedule": {}}}
+    )
+    # A counter that was not copied out, or holds no count, gives no number at all.
+    for missing in ({"admin": "5\n"}, {"admin": "5\n", "staff1-login": "five\n"}, None):
+        unknown = counted(missing)
+        assert unknown["staff1-login"]["launched"] is None and unknown["staff1-login"]["refused"] is None
+        assert activity.ordinary_logins(spec.activity, unknown, "web") is None

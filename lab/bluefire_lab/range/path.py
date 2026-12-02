@@ -32,7 +32,7 @@ that has not reported the start and end of a step's own command within
 command returned; the engine then makes the run invalid.
 
 Tags, in BLUEFIRE_TAG: `engine:prereq:<id>`, `step:<id>`, `engine:check:<id>`,
-`cleanup:<id>` and `engine:kill`.
+`engine:found:<id>`, `cleanup:<id>` and `engine:kill`.
 """
 
 from __future__ import annotations
@@ -122,6 +122,28 @@ def ssh_denial_receipt(
         "target_port": 22,
         "exit_code": 255,
         "reason": "connection-refused",
+    }
+
+
+def guessing_receipt(stderr: object) -> dict[str, object] | None:
+    """How many of a guessing test's own SSH connections web refused, from the test's own output.
+
+    A published test that tries many logins prints one line for each try, so
+    its output is never the single refusal of `ssh_denial_receipt`. None when
+    it holds no refused connection at all.
+    """
+
+    if not isinstance(stderr, str):
+        return None
+    refused = sum(1 for line in stderr.splitlines() if line.rstrip("\r") == SSH_CONNECTION_REFUSED)
+    if not refused:
+        return None
+    return {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "reason": "connection-refused",
+        "refused_connections": refused,
     }
 
 
@@ -1367,7 +1389,11 @@ class Executor:
         )
         if proof is not None:
             record["block"] = {
+                # The guard's id, as in the manifest's `guards`.
                 "response": response_id,
+                # The host that refused the connection or the request. A step that runs "on build from
+                # web" and is refused at web's SSH door was stopped at web, not at build.
+                "at": view["_target_host"],
                 "result": proof.result,
                 "basis": proof.basis,
                 "evidence": [dict(item) for item in proof.evidence],
@@ -1704,6 +1730,51 @@ class Executor:
         (folder / "cleanup.stderr").unlink(missing_ok=True)
         self.run.write()
 
+    def find_pair(self, step: Step, record: dict, route: step_transport.SshTransport) -> bool:
+        """Read which pair of its list a guessing step found, and keep its password on the source.
+
+        The published test does not say which pair got in. The target's own
+        sshd log does: `transport.accepted_pair` reads it, and the selection
+        runs inside the source container, so the password itself never reaches
+        the engine. False when the log gives no clean answer: the later steps
+        are then not attempted, since nothing is guessed.
+        """
+
+        tag = f"engine:found:{step.id}"
+        found: dict = {
+            "list": route.credential.path,
+            "read_from": f"{route.target}:{step_transport.AUTH_LOG}",
+        }
+        record["found"] = found
+        try:
+            shared = sorted(
+                set(self.addresses.get(route.source, {})) & set(self.addresses.get(route.target, {}))
+            )
+            if len(shared) != 1:
+                raise ValueError(f"{route.source} has no single address toward {route.target}")
+            source_ip = self.addresses[route.source][shared[0]]
+            read = self.run.execute(
+                self.container(route.target), step_transport.accepted_probe(source_ip), CHECK_SECONDS, tag
+            )
+            if read.returncode != 0:
+                raise ValueError(f"reading {route.target}'s log exited {read.returncode}")
+            found.update(step_transport.accepted_pair(read.stdout, source_ip, route.account))
+            kept = self.run.execute(
+                self.container(route.source),
+                step_transport.select_script(route, found["entry"]),
+                CHECK_SECONDS,
+                tag,
+            )
+            if kept.returncode != 0:
+                raise ValueError(kept.stderr.strip()[-300:] or f"the selection exited {kept.returncode}")
+        except (RuntimeError, ValueError) as error:
+            found["error"] = str(error)[:300]
+            self.run.write()
+            return False
+        found["password_file"] = step_transport.found_file(route)
+        self.run.write()
+        return True
+
     # The path
 
     def step(self, step: Step) -> dict:
@@ -1935,17 +2006,24 @@ class Executor:
                 (folder / "stdout").write_text("")
                 (folder / "stderr").write_text("")
             proof = None
+            # A guessing test opens its own SSH connections, many of them. The lab's time limit only ends
+            # a test whose connections web already refuses, so it does not stand in the way of the proof.
+            guessing = step.transport is None and step.tool is None
             if (
                 check_result == "fail"
                 and attempt_found is not None
-                and not attempt_found["timed_out"]
+                and (guessing or not attempt_found["timed_out"])
                 and not stopped
                 and not docker_error(code, stderr_text)
             ):
-                denial = ssh_denial_receipt(
-                    code,
-                    stderr_text,
-                    phase="prerequisite" if prereq_denial is not None else "step",
+                denial = (
+                    guessing_receipt(stderr_text)
+                    if guessing
+                    else ssh_denial_receipt(
+                        code,
+                        stderr_text,
+                        phase="prerequisite" if prereq_denial is not None else "step",
+                    )
                 )
                 proof = self.prove_block(step, record, block_cursors, denial)
             if prereq_denial is not None:
@@ -2061,7 +2139,8 @@ class Executor:
         current = routes.get(self.plan.route) if self.plan.route is not None else None
         if current is None:
             current = RoutePlan(self.plan.route or "", self.plan.steps, self.plan.goal)
-        failed_tools: set[str] = set()
+        # The steps whose credential the later steps log in with, and that did not give one: what each is.
+        failed_sources: dict[str, str] = {}
         executed: list[Step] = []
         active_goal = current.goal
         goal_blocker: str | None = None
@@ -2077,11 +2156,11 @@ class Executor:
                     break
                 route = step.transport
                 dependency = route.credential.from_step if route is not None else None
-                if dependency in failed_tools:
+                if dependency in failed_sources:
                     goal_blocker = dependency
                     self.record.setdefault("notes", []).append(
-                        f"Step {step.id} and the remaining path were not attempted because published tool step "
-                        f"{dependency} did not produce its declared credential."
+                        f"Step {step.id} and the remaining path were not attempted because "
+                        f"{failed_sources[dependency]} {dependency} did not produce its declared credential."
                     )
                     current = None
                     break
@@ -2127,8 +2206,24 @@ class Executor:
                     uncertain_step = step
                     current = None
                     break
+                # The later steps log in with what this step found, and never guess: without it they
+                # are not attempted.
+                found_by = next(
+                    (
+                        later.transport
+                        for later in current.steps
+                        if later.transport is not None
+                        and later.transport.credential.kind == "password-list"
+                        and later.transport.credential.from_step == step.id
+                    ),
+                    None,
+                )
                 if step.tool is not None and record["happened"] != TOOK_EFFECT:
-                    failed_tools.add(step.id)
+                    failed_sources[step.id] = "published tool step"
+                elif found_by is not None and (
+                    record["happened"] != TOOK_EFFECT or not self.find_pair(step, record, found_by)
+                ):
+                    failed_sources[step.id] = "guessing step"
             if self.record.get("stopped") or current is None:
                 break
             if switched:
@@ -2155,7 +2250,7 @@ class Executor:
                     ),
                 }
             else:
-                if active_goal.after in failed_tools:
+                if active_goal.after in failed_sources:
                     goal_blocker = active_goal.after
                 if goal_blocker is None:
                     self.goal(active_goal)
@@ -2165,7 +2260,8 @@ class Executor:
                         "after": active_goal.after,
                         "passed": None,
                         "why": (
-                            f"not checked because published tool step {goal_blocker} did not produce its credential"
+                            f"not checked because {failed_sources[goal_blocker]} {goal_blocker} did not "
+                            "produce its credential"
                         ),
                     }
         for step in executed:
@@ -2188,8 +2284,11 @@ NOTES = [
     "as the semantic step account.",
     "A step's start and end are the Docker daemon's times of its exec_start and exec_die events, when they are "
     "in order; otherwise the engine's, and the step's time_source says so.",
+    "A step that follows a guessing step logs in once, with the pair that step found: the engine reads from "
+    "the target's own log which entry of the list was accepted, and no step guesses again.",
     "A blocked step needs both an absent effect and fresh positive response evidence; a mode or exit code alone "
-    "does not count.",
+    "does not count. Its block names the guard (response) and the host that refused the connection or the "
+    "request (at).",
     "An effect check that exits nonzero counts as no effect, also when it could not find the file it reads; "
     "only a check that could not be run at all makes a step inconclusive.",
 ]

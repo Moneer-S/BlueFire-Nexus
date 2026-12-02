@@ -230,8 +230,11 @@ activity:                          # every job runs with BLUEFIRE_TAG=job:<name>
   warmup_seconds: 30
   tail_seconds: 15
   jobs:
+    # browse also uses the shop's search, the page the shop route attacks, with three fixed
+    # queries: boots, red scarf and o'neill jacket. Whatever status each gets is recorded.
     - {name: browse, host: client, account: ops, every: [5, 15], do: http, target: web,
-       paths: [/, "/?item=1", "/?item=2", "/?item=3", /cart, /missing],
+       paths: [/, "/?item=1", "/?item=2", "/?item=3", /cart, /missing,
+               "/search.php?q=boots", "/search.php?q=red%20scarf", "/search.php?q=o%27neill%20jacket"],
        writes: ["/var/lib/php/sessions/*"]}                      # each view keeps a PHP session
     - {name: admin, host: client, account: ops, every: [90, 150], do: ssh, target: ops@web,
        run: "uptime; df -h /; ls -l /var/www/app; sudo -n /usr/sbin/nginx -t"}
@@ -302,11 +305,17 @@ path:
                 contains: "tmp/stage/etc.tar.gz", inner: "buildbot/signing.env",
                 equals: "build:/etc/buildbot/signing.env"}
       steps:
+        # s01's time limit is 300 s, four times the 74 s the list takes when web answers every
+        # try. It must stay well under fail2ban's stock ban of 600 s: a guessing that is banned
+        # is then ended by the limit while the ban is in force, never as the ban ends.
+        # The later steps name the list (credential.kind: password-list). They do not guess
+        # again: the engine reads from web's own log which pair s01 found, and each step logs
+        # in once with it.
         - {id: s01, technique: T1110.004, guid: 4f08197a-2a8a-472d-9589-cd2895ef22ad,
            name: SSH Credential Stuffing From Linux, host: attacker, to: web, account: root, workdir: /tmp,
            blocked_by: fail2ban-sshd,
            plain: "From the attacker's machine, tries each user name and password of a published list on web's SSH server, and gets in as webadmin.",
-           args: {target_host: web}, timeout: 600, cleanup: none,
+           args: {target_host: web}, timeout: 300, cleanup: none,
            check: {host: web, run: "grep -q 'Accepted password for webadmin from {ip:attacker@edge} ' /var/log/auth.log"},
            expect: [5710, 5716, 5712, 5720, 5763, 5715, 5501, 40112]}
         - {id: s02, technique: T1105, guid: bdc373c5-e9cf-4563-8a7b-a9ba720a90f3,

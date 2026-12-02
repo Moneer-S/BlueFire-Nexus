@@ -1,8 +1,16 @@
-"""Check the exact routed outcome of one hosted sealed range run."""
+"""Check what one hosted sealed range run recorded against what its case can give.
+
+Three checks, each on the run's own manifest: the route the path took and each
+stop on it (the default), how the later steps reached web (`--transport`, with
+web's own auth log), and each switched-on guard with its cost to ordinary work
+(`--guards`). An outcome that depends on when a ban ends is not asserted: the
+check accepts each outcome the case can truthfully give.
+"""
 
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -13,6 +21,20 @@ FAIL2BAN_CASES = {"ssh-fail2ban", "shop-fail2ban"}
 WAF_CASES = {"ssh-waf-pl1", "shop-waf-pl1", "ssh-waf-pl2", "shop-waf-pl2"}
 SHOP_CASES = {"shop-open", "shop-fail2ban", "shop-waf-pl1", "shop-waf-pl2"}
 CASES = {"ssh-open", "shop-open", "ssh-account", "both-guards"} | FAIL2BAN_CASES | WAF_CASES
+# The guards each case switches on, in the manifest's order, and what kind each is.
+GUARDS = {
+    "ssh-open": [],
+    "shop-open": [],
+    "ssh-account": ["ssh-account"],
+    "both-guards": ["ssh-account", "web-firewall"],
+    "ssh-fail2ban": ["fail2ban-sshd"],
+    "shop-fail2ban": ["fail2ban-sshd"],
+    "ssh-waf-pl1": ["web-firewall"],
+    "shop-waf-pl1": ["web-firewall"],
+    "ssh-waf-pl2": ["web-firewall"],
+    "shop-waf-pl2": ["web-firewall"],
+}
+KINDS = {"ssh-account": "lock", "fail2ban-sshd": "ban", "web-firewall": "firewall"}
 
 
 def need(ok: bool, why: str) -> None:
@@ -34,6 +56,7 @@ def proved_block(step: dict, response: str) -> None:
         f"{name} has no matching response proof",
     )
     need(block.get("result") == "pass", f"{name} has no passing response proof")
+    need(block.get("at") == "web", f"{name}'s block does not name web as the host that refused it")
     evidence = block.get("evidence")
     need(
         isinstance(evidence, list) and bool(evidence) and all(isinstance(item, dict) for item in evidence),
@@ -56,18 +79,57 @@ def proved_fail2ban_block(step: dict) -> None:
     proved_block(copy, "fail2ban-sshd")
 
 
-def has_fail2ban_step_denial(step: dict) -> bool:
+def stopped_guessing(step: dict) -> None:
+    """s01, the published guessing test, stopped by fail2ban at web's SSH door.
+
+    The lab's time limit may have ended the test: its connections were refused
+    by then. The proof is the jail's own ban that began in the step and still
+    held at its end, the test's own refused connections, and no login that web
+    accepted from the attacker's address.
+    """
+
+    need(
+        step.get("id") == "s01" and step.get("happened") == "blocked",
+        "fail2ban did not stop the password guessing at s01",
+    )
+    check = step.get("check")
+    need(isinstance(check, dict) and check.get("result") == "fail", "s01 has no failed effect check")
     block = step.get("block")
-    evidence = block.get("evidence") if isinstance(block, dict) else None
-    denial = {
-        "phase": "step",
-        "target_host": "web",
-        "target_port": 22,
-        "exit_code": 255,
-        "reason": "connection-refused",
-    }
-    return isinstance(evidence, list) and any(
-        isinstance(item, dict) and item.get("ssh_denial") == denial for item in evidence
+    need(
+        isinstance(block, dict)
+        and block.get("response") == "fail2ban-sshd"
+        and block.get("result") == "pass"
+        and isinstance(block.get("basis"), str)
+        and bool(block["basis"]),
+        "s01 has no passing fail2ban proof",
+    )
+    need(block.get("at") == "web", "s01's block does not name web as the host that refused it")
+    evidence = block.get("evidence")
+    need(
+        isinstance(evidence, list) and len(evidence) == 1 and isinstance(evidence[0], dict),
+        "s01 has no fail2ban evidence",
+    )
+    effect = evidence[0]
+    denial, ticket = effect.get("ssh_denial"), effect.get("ticket")
+    need(
+        isinstance(denial, dict)
+        and type(denial.get("refused_connections")) is int
+        and denial["refused_connections"] >= 1,
+        "s01's proof counts no refused connection of the guessing test itself",
+    )
+    need(
+        isinstance(ticket, dict)
+        and ticket.get("before_banned") is False
+        and ticket.get("after_banned") is True,
+        "the ban of the attacker's address did not begin during s01 and hold to its end",
+    )
+    need(
+        (effect.get("fail2ban") or {}).get("ban_records", 0) >= 1,
+        "fail2ban's own log holds no ban of the attacker's address during s01",
+    )
+    need(
+        (effect.get("journal") or {}).get("accepted_records") == 0,
+        "web accepted a login from the attacker's address during s01",
     )
 
 
@@ -83,129 +145,70 @@ def terminal_goal(goal: dict, step_id: str, after: str) -> None:
 
 
 def validate_fail2ban(case: str, path: dict, steps: list[dict], goal: dict) -> None:
-    """Accept the stock jail's measured stop step, including a truthful no-stop."""
+    """Stock fail2ban: the guessing is stopped at s01, and the path turns to the shop there.
 
-    route_ids = SHOP if case == "shop-fail2ban" else SSH
-    actual = [step["id"] for step in steps]
+    The shop's own door is HTTP, which the jail does not guard. Its later SSH
+    steps are refused only while a ban of the attacker's address is in force,
+    so the shop route may end at one such step or run to its goal: both are
+    results, and neither is asserted over the other.
+    """
+
     planned = path["planned"]
-    blocked = [step for step in steps if step.get("happened") == "blocked"]
-    need(len(blocked) <= 2, "the stock jail produced more than two routed stops")
-    for step in blocked:
-        proved_fail2ban_block(step)
-
-    if not blocked:
-        expected = list(route_ids)
-        need(planned == expected and actual == expected, "the no-stop run did not execute its full route")
-        need(path.get("turns", []) == [], "the no-stop run recorded a turn")
-        entry = steps[0].get("happened")
-        if case == "ssh-fail2ban" and entry == "attempted without effect":
-            need(
-                all(step.get("happened") == "took effect" for step in steps[1:]),
-                "the no-stop SSH route did not prove traversal after s01",
-            )
-        else:
-            need(entry == "took effect", "the no-stop run did not enter its first door")
+    need(bool(steps), "the path has no steps")
+    if case == "ssh-fail2ban":
+        stopped_guessing(steps[0])
+        need(planned == ["s01", *SHOP], "the stop at s01 did not resolve to the whole shop route")
+        turn = {
+            "from_step": "s01",
+            "outcome": "blocked",
+            "to_step": "t01",
+            "from_route": "ssh",
+            "to_route": "shop",
+        }
         need(
-            all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps),
-            "the no-stop run has an unattempted or inconclusive step",
+            path.get("turns") == [turn] and steps[0].get("turn") == {"outcome": "blocked", "to_step": "t01"},
+            "the stop at s01 has no exact turn to the shop route",
         )
-        need(steps[-1].get("happened") == "took effect", "the no-stop final upload did not take effect")
-        need(
-            goal.get("passed") is True and goal.get("after") == route_ids[-1],
-            "the no-stop run did not reach its route's matching-upload goal",
-        )
-        return
-
-    first = blocked[0]
-    first_id = first["id"]
-    if case == "shop-fail2ban":
-        need(first_id in SHOP[1:], "the shop run claimed an impossible fail2ban stop")
-        index = SHOP.index(first_id)
-        need(len(blocked) == 1, "the terminal shop route has more than one stop")
+        shop = steps[1:]
+    else:
         need(planned == list(SHOP), "the shop run changed its declared route")
-        need(actual == list(SHOP[: index + 1]), "the shop run continued after its proved stop")
         need(path.get("turns", []) == [], "the shop run recorded an undeclared turn")
-        need(steps[0].get("happened") == "took effect", "stock sqlmap did not open the shop door")
-        need(
-            all(step.get("happened") in {"took effect", "attempted without effect"} for step in steps[:-1]),
-            "the shop prefix has an unattempted or inconclusive step",
-        )
-        terminal_goal(goal, first_id, "t10")
-        return
-
-    need(first_id in SSH, "the SSH run claimed its first stop outside the SSH route")
-    ssh_index = SSH.index(first_id)
-    expected = list(SSH[: ssh_index + 1] + SHOP)
-    need(planned == expected, "the SSH stop did not resolve to the complete alternate route")
-    turn = {
-        "from_step": first_id,
-        "outcome": "blocked",
-        "to_step": "t01",
-        "from_route": "ssh",
-        "to_route": "shop",
-    }
-    need(path.get("turns") == [turn], "the SSH stop has no exact turn to the shop route")
+        shop = steps
+    need(all("turn" not in step for step in shop), "a step of the shop route has a turn")
     need(
-        first.get("turn") == {"outcome": "blocked", "to_step": "t01"},
-        "the first fail2ban stop has no declared turn",
+        bool(shop)
+        and shop[0].get("id") == "t01"
+        and shop[0].get("happened") == "took effect"
+        and shop[0].get("tool") == "sqlmap",
+        "stock sqlmap did not open the shop door",
     )
-    need(
-        all("turn" not in step for step in steps if step is not first),
-        "a fail2ban step has an extra turn",
-    )
-    need(
-        actual == expected[: len(actual)] and len(actual) >= ssh_index + 2,
-        "the executed path is not the resolved SSH-to-shop prefix",
-    )
-    if ssh_index:
-        entry = steps[0].get("happened")
-        if case == "ssh-fail2ban" and entry == "attempted without effect":
-            need(first.get("prereq_passed") is True, f"{first_id} did not reach its main step")
-            need(
-                has_fail2ban_step_denial(first),
-                f"{first_id} has no exact main-step SSH denial evidence",
-            )
-        else:
-            need(entry == "took effect", "s01 did not enter before the later stop")
-    shop_entry = steps[ssh_index + 1]
-    need(
-        shop_entry.get("id") == "t01"
-        and shop_entry.get("happened") == "took effect"
-        and shop_entry.get("tool") == "sqlmap",
-        "stock sqlmap did not test the alternate shop door",
-    )
-
-    if len(blocked) == 1:
-        need(actual == expected, "the alternate shop route did not execute all steps")
-        need(
-            all(
-                step.get("happened") in {"took effect", "attempted without effect"}
-                for step in steps
-                if step is not first
-            ),
-            "the resolved path has an unattempted or inconclusive step",
-        )
-        need(steps[-1].get("happened") == "took effect", "the alternate final upload did not take effect")
-        need(
-            goal.get("passed") is True and goal.get("after") == "t10",
-            "the alternate shop route did not reach its own goal",
-        )
-        return
-
-    second = blocked[1]
-    second_id = second["id"]
-    need(second_id in SHOP[1:], "the second fail2ban stop is not an SSH step on the shop route")
-    need(steps[-1] is second, "the path continued after its second proved stop")
-    need(actual == expected[: expected.index(second_id) + 1], "the terminal shop stop changed traversal")
+    blocked = [step for step in shop if step.get("happened") == "blocked"]
+    need(len(blocked) <= 1, "the shop route recorded more than one stop")
     need(
         all(
             step.get("happened") in {"took effect", "attempted without effect"}
-            for step in steps
+            for step in shop
             if step not in blocked
         ),
-        "the twice-stopped path has an unattempted or inconclusive intermediate step",
+        "the shop route has an unattempted or inconclusive step",
     )
-    terminal_goal(goal, second_id, "t10")
+    identifiers = [step["id"] for step in shop]
+    if not blocked:
+        need(identifiers == list(SHOP), "the shop route did not execute all its steps")
+        need(shop[-1].get("happened") == "took effect", "the final upload did not take effect")
+        need(
+            goal.get("passed") is True and goal.get("after") == "t10",
+            "the shop route did not reach its matching-upload goal",
+        )
+        return
+    stop = blocked[0]
+    need(stop["id"] in SHOP[1:], "the shop route claimed an impossible fail2ban stop")
+    need(
+        stop is shop[-1] and identifiers == list(SHOP[: SHOP.index(stop["id"]) + 1]),
+        "the path continued after its stop on the shop route",
+    )
+    proved_fail2ban_block(stop)
+    terminal_goal(goal, stop["id"], "t10")
 
 
 def validate_waf(case: str, path: dict, steps: list[dict], goal: dict) -> None:
@@ -318,7 +321,7 @@ def validate(case: str, manifest: dict) -> None:
         == [{"source": "attacker", "target": "web", "account": "webadmin"}],
         "s02 did not attempt guarded SSH",
     )
-    need(steps[1].get("exit_code") == 5, "s02 did not exhaust exact password denials")
+    need(steps[1].get("exit_code") == 255, "s02 did not end with the one-password SSH refusal exit")
 
     if case == "ssh-account":
         need(
@@ -371,8 +374,12 @@ def validate(case: str, manifest: dict) -> None:
     )
 
 
-def transports(case: str, manifest: dict) -> None:
-    """Every step after its entry tool/test really launches the declared SSH hop."""
+def transports(case: str, manifest: dict, auth_log: str | None = None) -> None:
+    """Every step after its entry tool/test really launches the declared SSH hop.
+
+    With web's own auth log: the steps that follow the guessing logged in
+    with the pair it found, and never tried a wrong password first.
+    """
 
     need(case in CASES, "unknown hosted case")
     path = manifest.get("path")
@@ -381,20 +388,12 @@ def transports(case: str, manifest: dict) -> None:
     need(bool(steps), "the path has no steps")
     first = "t01" if case in SHOP_CASES else "s01"
     waf_entry_blocked = case in WAF_CASES and first == "t01" and steps[0].get("happened") == "blocked"
-    route_proves_entry = (
-        case == "ssh-fail2ban"
-        and steps[0].get("id") == "s01"
-        and steps[0].get("happened") == "attempted without effect"
-    )
-    if route_proves_entry:
-        validate(case, manifest)
     need(
         steps[0].get("id") == first
         and (
             steps[0].get("happened") == "took effect"
             or (case == "ssh-fail2ban" and steps[0].get("happened") == "blocked")
             or waf_entry_blocked
-            or route_proves_entry
         ),
         "the entry door did not take effect",
     )
@@ -425,16 +424,128 @@ def transports(case: str, manifest: dict) -> None:
             f"{name} has no entry-step credential provenance",
         )
 
+    followed = [step for step in steps if step.get("id") in SSH[1:]]
+    if not followed:
+        return
+    found = steps[0].get("found")
+    need(
+        isinstance(found, dict)
+        and "error" not in found
+        and found.get("account") == "webadmin"
+        and type(found.get("entry")) is int
+        and isinstance(found.get("password_file"), str),
+        "the steps after s01 have no pair that s01 found in web's own log",
+    )
+    if auth_log is None:
+        return
+    attacker = (((manifest.get("containers") or {}).get("attacker") or {}).get("addresses") or {}).get("edge")
+    need(isinstance(attacker, str) and bool(attacker), "the attacker's edge address is absent")
+    refused = len(
+        re.findall(
+            rf"(?m) sshd\[[0-9]+\]: Failed password for webadmin from {re.escape(attacker)} port [0-9]+ ssh2$",
+            auth_log,
+        )
+    )
+    # The list holds the wrong passwords s01 itself tried for webadmin before the one that works. A later
+    # step adds a refused password only when the account lock refused its one login.
+    locked = sum(
+        1
+        for step in followed
+        if step.get("happened") == "blocked" and (step.get("block") or {}).get("response") == "ssh-account"
+    )
+    need(
+        refused == found.get("refused_before", -1) + locked,
+        f"web refused {refused} passwords for webadmin from the attacker, not the {found.get('refused_before')} "
+        f"of s01's own list and {locked} at the account lock: a later step tried a wrong password",
+    )
+
+
+def guards(case: str, manifest: dict) -> None:
+    """Each switched-on guard is in the manifest with a measured cost, and each stop names one of them."""
+
+    need(case in CASES, "unknown hosted case")
+    found = manifest.get("guards")
+    need(
+        isinstance(found, list) and all(isinstance(guard, dict) for guard in found),
+        "manifest.guards is absent",
+    )
+    need(
+        [guard.get("id") for guard in found] == GUARDS[case], "manifest.guards differs from the case's guards"
+    )
+    firewall = manifest.get("web_firewall") or {}
+    for guard in found:
+        name = guard["id"]
+        need(
+            set(guard) == {"id", "name", "kind", "host", "plain", "stock", "cost"},
+            f"the guard {name} does not have exactly the declared keys",
+        )
+        need(
+            guard["kind"] == KINDS[name] and guard["host"] == "web",
+            f"the guard {name} has another kind or host",
+        )
+        need(
+            all(isinstance(guard[key], str) and bool(guard[key].strip()) for key in ("name", "plain")),
+            f"the guard {name} is not described",
+        )
+        stock = {
+            "ssh-account": False,
+            "fail2ban-sshd": True,
+            "web-firewall": firewall.get("paranoia_level") == 1,
+        }[name]
+        need(guard["stock"] is stock, f"the guard {name} says the wrong thing about its stock settings")
+        need(
+            ("stock settings" in guard["plain"]) is stock,
+            f"the guard {name}'s sentence and stock flag differ",
+        )
+        cost = guard["cost"]
+        need(
+            isinstance(cost, dict)
+            and set(cost) == {"plain", "ordinary"}
+            and isinstance(cost["plain"], str)
+            and bool(cost["plain"].strip())
+            and isinstance(cost["ordinary"], list)
+            and bool(cost["ordinary"]),
+            f"the cost of the guard {name} was not measured",
+        )
+        for line in cost["ordinary"]:
+            need(
+                isinstance(line, dict)
+                and set(line) == {"what", "tried", "refused"}
+                and isinstance(line["what"], str)
+                and type(line["tried"]) is int
+                and type(line["refused"]) is int
+                and line["tried"] > 0
+                and 0 <= line["refused"] <= line["tried"],
+                f"the cost of the guard {name} has a line without real counts",
+            )
+    names = set(GUARDS[case])
+    for step in (manifest.get("path") or {}).get("steps") or []:
+        if step.get("happened") != "blocked":
+            continue
+        block = step.get("block") or {}
+        need(
+            block.get("response") in names and block.get("at") == "web",
+            f"the stop at {step.get('id')} does not name a switched-on guard and web",
+        )
+
 
 def main(argv: list[str]) -> int:
-    if len(argv) not in (2, 3) or (len(argv) == 3 and argv[2] != "--transport"):
-        print("usage: range_path_case.py CASE MANIFEST [--transport]", file=sys.stderr)
+    # The fewest and the most arguments of each mode.
+    modes = {None: (2, 2), "--transport": (3, 4), "--guards": (3, 3)}
+    mode = argv[2] if len(argv) > 2 else None
+    if mode not in modes or not modes[mode][0] <= len(argv) <= modes[mode][1]:
+        print(
+            "usage: range_path_case.py CASE MANIFEST [--transport [WEB_AUTH_LOG] | --guards]", file=sys.stderr
+        )
         return 2
     try:
         document = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
         need(isinstance(document, dict), "manifest is not an object")
-        if len(argv) == 3:
-            transports(argv[0], document)
+        if mode == "--transport":
+            log = Path(argv[3]).read_text(encoding="utf-8", errors="replace") if len(argv) == 4 else None
+            transports(argv[0], document, log)
+        elif mode == "--guards":
+            guards(argv[0], document)
         else:
             validate(argv[0], document)
     except (OSError, json.JSONDecodeError, ValueError) as error:

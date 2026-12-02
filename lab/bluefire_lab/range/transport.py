@@ -10,10 +10,18 @@ The command built here starts with docker exec on the attacker container.
 That process opens one non-interactive SSH connection and runs the published
 argument vector on the target. Prerequisites and cleanup can use the same
 builder; effect checks remain engine checks and do not use this transport.
+
+A `password-list` credential names the list an earlier guessing step tried.
+The later steps do not guess again. After the guessing step took effect, the
+engine reads from the target's own sshd log which entry of the list was
+accepted (`accepted_probe`, `accepted_pair`), keeps that entry's password in a
+file on the source (`select_script`), and every later step logs in once with
+it.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import shlex
 from collections.abc import Sequence
@@ -28,53 +36,44 @@ CREDENTIAL_KINDS = ("password", "password-list", "key")
 SOURCE_ACCOUNT = "root"
 SOURCE_WORKDIR = "/tmp"
 CONNECT_SECONDS = 10
-MAX_PASSWORD_CANDIDATES = 8
+# Where the source keeps the password of the pair a guessing step found.
+FOUND_FOLDER = "/run/bluefire"
+AUTH_LOG = "/var/log/auth.log"
+MAX_ACCEPTED_OUTPUT = 64 * 1024
 
 STEP_ID = re.compile(r"[a-z][a-z0-9]{0,15}\Z")
 FILE_PATH = re.compile(r"/[A-Za-z0-9._/-]+\Z")
 WORKDIR = re.compile(r"/[A-Za-z0-9._/-]*\Z")
 
-# Secrets stay in the source container. A raw password file is given directly
-# to sshpass, while a password-list candidate exists only in the child
-# process's environment. A key is given to ssh by its path.
+# Secrets stay in the source container. A password file is given directly to
+# sshpass. A key is given to ssh by its path.
 _FILE_CHECK = (
     'if [ ! -f "$credential" ] || [ ! -r "$credential" ] || [ ! -s "$credential" ]; then '
     'printf "%s\\n" "SSH credential file is missing, unreadable, or empty: $credential" >&2; '
     "exit 66; fi; "
 )
 _CREDENTIAL_GUARD = "credential=$1; shift; " + _FILE_CHECK + 'exec "$@"'
-_PASSWORD_LIST_RUNNER = (
-    "credential=$1; wanted=$2; target=$3; limit=$4; shift 4; " + _FILE_CHECK + "umask 077; "
-    "attempt_stderr=$(mktemp /tmp/bluefire-ssh-password-list.XXXXXX) || exit 70; "
-    "trap 'rm -f -- \"$attempt_stderr\"' EXIT HUP INT TERM; "
-    "carriage_return=$(printf '\\r'); "
-    'auth_denied_password="$wanted@$target: Permission denied (password)."; '
-    'auth_denied_publickey_password="$wanted@$target: Permission denied (publickey,password)."; '
-    "is_auth_denied() { "
-    'stderr_bytes=$(wc -c < "$attempt_stderr"); '
-    'for expected in "$auth_denied_password" "$auth_denied_publickey_password"; do '
-    '[ "$stderr_bytes" -eq "$((${#expected} + 1))" ] '
-    '&& grep -Fqx -- "$expected" "$attempt_stderr" && return 0; '
-    '[ "$stderr_bytes" -eq "$((${#expected} + 2))" ] '
-    '&& grep -Fqx -- "${expected}${carriage_return}" "$attempt_stderr" && return 0; '
-    "done; return 1; }; "
-    "matches=0; "
-    'while IFS=: read -r username password extra || [ -n "$username$password$extra" ]; do '
-    '[ "$username" = "$wanted" ] || continue; '
-    'if [ -z "$password" ] || [ -n "$extra" ]; then '
-    'printf "%s\\n" "SSH password list has a malformed entry for $wanted" >&2; exit 68; fi; '
-    "matches=$((matches + 1)); "
-    'if [ "$matches" -gt "$limit" ]; then '
-    'printf "%s\\n" "SSH password list has too many entries for $wanted" >&2; exit 69; fi; '
-    'SSHPASS=$password "$@" 2>"$attempt_stderr"; code=$?; '
-    'if [ "$code" -eq 0 ]; then cat "$attempt_stderr" >&2; exit 0; fi; '
-    'if [ "$code" -eq 5 ] || [ "$code" -eq 255 ]; then '
-    "if is_auth_denied; then continue; fi; fi; "
-    'cat "$attempt_stderr" >&2; exit "$code"; '
-    'done < "$credential"; '
-    'if [ "$matches" -eq 0 ]; then '
-    'printf "%s\\n" "SSH password list has no entry for $wanted" >&2; exit 67; fi; '
-    "exit 5"
+# The published guessing test takes each word of the list as one pair, and cuts the user name and
+# the password out of it. This selection reads the list the same way.
+_SELECT = (
+    "set -eu; set -f; umask 077; credential=$1; wanted=$2; entry=$3; found=$4; "
+    + _FILE_CHECK
+    + 'rm -f -- "$found"; seen=0; '
+    'for pair in $(cat "$credential"); do '
+    '[ "$(printf "%s\\n" "$pair" | cut -d: -f1)" = "$wanted" ] || continue; '
+    "seen=$((seen + 1)); "
+    '[ "$seen" -eq "$entry" ] || continue; '
+    'password=$(printf "%s\\n" "$pair" | cut -d: -f2); '
+    'if [ -z "$password" ]; then '
+    'printf "%s\\n" "entry $entry for $wanted in the password list has no password" >&2; exit 68; fi; '
+    'mkdir -p -- "$(dirname -- "$found")"; '
+    'printf "%s\\n" "$password" > "$found"; chmod 600 -- "$found"; exit 0; '
+    "done; "
+    'printf "%s\\n" "the password list has no entry $entry for $wanted" >&2; exit 67'
+)
+_PASSWORD_LINE = re.compile(
+    r"(?P<time>\S+) \S+ sshd\[[0-9]+\]: (?P<what>Accepted|Failed) password for (?P<account>\S+) "
+    r"from (?P<source>\S+) port [0-9]+ ssh2\Z"
 )
 
 
@@ -91,9 +90,10 @@ class Credential:
     """A credential file available on the attacker after from_step.
 
     A password file contains only the selected password on its first line. A
-    password-list file contains account:password entries in published order.
-    A key file contains the private identity. No value is supplied by the
-    engine.
+    password-list file contains the account:password pairs that from_step
+    tried; the pair it found is read once, and its password kept in
+    `found_file`. A key file contains the private identity. No value is
+    supplied by the engine.
     """
 
     kind: str
@@ -265,6 +265,81 @@ def _safe_text(value: object, what: str) -> str:
     return value
 
 
+def found_file(route: SshTransport) -> str:
+    """The file on the source that holds the password of the pair a guessing step found."""
+
+    return f"{FOUND_FOLDER}/found-{route.credential.from_step}-{route.account}.password"
+
+
+def credential_file(route: SshTransport) -> str:
+    """The file the route's SSH client reads its password or key from."""
+
+    return found_file(route) if route.credential.kind == "password-list" else route.credential.path
+
+
+def accepted_probe(source_ip: str) -> str:
+    """Read the target's own sshd lines about passwords of real accounts tried from one address."""
+
+    address = re.escape(str(ipaddress.ip_address(source_ip)))
+    pattern = f" sshd\\[[0-9]+\\]: (Accepted|Failed) password for [^ ]+ from {address} port [0-9]+ ssh2$"
+    return f"grep -E -- {shlex.quote(pattern)} {AUTH_LOG} | tail -c {MAX_ACCEPTED_OUTPUT}; exit 0"
+
+
+def accepted_pair(text: str, source_ip: str, account: str) -> dict:
+    """Which entry of the list the target accepted, from the lines `accepted_probe` printed.
+
+    The target's log names the account of each password it refused or
+    accepted, in the order they were tried. One accepted login of `account`
+    from the address, after n refused passwords for that account, is the
+    account's entry n + 1 of the list. Anything else is not a clean answer and
+    is refused: no pair is guessed.
+    """
+
+    source_ip = str(ipaddress.ip_address(source_ip))
+    if len(text.encode()) >= MAX_ACCEPTED_OUTPUT:
+        raise ValueError("the target's log holds more password lines from the address than one list gives")
+    tried = []
+    for line in text.splitlines():
+        found = _PASSWORD_LINE.fullmatch(line)
+        if found is None or found.group("source") != source_ip:
+            raise ValueError("the target's log returned a line that is not a password line of the address")
+        tried.append(found)
+    accepted = [number for number, found in enumerate(tried) if found.group("what") == "Accepted"]
+    if len(accepted) != 1:
+        raise ValueError(
+            f"the target's log holds {len(accepted)} accepted passwords from the address, not exactly one"
+        )
+    winner = tried[accepted[0]]
+    if winner.group("account") != account:
+        raise ValueError(
+            f"the target accepted a password for {winner.group('account')}, not for the step's account {account}"
+        )
+    refused = sum(1 for found in tried[: accepted[0]] if found.group("account") == account)
+    return {
+        "account": account,
+        "entry": refused + 1,
+        "refused_before": refused,
+        "accepted": winner.group(0),
+    }
+
+
+def select_script(route: SshTransport, entry: int) -> str:
+    """Keep the password of one entry of the list in `found_file`, inside the source container."""
+
+    if route.credential.kind != "password-list":
+        raise ValueError("only a password-list credential has a found pair to select")
+    if type(entry) is not int or not 1 <= entry <= 1000:
+        raise ValueError("the entry of the found pair must be a count from 1")
+    arguments = (
+        "bluefire-found-pair",
+        route.credential.path,
+        _safe_text(route.account, "account"),
+        str(entry),
+        found_file(route),
+    )
+    return shlex.join(("sh", "-c", _SELECT, *arguments))
+
+
 def timeout_cleanup(route: SshTransport, tag: str) -> tuple[TaggedCleanup, ...]:
     """Where engine instrumentation must kill the tag after a timeout or stop.
 
@@ -342,9 +417,12 @@ def invocation(
         "ControlMaster=no",
     )
 
-    path = route.credential.path
+    path = credential_file(route)
     if route.credential.kind in ("password", "password-list"):
-        password_ssh = (
+        launcher = (
+            "sshpass",
+            "-f",
+            path,
             *ssh,
             "-o",
             "BatchMode=no",
@@ -360,11 +438,6 @@ def invocation(
             "NumberOfPasswordPrompts=1",
             f"{route.account}@{route.target}",
             remote,
-        )
-        launcher = (
-            ("sshpass", "-f", path, *password_ssh)
-            if route.credential.kind == "password"
-            else ("sshpass", "-e", *password_ssh)
         )
     else:
         launcher = (
@@ -387,20 +460,7 @@ def invocation(
             remote,
         )
 
-    if route.credential.kind == "password-list":
-        process = (
-            "sh",
-            "-c",
-            _PASSWORD_LIST_RUNNER,
-            "bluefire-ssh-password-list",
-            path,
-            route.account,
-            route.target,
-            str(MAX_PASSWORD_CANDIDATES),
-            *launcher,
-        )
-    else:
-        process = ("sh", "-c", _CREDENTIAL_GUARD, "bluefire-ssh-transport", path, *launcher)
+    process = ("sh", "-c", _CREDENTIAL_GUARD, "bluefire-ssh-transport", path, *launcher)
     command = (
         "docker",
         "exec",
