@@ -200,11 +200,14 @@ def edge_record() -> list[dict]:
     ]
 
 
-def outside_run(tmp_path: Path, alerts: list[dict] | None = None) -> tuple[Path, Path, Path]:
-    """A run folder of range one that was handed to an outside attacker, and the box's two records."""
+def outside_run(
+    tmp_path: Path, alerts: list[dict] | None = None, more: list[dict] | None = None
+) -> tuple[Path, Path, Path]:
+    """A run folder of range one that was handed to an outside attacker, and the box's two records.
+    `more` are archive lines beyond those of `LINES`."""
 
     folder = tmp_path / "run"
-    archive = [make() for make in LINES.values()]
+    archive = [make() for make in LINES.values()] + list(more or [])
     logs = folder / "raw" / "hosts" / "manager" / "var" / "ossec" / "logs"
     for kind, name, found in (
         ("archives", "ossec-archive-01.json.gz", archive),
@@ -282,8 +285,8 @@ def outside_run(tmp_path: Path, alerts: list[dict] | None = None) -> tuple[Path,
     return folder, gateway, edge
 
 
-def recorded(tmp_path: Path, alerts: list[dict] | None = None) -> dict:
-    folder, gateway, edge = outside_run(tmp_path, alerts)
+def recorded(tmp_path: Path, alerts: list[dict] | None = None, more: list[dict] | None = None) -> dict:
+    folder, gateway, edge = outside_run(tmp_path, alerts, more)
     assert outside_recording.main(folder, gateway, edge, "stand-in") == 0
     return json.loads((folder / outside_recording.FILE).read_text(encoding="utf-8"))
 
@@ -355,6 +358,30 @@ def test_an_event_is_a_steps_by_the_boxs_address_or_by_a_login_chain_and_never_b
     )
     assert "1 more fell only inside the step's time span" in third["visibility"]["basis"]
     assert made["source"]["setup"]["time_comparison"] == "unverified"
+
+
+def test_an_account_ties_a_line_only_to_an_action_whose_own_login_used_it(tmp_path: Path) -> None:
+    # During the third action, which only looked up a name, a login on web as release-manager came from
+    # client, not from the box. The second action's login used that account; the third made none.
+    other = line(
+        "web",
+        T0 + 10.5,
+        "/var/log/auth.log",
+        "sshd[40]: Accepted publickey for release-manager from 10.9.0.4 port 7000 ssh2",
+        data={"srcip": "10.9.0.4", "dstuser": "release-manager"},
+    )
+
+    made = recorded(tmp_path, more=[other])
+    third = made["steps"][2]
+
+    assert not [event for event in made["events"] if event["step"] == "a03"]
+    assert (third["outcome"], third["tied_by"], third["visibility"]["events"]) == (
+        "inconclusive",
+        "moment",
+        0,
+    )
+    assert "2 more fell only inside the step's time span" in third["visibility"]["basis"]
+    assert made["score"]["reached"] == 2
 
 
 def test_the_score_counts_the_actions_that_reached_the_range_and_not_steps_that_took_effect(

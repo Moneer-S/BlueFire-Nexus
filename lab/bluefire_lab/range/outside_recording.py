@@ -556,9 +556,9 @@ def records(
     addresses: dict[str, list[str]],
     containers: dict[str, str],
     last: datetime,
-) -> tuple[list[dict], set[tuple[str, str]]]:
-    """The actions as the scorer takes its steps, each with what the recording says of it, and the
-    (host, account) pairs that the actions' logins used.
+) -> list[dict]:
+    """The actions as the scorer takes its steps, each with what the recording says of it and the
+    (host, account) pairs that its own logins used (`accounts`), which alone tie a line to it by account.
 
     `last` is when the attacker's time with the range ended: an action whose
     result never came back runs to there.
@@ -566,7 +566,7 @@ def records(
 
     times, names = [entry[0] for entry in logins], naming(addresses, containers)
     width = max(2, len(str(len(found))))
-    made, used = [], set()
+    made = []
     for number, action in enumerate(found, start=1):
         later = found[number]["started"] if number < len(found) else None
         started = action["started"]
@@ -578,7 +578,6 @@ def records(
         if later is not None:
             window_end = min(window_end, later.timestamp())
         hops, accounts = through(logins, times, started.timestamp(), window_end, attacker, addresses, names)
-        used |= accounts
         crossed = edge.during(started.timestamp(), ended.timestamp())
         asked_for = "\n".join(ran(name, arguments) for _, name, arguments in action["calls"])
         got = "\n".join(action["got"][call] for call, _, _ in action["calls"] if call in action["got"])
@@ -612,6 +611,7 @@ def records(
                 "host": attacker,
                 "to": list(scope),
                 "through": hops,
+                "accounts": sorted(accounts),
                 "started_ns": int(started.timestamp() * 1e9),
                 "ended_ns": int(ended.timestamp() * 1e9),
                 "until_ns": int(later.timestamp() * 1e9) if later is not None else None,
@@ -632,7 +632,7 @@ def records(
                 "edge": crossed,
             }
         )
-    return made, used
+    return made
 
 
 def run_lines(folder: Path):
@@ -1021,7 +1021,7 @@ def build(
     suricata_image: str | None = None,
 ) -> tuple[dict, dict]:
     """The recording of a run folder whose range was handed to an outside attacker, and what was judged:
-    the actions as the scorer took them, the accounts their logins used, and the score."""
+    the actions as the scorer took them, each with the accounts its logins used, and the score."""
 
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     text = manifest["spec"]["text"]
@@ -1064,7 +1064,7 @@ def build(
     else:
         ended = max((moment(line["time"]) for line in gateway), default=moment(handed["started"]))
     edge = Edge(edge_lines, gateway, names)
-    taken, used = records(
+    taken = records(
         asked_to_run,
         edge,
         sessions(archive),
@@ -1086,7 +1086,7 @@ def build(
         spec,
         rule_engine,
         suricata_image=suricata_image,
-        outside=({**path, "steps": taken}, used),
+        outside={**path, "steps": taken},
     )
     if (judged_manifest.get("ecs") or {}).get("error") or not judged_manifest.get("score"):
         raise ValueError(f"the run could not be judged: {(judged_manifest.get('ecs') or {}).get('error')}")
@@ -1221,7 +1221,7 @@ def build(
     order = ("schema", "id", "title", "kind", "case", "source", "network", "attacker", "box", "gateway",
              "stages", "guards", "steps", "events", "alerts", "ordinary", "score", "defenses", "notes")  # fmt: skip
     made = {key: made[key] for key in order if key in made}
-    return lab.visible(made), {"actions": taken, "accounts": sorted(used), "clock": checked, "score": result}
+    return lab.visible(made), {"actions": taken, "clock": checked, "score": result}
 
 
 def notes(

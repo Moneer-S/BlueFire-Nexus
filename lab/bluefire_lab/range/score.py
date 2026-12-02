@@ -320,6 +320,9 @@ class Stretch:
     ssh_hops: tuple[tuple[str, str], ...] = ()
     # When the next one began, for an outside attacker's action: its window ends there at the latest.
     until: float | None = None
+    # For an outside attacker's action, the (host, account) pairs of the logins its own records show: a
+    # line is tied to it by account only when it names one of these, never by another action's login.
+    accounts: frozenset[tuple[str, str]] | None = None
 
     def holds(self, when: float, whole: bool) -> bool:
         """True for a moment inside the window; `whole` for a time to the second."""
@@ -426,13 +429,20 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
     can name the moment the next action began (`until_ns`), where its window
     ends at the latest, and the hosts it went on through by a login chain that
     the range's records show (`through`, each with the hosts reached from it):
-    each of those is one more stretch of the same step.
+    each of those is one more stretch of the same step. The (host, account)
+    pairs of that chain's logins (`accounts`) are the only accounts that tie a
+    line to it.
     """
 
     steps, cleanups = [], []
     for record in (path or {}).get("steps") or []:
         if record.get("started_ns") is not None and record.get("ended_ns") is not None:
             until = record["until_ns"] / 1e9 if record.get("until_ns") is not None else None
+            accounts = (
+                frozenset((host, account) for host, account in record["accounts"])
+                if record.get("accounts") is not None
+                else None
+            )
             steps.append(
                 Stretch(
                     record["id"],
@@ -444,6 +454,7 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
                     network_peers(record),
                     transport_hops(record),
                     until,
+                    accounts,
                 )
             )
             steps += [
@@ -454,6 +465,7 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
                     record["started_ns"] / 1e9,
                     record["ended_ns"] / 1e9,
                     until=until,
+                    accounts=accounts,
                 )
                 for hop in record.get("through") or ()
             ]
@@ -487,7 +499,7 @@ def _cleanup(event: dict, cleanups: list[Stretch]) -> bool:
     )
 
 
-def _accounts(event: dict, uses: set[tuple[str, str]]) -> bool:
+def _accounts(event: dict, uses: set[tuple[str, str]] | frozenset[tuple[str, str]]) -> bool:
     """True when the line names an account the path uses on the line's host."""
 
     host = (event.get("agent") or {}).get("name")
@@ -542,6 +554,8 @@ def tie(
 ) -> tuple[str | None, str | None]:
     """The step an event of no other origin belongs to, and how it is tied, by the first rule that holds.
 
+    `account` holds for a line that names an account of `uses` on its host,
+    or, for a step that names its own (`Stretch.accounts`), one of those.
     `address` holds for a line whose source address, as Wazuh decoded it, is
     the step's host's, and for a line on a host the step reached whose text
     names that host's address or container name (`names`, by host): many sshd
@@ -562,7 +576,10 @@ def tie(
     source = str((event.get("data") or {}).get("srcip") or "")
     named = _accounts(event, uses)
     rules = (
-        ("account", lambda s: named and s.on(host)),
+        (
+            "account",
+            lambda s: s.on(host) and (named if s.accounts is None else _accounts(event, s.accounts)),
+        ),
         (
             "address",
             lambda s: (
