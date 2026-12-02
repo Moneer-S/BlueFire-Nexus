@@ -2785,7 +2785,7 @@ def stopped_ssh_denial(
 
 @pytest.mark.parametrize(
     ("step", "account", "exit_code"),
-    [("s02", "webadmin", 5), ("t03", "release-manager", 255)],
+    [("s02", "webadmin", 255), ("t03", "release-manager", 255)],
 )
 def test_a_stopped_ssh_step_uses_its_exact_retained_denial_as_a_clock_anchor(
     tmp_path: Path, step: str, account: str, exit_code: int
@@ -2817,7 +2817,7 @@ def test_a_stopped_ssh_step_uses_its_exact_retained_denial_as_a_clock_anchor(
 @pytest.mark.parametrize(
     ("step", "account", "exit_code"),
     [
-        ("s02", "webadmin", 255),
+        ("s02", "webadmin", 5),
         ("s02", "release-manager", 255),
         ("t03", "release-manager", 5),
         ("t03", "webadmin", 5),
@@ -2833,3 +2833,67 @@ def test_other_stopped_ssh_step_account_and_exit_combinations_are_not_clock_anch
     assert checked["agree"] is False
     assert checked["response auth lines checked"] == 0
     assert checked["response auth lines without exact raw and archive match"] == 1
+
+
+def test_a_guessing_step_that_fail2ban_stopped_uses_its_named_refused_login_as_a_clock_anchor(
+    tmp_path: Path,
+) -> None:
+    moment = T0 + 0.2
+    refused = line(
+        "web",
+        moment,
+        "/var/log/auth.log",
+        "sshd[947]: Failed password for invalid user ADMN from 10.9.0.2 port 49006 ssh2",
+    )
+    raw = tmp_path / "raw" / "hosts" / "web" / "var" / "log" / "auth.log"
+    raw.parent.mkdir(parents=True)
+    raw.write_text(refused["full_log"] + "\n", encoding="utf-8")
+    effect = {
+        "schema": "bluefire.fail2ban-effect/1",
+        "step": "s01",
+        "source_host": "attacker",
+        "target_host": "web",
+        "source_ip": "10.9.0.2",
+        "ssh_denial": {
+            "phase": "step",
+            "refused_connections": 290,
+            "failed_login": {
+                "time": iso(moment),
+                "raw": {"host": "web", "path": "/var/log/auth.log", "line": 1},
+            },
+        },
+    }
+    stopped = {
+        "id": "s01",
+        "started": iso(T0),
+        "time_source": "daemon",
+        "happened": "blocked",
+        "block": {
+            "response": range_spec.FAIL2BAN_RESPONSE,
+            "at": "web",
+            "result": "pass",
+            "evidence": [effect],
+        },
+    }
+    window = score.Stretch("s01", "attacker", ("web",), T0, T0 + 300)
+    found = [(None, None, None, None)]
+
+    checked = score.clock([window], [refused], found, [stopped], tmp_path)
+
+    assert checked["agree"] is True
+    assert checked["response auth lines checked"] == 1
+    # A later SSH hop that fail2ban refused leaves no line on web: it neither helps nor harms the check.
+    hop = {
+        **stopped,
+        "id": "t02",
+        "block": {**stopped["block"], "evidence": [{"step": "t02", "ssh_denial": {}}]},
+    }
+    both = score.clock([window], [refused], found, [stopped, hop], tmp_path)
+    assert both["agree"] is True and both["response auth lines checked"] == 1
+    alone = score.clock([window], [refused], found, [hop], tmp_path)
+    assert alone["agree"] is False and alone["response auth lines without exact raw and archive match"] == 0
+    # The named line outside the step's own time, or changed in the copied log, is no agreement.
+    early = score.Stretch("s01", "attacker", ("web",), T0 + 1, T0 + 300)
+    assert score.clock([early], [refused], found, [stopped], tmp_path)["agree"] is False
+    raw.write_text(refused["full_log"].replace("10.9.0.2", "10.9.0.3") + "\n", encoding="utf-8")
+    assert score.clock([window], [refused], found, [stopped], tmp_path)["agree"] is False

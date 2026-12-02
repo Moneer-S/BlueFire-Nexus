@@ -13,10 +13,9 @@ import binascii
 import hashlib
 import ipaddress
 import json
-import math
 import re
 import shlex
-import statistics
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
 MODULE_PACKAGE = "libnginx-mod-http-modsecurity"
@@ -57,9 +56,6 @@ PROBE_PATH = "/search.php"
 PROBE_METHOD = "GET"
 PROBE_USER_AGENT_PREFIX = "sqlmap/"
 PROBE_USER_AGENT = "sqlmap/1.8.4#stable (https://sqlmap.org)"
-ORDINARY_URI = "/"
-ORDINARY_USER_AGENT = "bluefire-ordinary-firewall-probe/1"
-ORDINARY_REQUESTS = 20
 ACTIVATION_CANARY_LABEL = "stock-crs-pl2-activation"
 ACTIVATION_CANARY_METHOD = "GET"
 ACTIVATION_CANARY_URI = "/"
@@ -81,7 +77,6 @@ MAX_MESSAGES = 256
 MAX_MESSAGE_TAGS = 64
 MAX_COMPONENTS = 64
 MAX_RUNTIME_OUTPUT = 16 * 1024
-MAX_ORDINARY_OUTPUT = 32 * 1024
 MAX_PROBE_STDERR = 4 * 1024
 MAX_PROBE_RECEIPT = 64 * 1024
 MAX_ACTIVATION_CANARY_OUTPUT = 16 * 1024
@@ -226,7 +221,6 @@ def manifest(host: str, mode: str, paranoia_level: int = DEFAULT_PARANOIA_LEVEL)
             for path, digest in PACKAGE_FILE_SHA256.items()
         ],
         "runtime_receipt": None,
-        "ordinary_request_probe": None,
         "activation_canary": None,
         "path_window": None,
         "audit": {
@@ -407,55 +401,6 @@ def parse_live_window(text: str, start: int, end: int) -> str:
         return data.decode("utf-8")
     except UnicodeDecodeError as error:
         raise EvidenceError("the ModSecurity live audit window is not UTF-8") from error
-
-
-def ordinary_probe(requests: int = ORDINARY_REQUESTS) -> str:
-    """A fixed series of ordinary in-range requests whose status and time curl reports."""
-
-    if not isinstance(requests, int) or isinstance(requests, bool) or not 1 <= requests <= 100:
-        raise ValueError("ordinary firewall probe count must be from 1 to 100")
-    return (
-        "set -eu; i=0; "
-        f'while [ "$i" -lt {requests} ]; do '
-        f"curl --silent --show-error --output /dev/null --connect-timeout 5 --max-time 15 "
-        f"--request {PROBE_METHOD} --user-agent '{ORDINARY_USER_AGENT}' "
-        f"--write-out '%{{http_code}}\\t%{{time_total}}\\n' http://web{ORDINARY_URI}; "
-        "i=$((i + 1)); done"
-    )
-
-
-def parse_ordinary(text: str, requests: int = ORDINARY_REQUESTS) -> dict:
-    """Parse curl's bounded status/time rows and return reproducible aggregate cost."""
-
-    if len(text.encode()) > MAX_ORDINARY_OUTPUT:
-        raise EvidenceError("the ordinary firewall probe output is too large")
-    statuses: dict[str, int] = {}
-    durations: list[float] = []
-    for line in text.splitlines():
-        fields = line.split("\t")
-        if len(fields) != 2 or len(fields[0]) != 3 or not fields[0].isdigit():
-            raise EvidenceError("the ordinary firewall probe output is malformed")
-        try:
-            duration = float(fields[1])
-        except ValueError as error:
-            raise EvidenceError("the ordinary firewall probe duration is malformed") from error
-        if not 100 <= int(fields[0]) <= 599 or not math.isfinite(duration) or not 0 <= duration <= 15:
-            raise EvidenceError("the ordinary firewall probe status or duration is outside its bound")
-        statuses[fields[0]] = statuses.get(fields[0], 0) + 1
-        durations.append(duration)
-    if len(durations) != requests:
-        raise EvidenceError(f"the ordinary firewall probe returned {len(durations)} of {requests} rows")
-    return {
-        "method": PROBE_METHOD,
-        "uri": ORDINARY_URI,
-        "user_agent": ORDINARY_USER_AGENT,
-        "requests": requests,
-        "statuses": statuses,
-        "total_seconds": round(sum(durations), 6),
-        "mean_ms": round(statistics.fmean(durations) * 1000, 3),
-        "median_ms": round(statistics.median(durations) * 1000, 3),
-        "max_ms": round(max(durations) * 1000, 3),
-    }
 
 
 def activation_canary_request() -> dict:
@@ -1040,13 +985,73 @@ def analyse_package_files(record: dict, root: Path) -> None:
         raise EvidenceError("the web firewall package-file records are incomplete")
 
 
+def guard(host: str, paranoia_level: int) -> dict:
+    """What the firewall is when it refuses requests, as an entry of the manifest's `guards`.
+
+    Ubuntu's ModSecurity ships with its engine only watching, so a firewall
+    that refuses is never quite as it ships. The rule set's own settings are
+    the stock ones at paranoia level 1.
+    """
+
+    selected_config(BLOCKING, paranoia_level)
+    stock = paranoia_level == DEFAULT_PARANOIA_LEVEL
+    settings = (
+        "stock settings (paranoia level 1), with the engine switched from watching to refusing"
+        if stock
+        else f"paranoia level {paranoia_level}, one stricter than the stock level 1, and the engine "
+        "switched from watching to refusing"
+    )
+    return {
+        "id": "web-firewall",
+        "name": f"Web firewall in front of the shop on {host}",
+        "kind": "firewall",
+        "host": host,
+        "plain": (
+            f"ModSecurity refuses, with the answer 403, each request that the OWASP Core Rule Set "
+            f"{PACKAGE_VERSIONS[RULES_PACKAGE].split('-')[0]} scores as an attack; {settings}."
+        ),
+        "stock": stock,
+    }
+
+
+def refusing_rules(audit: str, sources: list[str], skip: str | None = None) -> dict[str, list[str]]:
+    """The rules behind each 403 the firewall gave to some addresses, by request, from its own audit log.
+
+    `skip` is the id of one transaction to leave out: the lab's own request
+    that shows which level is active comes from an ordinary host too.
+    """
+
+    found: dict[str, list[str]] = {}
+    for raw in parse_window(audit):
+        entry = summary(raw)
+        if entry["source_ip"] not in sources or entry["status"] != 403 or entry["transaction_id"] == skip:
+            continue
+        rules = found.setdefault(entry["uri"], [])
+        rules += [rule for rule in entry["rule_ids"] if rule not in rules]
+    return found
+
+
+def cost_cause(refused: Mapping[str, int], rules: Mapping[str, list[str]]) -> str:
+    """Which ordinary requests the firewall refused, as the rest of a sentence that gives their count.
+
+    `refused` is the requests answered 403 by path, and `rules` the rule ids
+    that the firewall's own audit log names for each path.
+    """
+
+    if not refused:
+        return ""
+    return ": " + "; ".join(
+        f"{number} for {path}" + (f" (rules {', '.join(rules[path])})" if rules.get(path) else "")
+        for path, number in refused.items()
+    )
+
+
 def markdown(record: dict) -> str:
     """A compact factual summary; the raw audit file remains the source evidence."""
 
     packages = ", ".join(
         f"{item['package']} {item.get('observed_version') or 'not observed'}" for item in record["packages"]
     )
-    probe = record.get("ordinary_request_probe") or {}
     window = record.get("path_window") or {}
     proof = window.get("evidence") or {}
     lines = [
@@ -1059,12 +1064,6 @@ def markdown(record: dict) -> str:
         f"Raw audit: {record['audit']['raw_file']} ({record['audit'].get('bytes')} bytes).",
         "",
     ]
-    if probe:
-        lines += [
-            f"Ordinary probe: {probe['requests']} requests, statuses {probe['statuses']}, "
-            f"median {probe['median_ms']} ms, maximum {probe['max_ms']} ms.",
-            "",
-        ]
     if proof:
         lines += [
             f"Stock sqlmap request: HTTP {proof['status']}, interrupted {str(proof['interrupted']).lower()}, "

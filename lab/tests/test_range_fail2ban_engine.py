@@ -17,14 +17,6 @@ from bluefire_lab.range.spec import Base, Host, Spec, Sshd
 
 RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
 EFFECT_SCHEMA = "bluefire.fail2ban-effect/1"
-ORDINARY_JOBS = (
-    ("admin", "client", "web", "ops"),
-    ("mistyped-admin", "client", "web", "siteadmin"),
-    ("staff1-login", "client", "web", "staff1"),
-    ("staff2-login", "client", "web", "staff2"),
-    ("staff3-login", "client", "web", "staff3"),
-    ("monitor", "build", "web", "monitor"),
-)
 
 
 def a_spec() -> Spec:
@@ -370,7 +362,7 @@ def test_runtime_verification_retains_raw_stock_config_action_and_clean_control(
         "stderr": "",
     }
     assert run.fail2ban_completion_error(False) is None
-    assert run.fail2ban_completion_error(True) == "the ordinary fail2ban cost did not measure"
+    assert run.fail2ban_completion_error(True) is None
 
 
 def _closed_attempt(
@@ -557,6 +549,68 @@ def test_attempt_stays_unproved_until_exact_published_ssh_denial_rewrites_same_r
     assert run.manifest["fail2ban"]["effects"] == [proof]
 
 
+@pytest.mark.parametrize("found", [True, False], ids=["line-found", "line-not-found"])
+def test_a_guessing_proof_names_the_auth_log_line_of_its_first_refused_password(
+    monkeypatch, tmp_path: Path, found: bool
+) -> None:
+    run, token, _candidate = _closed_attempt(monkeypatch, tmp_path, step_id="s01")
+    ending = "sshd[947]: Failed password for invalid user ADMN from 10.0.0.2 port 49006 ssh2"
+    monkeypatch.setattr(
+        fail2ban,
+        "prove_attempt",
+        lambda attempt, **identity: {
+            **attempt,
+            "proved": True,
+            "reason": None,
+            "ssh_denial": dict(identity["ssh_denial"]),
+        },
+    )
+    # The journal of the step's own closed window names the login; web's auth.log gives its line.
+    monkeypatch.setattr(
+        fail2ban, "finish_journal", lambda text: "the window" if text == "finish markers\n" else ""
+    )
+    monkeypatch.setattr(
+        fail2ban,
+        "first_failed_login",
+        lambda journal, source: ending if (journal, source) == ("the window", "10.0.0.2") else None,
+    )
+
+    def execute(identifier: str, script: str, _timeout: float, tag: str):
+        assert (identifier, tag) == ("web-id", "engine:fail2ban-proof")
+        assert script == fail2ban.failed_login_probe(ending)
+        line = f"101:2026-12-01T18:36:57.312773+00:00 web {ending}\n"
+        return subprocess.CompletedProcess([], 0, line if found else "", "")
+
+    run.execute = execute
+    denial = {
+        "phase": "step",
+        "target_host": "web",
+        "target_port": 22,
+        "reason": "connection-refused",
+        "refused_connections": 290,
+    }
+
+    proof = run.fail2ban_proof(
+        token,
+        step_id="s01",
+        source_host="attacker",
+        target_host="web",
+        source_ip="10.0.0.2",
+        ssh_denial=denial,
+    )
+
+    named = {
+        "time": "2026-12-01T18:36:57.312773+00:00",
+        "raw": {"host": "web", "path": "/var/log/auth.log", "line": 101},
+    }
+    assert proof is not None
+    assert proof["ssh_denial"] == ({**denial, "failed_login": named} if found else denial)
+    step = run.manifest["fail2ban"]["raw"]["steps"]["s01"]
+    assert step["proved"] is True
+    assert json.loads((tmp_path / step["files"]["effect"]).read_text()) == proof
+    assert run.manifest["fail2ban"]["effects"] == [proof]
+
+
 def test_prerequisite_and_published_command_keep_two_phase_scoped_windows(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -663,8 +717,6 @@ def test_prerequisite_and_published_command_keep_two_phase_scoped_windows(
     complete = _ordinary_run(monkeypatch, tmp_path)
     complete.manifest["fail2ban"]["raw"]["prerequisites"] = deepcopy(raw["prerequisites"])
     complete.manifest["fail2ban"]["raw"]["steps"] = deepcopy(raw["steps"])
-    monkeypatch.setattr(fail2ban, "ordinary_record", lambda **values: {"measured": True})
-    complete.measure_fail2ban_ordinary()
     assert complete.fail2ban_completion_error(True) is None
 
 
@@ -831,7 +883,6 @@ def _ordinary_run(
 ):
     ticket_banned = set(ticket_banned or ())
     nft_banned = set(ticket_banned if nft_banned is None else nft_banned)
-    monkeypatch.setattr(fail2ban, "ORDINARY_JOBS", ORDINARY_JOBS, raising=False)
     spec = range_spec.load(RANGE_ONE)
     run = engine.Run(
         spec,
@@ -879,23 +930,6 @@ def _ordinary_run(
             "prerequisites": {},
         }
     )
-    auth = tmp_path / "raw/hosts/web/var/log/auth.log"
-    auth.parent.mkdir(parents=True, exist_ok=True)
-    auth.write_text("accepted receipts\n")
-    monitor = tmp_path / "raw/hosts/build/run/bluefire/job-monitor/output"
-    monitor.parent.mkdir(parents=True, exist_ok=True)
-    monitor.write_text("complete web and db port output\n")
-    for index, (name, source_host, _target_host, _account) in enumerate(ORDINARY_JOBS, 1):
-        if name == "monitor":
-            relative = "raw/hosts/build/run/bluefire/job-monitor/state"
-            text = f"{index} 493920\n"
-        else:
-            relative = f"raw/hosts/{source_host}/run/bluefire/job-{name}/runs"
-            text = f"{index}\n"
-        state = tmp_path / relative
-        state.parent.mkdir(parents=True, exist_ok=True)
-        state.write_text(text)
-        run.manifest["activity"]["jobs"][name] = {"runs": index - 1}
     cursor = SimpleNamespace(before_status="Status for the jail: sshd", before_nft='{"nftables": []}')
     monkeypatch.setattr(fail2ban, "cursor_probe", lambda: "cursor probe", raising=False)
     monkeypatch.setattr(fail2ban, "tcp_probe", lambda target: f"tcp probe {target}", raising=False)
@@ -1020,86 +1054,6 @@ def test_completed_snapshot_is_reused_without_overwriting_raw_evidence(monkeypat
     assert [item["pass"] for item in second_checks] == [item["pass"] for item in first_checks]
     assert second_rejections == first_rejections
     assert cursor.read_text() == first_text
-
-
-def test_ordinary_cost_uses_copied_launch_success_and_live_source_receipts(
-    monkeypatch, tmp_path: Path
-) -> None:
-    run = _ordinary_run(monkeypatch, tmp_path)
-    captured = {}
-
-    def ordinary_record(**values):
-        captured.update(values)
-        return {
-            "source_host": values["source_host"],
-            "source_ip": values["source_ip"],
-            "banned": False,
-            "tcp22": values["tcp"],
-            "jobs": [{**job, "refused": job["runs"] - job["successes"]} for job in values["jobs"]],
-            "measured": True,
-        }
-
-    monkeypatch.setattr(fail2ban, "ordinary_record", ordinary_record, raising=False)
-    checks, rejections = run.snapshot_fail2ban_ordinary()
-    assert seal.passed(checks) and not rejections
-    run.execute = lambda *args, **kwargs: pytest.fail("ordinary measurement repeated the live probe")
-    run.measure_fail2ban_ordinary()
-
-    record = run.manifest["fail2ban"]
-    assert record["ordinary"]["measured"] is True
-    assert (captured["source_host"], captured["source_ip"]) == ("client", "10.0.0.4")
-    assert len(captured["jobs"]) == 6
-    assert all(
-        set(job) == {"name", "source_host", "target_host", "account", "runs", "successes"}
-        for job in captured["jobs"]
-    )
-    raw = record["raw"]["ordinary"]
-    receipts = json.loads((tmp_path / raw["counters"]).read_text())
-    assert [item["name"] for item in receipts] == [item[0] for item in ORDINARY_JOBS]
-    assert set(receipts[0]) == {
-        "name",
-        "source_host",
-        "target_host",
-        "account",
-        "path",
-        "format",
-        "text",
-    }
-    monitor = next(item for item in receipts if item["name"] == "monitor")
-    assert monitor["format"] == "launch-count-next-due-minute"
-    assert len(monitor["text"].split()) == 2
-    assert raw["activity"]["monitor"] == {
-        "launched": "raw/hosts/build/run/bluefire/job-monitor/state",
-        "successes": "raw/hosts/build/run/bluefire/job-monitor/output",
-    }
-    assert (tmp_path / raw["cursor"]).read_text() == "ordinary cursor markers\n"
-    assert (tmp_path / raw["status"]).read_text() == "Status for the jail: sshd\n"
-    assert (tmp_path / raw["nft"]).read_text() == '{"nftables": []}\n'
-    assert json.loads((tmp_path / raw["tcp"]).read_text())["stdout"].startswith("SSH-2.0-")
-    assert run.fail2ban_completion_error(True) is None
-
-
-def test_missing_ordinary_success_receipt_is_inconclusive_and_fails_evidence(
-    monkeypatch, tmp_path: Path
-) -> None:
-    run = _ordinary_run(monkeypatch, tmp_path)
-    checks, rejections = run.snapshot_fail2ban_ordinary()
-    assert seal.passed(checks) and not rejections
-    (tmp_path / "raw/hosts/build/run/bluefire/job-monitor/output").unlink()
-    monkeypatch.setattr(
-        fail2ban,
-        "ordinary_record",
-        lambda **values: pytest.fail("missing raw success evidence reached the ordinary parser"),
-        raising=False,
-    )
-
-    with pytest.raises(engine.EngineError, match="ordinary fail2ban evidence failed"):
-        run.measure_fail2ban_ordinary()
-
-    record = run.manifest["fail2ban"]
-    assert record["ordinary"]["measured"] is False
-    assert "no copied success evidence" in record["ordinary"]["error"]
-    assert record["error"] == record["ordinary"]["error"]
 
 
 def test_successful_run_becomes_invalid_when_fail2ban_evidence_failed() -> None:

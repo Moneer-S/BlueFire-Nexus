@@ -3,6 +3,9 @@
 The range does not write a jail override. A guarded run installs the pinned
 Ubuntu package, starts its distro-enabled sshd jail against the real journal,
 and verifies the effective values before ordinary work or a path starts.
+
+`guard` says what the jail is, and `ordinary_bans` and `cost_cause` why it
+refused ordinary SSH logins of a run, for the manifest's `guards`.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import re
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from .spec import Spec, SpecError
 
@@ -26,6 +30,7 @@ PACKAGE = "fail2ban"
 PACKAGE_VERSION = "1.0.2-3ubuntu0.1"
 NFTABLES_PACKAGE = "nftables"
 JAIL = "sshd"
+LOG = "/var/log/fail2ban.log"
 PORT = 22
 MAX_RETRY = 5
 FIND_TIME_SECONDS = 10 * 60
@@ -126,7 +131,6 @@ def initial(spec: Spec, mode: str) -> dict | None:
         "stock_configuration": None,
         "verified": False,
         "effects": [],
-        "ordinary": None,
         "raw": {},
         "error": None,
     }
@@ -615,6 +619,12 @@ def _finish_sections(text: str) -> dict[str, str]:
     return sections
 
 
+def finish_journal(text: str) -> str:
+    """The sshd journal records of the window that a finish probe closed."""
+
+    return _finish_sections(text)["journal"]
+
+
 def parse_nft(text: str) -> list[dict]:
     """Parse one bounded nft JSON ruleset without accepting text-mode guesses."""
 
@@ -788,10 +798,60 @@ def journal_summary(text: str, source_ip: str) -> dict:
         for record in records
         if source_token.search(record["MESSAGE"]) and _FAILURE.search(record["MESSAGE"])
     )
+    accepted = re.compile(rf"Accepted \S+ for \S+ from {re.escape(source_ip)} port [0-9]+\b")
     return {
         "records": len(records),
         "failed_records": failed,
+        # Logins that sshd accepted from the source in the window, by any method and for any account.
+        "accepted_records": sum(1 for record in records if accepted.match(record["MESSAGE"])),
         "transports": sorted({record["_TRANSPORT"] for record in records}),
+    }
+
+
+def first_failed_login(text: str, source_ip: str) -> str | None:
+    """The end of the auth.log line of the window's first refused password from the source.
+
+    sshd's journal record and rsyslog's line of it share the process and the
+    message, so `sshd[<pid>]: <message>` finds the one line in auth.log.
+    """
+
+    source_ip = _address(source_ip, "journal source")
+    wanted = re.compile(
+        rf"Failed password for (?:invalid user )?\S+ from {re.escape(source_ip)} port [0-9]+ ssh2\Z"
+    )
+    for line in _bounded(text, MAX_JOURNAL_BYTES, "journal window").splitlines():
+        try:
+            record = json.loads(line) if line.strip() else None
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(record, dict):
+            continue
+        message, pid = record.get("MESSAGE"), record.get("SYSLOG_PID") or record.get("_PID")
+        if isinstance(message, str) and wanted.match(message) and isinstance(pid, str) and pid.isdigit():
+            return f"sshd[{pid}]: {message}"
+    return None
+
+
+def failed_login_probe(ending: str) -> str:
+    """Find the auth.log line that ends with one sshd process and message, with its line number."""
+
+    if not isinstance(ending, str) or not ending or len(ending) > 512 or "\n" in ending or "\x00" in ending:
+        raise EvidenceError("the refused login to look for is not one bounded line")
+    return f"grep -n -F -- {shlex.quote(ending)} /var/log/auth.log | head -c 4096; exit 0"
+
+
+def failed_login_line(text: str, ending: str, host: str) -> dict | None:
+    """The raw place and rsyslog time of the one auth.log line `failed_login_probe` printed, or None."""
+
+    lines = _bounded(text, 4096, "auth.log match").splitlines()
+    if len(lines) != 1:
+        return None
+    found = re.fullmatch(rf"([0-9]+):(\S+) {re.escape(host)} {re.escape(ending)}", lines[0])
+    if found is None:
+        return None
+    return {
+        "time": found.group(2),
+        "raw": {"host": host, "path": "/var/log/auth.log", "line": int(found.group(1))},
     }
 
 
@@ -896,20 +956,54 @@ def parse_attempt(
 
 
 _SSH_DENIAL_KEYS = {"phase", "target_host", "target_port", "exit_code", "reason"}
+_GUESSING_KEYS = {"phase", "target_host", "target_port", "reason", "refused_connections"}
+# The reason of a guessing test's receipt whose output holds no refused connection.
+GUESSING_TIME_LIMIT = "ended-by-time-limit"
 
 
-def _published_ssh_denial(value: Mapping) -> dict:
-    if not isinstance(value, Mapping) or set(value) != _SSH_DENIAL_KEYS:
+def guessing(ssh_denial: object) -> bool:
+    """True for the receipt of a published test that tries many logins itself: it counts refusals."""
+
+    return isinstance(ssh_denial, Mapping) and "refused_connections" in ssh_denial
+
+
+def published_ssh_denial(value: Mapping) -> dict:
+    """The receipt of the step's own refused SSH, in one of its exact forms.
+
+    The lab's SSH hop ends with one refusal and OpenSSH's exit code 255. A
+    published test that tries many logins itself prints one line for each, so
+    its receipt counts the refused connections in its own output. When a ban
+    begins while one of its connections is open, that connection gets no
+    further answer and the output holds no refusal: the receipt then says that
+    the lab's time limit ended the test, with a count of 0.
+    """
+
+    if not isinstance(value, Mapping) or set(value) not in (_SSH_DENIAL_KEYS, _GUESSING_KEYS):
         raise EvidenceError("the published SSH denial receipt has the wrong fields")
     phase = value.get("phase")
+    reason = value.get("reason")
     if (
         phase not in {"step", "prerequisite"}
         or value.get("target_host") != HOST
         or type(value.get("target_port")) is not int
         or value.get("target_port") != PORT
+        or reason not in ("connection-refused", GUESSING_TIME_LIMIT)
+    ):
+        raise EvidenceError("the published SSH denial receipt is not an exact web TCP/22 refusal")
+    found = {"phase": phase, "target_host": HOST, "target_port": PORT, "reason": reason}
+    if guessing(value):
+        refused = value.get("refused_connections")
+        if (
+            phase != "step"
+            or type(refused) is not int
+            or (refused < 1 if reason == "connection-refused" else refused != 0)
+        ):
+            raise EvidenceError("the guessing test's receipt counts no refused connection of its own")
+        return {**found, "refused_connections": refused}
+    if (
+        reason != "connection-refused"
         or type(value.get("exit_code")) is not int
         or value.get("exit_code") != 255
-        or value.get("reason") != "connection-refused"
     ):
         raise EvidenceError("the published SSH denial receipt is not an exact web TCP/22 refusal")
     return {
@@ -949,7 +1043,7 @@ def prove_attempt(
         raise EvidenceError("the finish-time fail2ban effect was already marked proved")
     if attempt.get("reason") != "published-step-denial-absent":
         return None
-    denial = _published_ssh_denial(ssh_denial)
+    denial = published_ssh_denial(ssh_denial)
     ticket = attempt.get("ticket")
     nftables = attempt.get("nftables")
     effect = attempt.get("effect")
@@ -966,6 +1060,20 @@ def prove_attempt(
         or effect.get("control_tcp22") != "connected"
     ):
         raise EvidenceError("the positive fail2ban effect is internally inconsistent")
+    if guessing(denial):
+        # A test that tries many logins is stopped by the ban only when the ban began while it ran, was
+        # still in force when it ended, and web accepted no login from the address in between.
+        journal = attempt.get("journal")
+        daemon = attempt.get("fail2ban")
+        if (
+            ticket.get("before_banned") is not False
+            or not isinstance(journal, Mapping)
+            or journal.get("accepted_records") != 0
+            or not isinstance(daemon, Mapping)
+            or type(daemon.get("ban_records")) is not int
+            or daemon["ban_records"] < 1
+        ):
+            return None
     proved_attempt = dict(attempt)
     proved_attempt["proved"] = True
     proved_attempt["reason"] = None
@@ -973,79 +1081,101 @@ def prove_attempt(
     return proved_attempt
 
 
-ORDINARY_JOBS = (
-    ("admin", "client", "web", "ops"),
-    ("mistyped-admin", "client", "web", "siteadmin"),
-    ("staff1-login", "client", "web", "staff1"),
-    ("staff2-login", "client", "web", "staff2"),
-    ("staff3-login", "client", "web", "staff3"),
-    ("monitor", "build", "web", "monitor"),
+_BAN_LINE = re.compile(
+    r"(?P<when>[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}),[0-9]{3} fail2ban\.actions\s+"
+    r"\[[0-9]+\]: NOTICE\s+\[sshd\] Ban (?P<address>\S+)\s*\Z"
+)
+_FAILED_PASSWORD = re.compile(
+    r"(?P<when>\S+) \S+ sshd\[[0-9]+\]: Failed password for (?:invalid user )?(?P<account>\S+) "
+    r"from (?P<address>\S+) port [0-9]+ ssh2\Z"
 )
 
 
-def ordinary_record(
-    *,
-    source_host: str,
-    source_ip: str,
-    status_text: str,
-    nft_text: str,
-    tcp: Mapping,
-    jobs: list[Mapping],
-) -> dict:
-    """Validate the raw-backed ordinary SSH and monitor cost measurement."""
+def guard() -> dict:
+    """What this guard is, as an entry of the manifest's `guards`, before its cost is measured.
 
-    if source_host != "client":
-        raise EvidenceError("the ordinary fail2ban source must be client")
-    source_ip = _address(source_ip, "ordinary fail2ban source")
-    status = parse_status(status_text, source_ip)
-    membership = nft_ban(nft_text, source_ip)
-    if status["banned"] != (membership is not None):
-        raise EvidenceError("the ordinary source ticket and nft membership disagree")
-    outcome = _tcp_outcome(tcp)
-    if (status["banned"] and outcome != "denied") or (not status["banned"] and outcome != "connected"):
-        raise EvidenceError("the ordinary source TCP effect contradicts its ban state")
-    if len(jobs) != len(ORDINARY_JOBS):
-        raise EvidenceError("the ordinary fail2ban measurement omitted a declared job")
+    The values are the stock ones: a run whose jail has any other is refused
+    before its ordinary day or its path starts (`parse_runtime`).
+    """
 
-    measured = []
-    for job, expected in zip(jobs, ORDINARY_JOBS, strict=True):
-        name, job_source, target, account = expected
-        if (
-            job.get("name") != name
-            or job.get("source_host") != job_source
-            or job.get("target_host") != target
-            or job.get("account") != account
-        ):
-            raise EvidenceError(f"the ordinary fail2ban job {name} has the wrong identity")
-        runs, successes = job.get("runs"), job.get("successes")
-        if (
-            type(runs) is not int
-            or type(successes) is not int
-            or runs < 0
-            or successes < 0
-            or successes > runs
-        ):
-            raise EvidenceError(f"the ordinary fail2ban job {name} has invalid counts")
-        measured.append(
+    return {
+        "id": RESPONSE_ID,
+        "name": f"fail2ban on {HOST}'s SSH server",
+        "kind": "ban",
+        "host": HOST,
+        "plain": (
+            f"Refuses every SSH connection from an address for {BAN_TIME_SECONDS // 60} minutes once "
+            f"{MAX_RETRY} logins from it have failed within {FIND_TIME_SECONDS // 60} minutes; stock settings."
+        ),
+        "stock": True,
+    }
+
+
+def ordinary_bans(log_text: str, auth_lines: list[str], sources: Mapping[str, str]) -> list[dict]:
+    """The bans of ordinary sources in fail2ban's own log, each with the refused passwords that led to it.
+
+    `sources` gives the plain name of each ordinary source by its address.
+    fail2ban's host keeps UTC, as its log's times are read here. A ban is
+    given the passwords that sshd on the same host refused from the address
+    in the jail's find time before it, counted by account.
+    """
+
+    failed = []
+    for line in auth_lines:
+        found = _FAILED_PASSWORD.fullmatch(line)
+        if found is None or found.group("address") not in sources:
+            continue
+        try:
+            when = datetime.fromisoformat(found.group("when")).timestamp()
+        except ValueError:
+            continue
+        failed.append((when, found.group("address"), found.group("account")))
+    bans = []
+    for line in log_text.splitlines():
+        found = _BAN_LINE.fullmatch(line)
+        if found is None or found.group("address") not in sources:
+            continue
+        moment = datetime.strptime(found.group("when"), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        # fail2ban writes its ban a moment after the last refused password, to the second above.
+        end = moment.timestamp() + 1
+        accounts: dict[str, int] = {}
+        for when, address, account in failed:
+            if address == found.group("address") and end - FIND_TIME_SECONDS <= when <= end:
+                accounts[account] = accounts.get(account, 0) + 1
+        bans.append(
             {
-                "name": name,
-                "source_host": job_source,
-                "target_host": target,
-                "account": account,
-                "runs": runs,
-                "successes": successes,
-                "refused": runs - successes,
+                "source": sources[found.group("address")],
+                "time": f"{moment:%H:%M:%S}",
+                "failed_logins": sum(accounts.values()),
+                "accounts": accounts,
             }
         )
-    return {
-        "source_host": source_host,
-        "source_ip": source_ip,
-        "banned": status["banned"],
-        "tcp22": {
-            "connected": tcp.get("connected") is True,
-            "returncode": tcp.get("returncode"),
-            "banner_prefix": tcp.get("banner_prefix"),
-        },
-        "jobs": measured,
-        "measured": True,
-    }
+    return bans
+
+
+def cost_cause(refused: int, bans: list[dict], jobs: Mapping[str, tuple[str, bool]]) -> str:
+    """Why ordinary logins were refused, as the rest of a sentence that gives their count.
+
+    `bans` is `ordinary_bans`. `jobs` gives, for an account, the ordinary job
+    that logs in as it and whether that job types wrong passwords on purpose.
+    """
+
+    causes = []
+    for ban in bans:
+        typed = []
+        for account, count in sorted(ban["accounts"].items()):
+            job, mistypes = jobs.get(account, (None, False))
+            words = f"{count} for {account}"
+            if job and mistypes:
+                words += f", wrong passwords that the ordinary job {job} types on purpose"
+            elif job:
+                words += f", the account of the ordinary job {job}"
+            typed.append(words)
+        causes.append(
+            f"fail2ban banned the address of {ban['source']} at {ban['time']} after {ban['failed_logins']} "
+            f"refused passwords from it within {FIND_TIME_SECONDS // 60} minutes"
+            + (f" ({'; '.join(typed)})" if typed else "")
+        )
+    if refused:
+        return f": {'; '.join(causes)}" if causes else "; fail2ban's own log shows no ban of their source"
+    return f", although {'; '.join(causes)}" if causes else ""

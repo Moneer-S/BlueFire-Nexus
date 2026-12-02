@@ -475,6 +475,7 @@ def test_dual_candidate_step_records_the_candidate_with_positive_runtime_proof(t
     ]
     assert proof is not None and proof.result == "pass"
     assert record["block"]["response"] == "fail2ban-sshd"
+    assert record["block"]["at"] == "web"
     assert record["block"]["result"] == "pass"
 
 
@@ -482,10 +483,6 @@ def test_dual_candidate_step_records_the_candidate_with_positive_runtime_proof(t
     ("exit_code", "stderr"),
     [
         (66, "SSH credential file is missing, unreadable, or empty: /tmp/password\n"),
-        (67, "SSH password list has no entry for webadmin\n"),
-        (68, "SSH password list has a malformed entry for webadmin\n"),
-        (69, "SSH password list has too many entries for webadmin\n"),
-        (70, "mktemp: failed to create file\n"),
         (127, "sh: 1: sshpass: not found\n"),
         (255, "ssh: Could not resolve hostname web: Temporary failure in name resolution\n"),
         (255, "Host key verification failed.\n"),
@@ -514,6 +511,160 @@ def test_fail2ban_receipt_binds_exact_web_ssh_refusal_and_phase(line_end) -> Non
     )
 
     assert receipt == {**SSH_DENIAL, "phase": "prerequisite"}
+
+
+GUESSING_OUTPUT = (
+    "Pseudo-terminal will not be allocated because stdin is not a terminal.\n"
+    "Permission denied, please try again.\n"
+    "Pseudo-terminal will not be allocated because stdin is not a terminal.\n"
+    "Connection closed by 10.0.0.3 port 22\n"
+    + "Pseudo-terminal will not be allocated because stdin is not a terminal.\n"
+    "ssh: connect to host web port 22: Connection refused\n" * 3
+)
+GUESSING_DENIAL = {
+    "phase": "step",
+    "target_host": "web",
+    "target_port": 22,
+    "reason": "connection-refused",
+    "refused_connections": 3,
+}
+
+
+def test_a_guessing_tests_receipt_counts_the_refused_connections_in_its_own_output() -> None:
+    assert range_path.guessing_receipt(GUESSING_OUTPUT) == GUESSING_DENIAL
+    assert range_path.guessing_receipt("Permission denied, please try again.\n") is None
+    assert range_path.guessing_receipt("ssh: connect to host build port 22: Connection refused\n") is None
+    # The many-line output of a guessing test is never the single refusal of the lab's own SSH hop.
+    assert range_path.ssh_denial_receipt(255, GUESSING_OUTPUT, phase="step") is None
+
+
+def test_a_guessing_test_that_the_time_limit_ended_says_so_when_its_output_holds_no_refusal() -> None:
+    # A ban that begins while a connection is open leaves the test waiting in it, with no refusal.
+    assert range_path.guessing_receipt(WAITING_OUTPUT, True) == WAITING_DENIAL
+    assert range_path.guessing_receipt(WAITING_OUTPUT, False) is None
+    # Refused connections are counted whether or not the limit ended the test.
+    assert range_path.guessing_receipt(GUESSING_OUTPUT, True) == GUESSING_DENIAL
+
+
+WAITING_OUTPUT = (
+    "Pseudo-terminal will not be allocated because stdin is not a terminal.\n"
+    "Permission denied, please try again.\n"
+) * 5 + "Pseudo-terminal will not be allocated because stdin is not a terminal.\n"
+WAITING_DENIAL = {
+    "phase": "step",
+    "target_host": "web",
+    "target_port": 22,
+    "reason": "ended-by-time-limit",
+    "refused_connections": 0,
+}
+
+
+def guessing_step(tmp_path: Path) -> range_path.Step:
+    document = {"steps": [{**entry_step(), "blocked_by": "fail2ban-sshd", "cleanup": "none"}]}
+    return range_path.load(transport_spec(), document, technique(tmp_path, DOWNLOAD)).steps[0]
+
+
+def run_guessing_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str, proof, timed_out: bool = True
+):
+    """One guessing step with the engine's fail2ban hooks, ended by the lab's time limit or by itself."""
+
+    step = guessing_step(tmp_path)
+    watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
+    watch.containers.add(ATTACKER_CONTAINER)
+    watch.alive = True
+    run = a_sealed_run(tmp_path, watch)
+    run.containers = {"attacker": ATTACKER_CONTAINER}
+    order = []
+    run.fail2ban_cursor = lambda **identity: order.append("cursor") or {"journal_cursor": "s=1"}
+    run.fail2ban_finish = lambda cursor: order.append("finish")
+
+    def fail2ban_proof(_cursor, **identity):
+        order.append(("proof", identity["ssh_denial"]))
+        return proof(identity)
+
+    run.fail2ban_proof = fail2ban_proof
+    executor = range_path.Executor(
+        run,
+        range_path.Plan((step,), None, None, "ssh"),
+        {"attacker": {"edge": "10.0.0.2"}, "web": {"edge": "10.0.0.3"}},
+    )
+
+    def execute(_step, _tag, argv, _timeout, folder, name):
+        order.append(("exec", name))
+        (folder / f"{name}.stdout").write_text("", encoding="utf-8")
+        (folder / f"{name}.stderr").write_text(stderr, encoding="utf-8")
+        return {
+            "command": ["docker", "exec", *argv],
+            "exit_code": 137 if timed_out else 255,
+            "timed_out": timed_out,
+            "stopped": False,
+            "stderr": stderr,
+            "started_ns": 1_000_000_000,
+            "ended_ns": 301_000_000_000,
+            "seconds": 300.0,
+            "time_source": "daemon",
+        }
+
+    monkeypatch.setattr(executor, "exec", execute)
+    monkeypatch.setattr(executor, "evaluate", lambda *_: ("fail", [{"kind": "run", "result": "fail"}]))
+    monkeypatch.setattr(range_path, "GRACE_SECONDS", 0)
+    return executor.step(step), order
+
+
+def test_a_banned_guessing_step_is_blocked_at_web_although_the_time_limit_ended_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record, order = run_guessing_step(
+        tmp_path,
+        monkeypatch,
+        GUESSING_OUTPUT,
+        lambda identity: {"response_id": "fail2ban-sshd", "ssh_denial": identity["ssh_denial"]},
+    )
+
+    assert order == ["cursor", ("exec", "attack"), "finish", ("proof", GUESSING_DENIAL)]
+    assert record["stopped_by_timeout"] is True and record["check"]["result"] == "fail"
+    assert record["happened"] == range_path.BLOCKED
+    assert record["block"]["response"] == "fail2ban-sshd"
+    # The step runs on attacker against web: web's SSH door is where it was refused.
+    assert record["block"]["at"] == "web"
+    assert record["block"]["result"] == "pass"
+    assert "refused the test's next 3 connections" in record["why"]
+
+
+def test_a_banned_guessing_step_left_waiting_in_a_connection_is_blocked_when_the_limit_ends_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record, order = run_guessing_step(
+        tmp_path,
+        monkeypatch,
+        WAITING_OUTPUT,
+        lambda identity: {"response_id": "fail2ban-sshd", "ssh_denial": identity["ssh_denial"]},
+    )
+
+    assert order == ["cursor", ("exec", "attack"), "finish", ("proof", WAITING_DENIAL)]
+    assert record["happened"] == range_path.BLOCKED
+    assert record["block"]["at"] == "web" and record["block"]["result"] == "pass"
+    assert "still waiting when the lab's time limit ended it" in record["why"]
+
+
+def test_a_guessing_step_that_met_no_refusal_or_no_ban_is_not_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreachable(_identity):
+        raise AssertionError("a test that ended by itself with no refusal must not reach the runtime proof")
+
+    quiet, order = run_guessing_step(
+        tmp_path / "quiet", monkeypatch, "Permission denied, please try again.\n", unreachable, False
+    )
+    unbanned, _ = run_guessing_step(tmp_path / "unbanned", monkeypatch, GUESSING_OUTPUT, lambda _: None)
+    # The time limit alone stops nothing: without a ban that the runtime proves, the step is not blocked.
+    slow, _ = run_guessing_step(tmp_path / "slow", monkeypatch, WAITING_OUTPUT, lambda _: None)
+
+    assert order == ["cursor", ("exec", "attack"), "finish"]
+    assert quiet["happened"] == range_path.NO_EFFECT and quiet["block"]["result"] == "fail"
+    assert unbanned["happened"] == range_path.NO_EFFECT and unbanned["block"]["result"] == "fail"
+    assert slow["happened"] == range_path.NO_EFFECT and slow["block"]["result"] == "fail"
 
 
 def test_s09_prerequisite_denial_uses_its_real_fail2ban_window_and_absent_effect(
@@ -1377,7 +1528,7 @@ def test_a_tool_step_without_effect_prevents_the_remaining_credential_dependent_
         id="t02",
         tool=None,
         cleanup="none",
-        transport=SimpleNamespace(credential=SimpleNamespace(from_step="t01")),
+        transport=SimpleNamespace(credential=SimpleNamespace(kind="password", from_step="t01")),
     )
     watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
     watch.alive = True
@@ -1407,6 +1558,119 @@ def test_a_tool_step_without_effect_prevents_the_remaining_credential_dependent_
         "after": "t02",
         "passed": None,
         "why": "not checked because published tool step t01 did not produce its credential",
+    }
+
+
+ACCEPTED_LINES = (
+    "2026-12-01T18:36:11.760640+00:00 web sshd[1847]: "
+    "Failed password for webadmin from 10.20.0.2 port 44886 ssh2\n"
+    "2026-12-01T18:36:11.945287+00:00 web sshd[1849]: "
+    "Accepted password for webadmin from 10.20.0.2 port 44894 ssh2\n"
+)
+
+
+def run_after_guessing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    happened: str,
+    log: str = ACCEPTED_LINES,
+    selected: int = 0,
+):
+    """A guessing step, then a step that logs in with the pair it found, as the path runs them."""
+
+    route = transport.SshTransport(
+        "attacker",
+        "web",
+        "webadmin",
+        transport.Credential("password-list", "/tmp/credstuffuserpass.txt", "s01"),
+    )
+    s01 = SimpleNamespace(id="s01", tool=None, cleanup="none", transport=None)
+    s02 = SimpleNamespace(id="s02", tool=None, cleanup="none", transport=route)
+    watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
+    watch.containers.update({ATTACKER_CONTAINER, CONTAINER})
+    watch.alive = True
+    run = a_sealed_run(tmp_path, watch)
+    run.containers = {"attacker": ATTACKER_CONTAINER, "web": CONTAINER}
+    commands: list[tuple[str, str, str]] = []
+
+    def execute(identifier, script, _timeout, tag):
+        commands.append((identifier, script, tag))
+        if identifier == CONTAINER:
+            return SimpleNamespace(stdout=log, stderr="", returncode=0)
+        return SimpleNamespace(stdout="", stderr="the password list has no entry", returncode=selected)
+
+    run.execute = execute
+    goal = range_path.Goal("the path finishes", "s02", "", "", "", ("", ""))
+    executor = range_path.Executor(
+        run,
+        range_path.Plan((s01, s02), goal, None),
+        {"attacker": {"edge": "10.20.0.2"}, "web": {"edge": "10.20.0.4", "inside": "10.30.0.4"}},
+    )
+
+    def step(current):
+        record = {"id": current.id, "happened": happened if current.id == "s01" else range_path.TOOK_EFFECT}
+        executor.record["steps"].append(record)
+        return record
+
+    def reached(selected_goal=None):
+        executor.record["goal"] = {"passed": True}
+
+    monkeypatch.setattr(executor, "step", step)
+    monkeypatch.setattr(executor, "goal", reached)
+    executor.run_path()
+    return executor.record, commands, route
+
+
+def test_the_steps_after_a_guessing_step_log_in_with_the_pair_webs_own_log_shows_it_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record, commands, route = run_after_guessing(tmp_path, monkeypatch, range_path.TOOK_EFFECT)
+
+    assert [step["id"] for step in record["steps"]] == ["s01", "s02"]
+    # First web's own log is read for the attacker's address, then the list's entry is kept on attacker.
+    assert commands == [
+        (CONTAINER, transport.accepted_probe("10.20.0.2"), "engine:found:s01"),
+        (ATTACKER_CONTAINER, transport.select_script(route, 2), "engine:found:s01"),
+    ]
+    assert record["steps"][0]["found"] == {
+        "list": "/tmp/credstuffuserpass.txt",
+        "read_from": "web:/var/log/auth.log",
+        "account": "webadmin",
+        "entry": 2,
+        "refused_before": 1,
+        "accepted": ACCEPTED_LINES.splitlines()[1],
+        "password_file": "/run/bluefire/found-s01-webadmin.password",
+    }
+    assert record["goal"] == {"passed": True}
+
+
+@pytest.mark.parametrize(
+    ("happened", "log", "selected", "read"),
+    [
+        (range_path.NO_EFFECT, ACCEPTED_LINES, 0, 0),
+        (range_path.INCONCLUSIVE, ACCEPTED_LINES, 0, 0),
+        (range_path.TOOK_EFFECT, ACCEPTED_LINES + ACCEPTED_LINES, 0, 1),
+        (range_path.TOOK_EFFECT, ACCEPTED_LINES, 67, 2),
+    ],
+    ids=["no-effect", "inconclusive", "two-accepted-logins", "entry-not-in-the-list"],
+)
+def test_without_a_found_pair_the_later_steps_are_not_attempted_and_nothing_is_guessed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, happened: str, log: str, selected: int, read: int
+) -> None:
+    record, commands, _ = run_after_guessing(tmp_path, monkeypatch, happened, log, selected)
+
+    assert [step["id"] for step in record["steps"]] == ["s01"]
+    assert len(commands) == read
+    assert ("error" in record["steps"][0].get("found", {})) is (read > 0)
+    assert record["notes"][-1] == (
+        "Step s02 and the remaining path were not attempted because guessing step s01 did not produce "
+        "its declared credential."
+    )
+    assert record["goal"] == {
+        "plain": "the path finishes",
+        "after": "s02",
+        "passed": None,
+        "why": "not checked because guessing step s01 did not produce its credential",
     }
 
 

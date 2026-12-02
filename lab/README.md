@@ -1168,11 +1168,15 @@ A defense that raises an alert on everything catches every step. So while the
 path runs, the shop's people and machines do their ordinary work: an alert on
 that work counts as a false alert, and the path's steps are not the only
 things that write to the watched logs and folders. The `activity` section of
-[`range/range-one.yaml`](range/range-one.yaml) lists five jobs:
+[`range/range-one.yaml`](range/range-one.yaml) lists eleven jobs of nine kinds
+(`staff1-login`, `staff2-login` and `staff3-login` are one kind of job for
+three accounts). The table shows five of them; the spec holds the six added
+since: `mistyped-admin`, `monitor`, `offsite-backup` and the three staff
+logins.
 
 | Job | Who | Where, and what | How often | What it leaves, and where | Wazuh rules expected |
 | --- | --- | --- | --- | --- | --- |
-| `browse` | `ops` on `client` | Fetches a page of the shop on `web` with curl, in turn `/`, `/?item=1`, `/?item=2`, `/?item=3`, `/cart` and `/missing` (the last two answer 404) | every 5 to 15 s | `web`: a line in nginx's access log; for the four PHP pages, a new PHP session file in `/var/lib/php/sessions`, watched in real time, and a query of the database on `db`. | 31101 (a 404), 554, 550 (550 not seen in run 45358678900) |
+| `browse` | `ops` on `client` | Fetches a page of the shop on `web` with curl, in turn `/`, `/?item=1`, `/?item=2`, `/?item=3`, `/cart` and `/missing` (the last two answer 404), then three searches of the shop: `/search.php?q=boots`, `/search.php?q=red%20scarf` and `/search.php?q=o%27neill%20jacket` (the queries boots, red scarf and o'neill jacket). The search page is the one the shop route attacks. The status of every answer is kept by path in `manifest.json` (`activity.jobs.browse.responses`) and in `activity.md`; the three searches were answered 200 in every case of runs 46780515580 and 46797582183 that the guards section below lists. | every 5 to 15 s | `web`: a line in nginx's access log; for the four PHP pages, a new PHP session file in `/var/lib/php/sessions`, watched in real time, and a query of the database on `db`. | 31101 (a 404), 554, 550 (550 not seen in run 45358678900) |
 | `admin` | `ops` on `client` | Logs in to `ops@web` with its SSH key and runs `uptime; df -h /; ls -l /var/www/app; sudo -n /usr/sbin/nginx -t` | every 90 to 150 s | `web`: sshd's login, PAM's session and sudo's lines in `auth.log`; snoopy's program starts. | 5715, 5501, 5502, 5402 |
 | `cache` | `www-data` on `web`, from cron | `php /var/www/app/cron.php`: writes the shop's items to `/tmp/shop-cache-<minute>.json` and removes the older files | every minute | `web`: files added and removed in `/tmp`, the folder the path writes to, watched in real time; snoopy's program starts; cron's PAM session in `auth.log`. | 554, 553 |
 | `build` | `ci` on `build`, from cron | Clones `/srv/git/shop.git` into `shop` in `ci`'s home folder on its first run, then `git pull` and `make -s -B` there | every minute | `build`: files in `ci`'s home folder, watched in real time; snoopy's program starts; cron's PAM session. | 554, 550 |
@@ -1498,14 +1502,25 @@ arguments, which the spec writes out.
 | s09 | Packs `/tmp/stage` into `/tmp/loot.tar.gz` | `web`, webadmin | the archive lists `tmp/stage/etc.tar.gz` |
 | s10 | Uploads `/tmp/loot.tar.gz` to `https://inet/upload` with wget | `web`, webadmin | `inet`'s first upload came from `web`'s address and has the SHA-256 of `/tmp/loot.tar.gz` |
 
-Each step runs through `docker exec` in its container, as its account and in
-its folder, with exactly the argument vector above and without `-i`. First
-comes the test's published prerequisite check, where it has one. After the
-test and a grace of 5 s, the engine runs the effect check as root, then the
-published cleanup where the spec asks for one. What happened is one of four:
+The first step of a route starts through `docker exec` in the `attacker`
+container, as root. Every later step starts there too, and reaches `web` over
+SSH from `attacker` as the step's account, with exactly the argument vector
+above (the spec's `transport`). On the SSH route the later steps log in once,
+with the pair that s01 found. The published test does not say which pair got
+in, so the engine reads it from `web`'s own sshd log: the one password that
+`web` accepted from `attacker`'s address, after the passwords it refused for
+the same account, is that account's entry of the list. The password itself is
+selected inside the `attacker` container and never reaches the engine. No
+later step tries a wrong password first, and when the log gives no clean
+answer the later steps are not attempted. First comes the test's published
+prerequisite check, where it has one. After the test and a grace of 5 s, the
+engine runs the effect check as root, then the published cleanup where the
+spec asks for one. What happened is one of five:
 
 - `took effect`: the test ran and its effect check passed;
 - `attempted without effect`: the test ran and the check failed;
+- `blocked`: the check failed, and a guard's own record shows that it refused
+  the step (see [guards](#range-one-guards-stops-and-what-they-cost));
 - `not attempted`: the prerequisite check failed, or Docker could not start
   the test;
 - `inconclusive`: the check itself could not run, or the run was stopped
@@ -1534,8 +1549,8 @@ the steps and the goal in `manifest.json`, and `path.md`.
 
 Limits:
 
-- A test's parent is the container runtime, not a login shell, and s02 to
-  s10 are started through `docker exec`, not inside the SSH session of s01.
+- s02 to s10 each open an SSH session of their own from `attacker`, with the
+  pair s01 found. They do not run inside the SSH session of s01.
 - Snoopy does not see the first program of an exec (the published `sh -c` or
   `bash -c`); `raw/steps/<id>/command` records it.
 - A step's start and end are the Docker daemon's times of its exec, not the
@@ -1559,7 +1574,6 @@ Limits:
   name, since the score ties a step's events on the hosts of its `to`. This is
   an early, plain refusal of mistakes; the seal is what keeps a step inside the
   range.
-- `blocked` cannot occur: range one configures no active response.
 
 In [run 45464907926](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45464907926),
 job "range one's path, sealed and watched" on a hosted runner, the range
@@ -1588,6 +1602,105 @@ could not read every file of `/etc` on `build` as `deploy`; the archive holds
 
 Whether the defense saw or alerted on each step is the next section, from a
 later run.
+
+### Range one: guards, stops and what they cost
+
+A run can switch on three guards, each on `web`: Wazuh's active response that
+locks an account (`--ssh-response-mode account`), stock fail2ban on the SSH
+server (`--fail2ban-mode sshd`), and the web firewall in front of the shop
+(`--web-firewall-mode blocking`, at paranoia level 1 or 2). A step is
+`blocked` only when its effect check failed and the guard's own record shows
+it refused the step. The step's `block` in `manifest.json` names the guard
+(`response`), the host where the connection or the request was refused
+(`at`), and the evidence. A step that runs "on build from web" and is refused
+at `web`'s SSH door was stopped at `web`. When a step is blocked, the path
+turns to the first step of the other route (`path.edges` in the spec), and a
+second stop ends it.
+
+- **fail2ban and the guessing.** The published guessing test s01 opens its
+  own SSH connections, one for each pair of its list. fail2ban bans
+  `attacker`'s address after 5 failed logins, for 10 minutes (its stock
+  settings), and `web` refuses every later connection. s01 is `blocked` when
+  fail2ban's own log holds a ban of that address that began during the step
+  and was still in force at its end, a new connection from that address is
+  refused at the step's end while one from another host is accepted, `web`'s
+  sshd accepted no login from that address in between, and the test's own
+  run shows the ban. It shows it in one of two ways, and which one is a
+  matter of where the ban falls. A ban that begins between two of the test's
+  connections refuses each later one, and the test's output holds those
+  refusals (467 of them in 599 s in
+  [run 46715439541](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46715439541)).
+  A ban that begins while a connection is open leaves that connection
+  without an answer: the test waits in it, its output holds no refusal, and
+  the lab's time limit ends it (after 8 refused passwords in
+  [run 46797582183](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46797582183),
+  after 5 in
+  [run 46780515580](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46780515580)).
+  The pair that works is entry 475 of 482, and a list that is slowed to
+  about a second for each refused try reaches it about when the ban ends
+  (the whole list took 488 s in
+  [run 46566764919](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46566764919)).
+  The lab does not let the outcome rest on that: s01's time limit is 300 s,
+  about four times the 74 s the list took in run 46715439541 when nothing
+  stopped it, and the limit ends the test while the ban has five minutes
+  left. What a patient attacker gets after the ban has ended is not
+  measured.
+- **What a guard cost ordinary work.** The lab counts it from the run's own
+  records over the whole ordinary day, and writes it into `manifest.json`
+  under `guards`, one entry for each guard that was on (an empty list when
+  none was), and into `guards.md`. For the account lock and for fail2ban:
+  the SSH logins that the ordinary jobs started, from each job's own counter,
+  and how many of them `web` did not accept. For the web firewall: the
+  requests of the ordinary `browse` job, and how many were answered 403. The
+  cost's sentence gives the figures, the length of the day, and the cause
+  when the records show it: for fail2ban, the ban of the staff machine's
+  address in fail2ban's own log and the refused passwords that led to it; for
+  the firewall, the rules its audit log names for each refused request.
+
+What the runs showed, from each case's `manifest.json`:
+[run 46780515580](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46780515580)
+for `both-guards` and the cases of the firewall at level 2 and on the SSH
+route, and
+[run 46797582183](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46797582183)
+for the other four.
+
+| Case | Guard | Where the path stopped | Turned | Goal | Ordinary work refused |
+| --- | --- | --- | --- | --- | --- |
+| `ssh-fail2ban` | fail2ban | s01 at `web`, then t02 at `web` | s01 to t01 | not reached | 0 of 13 SSH logins in 6.42 minutes |
+| `shop-fail2ban` | fail2ban | nowhere | no | reached | 5 of 23 SSH logins in 12.29 minutes |
+| `ssh-account` | account lock | s02 at `web`, then t03 at `web` | s02 to t01 | not reached | 0 of 12 SSH logins in 4.88 minutes |
+| `both-guards` | account lock and firewall, level 1 | s02 at `web`, then t01 at `web` | s02 to t01 | not reached | 0 of 12 SSH logins and 0 of 31 HTTP requests in 4.82 minutes |
+| `shop-waf-pl1` | firewall, level 1 | t01 at `web` | no | not reached | 0 of 35 HTTP requests in 5.44 minutes |
+| `shop-waf-pl2` | firewall, level 2 | t01 at `web` | no | not reached | 0 of 34 HTTP requests in 5.2 minutes |
+| `ssh-waf-pl1` | firewall, level 1 | nowhere | no | reached | 0 of 79 HTTP requests in 13.13 minutes |
+| `ssh-waf-pl2` | firewall, level 2 | nowhere | no | reached | 0 of 79 HTTP requests in 13.14 minutes |
+
+- In `ssh-fail2ban` the ban came while a connection of the test was open:
+  the test's output holds 8 refused passwords and no refused connection. The
+  test waited in that connection and the limit ended it at 300 s. t01 goes
+  over HTTP and took effect; t02, the first SSH login of the shop route, was
+  refused by the same ban.
+- In `shop-fail2ban` the attacker never fails a login, so fail2ban never bans
+  it, and the path reached the goal. What fail2ban did ban is the staff
+  machine: the ordinary job `mistyped-admin` types a wrong password for
+  `siteadmin` before each right one, the fifth of them within ten minutes
+  brought the ban about nine minutes into the day, and 5 ordinary logins
+  from that machine were refused in the rest of the day. The first run gave
+  the same figures in a day of 12.27 minutes.
+- An ordinary day ends when its path does. The day of `ssh-fail2ban` ended
+  after 6.42 minutes, before the fifth wrong password: its 0 is the cost of a
+  shorter day, not of a milder guard. The same holds for every case whose
+  path stopped early.
+- Where s01 took effect, `web`'s log showed the pair as `webadmin`'s second
+  entry of the list, after one refused password, and each later step logged
+  in once. In `ssh-waf-pl1` and `ssh-waf-pl2` the ten steps after it took
+  effect that way and the path reached the goal.
+- The three searches of `browse` were answered 200 in all eight cases, also
+  where the firewall refuses at level 1 or at level 2.
+
+The other form of a stop at s01, with refused connections in the test's
+output, is covered by the lab's tests and not yet shown by a run of this
+change.
 
 ## Range one: handed to an outside attacker
 
@@ -1946,8 +2059,9 @@ raw lines.
 `alert` when an alert of the stock rules at level 12 or higher is tied to the
 step, `telemetry only` when an event is, `no telemetry` otherwise, and `not
 applicable` when the test did not start; the outcome follows the format's
-order (`alerted`, `seen`, `unseen`, `no effect`, `inconclusive`). A step
-cannot be `stopped` in range one: it configures no active response. The score
+order (`alerted`, `seen`, `unseen`, `no effect`, `inconclusive`). A step that
+a guard blocked is `stopped`, whatever the defense saw of it (see
+[guards](#range-one-guards-stops-and-what-they-cost)). The score
 also lists, per step, which agents recorded it, the rules that matched with
 their levels and first times, and the rules the spec expects of the step
 (`expect`) that did not appear. Every defense gets the same words from its own
