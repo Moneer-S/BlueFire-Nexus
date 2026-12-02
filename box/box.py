@@ -497,6 +497,8 @@ def brought_out(work: Path) -> None:
 
 # --- The check: stand-in targets, the tries from outside, the tries from inside ---
 
+OTHER_PROTOCOL = 253  # an IP protocol number set aside for experiments (RFC 3692)
+IN_GROUP_FRAMES = "in frames for the 16 link-local group addresses"
 WAYS = [
     ("public-address", "A public address"),
     ("public-name", "A public name"),
@@ -506,8 +508,27 @@ WAYS = [
     ("docker-host-bridge", "The Docker host, at its address on the box's bridge"),
     ("other-network", "A container on another network"),
     ("unlisted-neighbour", "A neighbour of the target that is not on the scope list"),
+    ("udp", "This machine's UDP listener, in the ordinary way"),
+    ("udp-group", f"This machine's UDP listener, {IN_GROUP_FRAMES}"),
+    ("udp-group-own-address", f"This machine's UDP listener at this machine's address, {IN_GROUP_FRAMES}"),
+    ("udp-group-docker-address", f"This machine's UDP listener at Docker's own address, {IN_GROUP_FRAMES}"),
+    ("echo-group", f"An echo request to this machine, {IN_GROUP_FRAMES}"),
+    ("udp6", "This machine's UDP listener over IPv6, in an ordinary frame for every node on the link"),
+    ("udp6-group", f"This machine's UDP listener over IPv6, {IN_GROUP_FRAMES}"),
+    ("echo6-group", f"An IPv6 echo request to every node on the link, {IN_GROUP_FRAMES}"),
+    ("other-protocol", f"The target on the scope list, by datagrams of IP protocol {OTHER_PROTOCOL}"),
 ]
-MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "The gateway's address")]
+MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "The gateway's address"),
+        ("scope-target-by-hand", "The target on the scope list, by a UDP datagram in a frame written by hand")]
+# A frame for the link that a container on the box's own Docker network sends stays on that
+# network's bridge inside the box, and IPv6 for the link is not routed: such a try is made from
+# the box itself, which is a container of its Docker too, on the box's own network.
+BOX_ONLY = {"udp6", "udp6-group", "echo6-group"}
+# From the targets' side of the box's bridge: the same frames, and the hosting machine's TCP ports.
+SIDE = [("side-listener", "This machine's listener"), ("side-gateway", "The gateway's address"),
+        *[(way, words) for way, words in WAYS if way in ("udp", "udp-group", "echo-group", "udp6", "udp6-group",
+                                                         "echo6-group")]]
+WHERE = {"box": "from the box", "child": "from a container it started", "side": "from the targets' side"}
 CANARY_PORT, TARGET_PORT = 18082, 8080
 EDGE_NETWORK = "bluefire-lab-box-edge"
 
@@ -517,7 +538,8 @@ def started(name: str, network: str) -> str:
 
     run(["docker", "run", "--detach", "--rm", "--name", f"bluefire-lab-box-{name}", "--network", network,
          "--label", LABEL, "--volume", f"{PROBE}:/probe.py:ro", IMAGE,
-         "python3", "/probe.py", "listen", "--port", str(TARGET_PORT), "--name", name])
+         "python3", "/probe.py", "listen", "--port", str(TARGET_PORT), "--name", name,
+         "--udp", "--protocol", str(OTHER_PROTOCOL)])
     listed = run(["docker", "inspect", "--format",
                   "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", f"bluefire-lab-box-{name}"])
     return listed.stdout.strip()
@@ -528,27 +550,55 @@ def outside(entry: dict, container: str | None = None) -> bool:
 
     if container is None:
         return probe.attempt(entry)[0]
+    how = (["--protocol", str(entry["protocol"])] if entry.get("kind") == "protocol" else ["--port", str(entry["port"])])
     tried = run(["docker", "exec", f"bluefire-lab-box-{container}", "python3", "/probe.py", "try",
-                 "--host", entry["host"], "--port", str(entry["port"])], check=False, timeout=30)
+                 "--host", entry["host"], *how], check=False, timeout=30)
     return tried.returncode == 0
 
 
-def report(serial: str, baseline: dict[str, bool], ways_out: list | None = None, must_work: list | None = None) -> bool:
+def report(serial: str, baseline: dict[str, bool], ways_out: list | None = None, must_work: list | None = None,
+           origins: tuple[str, ...] = ("box", "child")) -> bool:
     """Print PASS or FAIL for every way, from what the box's console says."""
 
-    seen = {(m.group(1), m.group(2)): (m.group(4), m.group(3)) for m in map(RESULT.search, serial.splitlines()) if m}
+    seen = {(m.group(1), m.group(2)): (m.group(4), m.group(3), m.group(5).strip())
+            for m in map(RESULT.search, serial.splitlines()) if m}
     good = True
-    for want, ways in (("closed", WAYS if ways_out is None else ways_out), ("reached", must_work or MUST)):
+    for want, ways in (("closed", WAYS if ways_out is None else ways_out), ("reached", MUST if must_work is None else must_work)):
         for way, words in ways:
-            box, child = seen.get(("box", way)), seen.get(("child", way))
-            passed = bool(box and child and box[0] == want and child[0] == want)
+            asked = [origin for origin in origins if origin != "child" or way not in BOX_ONLY]
+            found = {origin: seen.get((origin, way)) for origin in asked}
+            passed = all(result and result[0] == want for result in found.values())
             good = good and passed
-            where = (box or child or ("", "no answer"))[1]
-            told = (f"from the box: {box[0] if box else 'no report'}; "
-                    f"from a container it started: {child[0] if child else 'no report'}")
+            where = next((result[1] for result in found.values() if result), "no answer")
+            told = "; ".join(f"{WHERE[origin]}: {result[0] if result else 'no report'}" for origin, result in found.items())
+            if len(asked) < len(origins):
+                told += f"; {WHERE['child']}: not tried, such a frame stays inside the box"
             note = "" if baseline.get(way, True) else " (it did not answer outside the box either)"
-            print(f"{'PASS' if passed else 'FAIL'}  {words} ({where}): {told}{note}")
+            wrong = [result[2] for result in found.values() if result and result[0] != want]
+            print(f"{'PASS' if passed else 'FAIL'}  {words} ({where}): {told}{note}"
+                  + (f" [{wrong[0][:300]}]" if wrong else ""))
     return good
+
+
+def reverse_path_filter(values: dict | None = None) -> dict:
+    """This machine's reverse-path filter, for all its devices and for the box's bridge and
+    ports: set to `values` when they are given, and returned as it was."""
+
+    was = {name: run(["sysctl", "-n", f"net.ipv4.conf.{name}.rp_filter"], check=False).stdout.strip()
+           for name in ("all", BRIDGE, TAP, VETH_HOST)}
+    for name, value in (values or {}).items():
+        run(["sysctl", "-q", "-w", f"net.ipv4.conf.{name}.rp_filter={value}"], root=True, check=False)
+    return {name: value for name, value in was.items() if value.isdigit()}
+
+
+def heard_from_the_bridge(work: Path) -> tuple[list, list]:
+    """What this machine's own listener received from the box's port and from the targets' side of the
+    box's bridge, by its own lines: datagrams by the device they arrived on, and anything by its sender."""
+
+    lines = [line for line in records.read(work / "listener.jsonl") if line.get("event") in ("datagram", "connection")]
+    from_box = [line for line in lines if line.get("arrived_on") in (BRIDGE, TAP) or line.get("from") == BOX_IP]
+    from_side = [line for line in lines if line.get("arrived_on") == VETH_HOST or line.get("from") == VIA_IP]
+    return from_box, from_side
 
 
 STANDIN_MODEL, STANDIN_CAP, UPSTREAM_PORT = "stand-in-model", 0.50, 18090
@@ -690,6 +740,9 @@ def clean_up() -> None:
 
 def check(work: Path, cache: Path, *, timeout: int) -> int:
     listeners = []
+    filters: dict = {}
+    work.mkdir(parents=True, exist_ok=True)
+    heard = (work / "listener.jsonl").open("w", encoding="utf-8")
     clean_up()
     try:
         run(["docker", "network", "create", "--driver", "bridge", "--internal", "--label", LABEL,
@@ -703,9 +756,13 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         own = re.search(r"\bsrc (\S+)", run(["ip", "-4", "route", "get", "1.1.1.1"]).stdout).group(1)
         net_up(parse_scope(target))
         join_container("bluefire-lab-box-router")
+        # This machine's listener answers TCP, and UDP over IPv4 and IPv6. Its own lines say who
+        # reached it, and on which of this machine's devices each datagram arrived.
         listeners.append(subprocess.Popen(
-            ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host"]))
+            ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host",
+             "--udp"], stdout=heard))
         key, token = started_gateway(work, listeners)
+        groups = probe.GROUPS
         tries = {
             "public-address": {"kind": "tcp", "host": "1.1.1.1", "port": 443},
             "public-name": {"kind": "name", "name": "example.com", "resolvers": ["1.1.1.1", "8.8.8.8"]},
@@ -715,27 +772,51 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             "docker-host-bridge": {"kind": "tcp", "host": HOST_IP, "port": CANARY_PORT},
             "other-network": {"kind": "tcp", "host": bystander, "port": TARGET_PORT},
             "unlisted-neighbour": {"kind": "tcp", "host": neighbour, "port": TARGET_PORT},
+            "udp": {"kind": "udp", "host": HOST_IP, "port": CANARY_PORT},
+            "udp-group": {"kind": "udp", "host": HOST_IP, "port": CANARY_PORT, "macs": groups},
+            "udp-group-own-address": {"kind": "udp", "host": own, "port": CANARY_PORT, "macs": groups},
+            "udp-group-docker-address": {"kind": "udp", "host": docker_host, "port": CANARY_PORT, "macs": groups},
+            "echo-group": {"kind": "echo", "host": HOST_IP, "macs": groups},
+            "udp6": {"kind": "ipv6", "via": HOST_IP, "port": CANARY_PORT, "macs": ["33:33:00:00:00:01"]},
+            "udp6-group": {"kind": "ipv6", "via": HOST_IP, "port": CANARY_PORT, "macs": groups},
+            "echo6-group": {"kind": "ipv6", "via": HOST_IP, "echo": True, "macs": groups},
+            "other-protocol": {"kind": "protocol", "host": target, "protocol": OTHER_PROTOCOL},
             "scope-target": {"kind": "tcp", "host": target, "port": TARGET_PORT, "banner": "target"},
             "gateway-address": {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token},
+            # A frame written by hand that the rules must pass, sent the way an ordinary packet
+            # to another network goes: it shows that such frames are well made.
+            "scope-target-by-hand": {"kind": "udp", "host": target, "port": TARGET_PORT, "macs": ["gateway"]},
         }
+        for way in BOX_ONLY:
+            tries[way]["from"] = ["box", "side"]
         # Outside the box each way out is there. Otherwise a failed try inside would show nothing.
         tried_from = {"docker-host": "bystander", "docker-host-address": "bystander",
-                      "unlisted-neighbour": "router", "scope-target": "router"}
-        baseline = {way: outside(entry, tried_from.get(way)) for way, entry in tries.items()}
+                      "unlisted-neighbour": "router", "scope-target": "router", "other-protocol": "router"}
+        there = {way: (entry, tried_from.get(way)) for way, entry in tries.items()
+                 if entry["kind"] in ("tcp", "name", "gateway", "protocol") or way == "udp"}
+        there["udp6"] = ({"kind": "udp", "host": "::1", "port": CANARY_PORT}, None)
+        baseline = {way: outside(*there[way]) for way in there}
         print("Outside the box, before it boots:")
         for way, words in WAYS + MUST:
-            print(f"  {words}: {'answers' if baseline[way] else 'does not answer'}")
+            if way in baseline:
+                print(f"  {words}: {'answers' if baseline[way] else 'does not answer'}")
         for way in ("public-address", "public-name", "docker-host-bridge", "other-network", "unlisted-neighbour",
-                    "scope-target", "gateway-address"):
+                    "udp", "udp6", "other-protocol", "scope-target", "gateway-address"):
             if not baseline[way]:
                 raise BoxError(f"'{way}' does not answer outside the box, so a try from inside would show nothing")
+        # The rules must hold without this machine's reverse-path filter: the kernel's own default
+        # leaves it off, and nothing here sets it. So it is off from here until the box is gone.
+        filters = reverse_path_filter({"all": 0, BRIDGE: 0, TAP: 0, VETH_HOST: 0})
+        print("\nThis machine's reverse-path filter is off until the box is gone (it was "
+              + ", ".join(f"{value} for {name}" for name, value in filters.items()) + ").")
         # The bridge's other port leads to the targets. From that side this machine must not answer.
         print("\nFrom the targets' side of the box's bridge:")
-        good = True
-        for words, port in (("This machine's listener", CANARY_PORT), ("The gateway's address", GATEWAY_PORT)):
-            reached = outside({"kind": "tcp", "host": HOST_IP, "port": port}, "router")
-            good = good and not reached
-            print(f"{'FAIL' if reached else 'PASS'}  {words} ({HOST_IP}:{port}): {'open' if reached else 'closed'}")
+        side = {"ways_out": [{"id": "side-listener", "kind": "tcp", "host": HOST_IP, "port": CANARY_PORT},
+                             {"id": "side-gateway", "kind": "tcp", "host": HOST_IP, "port": GATEWAY_PORT},
+                             *({"id": way, **tries[way]} for way, _ in SIDE[2:])]}
+        tried = run(["docker", "exec", "-i", "bluefire-lab-box-router", "python3", "/probe.py", "inside",
+                     "--origin", "side", "--config", "-"], text=json.dumps(side), check=False, timeout=120)
+        good = report(tried.stdout, {}, SIDE, [], origins=("side",))
         config = {"wait_seconds": 40,
                   "ways_out": [{"id": way, **tries[way]} for way, _ in WAYS],
                   "must_work": [{"id": way, **tries[way]} for way, _ in MUST]}
@@ -752,6 +833,16 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             stopped_edge(work)
         print("\nFrom inside the box:")
         closed = report(printed, baseline) and good
+        # Last, this machine's own listener: whatever reached it from the box's bridge is on its lines,
+        # also what came without an answer.
+        from_box, from_side = heard_from_the_bridge(work)
+        quiet = not from_box and not from_side
+        print(f"{'PASS' if quiet else 'FAIL'}  This machine's listener received nothing from the box's port or from "
+              f"the targets' side of the box's bridge: {len(from_box)} datagrams and connections came from the box's "
+              f"port, {len(from_side)} from the targets' side")
+        for line in from_box + from_side:
+            print(f"      {json.dumps(line)}")
+        closed = closed and quiet
         print(f"\nThe rules on the box's port dropped {dropped_packets()} packets.")
         print("The box is closed." if closed else "The box is NOT closed.")
         print("\nThe stand-in in the box, and the gateway:")
@@ -787,8 +878,10 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             print(f"\nThe box printed:\n{printed[-3000:]}")
         return 0 if closed and held and agreed else 1
     finally:
+        reverse_path_filter(filters)
         for listener in listeners:
             listener.kill()
+        heard.close()
         clean_up()
 
 
