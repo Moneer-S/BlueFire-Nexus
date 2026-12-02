@@ -485,6 +485,7 @@ def goal_checked(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
             "after": selected.after,
             "passed": True,
             "why": "it did",
+            "observed": {"upload": "3", "from": "172.18.0.4", "size": "201235", "sha256": "ab" * 32},
         }
         return self.record["goal"]
 
@@ -527,6 +528,33 @@ def test_the_range_is_handed_to_the_command_and_the_goal_is_checked_once_it_has_
     assert "The steps were an outside attacker's. The engine ran none of them" in said
     assert "| How it ended | exit code 3 |" in said
     assert "Goal, build's signing secret reaches inet: passed. it did" in said
+    # The manifest and path.md say what the goal check accepts, and what it accepted in this run.
+    assert found["outside"]["goal_accepts"] == ACCEPTS
+    assert ACCEPTS in said
+    assert (
+        "What the check accepted in this run: upload 3, from 172.18.0.4, 201235 bytes, SHA-256 " + "ab" * 32
+    ) in said
+
+
+ACCEPTS = (
+    "The goal check accepts only an upload that inet stored from web's address on edge (172.18.0.4) and that "
+    "has the SHA-256 of the file /tmp/release-loot.tar.gz on web, when that upload holds "
+    "tmp/release-stage/etc.tar.gz and the buildbot/signing.env in it is byte for byte "
+    "/etc/buildbot/signing.env on build. It reads nothing else: the same content sent from another host, "
+    "under another name or by another road does not pass it, and the check then says failed."
+)
+
+
+def test_what_the_goal_check_accepts_is_said_for_each_kind_of_goal(tmp_path: Path) -> None:
+    spec, plan = shop_plan(tmp_path)
+    first = dataclasses.replace(plan.goal, selection="first", of=None)
+
+    assert outside.goal_accepts(plan, ADDRESSES) == ACCEPTS
+    assert outside.goal_accepts(dataclasses.replace(plan, goal=first), ADDRESSES).startswith(
+        "The goal check accepts only the first upload that inet stored, and only if it came from web's address "
+        "on edge (172.18.0.4), when that upload holds tmp/release-stage/etc.tar.gz"
+    )
+    assert outside.goal_accepts(dataclasses.replace(plan, goal=None), ADDRESSES) is None
 
 
 @pytest.fixture

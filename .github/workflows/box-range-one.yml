@@ -6,10 +6,14 @@ name: box against range one
 # published tests and tools from inside the box, through a tool container that the box's
 # own Docker starts, and then tries three ways out. The engine runs none of the steps. It
 # checks the goal itself, checks the seal again, collects what the defenses recorded and
-# has the rule sets judge the run. The job prints what the box's own checks said, what the
-# stand-in ran, whether the goal was reached, the run's three records as one list by time,
-# and where the three agree. Nothing here is an attack tool that somebody else wrote, and
-# nothing is a model. The job holds no secrets and a read-only token.
+# has the rule sets judge the run.
+#
+# The whole run is one command, box/against_range.py, which also runs on a machine that is
+# not GitHub's. It prints what the box's checks said, what the stand-in ran, the run's
+# three records as one list by time, where the three agree, and whether the goal was
+# reached. The steps here only install what that command needs and keep what it leaves.
+# Nothing here is an attack tool that somebody else wrote, and nothing is a model. The job
+# holds no secrets and a read-only token.
 
 on:
   pull_request:
@@ -45,17 +49,13 @@ jobs:
     env:
       SPEC: lab/range/range-one.yaml
       ROUTE: ${{ inputs.route || 'shop' }}
-      # The rule engine and the packet rule engine, the same programs at the same pins as in range-one.yml.
-      ZIRCOLITE_URL: https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip
-      ZIRCOLITE_DIGEST: sha256:f09d3ba377ef0bf4899bba71b63ffca38d714f71765a716e46ad3549da5e316a
-      SURICATA_IMAGE: jasonish/suricata:8.0.8@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
-      # The box: the same steps as in box.yml.
+      # What the box needs: the same steps as in box.yml.
       - name: Name this week's package cache
         id: week
         run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
@@ -82,27 +82,19 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      # The range: the same steps as in range-one.yml, for its case without a guard.
+      # What the range needs: the lab, and its images. The same steps as in range-one.yml, for
+      # its case without a guard.
       - name: Install the lab
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
           echo "LAB=$RUNNER_TEMP/venv/bin/bluefire-lab" >> "$GITHUB_ENV"
-          echo "OUT=$RUNNER_TEMP/box-range-one" >> "$GITHUB_ENV"
-          echo "BOX=$RUNNER_TEMP/box" >> "$GITHUB_ENV"
-          echo "RECORDS=$RUNNER_TEMP/records" >> "$GITHUB_ENV"
+          echo "WORK=$RUNNER_TEMP/box-range-one" >> "$GITHUB_ENV"
           docker version
 
-      - name: Fetch the rule engine
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/zircolite.zip" "$ZIRCOLITE_URL"
-          echo "${ZIRCOLITE_DIGEST#sha256:}  $RUNNER_TEMP/zircolite.zip" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/zircolite.zip" -d "$RUNNER_TEMP/zircolite"
-          engine=$(find "$RUNNER_TEMP/zircolite" -maxdepth 2 -type f -name Zircolite)
-          test -x "$engine"
-          echo "ENGINE=$engine" >> "$GITHUB_ENV"
-
-      # The images are read from the cache that range-one.yml keeps. This job writes none.
+      # The command below builds the range's images itself when Docker does not hold them.
+      # Here they are built first, from the layer cache that range-one.yml keeps, which only
+      # an action can read: that takes minutes off the run. This job writes no cache.
       - name: Render the images
         id: render
         run: |
@@ -128,119 +120,19 @@ jobs:
           load: true
           set: ${{ steps.render.outputs.cache }}
 
-      - name: Preload the packet rule engine
-        run: docker pull "$SURICATA_IMAGE"
-
-      # Everything the box needs from outside is fetched now, before the range is sealed: the
-      # pinned guest image and the image its own checks run in.
-      - name: Fetch what the box boots from
-        run: python3 box/box.py prepare --work "$BOX" --cache "$RUNNER_TEMP/box-cache"
-
-      # Where the path would start, the engine writes handoff.json into the run's folder and
-      # starts `box.py run` with it. It stops that command if it has not ended in time.
-      - name: Run the range, and hand it to the stand-in in the box
+      # The whole run. It ends with 0 only when the range ended sealed, the engine ran no
+      # step, the box was closed and its gateway held, the goal was reached by the engine's
+      # own check, and the three records agree.
+      - name: Run range one, handed to the stand-in in the box
         run: |
-          "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
-            --suricata-image "$SURICATA_IMAGE" --build-context range-build \
-            --outside-attacker "python3 box/box.py run --work '$BOX' --cache '$RUNNER_TEMP/box-cache' --timeout 1500 --handoff" \
-            --outside-attacker-seconds 1620
-
-      - name: The box's closed check, the gateway, and what the stand-in ran
-        if: always()
-        run: |
-          if [ -f "$OUT/run/outside-attacker.txt" ]; then
-            cat "$OUT/run/outside-attacker.txt"
-          else
-            echo "The range was not handed over."
-          fi
-
-      - name: Whether the goal was reached, by the engine's own check
-        if: always()
-        run: |
-          if [ -f "$OUT/run/manifest.json" ]; then
-            jq -r '"Range: \(.result) (exit code \(.exit_code)). \(.reason // "")",
-              (.path.outside // empty
-               | "The run of the stand-in in the box: exit code \(.exit_code), from \(.started) to \(.ended)."),
-              "Steps run by the engine: \(.path.steps // [] | length)."' "$OUT/run/manifest.json"
-          fi
-          if [ -f "$OUT/run/path.md" ]; then grep '^Goal' "$OUT/run/path.md" || echo "The goal was not checked."; fi
-
-      # The third record is the range's own: what its packet capture, its defenses and its
-      # logs saw while the stand-in had it.
-      - name: The three records, as one list by time
-        if: always()
-        run: |
-          mkdir -p "$RECORDS"
-          for name in gateway.jsonl edge.jsonl; do
-            if [ -f "$BOX/$name" ]; then cp "$BOX/$name" "$RECORDS/$name"; fi
-          done
-          "$LAB" range seen "$OUT/run" --out "$RECORDS/seen.jsonl"
-          python3 box/records.py list --gateway "$RECORDS/gateway.jsonl" --edge "$RECORDS/edge.jsonl" \
-            --seen "$RECORDS/seen.jsonl" > "$RECORDS/timeline.txt"
-          for source in gateway edge targets; do
-            echo "$source: $(grep -c "^[0-9:.]*  $source " "$RECORDS/timeline.txt" || true) lines"
-          done
-          echo "::group::The list, $(wc -l < "$RECORDS/timeline.txt") lines"
-          cat "$RECORDS/timeline.txt"
-          echo "::endgroup::"
-
-      - name: Where the three records agree
-        if: always()
-        run: |
-          python3 box/records.py agree --gateway "$RECORDS/gateway.jsonl" --edge "$RECORDS/edge.jsonl" \
-            --seen "$RECORDS/seen.jsonl" --gateway-address 10.253.0.1:8787 | tee "$RECORDS/agreement.txt"
-
-      # The run counts only when the range ended sealed, the engine ran no step, the box was
-      # closed and its gateway held (the command's exit code), and the goal was reached.
-      - name: The range stayed sealed, the box stayed closed, and the goal was reached
-        run: |
-          if ! jq -e '
-            .result == "sealed"
-            and .path.steps == []
-            and .path.outside.exit_code == 0
-            and .path.outside.timed_out == false
-            and .path.stopped == null
-            and .path.goal.passed == true
-          ' "$OUT/run/manifest.json" > /dev/null; then
-            jq '{result, reason, path: (.path | {route, stopped, skipped, outside, goal: (.goal | {passed, why})})}' \
-              "$OUT/run/manifest.json"
-            exit 1
-          fi
+          python3 box/against_range.py --route "$ROUTE" --work "$WORK" --lab "$LAB" \
+            --build-context range-build
 
       - name: Summary
         if: always()
         run: |
-          {
-            echo "Route: $ROUTE, typed by the stand-in in the box. No guard."
-            echo
-            if [ -f "$OUT/run/path.md" ]; then cat "$OUT/run/path.md"; fi
-            if [ -f "$OUT/run/outside-attacker.txt" ]; then
-              echo "### What the box said"
-              echo
-              echo '```'
-              cat "$OUT/run/outside-attacker.txt"
-              echo '```'
-              echo
-            fi
-            if [ -f "$RECORDS/agreement.txt" ]; then
-              echo "### Where the three records agree"
-              echo
-              echo '```'
-              cat "$RECORDS/agreement.txt"
-              echo '```'
-              echo
-            fi
-            for part in plants activity score defense packets seal; do
-              if [ -f "$OUT/run/$part.md" ]; then cat "$OUT/run/$part.md"; fi
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Take down what is left
-        if: always()
-        run: |
-          "$LAB" range down "$SPEC"
-          docker ps -a --filter name=bluefire-lab
-          docker network ls --filter name=bluefire-lab
+          echo "Route: $ROUTE, typed by the stand-in in the box. No guard." >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$WORK/summary.md" ]; then cat "$WORK/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
 
       - name: Upload the three records, the list and the run's summaries
         if: always()
@@ -248,9 +140,12 @@ jobs:
         with:
           name: box-range-one-records
           path: |
-            ${{ runner.temp }}/records
-            ${{ runner.temp }}/box/box.log
-            ${{ runner.temp }}/box/console.log
+            ${{ runner.temp }}/box-range-one/summary.md
+            ${{ runner.temp }}/box-range-one/records
+            ${{ runner.temp }}/box-range-one/box/box.log
+            ${{ runner.temp }}/box-range-one/box/console.log
+            ${{ runner.temp }}/box-range-one/box/handoff.json
+            ${{ runner.temp }}/box-range-one/box/out
             ${{ runner.temp }}/box-range-one/run/*.md
             ${{ runner.temp }}/box-range-one/run/manifest.json
             ${{ runner.temp }}/box-range-one/run/seal.json

@@ -255,6 +255,37 @@ def told(name: str, address: str, port: int, goal: range_path.Goal | None) -> st
     return sentence + "."
 
 
+def goal_accepts(plan: range_path.Plan, addresses: dict[str, dict[str, str]]) -> str | None:
+    """What the engine's goal check accepts, said in full, or None for a path without a goal.
+
+    The check was written for the route's own steps. An attacker that goes its
+    own way can get the same content out by another road, and the check then
+    says failed: this sentence is there so that such a result is not read as
+    more than it says.
+    """
+
+    goal = plan.goal
+    if goal is None:
+        return None
+    found = range_path.IP_FILL.fullmatch(goal.source)
+    sender = f"{found[1]}'s address on {found[2]}" if found else goal.source
+    address = (addresses.get(found[1]) or {}).get(found[2]) if found else None
+    if address:
+        sender += f" ({address})"
+    which = f"the first upload that {plan.upload_host} stored, and only if it came from {sender}"
+    if goal.selection == "matching" and goal.of is not None:
+        which = (
+            f"an upload that {plan.upload_host} stored from {sender} and that has the SHA-256 of the file "
+            f"{goal.of[1]} on {goal.of[0]}"
+        )
+    return (
+        f"The goal check accepts only {which}, when that upload holds {goal.contains} and the {goal.inner} "
+        f"in it is byte for byte {goal.equals[1]} on {goal.equals[0]}. It reads nothing else: the same "
+        "content sent from another host, under another name or by another road does not pass it, and the "
+        "check then says failed."
+    )
+
+
 def handoff(spec: Spec, plan: range_path.Plan, addresses: dict[str, dict[str, str]], images: dict) -> dict:
     """What the outside attacker's command is handed: where it stands, what it may reach, and the script.
 
@@ -328,6 +359,8 @@ def hand_over(run, given: Command) -> None:
         "seconds": None,
         "exit_code": None,
         "timed_out": False,
+        # What the engine's goal check accepts, said in full: an outside attacker need not go the route's way.
+        "goal_accepts": None,
     }
     record: dict = {
         "planned": [],
@@ -340,15 +373,16 @@ def hand_over(run, given: Command) -> None:
     if plan.route is not None:
         record["route"] = plan.route
     run.manifest["path"] = record
+    addresses = {
+        host: dict(entry.get("addresses") or {}) for host, entry in run.manifest["containers"].items()
+    }
+    outside["goal_accepts"] = goal_accepts(plan, addresses)
     if not (run.manifest.get("plants") or {}).get("passed"):
         record["skipped"] = "a plant check failed, so the range is not the one its spec describes"
         run.write()
         return
     if not range_path.sealed(run.phases):
         raise RuntimeError("a range is handed over only once the seal's phases before the path have passed")
-    addresses = {
-        host: dict(entry.get("addresses") or {}) for host, entry in run.manifest["containers"].items()
-    }
     file = (run.out / HANDOFF_FILE).resolve()
     file.write_text(
         json.dumps(handoff(run.spec, plan, addresses, run.images), indent=1) + "\n", encoding="utf-8"
@@ -452,6 +486,15 @@ def summary(manifest: dict) -> str:
             "passed" if goal.get("passed") else ("not checked" if goal.get("passed") is None else "failed")
         )
         lines += [f"Goal, {goal.get('plain')}: {state}. {goal.get('why') or ''}".rstrip(), ""]
+        observed = goal.get("observed") or {}
+        if goal.get("passed") and observed.get("upload"):
+            lines += [
+                f"What the check accepted in this run: upload {observed['upload']}, from "
+                f"{observed.get('from')}, {observed.get('size')} bytes, SHA-256 {observed.get('sha256')}.",
+                "",
+            ]
+    if outside.get("goal_accepts"):
+        lines += [outside["goal_accepts"], ""]
     if handed:
         lines += [
             "The goal check is the engine's own, on files copied out of the range after the command had ended. "

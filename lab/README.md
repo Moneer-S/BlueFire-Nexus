@@ -1617,6 +1617,17 @@ its exit code, its start and its end. `path.steps` is empty, because the
 engine ran none, and `path.md` says that the steps were an outside
 attacker's. What the command printed is in `outside-attacker.txt`.
 
+The goal check was written for the route's own steps, and an outside attacker
+need not go the route's way. So `path.outside.goal_accepts` and `path.md` say
+in full what the check accepts. For the shop route that is an upload that
+`inet` stored from `web`'s address and that has the SHA-256 of
+`/tmp/release-loot.tar.gz` on `web`, when it holds
+`tmp/release-stage/etc.tar.gz` and the `buildbot/signing.env` in it is byte
+for byte the file on `build`. The same secret sent from another host, under
+another name or by another road does not pass it: the goal then reads
+`failed`, with that sentence beside it. When the check passes, `path.md` also
+names the upload it accepted.
+
 `bluefire_lab/range/outside.py` writes the handoff file:
 
 | Key | What it holds for range one |
@@ -1671,12 +1682,30 @@ laid beside records made outside the range on the same machine. It covers the
 time from the start to the end of the outside attacker's command. The
 engine's own probes from `attacker`'s address, before and after, are left out.
 
-The workflow `.github/workflows/box-range-one.yml` hands range one, with the
-shop route and no guard, to the scripted stand-in of [`box/`](../box/README.md)
-inside the closed box. It prints what the box's checks said, what the stand-in
-ran, whether the goal was reached, and the run's three records as one list by
-time, with where they agree. It has not shown that yet: no run of it has
-finished.
+[`box/against_range.py`](../box/against_range.py) is the whole of such a run
+as one command, for any Linux machine that has what the lab and the box need:
+
+```bash
+python3 box/against_range.py --route shop --work <a new folder>
+```
+
+It fetches the two programs that judge the run at their pins, brings range one
+up with the route and no guard, and hands it to `box.py run` with the scripted
+stand-in of [`box/`](../box/README.md) inside the closed box. Then it prints
+what the box's checks said, what the stand-in ran, the run's three records as
+one list by time, where the three agree, and what the run shows, and it leaves
+everything in the folder. It ends with 0 only when the range ended sealed, the
+engine ran no step, the box's command ended well, the goal was reached and the
+three records agree. `--with FRAGMENT.json` adds the keys of a JSON object to
+the handoff file before `box.py run` reads it, for whatever `box.py run`
+understands beyond the stand-in. A fragment adds keys and replaces none that
+the engine wrote, and with one the goal and the agreement of the records are
+said and not judged.
+
+The workflow `.github/workflows/box-range-one.yml` installs what that command
+needs on a hosted runner, builds the range's images from the cache that
+`range-one.yml` keeps, runs the command with the shop route, and keeps what it
+leaves. It has not shown the run yet: no run of it has finished.
 
 Limits:
 
