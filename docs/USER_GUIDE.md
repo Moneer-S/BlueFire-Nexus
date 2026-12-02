@@ -182,7 +182,8 @@ path counts steps where a test list counts tests: its card on **Runs** reads
 "1 of 11 steps alerted, 10 seen, 0 unseen" and gives the race in words: the
 first Wazuh alert came after about 1 minute, 10 min 53 s before the attacker
 reached the goal. **Judged by** selects one of five views: stock Wazuh, public
-Sigma, ET Open, the combined AI-tool packs or the tuned ordered rule. Each
+Sigma, ET Open (in this recording 8 of its rule files, 1,553 rules, not the
+complete set), the combined AI-tool packs or the tuned ordered rule. Each
 view changes the sensors, rules, events and verdicts shown. **Analyse** compares
 their completed outcomes and scores side by side. During Watch, switching
 after a sensor-specific event between steps can clamp the transient clock and

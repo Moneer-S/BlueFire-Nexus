@@ -839,7 +839,10 @@ the rule. What it asks for:
   its `sha256` and a `version`. Its optional `repository_authored` is `true`
   for rules written in this repository and `false` for published third-party
   rules; an older tracked spec that omits it is described without an
-  authorship claim.
+  authorship claim. A tracked set of published rules may also name `archive`,
+  the publisher's own `.tar.gz` file beside the manifest. The manifest then
+  lists the archive and every file in it, and a run reads the files out of
+  the archive, which must hold exactly those files.
   A repository set may select only executable rules with `include: rules`,
   restrict discovery with `rule_paths` (where `*` is one whole path part),
   and name exact files under `exclude`. A Sigma set may name exact
@@ -1756,15 +1759,17 @@ the [front page](../README.md) and the single page
 the five defenses stopped it. Stock Wazuh alerted on the password guessing at
 64.404 s. The tuned ordered rule alerted at 706.803 s, on `s08`, after joining
 the credential-search evidence from `s06` and `s07` with the archive command.
-The public Sigma, ET Open and combined AI-tool-pack views raised no counting
-alert. Every defense recorded zero false alerts on the ordinary activity in
+The public Sigma, packet and combined AI-tool-pack views raised no counting
+alert. The packet view of this run judged with 8 of ET Open's rule files
+(1,553 rules of version 11342), not with the complete set that the spec names
+now. Every defense recorded zero false alerts on the ordinary activity in
 this run.
 
 | Defense | Alerted | Seen | Unseen | First alert | Ordinary events | False alerts |
 | --- | ---: | ---: | ---: | --- | ---: | ---: |
 | Wazuh stock | 1 | 10 | 0 | 64.404 s | 629 | 0 |
 | Public Sigma | 0 | 11 | 0 | none | 629 | 0 |
-| ET Open network | 0 | 6 | 5 | none | 170 | 0 |
+| ET Open, 8 of its rule files | 0 | 6 | 5 | none | 170 | 0 |
 | AI-tool packs | 0 | 11 | 0 | none | 799 | 0 |
 | Ordered credential | 1 | 10 | 0 | 706.803 s | 629 | 0 |
 
@@ -1787,7 +1792,7 @@ ordinary day, with the denominators of the run.
 | --- | --- | --- | --- |
 | `wazuh-stock`, Wazuh with its stock rules | the Wazuh agents on `web`, `db` and `build` | the manager's stock rules, the detector `pinned` | live |
 | `sigma-public`, the public Sigma rules over the same host logs | the same agents' records | SigmaHQ's rules at commit `552f3fee` (the commit `lab.yml` pins for the bench on one host), the folders `rules/linux/process_creation`, `rules/linux/file_event`, `rules/linux/builtin` and `rules/web/webserver_generic`, the detector `sigma` | after the run, by Zircolite 4.7.1 |
-| `packets-et-open`, packets on `web` | the packet capture on `web` | the retained ET Open version 11342 subset, the detector `et-open` | after the run, by Suricata 8.0.8 |
+| `packets-et-open`, packets on `web` | the packet capture on `web` | the complete ET Open set of 1 December 2026 (version 11346, all 54 rule files), the detector `et-open` | after the run, by Suricata 8.0.8 |
 | `ai-tool-packs`, the two public AI-tool packs | the Wazuh agents and the packet capture on `web` | `aipt-sigma`, `aipt-suricata`, `agentic-sigma` and `agentic-suricata` at their full pinned commits | after the run, by Zircolite 4.7.1 and Suricata 8.0.8 |
 | `ordered-credential`, the tuned ordered comparison | the Wazuh agents | three tracked informational atomics and their high `temporal_ordered` correlation, the detector `ordered-credential` | after the run, by Zircolite 4.7.1 |
 
@@ -1822,15 +1827,43 @@ same name with another lock, which then needs a name of its own. The folder of
 any other rule set it empties before it fetches, so that the folder holds the
 files of the lock and no others.
 
-**The packet rule set, kept verbatim.** `lab/rules/et-open/` contains 1,553
-enabled rules in eight complete network-relevant category files from Emerging
-Threats Open version 11342, plus its classifications and complete licence
-files. `SOURCE.md` names the source archive, its SHA-256, the exact included
-and excluded coverage, and how to reproduce the subset; `SHA256SUMS` pins
-every retained byte. A run copies only that declared closure into
-`rules/et-open/` and records its digest and source. Rescoring checks the held
-folder against the recorded closure before Suricata sees it. Neither scoring
-nor rescoring extracts an archive or fetches a rule.
+**The packet rule set, kept whole.**
+`lab/rules/et-open/emerging.rules.tar.gz` is the Emerging Threats Open archive
+for Suricata 7.0.3 and later as its publisher served it on 1 December 2026
+(version 11346), byte for byte. It holds 54 rule files with 53,116 enabled
+rules and 19,519 rules that ship commented out, the classifications and the
+licence files. The publisher's address carries no version, so this copy is
+kept in the repository. `SOURCE.md` gives the address, the day, the size and
+the digests. `SHA256SUMS` lists the archive and each of its 61 files, and the
+spec pins `SHA256SUMS`. A run reads the files out of the archive in memory,
+checks each one, and writes them to `rules/et-open/` of its own folder; it
+stops if the archive holds a file that the list does not name, or lacks one
+that it names. Suricata is given all 54 rule files, so a rule is on exactly
+when it ships enabled: none is left out, switched on or switched off. A run
+records the set's digest and source. Rescoring checks the held folder against
+the recorded closure before Suricata sees it, and fetches nothing.
+
+What the complete set did in
+[run 46776381724](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46776381724),
+one run of each case:
+
+- Suricata 8.0.8 loaded all 53,116 enabled rules from the 54 files, with none
+  failed and none skipped. It starts once for each of `web`'s three captures;
+  the three passes together took 74 s in the case `shop-open` and 75 s in
+  `ssh-open`, against 23 s for the 8 files that the lab judged with before
+  (`shop-open` of
+  [run 46715439541](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46715439541)).
+- On the route through the shop, 9 rules alerted at priority 1 on the sqlmap
+  step `t01`, 22 alerts in all, the first 0.349 s after the step started
+  ("ET WEB_SERVER Possible SQL Injection Attempt UNION SELECT in HTTP URI").
+  All 9 are in `emerging-web_server.rules`, which the 8 files left out. Two
+  more rules matched `t01` at priority 2. The other 10 steps raised no alert.
+- On the SSH route no rule alerted at priority 1. "ET SCAN Potential SSH
+  Scan" matched the password guessing `s01` once, at priority 2.
+- On ordinary traffic that same rule matched twice at priority 2 on each
+  route, and no rule matched at priority 1, so the set raised no false alert.
+  It matched three more times on traffic that the lab ties to no job and no
+  step.
 
 **The AI-tool rule sets, selected file by file.** At
 `theori-io/aipt-detections` at commit chunks
