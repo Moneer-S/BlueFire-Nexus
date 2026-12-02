@@ -37,7 +37,7 @@ that comes first):
   names the account of that login (`account`); or it comes from that host's
   address and is on a host that a program of that session named (`address`).
   From there the chain goes on the same way, login by login, each link from
-  the moment the chain reached its host.
+  the moment the chain first reached its host, by whichever route.
 
 An event that only shares a step's time is counted apart and is never the
 step's. A step says how sure its tie is (`tied_by`): `address` when every
@@ -516,42 +516,65 @@ def through(
 ) -> tuple[list[dict], set[tuple[str, str]]]:
     """The login chain of one action: the hosts it went on through, and the (host, account) pairs it used.
 
-    A host is on the chain when, from `start` to `end`, a login on it came
-    from an address of the attacker's host, or, once a host was on the
-    chain, from that host's address. Each has where its login came from
-    (`from`), when the chain first reached it (`since_ns`), and the hosts that
-    the command lines of its session name (`to`). A login that came from a
-    host before the chain reached that host is not the chain's.
+    The logins from `start` to `end` are walked in the order they happened. A
+    login is the chain's when it came from an address of the attacker's host,
+    or of a host the chain had reached by then. A host is on the chain from
+    the first such login on it, whatever the route: that login gives where it
+    came from (`from`) and when the chain reached it (`since_ns`). Every such
+    login on it gives its account, and the hosts that the command lines of
+    its session name (`to`). A login that came from a host before the chain
+    reached that host is not the chain's.
     """
 
     inside = found[bisect.bisect_left(times, start) : bisect.bisect_right(times, end)]
-    hops, accounts = [], set()
-    reached, waiting = {attacker: start}, [attacker]
-    while waiting:
-        origin = waiting.pop(0)
-        own, since = set(addresses.get(origin, ())), reached[origin]
-        logged: dict[str, list[tuple[float, str, str]]] = {}
-        for when, host, client, account, command in inside:
-            if client in own and host not in reached and when >= since:
-                logged.setdefault(host, []).append((when, account, command))
-        for host, entries in logged.items():
-            reached[host] = entries[0][0]
-            waiting.append(host)
-            accounts |= {(host, account) for _, account, _ in entries if account}
-            commands = [command for _, _, command in entries if command]
-            hops.append(
-                {
-                    "host": host,
-                    "from": origin,
-                    "since_ns": int(entries[0][0] * 1e9),
-                    "to": [
-                        other
-                        for other, pattern in names.items()
-                        if other != host and any(pattern.search(command) for command in commands)
-                    ],
-                }
-            )
-    return hops, accounts
+    reached: dict[str, float] = {attacker: start}
+    hops: dict[str, dict] = {}
+    accounts: set[tuple[str, str]] = set()
+    commands: dict[str, list[str]] = {}
+    position = 0
+    while position < len(inside):
+        # Logins of one moment are walked again while one joins, so that a login from a host the chain
+        # reached at that same moment is the chain's whatever their order in the list.
+        same = position
+        while same < len(inside) and inside[same][0] == inside[position][0]:
+            same += 1
+        waiting, joined = inside[position:same], True
+        position = same
+        while waiting and joined:
+            joined, left = False, []
+            for entry in waiting:
+                when, host, client, account, command = entry
+                origin = next(
+                    (
+                        name
+                        for name, since in reached.items()
+                        if since <= when and client in addresses.get(name, ())
+                    ),
+                    None,
+                )
+                if origin is None or host in (origin, attacker):
+                    left.append(entry)
+                    continue
+                joined = True
+                if host not in reached:
+                    reached[host] = when
+                    hops[host] = {"host": host, "from": origin, "since_ns": int(when * 1e9)}
+                if account:
+                    accounts.add((host, account))
+                if command:
+                    commands.setdefault(host, []).append(command)
+            waiting = left
+    return [
+        {
+            **hop,
+            "to": [
+                other
+                for other, pattern in names.items()
+                if other != host and any(pattern.search(command) for command in commands.get(host, ()))
+            ],
+        }
+        for host, hop in hops.items()
+    ], accounts
 
 
 def first_line(text: str, limit: int) -> str:

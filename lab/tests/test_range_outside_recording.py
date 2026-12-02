@@ -410,6 +410,38 @@ def test_a_login_from_a_host_before_the_chain_reached_that_host_is_not_the_chain
     assert (made["steps"][1]["tied_by"], made["steps"][1]["visibility"]["events"]) == ("session", 6)
 
 
+def test_a_host_is_on_the_chain_from_the_first_login_that_reached_it_by_any_route(tmp_path: Path) -> None:
+    # During the second action the box logged on to web, and from there on to build as deploy. Later in
+    # the same action a login on build as admin came straight from the box. Build was reached first
+    # through web, so its stretch starts at the login as deploy, and both logins on it are the action's.
+    later = line(
+        "build",
+        T0 + 8.9,
+        "/var/log/auth.log",
+        "sshd[41]: Accepted password for admin from 10.9.0.2 port 5006 ssh2",
+        data={"srcip": "10.9.0.2", "dstuser": "admin"},
+    )
+    folder, gateway, edge = outside_run(tmp_path, more=[later])
+
+    assert outside_recording.main(folder, gateway, edge, "stand-in") == 0
+    made = json.loads((folder / outside_recording.FILE).read_text(encoding="utf-8"))
+    judged = json.loads((folder / outside_recording.ACTIONS_FILE).read_text(encoding="utf-8"))
+
+    second = judged["actions"][1]
+    assert [(hop["host"], hop["from"], hop["since_ns"]) for hop in second["through"]] == [
+        ("web", "attacker", int((T0 + 4.3) * 1e9)),
+        ("build", "web", int((T0 + 4.7) * 1e9)),
+    ]
+    assert second["accounts"] == [["build", "admin"], ["build", "deploy"], ["web", "release-manager"]]
+    on_build = [
+        event.get("text", "")
+        for event in made["events"]
+        if (event["step"], event["host"]) == ("a02", "build")
+    ]
+    assert any("Accepted publickey for deploy from 10.9.1.2" in text for text in on_build)
+    assert any("Accepted password for admin from 10.9.0.2" in text for text in on_build)
+
+
 def test_the_score_counts_the_actions_that_reached_the_range_and_not_steps_that_took_effect(
     tmp_path: Path,
 ) -> None:
