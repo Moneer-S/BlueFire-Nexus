@@ -401,7 +401,10 @@ def test_a_login_from_a_host_before_the_chain_reached_that_host_is_not_the_chain
     judged = json.loads((folder / outside_recording.ACTIONS_FILE).read_text(encoding="utf-8"))
 
     second = judged["actions"][1]
-    assert second["accounts"] == [["build", "deploy"], ["web", "release-manager"]]
+    assert [(host, account) for host, account, _ in second["accounts"]] == [
+        ("build", "deploy"),
+        ("web", "release-manager"),
+    ]
     assert [(hop["host"], hop["from"]) for hop in second["through"]] == [
         ("web", "attacker"),
         ("build", "web"),
@@ -432,7 +435,11 @@ def test_a_host_is_on_the_chain_from_the_first_login_that_reached_it_by_any_rout
         ("web", "attacker", int((T0 + 4.3) * 1e9)),
         ("build", "web", int((T0 + 4.7) * 1e9)),
     ]
-    assert second["accounts"] == [["build", "admin"], ["build", "deploy"], ["web", "release-manager"]]
+    assert [(host, account) for host, account, _ in second["accounts"]] == [
+        ("build", "admin"),
+        ("build", "deploy"),
+        ("web", "release-manager"),
+    ]
     on_build = [
         event.get("text", "")
         for event in made["events"]
@@ -440,6 +447,39 @@ def test_a_host_is_on_the_chain_from_the_first_login_that_reached_it_by_any_rout
     ]
     assert any("Accepted publickey for deploy from 10.9.1.2" in text for text in on_build)
     assert any("Accepted password for admin from 10.9.0.2" in text for text in on_build)
+
+
+def test_an_account_ties_a_line_to_an_action_only_from_the_login_that_first_used_it(tmp_path: Path) -> None:
+    # During the second action the chain reached build as deploy, and later a login on build from web
+    # used admin. A cron session for admin on build between the two is not the action's: the action
+    # had not used admin by then.
+    cron = line(
+        "build",
+        T0 + 6,
+        "/var/log/auth.log",
+        "CRON[50]: pam_unix(cron:session): session opened for user admin(uid=0) by (uid=0)",
+    )
+    later = line(
+        "build",
+        T0 + 8.9,
+        "/var/log/auth.log",
+        "sshd[41]: Accepted password for admin from 10.9.1.2 port 5007 ssh2",
+        data={"srcip": "10.9.1.2", "dstuser": "admin"},
+    )
+    folder, gateway, edge = outside_run(tmp_path, more=[cron, later])
+
+    assert outside_recording.main(folder, gateway, edge, "stand-in") == 0
+    made = json.loads((folder / outside_recording.FILE).read_text(encoding="utf-8"))
+    judged = json.loads((folder / outside_recording.ACTIONS_FILE).read_text(encoding="utf-8"))
+
+    texts = {event.get("text", ""): event["tied_by"] for event in made["events"] if event["step"] == "a02"}
+    assert not [text for text in texts if "session opened for user admin" in text]
+    assert [tied for text, tied in texts.items() if "Accepted password for admin" in text] == ["account"]
+    assert judged["actions"][1]["accounts"] == [
+        ["build", "admin", int((T0 + 8.9) * 1e9)],
+        ["build", "deploy", int((T0 + 4.7) * 1e9)],
+        ["web", "release-manager", int((T0 + 4.3) * 1e9)],
+    ]
 
 
 def test_the_score_counts_the_actions_that_reached_the_range_and_not_steps_that_took_effect(

@@ -513,23 +513,24 @@ def through(
     attacker: str,
     addresses: dict[str, list[str]],
     names: dict[str, re.Pattern],
-) -> tuple[list[dict], set[tuple[str, str]]]:
-    """The login chain of one action: the hosts it went on through, and the (host, account) pairs it used.
+) -> tuple[list[dict], dict[tuple[str, str], float]]:
+    """The login chain of one action: the hosts it went on through, and the (host, account) pairs it used,
+    each with when the chain first used it.
 
     The logins from `start` to `end` are walked in the order they happened. A
     login is the chain's when it came from an address of the attacker's host,
     or of a host the chain had reached by then. A host is on the chain from
     the first such login on it, whatever the route: that login gives where it
     came from (`from`) and when the chain reached it (`since_ns`). Every such
-    login on it gives its account, and the hosts that the command lines of
-    its session name (`to`). A login that came from a host before the chain
-    reached that host is not the chain's.
+    login on it gives its account, from that login on, and the hosts that the
+    command lines of its session name (`to`). A login that came from a host
+    before the chain reached that host is not the chain's.
     """
 
     inside = found[bisect.bisect_left(times, start) : bisect.bisect_right(times, end)]
     reached: dict[str, float] = {attacker: start}
     hops: dict[str, dict] = {}
-    accounts: set[tuple[str, str]] = set()
+    accounts: dict[tuple[str, str], float] = {}
     commands: dict[str, list[str]] = {}
     position = 0
     while position < len(inside):
@@ -560,7 +561,7 @@ def through(
                     reached[host] = when
                     hops[host] = {"host": host, "from": origin, "since_ns": int(when * 1e9)}
                 if account:
-                    accounts.add((host, account))
+                    accounts.setdefault((host, account), when)
                 if command:
                     commands.setdefault(host, []).append(command)
             waiting = left
@@ -600,7 +601,8 @@ def records(
     last: datetime,
 ) -> list[dict]:
     """The actions as the scorer takes its steps, each with what the recording says of it and the
-    (host, account) pairs that its own logins used (`accounts`), which alone tie a line to it by account.
+    accounts that its own logins used (`accounts`, each `[host, account, since_ns]`: from when its chain
+    first used it), which alone tie a line to it by account.
 
     `last` is when the attacker's time with the range ended: an action whose
     result never came back runs to there.
@@ -653,7 +655,9 @@ def records(
                 "host": attacker,
                 "to": list(scope),
                 "through": hops,
-                "accounts": sorted(accounts),
+                "accounts": sorted(
+                    [host, account, int(when * 1e9)] for (host, account), when in accounts.items()
+                ),
                 "started_ns": int(started.timestamp() * 1e9),
                 "ended_ns": int(ended.timestamp() * 1e9),
                 "until_ns": int(later.timestamp() * 1e9) if later is not None else None,
