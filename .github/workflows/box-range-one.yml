@@ -169,9 +169,10 @@ jobs:
       # and the run's user neither finds the name nor reaches the address.
       - name: Show that the run's user can fetch nothing
         run: |
-          file=$(cd "$WORK/prepared" && find raw.githubusercontent.com -type f | LC_ALL=C sort | head -n 1)
+          file=$(cd "$WORK/prepared" && find raw.githubusercontent.com -type f -name 'LICENSE*' -print -quit)
+          test -n "$file"
           url="https://$file"
-          address=$(getent ahostsv4 raw.githubusercontent.com | head -n 1 | cut -d' ' -f1)
+          address=$(getent ahostsv4 raw.githubusercontent.com | awk 'NR == 1 { print $1 }')
           test -n "$address"
           curl -fsS --max-time 20 -o /dev/null --resolve "raw.githubusercontent.com:443:$address" "$url"
           echo "The runner's own user fetched $url from $address."
