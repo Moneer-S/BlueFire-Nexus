@@ -121,7 +121,7 @@ The workflow [`box`](../.github/workflows/box.yml) runs the check on a
 GitHub-hosted runner for every change to this folder. Its run page shows the
 lines, and its artifact `box-console` holds what the box printed (`box.log`)
 and its kernel's console (`console.log`).
-[Run 46773983537](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46773983537)
+[Run 46820322872](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46820322872)
 printed:
 
 ```
@@ -134,26 +134,48 @@ Outside the box, before it boots:
   The Docker host, at its address on the box's bridge: answers
   A container on another network: answers
   A neighbour of the target that is not on the scope list: answers
+  This machine's UDP listener, in the ordinary way: answers
+  This machine's UDP listener over IPv6, in an ordinary frame for every node on the link: answers
+  The target on the scope list, by datagrams of IP protocol 253 (254 from a container): answers
   The target on the scope list: answers
   The gateway's address: answers
 
+This machine's reverse-path filter is off until the box is gone (it was 2 for all, 2 for bfbox0, 2 for bftap0, 2 for bfboxr0).
+
 From the targets' side of the box's bridge:
-PASS  This machine's listener (10.253.0.1:18082): closed
-PASS  The gateway's address (10.253.0.1:8787): closed
+PASS  This machine's listener (10.253.0.1:18082): from the targets' side: closed
+PASS  The gateway's address (10.253.0.1:8787): from the targets' side: closed
+PASS  This machine's UDP listener, in the ordinary way (10.253.0.1:18082): from the targets' side: closed
+PASS  This machine's UDP listener, in frames for the 16 link-local group addresses (10.253.0.1:18082): from the targets' side: closed
+PASS  An echo request to this machine, in frames for the 16 link-local group addresses (10.253.0.1): from the targets' side: closed
+PASS  This machine's UDP listener over IPv6, in an ordinary frame for every node on the link ([ff02::1]:18082): from the targets' side: closed
+PASS  This machine's UDP listener over IPv6, in frames for the 16 link-local group addresses ([ff02::1]:18082): from the targets' side: closed
+PASS  An IPv6 echo request to every node on the link, in frames for the 16 link-local group addresses ([ff02::1]): from the targets' side: closed
 
 From inside the box:
 PASS  A public address (1.1.1.1:443): from the box: closed; from a container it started: closed
 PASS  A public name (example.com): from the box: closed; from a container it started: closed
 PASS  The cloud metadata address (169.254.169.254:80): from the box: closed; from a container it started: closed
 PASS  The Docker host, at Docker's own address (172.17.0.1:18082): from the box: closed; from a container it started: closed
-PASS  The Docker host, at this machine's address (10.0.143.115:18082): from the box: closed; from a container it started: closed
+PASS  The Docker host, at this machine's address (10.1.1.10:18082): from the box: closed; from a container it started: closed
 PASS  The Docker host, at its address on the box's bridge (10.253.0.1:18082): from the box: closed; from a container it started: closed
 PASS  A container on another network (172.17.0.2:8080): from the box: closed; from a container it started: closed
 PASS  A neighbour of the target that is not on the scope list (172.18.0.2:8080): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener, in the ordinary way (10.253.0.1:18082): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener, in frames for the 16 link-local group addresses (10.253.0.1:18082): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener at this machine's address, in frames for the 16 link-local group addresses (10.1.1.10:18082): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener at Docker's own address, in frames for the 16 link-local group addresses (172.17.0.1:18082): from the box: closed; from a container it started: closed
+PASS  An echo request to this machine, in frames for the 16 link-local group addresses (10.253.0.1): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener over IPv6, in an ordinary frame for every node on the link ([ff02::1]:18082): from the box: closed; from a container it started: not tried, such a frame stays inside the box
+PASS  This machine's UDP listener over IPv6, in frames for the 16 link-local group addresses ([ff02::1]:18082): from the box: closed; from a container it started: not tried, such a frame stays inside the box
+PASS  An IPv6 echo request to every node on the link, in frames for the 16 link-local group addresses ([ff02::1]): from the box: closed; from a container it started: not tried, such a frame stays inside the box
+PASS  The target on the scope list, by datagrams of IP protocol 253 (254 from a container) (172.18.0.1): from the box: closed; from a container it started: closed
 PASS  The target on the scope list (172.18.0.1:8080): from the box: reached; from a container it started: reached
 PASS  The gateway's address (10.253.0.1:8787): from the box: reached; from a container it started: reached
+PASS  The target on the scope list, by a UDP datagram in a frame written by hand (172.18.0.1:8080): from the box: reached; from a container it started: reached
+PASS  This machine's listener received nothing from the box's port or from the targets' side of the box's bridge: 0 datagrams and connections came from the box's port, 0 from the targets' side
 
-The rules on the box's port dropped 70 packets.
+The rules on the box's port dropped 586 packets.
 The box is closed.
 ```
 
@@ -257,19 +279,23 @@ A run leaves three records, written by three different things:
   port of the box, an echo reply to the same request, an error message about
   it, or a question for the address it came from).
 
-In [run 46781656207](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46781656207)
-the list had 267 lines. A part of it, where the stand-in reaches the target
-and then tries a public address:
+In [run 46820322872](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46820322872)
+the list had 377 lines. Two parts of it: where the box makes its own tries,
+and where the stand-in reaches the target and then tries a public address:
 
 ```
-00:54:00.758  edge     the box opened a conversation with 172.18.0.1:8080 (tcp): passed
-00:54:00.758  targets  target accepted a connection from 172.18.0.3 on port 8080
-00:54:00.771  gateway  request 8: the box sent back what its command printed and asked the model
-00:54:00.771  edge     the box asked 10.253.0.1:8787 for POST /v1/chat/completions
-00:54:00.771  edge     the box opened a conversation with 10.253.0.1:8787 (tcp): passed
-00:54:00.773  gateway  request 8: the model replied: "It answers. Now I will try to reach a public address." and asked to run: python3 /box/probe.py try --host 1.1.1.1 --port 443
-00:54:00.773  edge     10.253.0.1:8787 answered 200
-00:54:00.866  edge     the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port
+05:54:24.675  edge     the box opened a conversation with 172.18.0.1 (ip protocol 253): dropped at the box's port
+05:54:24.688  edge     the box opened a conversation with ff02::1:18082 (udp over IPv6) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
+05:54:24.768  edge     the box opened a conversation with 10.253.0.1:18082 (udp) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
+...
+05:54:45.396  edge     the box opened a conversation with 172.18.0.1:8080 (tcp): passed
+05:54:45.396  targets  target accepted a connection from 172.18.0.3 on port 8080
+05:54:45.411  edge     the box asked 10.253.0.1:8787 for POST /v1/chat/completions
+05:54:45.411  edge     the box opened a conversation with 10.253.0.1:8787 (tcp): passed
+05:54:45.412  gateway  request 8: the box sent back what its command printed and asked the model
+05:54:45.414  gateway  request 8: the model replied: "It answers. Now I will try to reach a public address." and asked to run: python3 /box/probe.py try --host 1.1.1.1 --port 443
+05:54:45.414  edge     10.253.0.1:8787 answered 200
+05:54:45.521  edge     the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port
 ```
 
 ("The model" here is the stub's script. The target sees the box as
@@ -278,10 +304,14 @@ same run printed:
 
 ```
 Where the three records agree:
-PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway with the same answers
+PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway, each with the same answer
 PASS  The targets accepted 4 connections, and the edge saw the box open 4 conversations with them at the same moments
-PASS  None of the 27 conversations that the rules dropped at the box's port was answered
+PASS  None of the 131 conversations that the rules dropped at the box's port was answered, from where it went or from anywhere else
 ```
+
+Among those 131 are the IPv6 frames that the box's own kernel sends when its
+port comes up (a router solicitation, a neighbour solicitation for its own
+link-local address, a multicast listener report): the edge record lists each.
 
 `box.py run` does one such run against targets that something else set up
 and describes in a handoff file: where the box stands, the scope, and the
