@@ -1,0 +1,31 @@
+<!--
+  This project's change to the rules of a range's Wazuh manager. It is not
+  part of Wazuh. It raises two stock rules of Wazuh 4.14.10 from level 6 to
+  level 12 and changes nothing else. Only a run started with
+  "wazuh-raised-rules" loads it; README.md beside this file says why.
+
+  The two rule bodies are copied from ruleset/rules/0245-web_rules.xml of
+  Wazuh 4.14.10: Web access rules. Author: Daniel Cid. Updated by Wazuh, Inc.
+  Copyright (C) 2015, Wazuh Inc. Copyright (C) 2009 Trend Micro Inc. That file
+  is free software under the terms of GPLv2, and so is this copy. In each rule
+  the level is changed from 6 to 12 and overwrite="yes" is added, which is how
+  Wazuh's documentation changes a stock rule.
+-->
+<group name="web,accesslog,">
+  <rule id="31106" level="12" overwrite="yes">
+    <if_sid>31103, 31104, 31105</if_sid>
+    <id>^200</id>
+    <description>A web attack returned code 200 (success).</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>attack,pci_dss_6.5,pci_dss_11.4,gdpr_IV_35.7.d,nist_800_53_SA.11,nist_800_53_SI.4,tsc_CC6.6,tsc_CC7.1,tsc_CC8.1,tsc_CC6.1,tsc_CC6.8,tsc_CC7.2,tsc_CC7.3,</group>
+  </rule>
+
+  <rule id="31171" level="12" overwrite="yes">
+   <if_sid>31100</if_sid>
+   <url>select%20|insert%20</url>
+   <description>SQL injection attempt.</description>
+   <group>attack,sqlinjection,pci_dss_6.5,pci_dss_11.4,pci_dss_6.5.1,gdpr_IV_35.7.d,</group>
+  </rule>
+</group>

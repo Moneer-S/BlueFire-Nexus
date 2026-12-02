@@ -1982,11 +1982,12 @@ telemetry and the packets so the after-run judgments can be checked again.
 
 ## Range one: the scoreboard of its cases
 
-The workflow has ten cases of range one: each of its two ways in, with no
-guard and with one or two guards switched on. A push starts only the cases
-that its changed files can affect. A run started by hand from the Actions tab
-makes all ten, and ends with a job that lays them side by side in one small
-file, the artifact `range-one-scoreboard`. For each run of each case it says what
+The workflow has eleven cases of range one: each of its two ways in, with no
+guard and with one or two guards switched on, and the shop's way in once more
+with no guard and two of the manager's rules raised. A push starts only the
+cases that its changed files can affect. A run started by hand from the Actions
+tab makes all eleven, and ends with a job that lays them side by side in one
+small file, the artifact `range-one-scoreboard`. For each run of each case it says what
 stopped the attacker and where, whether the attacker reached its goal, what
 each defense made of each step and what it wrote at each level, and what each
 guard cost ordinary work where the run measured that.
@@ -2009,8 +2010,8 @@ case, whether its runs had the same stops, the same goal result and the same
 verdicts, and names each thing that differed in a plain sentence.
 
 [Run 46796136710](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46796136710)
-made every case twice, and its last job wrote the scoreboard of the twenty
-runs. In nine cases the two runs had the same stops, the same goal result and
+made each of the ten cases the workflow then had twice, and its last job wrote
+the scoreboard of the twenty runs. In nine cases the two runs had the same stops, the same goal result and
 the same verdicts. In `ssh-fail2ban` they did not: fail2ban stopped the SSH
 door at `s03` in the first run and at `s05a` in the second, and stopped the
 shop's door at `t02` in both. Two runs of a case are still a small sample.
@@ -2169,6 +2170,59 @@ same observed host and login, within one minute. Every contributing event is
 at or before the terminal event; the alert time and `labels.event_id` name
 that last real event, and ordered evidence IDs remain attached. This is the
 separate `ordered-credential` defense, not another stock public pack.
+
+**Stock Wazuh rules raised, as a run of its own.** `bluefire-lab range run`
+and `range render` take `--wazuh-raised-rules <file>`: a local rules file in
+which every rule replaces a stock rule of the same id (`overwrite="yes"`, the
+way Wazuh's documentation changes a stock rule) and all get one level. The lab
+refuses a file that adds a rule of its own or gives two levels. It copies the
+file into the manager's image as
+`/var/ossec/etc/rules/bluefire_raised_rules.xml`, beside Wazuh's own
+`local_rules.xml`, and changes nothing else. After the run it copies the
+manager's local rules out again: `defense.local_rules` in `manifest.json` has
+the SHA-256 of each file, and `defense.raised_rules.in_place` says whether the
+lab's file was there, byte for byte. Such a run never calls its first defense
+stock. Its id is `wazuh-raised`, its name says how many rules were raised and
+to which level, and wherever its records name the manager's rules they say,
+for example, "stock rules but for 2 raised to level 12 (31106, 31171)". Only
+the defense `wazuh-stock` takes that id. Any other defense that also runs the
+manager's rules keeps its own id, and its name gains, for example, ", with 2
+of the manager's rules raised to level 12". The lab refuses the file, before
+anything starts, for a spec in which two defenses would then share an id or a
+name would pass 200 characters.
+[`rules/wazuh-raised/`](rules/wazuh-raised/README.md) holds the one such file
+the lab has, and says why it raises those two rules.
+
+The workflow's case `shop-raised-rules` is the case `shop-open` with that one
+change. A push that changes the rules file or `tests/range_raised_rules.py`
+starts both cases, and so does a start of the workflow by hand. The job
+"raised Wazuh rules, before against after" then takes both cases of the same
+workflow run. Where a start by hand made every case more than once, it takes
+the first run of each, and its summary says so. It runs
+[`bluefire-lab compare`](#comparing-two-recordings) on the two recordings with
+the manager's rules as the declared change, and it counts each run's own alert
+lines with `tests/range_raised_rules.py`: the first step's outcome, the first
+alert, and the alerts at the alert level on ordinary work, before and after.
+The artifact `range-one-raised-rules-compare` holds both recordings,
+`delta.json`, `delta.md` and the counts.
+
+`compare` pairs the steps of two range cases and lists each step that moved,
+and gives no verdict on them yet: `delta.md` says why. A range recording gives
+the manager's rules no digest and its sensors' settings none, so the declared
+change and what stayed the same are not recorded, and each case builds its own
+images with fresh SSH keys, so the images differ as well. What the change did
+is read from the counts.
+
+In [run 46782373664](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46782373664)
+the manager with stock rules saw the sqlmap step `t01` and raised no alert at
+level 12 or higher on the whole route. The manager with the two rules raised
+alerted on `t01` 1.441 s after the step started, first by rule 31106: 59
+alerts at level 12 on that step (31 of rule 31106, 28 of rule 31171), none on
+the other 10 steps and none on ordinary work. Ordinary work has 0 alerts at
+level 12 or higher in both runs, so the change added 0 there. The path
+reached its goal in both, 668.534 s and 669.377 s after its first step
+started: the manager only alerts. `delta.md` of that run lists `t01` as
+"seen to alerted", with no verdict. This is one pair of runs.
 
 **A match.** Each match is an alert of the detector `sigma`, at the time of
 the event it matched and with no `raised` time, at the rule's own level; it

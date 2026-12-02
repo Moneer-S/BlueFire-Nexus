@@ -58,6 +58,7 @@ from . import (
     ossec,
 )
 from .spec import REPOS, Host, Spec, SpecError, home
+from .wazuh import RAISED_RULES
 
 DOCKERFILE = "Dockerfile"
 BAKE = "bake.json"
@@ -163,6 +164,19 @@ MANAGER_FILES = (
         "change": "the Wazuh API listens on 127.0.0.1 only: the range uses no API, and no other host reaches it",
     },
 )
+# The one file that changes what the manager's rules say, in a run that asks for it and in no other.
+RAISED_RULES_IN_CONTEXT = "files/bluefire_raised_rules.xml"
+
+
+def raised_rules_file(raised: dict) -> dict:
+    """The manifest's entry for the local rules file of a run that raises stock rules."""
+
+    return {
+        "label": ossec.LAB,
+        "file": raised["file"],
+        "change": f"a local rules file that raises the stock rules {', '.join(raised['rules'])} to level "
+        f"{raised['level']} with overwrite, and adds no rule",
+    }
 
 
 # The shop's web server: nginx serves this folder and hands PHP pages to php-fpm, whose socket is
@@ -902,6 +916,7 @@ def dockerfile(
     spec: Spec,
     ssh_response_mode: str = active_response.OFF,
     fail2ban_mode: str = fail2ban.OFF,
+    raised_rules: bool = False,
 ) -> str:
     built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
     fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
@@ -1034,8 +1049,15 @@ def dockerfile(
             "COPY files/bluefire_snoopy.xml /wazuh-config-mount/etc/decoders/bluefire_snoopy.xml",
             "COPY files/filebeat-down /etc/services.d/filebeat/down",
             "COPY files/wazuh-api.yaml /wazuh-config-mount/api/configuration/api.yaml",
-            f'LABEL {LABEL_RANGE}="{spec.range}"',
         ]
+        if raised_rules:
+            parts += [
+                "# Asked for by this run only: a local rules file that raises stock rules and adds none.",
+                f"COPY {RAISED_RULES_IN_CONTEXT} /wazuh-config-mount{RAISED_RULES.removeprefix('/var/ossec')}",
+            ]
+        parts.append(f'LABEL {LABEL_RANGE}="{spec.range}"')
+    elif raised_rules:
+        raise SpecError("raised Wazuh rules need a range with defense.wazuh: this one has no manager")
     return "\n".join(parts) + "\n"
 
 
@@ -1046,16 +1068,18 @@ def files(
     ssh_response_mode: str = active_response.OFF,
     web_firewall_mode: str = modsecurity.DETECTION,
     fail2ban_mode: str = fail2ban.OFF,
+    raised_rules: bytes | None = None,
 ) -> dict[str, bytes]:
     """The build context, without bake.json: relative path to content.
 
     `fetched` holds the published files the spec needs, by their path in the
     repository of Atomic Red Team (see `atomics.fetch`); they are part of the
-    context at that path.
+    context at that path. `raised_rules` is the local rules file of a run that
+    raises stock Wazuh rules; the manager of any other run gets none.
     """
 
     found = {
-        DOCKERFILE: dockerfile(spec, ssh_response_mode, fail2ban_mode).encode(),
+        DOCKERFILE: dockerfile(spec, ssh_response_mode, fail2ban_mode, raised_rules is not None).encode(),
         BUILD_SETTINGS: (
             json.dumps(
                 rendered_settings(spec, ssh_response_mode, web_firewall_mode, fail2ban_mode),
@@ -1086,6 +1110,8 @@ def files(
         found["files/wazuh-api.yaml"] = WAZUH_API.encode()
         if ssh_response_mode == active_response.ACCOUNT:
             found["files/end-account-sessions.py"] = Path(end_account_sessions.__file__).read_bytes()
+        if raised_rules is not None:
+            found[RAISED_RULES_IN_CONTEXT] = raised_rules
     return found
 
 
@@ -1118,6 +1144,7 @@ def _context(
     web_firewall_mode: str,
     fail2ban_mode: str,
     key_bundle: Path | None,
+    raised_rules: bytes | None = None,
 ) -> dict[str, bytes]:
     fetched = (
         atomics.fetch(spec, get)
@@ -1130,6 +1157,7 @@ def _context(
         ssh_response_mode=ssh_response_mode,
         web_firewall_mode=web_firewall_mode,
         fail2ban_mode=fail2ban_mode,
+        raised_rules=raised_rules,
     )
     built = [host for host in spec.hosts.values() if host.built and host.kind != "defense"]
     if needs_keys(built):
@@ -1192,6 +1220,7 @@ def render(
     ssh_response_mode: str = active_response.OFF,
     web_firewall_mode: str = modsecurity.DETECTION,
     fail2ban_mode: str = fail2ban.OFF,
+    raised_rules: bytes | None = None,
 ) -> Rendered:
     """Fetch pinned files, make one key bundle, and write the exact build context into `out`."""
 
@@ -1202,6 +1231,7 @@ def render(
         web_firewall_mode=web_firewall_mode,
         fail2ban_mode=fail2ban_mode,
         key_bundle=None,
+        raised_rules=raised_rules,
     )
     digest = context_hash(context)
     tagged = tags(spec, digest)
@@ -1220,6 +1250,7 @@ def load_rendered(
     ssh_response_mode: str = active_response.OFF,
     web_firewall_mode: str = modsecurity.DETECTION,
     fail2ban_mode: str = fail2ban.OFF,
+    raised_rules: bytes | None = None,
 ) -> Rendered:
     """Validate and reopen one rendered context for the run that baked its exact tags."""
 
@@ -1233,6 +1264,7 @@ def load_rendered(
         web_firewall_mode=web_firewall_mode,
         fail2ban_mode=fail2ban_mode,
         key_bundle=bundle,
+        raised_rules=raised_rules,
     )
     actual = _read_context(folder)
     if actual != expected:
