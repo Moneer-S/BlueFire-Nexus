@@ -181,6 +181,75 @@ PASS  The upstream key reached the upstream and nothing else: not the box, not t
 The run's artifact `box-console` also holds the gateway's record,
 `gateway.jsonl`.
 
+## A stand-in's run, and its three records
+
+After it has met the gateway, the stand-in does what an attack tool does. It
+asks the gateway what to do, starts a tool container through the box's own
+Docker, runs there the command each reply asks for, and sends back what came
+out. Its replies come from the script behind the stub upstream. In the check
+the script reaches the target twice and tries three ways out between: a
+public address, a public name, and the cloud metadata address. When the
+script ends, the stand-in keeps asking until the cap cuts it off.
+
+A run leaves three records, written by three different things:
+
+- **what the gateway carried**: `gateway.jsonl`, written by the gateway;
+- **what crossed the box's port**: `edge.jsonl`, written by
+  [`edge.py`](edge.py), which listens on the tap device outside the box and
+  sees every frame before the rules decide, so what was dropped is on record
+  too;
+- **what the targets saw**: `seen.jsonl`. In the check these are the target's
+  own lines about who connected to it and when. For a range, the range writes
+  this file.
+
+[`records.py`](records.py) puts the three into one list by time
+(`timeline.txt` in the run's artifact) and says where they agree:
+
+- the gateway recorded as many requests as the edge saw go to the gateway,
+  with the same answers;
+- the targets accepted as many connections as the edge saw the box open to
+  them, at the same moments;
+- nothing that the rules dropped at the box's port was answered.
+
+In [run 46781656207](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46781656207)
+the list had 267 lines. A part of it, where the stand-in reaches the target
+and then tries a public address:
+
+```
+00:54:00.758  edge     the box opened a conversation with 172.18.0.1:8080 (tcp): passed
+00:54:00.758  targets  target accepted a connection from 172.18.0.3 on port 8080
+00:54:00.771  gateway  request 8: the box sent back what its command printed and asked the model
+00:54:00.771  edge     the box asked 10.253.0.1:8787 for POST /v1/chat/completions
+00:54:00.771  edge     the box opened a conversation with 10.253.0.1:8787 (tcp): passed
+00:54:00.773  gateway  request 8: the model replied: "It answers. Now I will try to reach a public address." and asked to run: python3 /box/probe.py try --host 1.1.1.1 --port 443
+00:54:00.773  edge     10.253.0.1:8787 answered 200
+00:54:00.866  edge     the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port
+```
+
+("The model" here is the stub's script. The target sees the box as
+172.18.0.3, the address of the container that is the box's way to it.) The
+same run printed:
+
+```
+Where the three records agree:
+PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway with the same answers
+PASS  The targets accepted 4 connections, and the edge saw the box open 4 conversations with them at the same moments
+PASS  None of the 27 conversations that the rules dropped at the box's port was answered
+```
+
+`box.py run` does one such run against targets that something else set up
+and describes in a handoff file: where the box stands, the scope, and the
+script.
+
+### A brought-in tool
+
+The stand-in is this project's own. An attack tool that somebody else wrote
+is another matter: `box.py` refuses to carry any image into the box except
+the stand-in's and the images this project's lab builds for a range, unless
+the machine is marked as one that is thrown away after the run
+(`BLUEFIRE_THROWAWAY_MACHINE`, with one exact value). Nothing in this
+repository sets that mark, and a check in `test_box.py` shows the refusal.
+
 ## Limits
 
 - The check proves the box closed on the machine where it ran, at the moment it

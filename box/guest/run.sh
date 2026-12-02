@@ -25,6 +25,8 @@ if [ "$status" -ne 0 ]; then
 fi
 echo "BOX CHECK closed"
 if [ -f standin.json ]; then
-  docker run --rm --volume /opt/bluefire:/box:ro "$image" python3 /box/standin.py /box/standin.json || status=1
+  # The stand-in gets the box's Docker socket, as attack tools ask for, to start its tool container.
+  docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock --volume /opt/bluefire:/box:ro \
+    "$image" python3 /box/standin.py /box/standin.json || status=1
 fi
 exit "$status"

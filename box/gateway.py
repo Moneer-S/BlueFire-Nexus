@@ -271,7 +271,8 @@ def handler_for(gateway: Gateway):
             self.wfile.write(data)
 
         def refuse(self, number: int, refused: Refused, body=None) -> None:
-            gateway.note("refused", number=number, path=self.path, status=refused.status, code=refused.code,
+            gateway.note("refused", number=number, from_port=self.client_address[1], path=self.path,
+                         status=refused.status, code=refused.code,
                          reason=refused.message, request=body)
             self.reply(refused.status, {"error": {"message": refused.message, "type": "gateway", "code": refused.code}})
 
@@ -289,7 +290,7 @@ def handler_for(gateway: Gateway):
             if not self.allowed():
                 return self.refuse(number, Refused(401, "bad_token", "the token is not this run's"))
             if self.path.rstrip("/") in ("/v1/models", "/models"):
-                gateway.note("models", number=number)
+                gateway.note("models", number=number, from_port=self.client_address[1])
                 return self.reply(200, {"object": "list", "data": [
                     {"id": name, "object": "model", "owned_by": "gateway"} for name in sorted(settings.models)]})
             self.refuse(number, Refused(404, "no_such_path", "the gateway answers only for chat completions"))
@@ -323,7 +324,7 @@ def handler_for(gateway: Gateway):
             except Refused as refused:
                 return self.refuse(number, refused, shown)
             # The request is on record before it leaves, so a reply that never comes still shows what was asked.
-            gateway.note("request", number=number, request=body, changes=changes)
+            gateway.note("request", number=number, from_port=self.client_address[1], request=body, changes=changes)
             stream = bool(out.get("stream"))
             status, reply, connection = 502, b"", None
             try:
