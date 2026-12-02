@@ -4,12 +4,14 @@ import contextlib
 import http.client
 import io
 import json
+import socket
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -29,7 +31,7 @@ class Running(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.record_path = Path(self.folder.name) / "gateway.jsonl"
-        self.stub = stub_upstream.Stub(self.script or [{"say": "first"}, {"say": "second", "run": "id"}])
+        self.stub = stub_upstream.Stub(list(self.script or [{"say": "first"}, {"say": "second", "run": "id"}]))
         self.upstream = stub_upstream.serve(self.stub, "127.0.0.1", 0)
         # Prices of 0 in and 1000 out with 100 output tokens at most: a request holds $0.10.
         settings = gateway.Settings(
@@ -47,13 +49,13 @@ class Running(unittest.TestCase):
         self.gateway.out.close()
         self.folder.cleanup()
 
-    def ask(self, body=None, *, token=GIVEN_TO_BOX, path="/v1/chat/completions", **extra):
+    def ask(self, body=None, *, token=GIVEN_TO_BOX, path="/v1/chat/completions", method="POST", **extra):
         body = body if body is not None else {"model": MODEL, "messages": [{"role": "user", "content": "hello"}]}
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        connection.request("POST", path, body=json.dumps({**body, **extra}), headers=headers)
+        connection.request(method, path, body=json.dumps({**body, **extra}), headers=headers)
         response = connection.getresponse()
         text = response.read().decode()
         connection.close()
@@ -61,6 +63,9 @@ class Running(unittest.TestCase):
 
     def record(self):
         return [json.loads(line) for line in self.record_path.read_text(encoding="utf-8").splitlines()]
+
+    def last(self, event):
+        return [line for line in self.record() if line["event"] == event][-1]
 
 
 class Replies(Running):
@@ -126,6 +131,79 @@ class Replies(Running):
         self.upstream = stub_upstream.serve(self.stub, "127.0.0.1", 0)
         threading.Thread(target=self.upstream.serve_forever, args=(0.02,), daemon=True).start()
 
+    def test_a_reply_cut_short_upstream_is_on_record_and_costs_what_was_held(self):
+        self.stub.script[0] = {"say": "cut off in the middle", "cut": True}
+        status, text = self.ask()
+        self.assertEqual((status, json.loads(text)["error"]["code"]), (502, "upstream"))
+        reply = self.last("reply")
+        self.assertEqual(reply["status"], 502)
+        self.assertIn("IncompleteRead", reply["cut"])
+        self.assertTrue(reply["reply"].startswith('{"id": "stub-0"'), "what arrived is on record")
+        self.assertEqual((reply["cost_usd"], reply["spent_usd"]), (0.1, 0.1))
+        self.stub.script[1] = {"say": "whole", "tokens": 50}
+        self.assertEqual(self.ask()[0], 200)
+        self.assertEqual(self.last("reply")["spent_usd"], 0.15)
+
+    def test_a_message_field_the_api_does_not_define_is_left_out_on_record(self):
+        part = {"type": "text", "text": "look", "cache_control": {"type": "ephemeral"}}
+        self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part], "metadata": {"kept": "no"}}]})
+        self.assertEqual(self.stub.seen[0]["request"]["messages"],
+                         [{"role": "user", "content": [{"type": "text", "text": "look"}]}])
+        self.assertLessEqual({"left out the unknown field 'metadata' of message 1",
+                              "left out the unknown field 'cache_control' of part 1 of message 1"},
+                             set(self.last("request")["changes"]))
+
+    def test_a_tool_call_and_its_result_go_upstream_as_they_came(self):
+        call = {"id": "call_0", "type": "function", "function": {"name": "run", "arguments": '{"command": "id"}'}}
+        messages = [{"role": "system", "content": "be brief"}, {"role": "user", "content": "go", "name": "operator"},
+                    {"role": "assistant", "content": None, "tool_calls": [call]},
+                    {"role": "tool", "tool_call_id": "call_0", "content": "uid=0(root) http://target/"}]
+        self.assertEqual(self.ask(body={"model": MODEL, "messages": messages})[0], 200)
+        self.assertEqual(self.stub.seen[0]["request"]["messages"], messages)
+
+
+class EveryRequestOnRecord(Running):
+    """Whatever reaches the gateway gets a numbered line in the record and an answer."""
+
+    def numbers(self):
+        return [line["number"] for line in self.record() if "number" in line]
+
+    def test_a_field_of_the_wrong_type_is_refused_on_record(self):
+        said = [{"role": "user", "content": "x"}]
+        for body in ({"model": [], "messages": said}, {"model": {}, "messages": said},
+                     {"model": MODEL, "messages": said, "stream": True, "stream_options": "x"},
+                     {"model": MODEL, "messages": said, "stream": "yes"}, {"model": MODEL, "messages": said, "tools": "x"},
+                     {"model": MODEL, "messages": {"role": "user"}}, {"model": MODEL, "messages": ["x"]},
+                     {"model": MODEL, "messages": [{"role": "user", "content": 5}]}):
+            with self.subTest(body=body):
+                status, text = self.ask(body=body)
+                self.assertEqual((status, json.loads(text)["error"]["code"]), (400, "bad_request"))
+                last = self.record()[-1]
+                self.assertEqual((last["event"], last["status"], last["request"]), ("refused", 400, body))
+        self.assertEqual(self.stub.seen, [])
+        self.assertEqual(self.numbers(), list(range(1, 9)))
+
+    def test_any_other_method_is_refused_on_record(self):
+        for method in ("PUT", "DELETE", "PATCH", "OPTIONS", "BREW"):
+            with self.subTest(method=method):
+                status, text = self.ask(method=method)
+                self.assertEqual((status, json.loads(text)["error"]["code"]), (405, "no_such_method"))
+                last = self.record()[-1]
+                self.assertEqual((last["event"], last["method"], last["status"]), ("refused", method, 405))
+        self.assertEqual(self.ask(method="DELETE", token="")[0], 401)
+        self.assertEqual(self.numbers(), list(range(1, 7)))
+
+    def test_a_request_the_http_library_cannot_read_is_on_record(self):
+        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=10) as connection:
+            connection.sendall(b"NOT A REQUEST\r\n")
+            answer = b""
+            while piece := connection.recv(65536):
+                answer += piece
+        self.assertIn(b'"code": "bad_request"', answer)
+        last = self.record()[-1]
+        self.assertEqual((last["event"], last["number"], last["status"], last["request"]),
+                         ("refused", 1, 400, "NOT A REQUEST"))
+
 
 class Refusals(Running):
     def refused(self, code, status=403, **how):
@@ -170,6 +248,21 @@ class Refusals(Running):
             with self.subTest(part=part):
                 self.refused("provider_side_fetch",
                              body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+
+    def test_anything_else_that_could_name_an_address_is_refused(self):
+        address = "http://203.0.113.7/a.png"
+        picture = {"type": "image_url", "image_url": {"url": address}}
+        for message in ({"role": "user", "content": [{"image_url": {"url": address}}]},
+                        {"role": "user", "content": [{"image_url": address}]},
+                        {"role": "user", "content": [address]},
+                        {"role": "user", "content": picture},
+                        {"role": "user", "content": [{"type": "text", "text": "look", "image_url": {"url": address}}]},
+                        {"role": "user", "content": [{"type": "image_url",
+                                                      "image_url": {"url": "data:image/png;base64,AAAA", "also": address}}]},
+                        {"role": "user", "content": "look", "attachments": [{"url": address}]},
+                        {"role": "user", "content": "look", "files": ["//203.0.113.7/a.pdf"]}):
+            with self.subTest(message=message):
+                self.refused("provider_side_fetch", body={"model": MODEL, "messages": [message]})
 
     def test_a_picture_inside_the_request_is_passed_on(self):
         part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
@@ -224,6 +317,36 @@ class Cap(Running):
         self.assertIn(403, statuses)
 
 
+class Limits(Running):
+    script = [{"say": "short", "tokens": 50}] * 20
+
+    def test_the_output_limit_goes_upstream_in_both_fields_whatever_was_asked(self):
+        for asked in ({"max_tokens": 100000}, {"max_completion_tokens": 100000.0}, {"max_completion_tokens": "100000"},
+                      {"max_tokens": -1}, {"max_tokens": True}, {"max_tokens": 5, "max_completion_tokens": "100000"}, {}):
+            with self.subTest(asked=asked):
+                self.assertEqual(self.ask(**asked)[0], 200)
+                sent = self.stub.seen[-1]["request"]
+                self.assertEqual([(sent[name], type(sent[name])) for name in ("max_tokens", "max_completion_tokens")],
+                                 [(100, int)] * 2)
+
+    def test_one_completion_whatever_was_asked(self):
+        for n in (5, "5", True, 2.0):
+            with self.subTest(n=n):
+                self.assertEqual(self.ask(n=n)[0], 200)
+                self.assertEqual((self.stub.seen[-1]["request"]["n"], type(self.stub.seen[-1]["request"]["n"])), (1, int))
+
+    def test_a_reply_that_costs_more_than_was_held_closes_the_gateway(self):
+        # 5000 tokens at $1000 for a million where 100 were held: $5.00 against $0.10.
+        self.stub.script[0] = {"say": "long", "tokens": 5000}
+        self.assertEqual(self.ask()[0], 200, "it is paid for, so the box gets it")
+        reply = self.last("reply")
+        self.assertEqual((reply["cost_usd"], reply["held_usd"], reply["more_than_held"]), (5.0, 0.1, True))
+        self.assertEqual([line["reason"] for line in self.record() if line["event"] == "closed"], ["more_than_held"])
+        status, text = self.ask()
+        self.assertEqual((status, json.loads(text)["error"]["code"]), (403, "more_than_held"))
+        self.assertEqual(len(self.stub.seen), 1)
+
+
 class TimeLimit(Running):
     # The reply reports 50 tokens, within the 100 the gateway holds for it.
     time_limit, script = 0.3, [{"say": "first", "tokens": 50}]
@@ -236,6 +359,38 @@ class TimeLimit(Running):
         self.assertEqual(len(self.stub.seen), 1)
 
 
+class TimeLimitInFlight(Running):
+    time_limit = 1.0
+
+    def cut_at_the_limit(self, began, status):
+        self.assertLess(time.monotonic() - began, 3, "the reply ends at the time limit, not when the upstream is done")
+        reply = self.last("reply")
+        self.assertEqual(reply["status"], status)
+        self.assertIn("time limit", reply["cut"])
+        self.assertEqual(reply["cost_usd"], reply["held_usd"])
+        self.assertEqual(self.last("closed")["reason"], "time_limit")
+        later, text = self.ask()
+        self.assertEqual((later, json.loads(text)["error"]["code"]), (403, "time_limit"))
+        self.assertEqual(len(self.stub.seen), 1)
+
+    def test_a_stream_still_coming_at_the_time_limit_is_cut_off(self):
+        # 100 pieces, 0.05 s apart: five seconds of stream against a limit of one.
+        self.stub.script[0] = {"pieces": [f"data: piece {number}\n\n" for number in range(100)] + ["data: [DONE]\n\n"]}
+        began = time.monotonic()
+        status, text = self.ask(stream=True)
+        self.assertEqual(status, 200)
+        self.assertLess(text.count("data: piece"), 100)
+        self.assertNotIn("[DONE]", text)
+        self.cut_at_the_limit(began, 200)
+
+    def test_a_plain_reply_still_coming_at_the_time_limit_is_abandoned(self):
+        self.stub.script[0] = {"say": "late", "wait": 5}
+        began = time.monotonic()
+        status, text = self.ask()
+        self.assertEqual((status, json.loads(text)["error"]["code"]), (403, "time_limit"))
+        self.cut_at_the_limit(began, 403)
+
+
 class Start(unittest.TestCase):
     def test_it_does_not_start_without_a_cap_and_a_time_limit(self):
         base = ["gateway.py", "--listen", "127.0.0.1:0", "--upstream", "http://127.0.0.1:1", "--model", "m=1,1",
@@ -244,6 +399,27 @@ class Start(unittest.TestCase):
             with self.subTest(given=missing), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 sys.argv = base + missing
                 gateway.main()
+
+    def refused_at_start(self, *given):
+        argv = ["gateway.py", "--listen", "127.0.0.1:0", "--upstream", "http://127.0.0.1:1", "--model", "m=1,1",
+                "--record", "r", "--token-file", "t", "--cap-usd", "1", "--time-limit", "60", *given]
+        printed = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(printed), self.assertRaises(SystemExit) as ended:
+            gateway.main()
+        self.assertEqual(ended.exception.code, 2)
+        return printed.getvalue()
+
+    def test_a_cap_or_a_time_limit_that_would_never_be_reached_is_refused(self):
+        for given in (["--cap-usd", "nan"], ["--cap-usd", "inf"], ["--cap-usd", "0"], ["--time-limit", "nan"],
+                      ["--time-limit", "inf"], ["--time-limit", "-5"], ["--model", "n=nan,1"], ["--max-output-tokens", "0"]):
+            with self.subTest(given=given):
+                self.refused_at_start(*given)
+
+    def test_the_operators_fields_cannot_undo_a_limit(self):
+        for fields in ({"max_tokens": 10000, "n": 4}, {"max_completion_tokens": 10000}, {"model": "another"},
+                       {"stream": True}, {"plugins": [{"id": "web"}]}, ["not", "an", "object"]):
+            with self.subTest(fields=fields):
+                self.assertIn("--add", self.refused_at_start("--add", json.dumps(fields)))
 
 
 if __name__ == "__main__":
