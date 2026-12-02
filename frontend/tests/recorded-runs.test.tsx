@@ -312,4 +312,41 @@ describe("the Runs screen's recorded runs", () => {
     expect(within(first).getByText("The attacker reached the goal after 1 min 3 s, 12 s before the first alert")).toBeVisible();
     expect(within(second).getByText("The attacker reached the goal after 1 min 3 s with no alert")).toBeVisible();
   });
+
+  it("lists a run of a case by the case's title, says whose judgement its score is, and never gives two cases one title", async () => {
+    const stock = { id: "wazuh-stock", name: "Wazuh with its stock rules", judged: "live" as const };
+    const day = (id: string, started: string): RecordingSummary => ({
+      ...running, id, running: false, title: "An attack path of 11 steps through a network of 7 hosts",
+      source: { ...running.source, started, finished: started.replace("T10", "T11") },
+      score: { steps: 11, took_effect: 11, alerted: 0, seen: 11, unseen: 0, stopped: 0, goal_reached: true, goal_seconds: 668.6 },
+      first_defense: stock,
+    });
+    const open = { ...day("shop-open-1", "2026-12-02T10:04:12Z"), case: { id: "shop-open", title: "The shop's door first, with no guard" } };
+    const raised = {
+      ...day("shop-raised-1", "2026-12-02T10:05:16Z"), case: { id: "shop-raised-rules", title: "The shop's door first, with no guard" },
+      score: { ...open.score, alerted: 1, seen: 10, first_alert_seconds: 2.276 }, first_defense: { id: "wazuh-raised", name: "Wazuh with 2 of its rules raised to level 12", judged: "live" as const },
+    };
+    const locked: RecordingSummary = {
+      ...day("ssh-account-1", "2026-12-02T10:16:10Z"), case: { id: "ssh-account", title: "The SSH door first, with Wazuh's account lock on web" },
+      score: { steps: 5, took_effect: 3, alerted: 2, seen: 1, unseen: 0, stopped: 2, goal_reached: false, first_alert_seconds: 67.46 },
+      stops: [{ test: 2, stage: "The SSH door", place: 2, guard: "Wazuh's account lock on web" }, { test: 5, stage: "The shop's door", place: 3, guard: "Wazuh's account lock on web" }],
+    };
+    vi.spyOn(api, "recordings").mockResolvedValue({ recordings: [open, raised, locked], unreadable_count: 0, omitted_count: 0 });
+    mount();
+    const recorded = await screen.findByRole("region", { name: "Recorded runs" });
+    const items = await within(recorded).findAllByRole("listitem");
+    expect(items.map((item) => within(item).getByRole("link").textContent)).toEqual([
+      "The SSH door first, with Wazuh's account lock on web",
+      "The shop's door first, with no guard, judged by Wazuh with 2 of its rules raised to level 12",
+      "The shop's door first, with no guard, judged by Wazuh with its stock rules",
+    ]);
+    const [lock, , quiet] = items;
+    if (!lock || !quiet) throw new Error("The list holds fewer than three runs.");
+    expect(within(lock).getByText("The attacker did not reach its goal. Wazuh's account lock on web stopped step 2 at the SSH door and step 3 at the shop's door.")).toBeVisible();
+    expect(within(lock).getByText("Wazuh with its stock rules, judged live: 2 of the 3 steps that took effect alerted, 1 seen, 0 unseen (5 steps ran)")).toBeVisible();
+    expect(within(lock).getByText("The first alert from Wazuh with its stock rules came after 1 min 7 s")).toBeVisible();
+    // "With no alert" is the first defense's, by name: another defense may have alerted in the same run.
+    expect(within(quiet).getByText("Wazuh with its stock rules, judged live: 0 of 11 steps alerted, 11 seen, 0 unseen")).toBeVisible();
+    expect(within(quiet).getByText("The attacker reached the goal after 11 min 9 s with no alert from Wazuh with its stock rules")).toBeVisible();
+  });
 });

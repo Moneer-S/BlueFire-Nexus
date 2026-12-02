@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { isRecordingSummary } from "../src/lib/api";
 import type { RecordingStop, RecordingSummary } from "../src/lib/api";
-import { recordedOutcomeWords } from "../src/lib/recorded-runs";
+import { listedTitle, recordedOutcomeWords } from "../src/lib/recorded-runs";
 
 function entry(score: Partial<RecordingSummary["score"]>, stops?: RecordingStop[], running = false): RecordingSummary {
   return {
@@ -23,20 +23,25 @@ function entry(score: Partial<RecordingSummary["score"]>, stops?: RecordingStop[
 const LOCK = "Wazuh's account lock on web";
 
 describe("the outcome in a recorded run's row", () => {
-  it("says that the attacker did not reach its goal, and which guard stopped which step at which stage", () => {
+  it("says that the attacker did not reach its goal, and which guard stopped which step at which stage, by the step's place there", () => {
+    // ssh-account: the lock stopped the second step at the SSH door, and the third at the shop's door, the fifth of the run.
     const stops = [
-      { test: 2, stage: "The SSH door", guard: LOCK },
-      { test: 5, stage: "The shop's door", guard: LOCK },
+      { test: 2, stage: "The SSH door", place: 2, guard: LOCK },
+      { test: 5, stage: "The shop's door", place: 3, guard: LOCK },
     ];
-    expect(recordedOutcomeWords(entry({ goal_reached: false }, stops))).toBe("The attacker did not reach its goal. Wazuh's account lock on web stopped step 2 at the SSH door and step 5 at the shop's door.");
+    expect(recordedOutcomeWords(entry({ goal_reached: false }, stops))).toBe("The attacker did not reach its goal. Wazuh's account lock on web stopped step 2 at the SSH door and step 3 at the shop's door.");
   });
 
   it("gives each guard a sentence of its own, in the order the guards first stopped a step", () => {
     const stops = [
-      { test: 2, stage: "The SSH door", guard: LOCK },
-      { test: 3, stage: "The shop's door", guard: "The web firewall on web" },
+      { test: 2, stage: "The SSH door", place: 2, guard: LOCK },
+      { test: 3, stage: "The shop's door", place: 1, guard: "The web firewall on web" },
     ];
-    expect(recordedOutcomeWords(entry({ goal_reached: false }, stops))).toBe("The attacker did not reach its goal. Wazuh's account lock on web stopped step 2 at the SSH door. The web firewall on web stopped step 3 at the shop's door.");
+    expect(recordedOutcomeWords(entry({ goal_reached: false }, stops))).toBe("The attacker did not reach its goal. Wazuh's account lock on web stopped step 2 at the SSH door. The web firewall on web stopped step 1 at the shop's door.");
+  });
+
+  it("names a stop whose place at its stage the entry does not give by its place in the run alone, never with the stage", () => {
+    expect(recordedOutcomeWords(entry({ goal_reached: false }, [{ test: 5, stage: "The shop's door", guard: LOCK }]))).toBe("The attacker did not reach its goal. Wazuh's account lock on web stopped step 5.");
   });
 
   it("says that the goal was reached, when, and that no step was stopped, as the live view says it", () => {
@@ -63,11 +68,43 @@ describe("the outcome in a recorded run's row", () => {
   });
 });
 
-describe("a list entry's stops", () => {
-  it("are read when each is an object of a count and two names, and the entry is refused otherwise", () => {
-    expect(isRecordingSummary(entry({ goal_reached: false }, [{ test: 2, stage: "The SSH door", guard: LOCK }, {}]))).toBe(true);
+describe("a recorded run's title on the list", () => {
+  const kase = (id: string, title: string, defense?: string) => ({ ...entry({}), id, case: { id, title }, ...(defense ? { first_defense: { id: "d", name: defense } } : {}) });
+
+  it("is its case's title, its own where it names no case, and never the title of another case's run", () => {
+    const lock = kase("ssh-account", "The SSH door first, with the lock");
+    const open = kase("shop-open", "The shop's door first, with no guard", "Stock rules");
+    const raised = kase("shop-raised", "The shop's door first, with no guard", "Raised rules");
+    const again = kase("shop-again", "The shop's door first, with no guard", "Stock rules");
+    expect(listedTitle(lock, [lock, open])).toBe("The SSH door first, with the lock");
+    expect(listedTitle(entry({}), [lock])).toBe("A path");
+    // Where two cases share a title, the defense the score is of tells them apart, and where that is shared too, the case's id.
+    expect([open, raised].map((item) => listedTitle(item, [open, raised]))).toEqual(["The shop's door first, with no guard, judged by Stock rules", "The shop's door first, with no guard, judged by Raised rules"]);
+    expect([open, raised, again].map((item) => listedTitle(item, [open, raised, again]))).toEqual([
+      "The shop's door first, with no guard (shop-open)",
+      "The shop's door first, with no guard, judged by Raised rules",
+      "The shop's door first, with no guard (shop-again)",
+    ]);
+    // Two runs of one case keep its title.
+    expect(listedTitle(open, [open, { ...open, id: "rec-other" }])).toBe("The shop's door first, with no guard");
+  });
+});
+
+describe("a list entry's stops, case and first defense", () => {
+  it("are read when each stop is an object of two counts and two names, and the entry is refused otherwise", () => {
+    expect(isRecordingSummary(entry({ goal_reached: false }, [{ test: 2, stage: "The SSH door", place: 2, guard: LOCK }, {}]))).toBe(true);
     expect(isRecordingSummary({ ...entry({}), stops: "2" })).toBe(false);
     expect(isRecordingSummary({ ...entry({}), stops: [{ test: "2" }] })).toBe(false);
+    expect(isRecordingSummary({ ...entry({}), stops: [{ place: "2" }] })).toBe(false);
     expect(isRecordingSummary({ ...entry({}), stops: [{ guard: 7 }] })).toBe(false);
+  });
+
+  it("are read when the case has an id and a title, and the first defense an id, a name and how it judged", () => {
+    expect(isRecordingSummary({ ...entry({}), case: { id: "ssh-account", title: "The SSH door first" }, first_defense: { id: "wazuh-stock", name: "Wazuh with its stock rules", judged: "live" } })).toBe(true);
+    expect(isRecordingSummary({ ...entry({}), first_defense: { id: "wazuh-stock", name: "Wazuh with its stock rules" } })).toBe(true);
+    expect(isRecordingSummary({ ...entry({}), case: { id: "ssh-account" } })).toBe(false);
+    expect(isRecordingSummary({ ...entry({}), case: "ssh-account" })).toBe(false);
+    expect(isRecordingSummary({ ...entry({}), first_defense: { id: "wazuh-stock", name: "Wazuh", judged: "later" } })).toBe(false);
+    expect(isRecordingSummary({ ...entry({}), first_defense: { name: "Wazuh" } })).toBe(false);
   });
 });

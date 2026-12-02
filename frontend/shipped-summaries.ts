@@ -32,11 +32,29 @@ function list(value: unknown, what: string): unknown[] {
 }
 
 /**
+ * A step's place at its stage, from 1, as the service's list entry gives it
+ * (`_stage_place` in bluefire/recordings.py): among the stage's planned steps,
+ * or, where the recording has no plan or its plan lacks the step, among the
+ * stage's steps in run order.
+ */
+function stagePlace(recording: Json, steps: Json[], step: Json): number {
+  const ran = new Map(steps.map((item) => [item.id, item.stage]));
+  const planned = (Array.isArray(recording.plan) ? recording.plan : [])
+    .map((item) => object(item, "A planned step"))
+    .filter((item) => ("stage" in item ? item.stage : ran.get(item.id)) === step.stage)
+    .map((item) => item.id);
+  const place = planned.indexOf(step.id);
+  if (place >= 0) return place + 1;
+  return steps.filter((item) => item.stage === step.stage).indexOf(step) + 1;
+}
+
+/**
  * The steps of an attack path that a guard stopped, as the service's list entry
  * gives them (`_stops` in bluefire/recordings.py): for each, in run order, its
  * count among the path's tests when it is one of them, the title of its stage
- * and the name of the guard that stopped it, each where the recording has it.
- * A hardened rerun that its change stopped is not among them.
+ * with the step's place there, and the name of the guard that stopped it, each
+ * where the recording has it. A hardened rerun that its change stopped is not
+ * among them.
  */
 export function listStops(recording: Json): Json[] {
   if (recording.kind !== "attack path") return [];
@@ -49,20 +67,28 @@ export function listStops(recording: Json): Json[] {
     );
   const stages = byId(recording.stages, "title");
   const guards = byId(recording.guards, "name");
+  const steps = list(recording.steps, "The steps").map((item) => object(item, "A step"));
   const stops: Json[] = [];
   let tests = 0;
-  for (const item of list(recording.steps, "The steps")) {
-    const step = object(item, "A step");
+  for (const step of steps) {
     if (step.role === "test") tests += 1;
     if (step.outcome !== "stopped" || step.role === "hardened") continue;
     const guard = step.stopped_by === undefined ? undefined : object(step.stopped_by, "What stopped a step").guard;
     stops.push({
       ...(step.role === "test" ? { test: tests } : {}),
-      ...(stages.has(step.stage) ? { stage: stages.get(step.stage) } : {}),
+      ...(stages.has(step.stage) ? { stage: stages.get(step.stage), place: stagePlace(recording, steps, step) } : {}),
       ...(guards.has(guard) ? { guard: guards.get(guard) } : {}),
     });
   }
   return stops;
+}
+
+/** The defense a recording's top-level score is of, as the service's list entry gives it (`_first_defense`): its first, by id and name, and how it judged where the recording says. */
+export function firstDefense(recording: Json): Json | null {
+  const [first] = Array.isArray(recording.defenses) ? recording.defenses : [];
+  if (first === undefined) return null;
+  const defense = object(first, "A defense");
+  return Object.fromEntries((["id", "name", "judged"] as const).filter((key) => key in defense).map((key) => [key, defense[key]]));
 }
 
 /** One shipped file's list entry, as the service gives it. */
@@ -73,12 +99,16 @@ function summary(file: string, text: string): Json {
   // The service refuses to ship a recording that does not name its finished CI run.
   if (typeof runUrl !== "string" || typeof source.finished !== "string") throw new Error(`${file} does not name its finished CI run.`);
   const stops = listStops(recording);
+  const first = firstDefense(recording);
+  const kase = recording.case === undefined ? null : object(recording.case, `The case of ${file}`);
   return {
     id: recording.id,
     title: recording.title,
+    ...(kase ? { case: { id: kase.id, title: kase.title } } : {}),
     kind: recording.kind,
     source: Object.fromEntries(SOURCE_KEYS.filter((key) => key in source).map((key) => [key, source[key]])),
     score: { ...object(recording.score, `The score of ${file}`) },
+    ...(first ? { first_defense: first } : {}),
     counts: {
       steps: list(recording.steps, `The steps of ${file}`).length,
       events: list(recording.events, `The events of ${file}`).length,

@@ -8,6 +8,8 @@ import { span } from "../../src/live/format";
 const rangePath = JSON.parse(readFileSync(join(resolve(process.cwd(), ".."), "bluefire/data/recordings/range-one-ssh-open.json"), "utf-8")) as {
   id: string;
   title: string;
+  case: { title: string };
+  defenses: { name: string; judged: string }[];
   network: { hosts: { name: string }[] };
   score: { steps: number; alerted: number; seen: number; unseen: number; first_alert_seconds: number; goal_seconds: number };
 };
@@ -200,17 +202,21 @@ test("the demo lists the path through range one's SSH door as an attack path wit
   page.on("pageerror", (error) => problems.push(String(error)));
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("./#/runs");
-  // The title, the score and the race are the shipped file's own. Other runs of range one share its title: its row is
-  // the one whose link opens it.
-  const { id, title, score, network } = rangePath;
+  // The row is named by the run's case, and the score and the race are the shipped file's own, as its first defense
+  // judged the run.
+  const { id, score, network } = rangePath;
+  const title = rangePath.case.title;
+  const [first] = rangePath.defenses;
+  expect(first?.judged).toBe("live");
   expect(score.first_alert_seconds).toBeLessThan(score.goal_seconds);
   const recorded = page.getByRole("region", { name: "Recorded runs" });
   const path = recorded.getByRole("listitem").filter({ has: page.locator(`a[href$="/runs/recorded/${id}"]`) });
   await expect(path.getByRole("link")).toHaveText(title);
+  await expect(recorded.getByRole("link", { name: title, exact: true })).toHaveCount(1);
   await expect(path.getByText("Attack path", { exact: true })).toBeVisible();
   await expect(path.getByText("Shipped with BlueFire", { exact: true })).toBeVisible();
-  await expect(path.getByText(`${score.alerted} of ${score.steps} steps alerted, ${score.seen} seen, ${score.unseen} unseen`, { exact: true })).toBeVisible();
-  const race = `The first alert came after ${span(score.first_alert_seconds * 1000)}, ${span((score.goal_seconds - score.first_alert_seconds) * 1000)} before the attacker reached the goal`;
+  await expect(path.getByText(`${first?.name ?? ""}, judged live: ${score.alerted} of ${score.steps} steps alerted, ${score.seen} seen, ${score.unseen} unseen`, { exact: true })).toBeVisible();
+  const race = `The first alert from ${first?.name ?? ""} came after ${span(score.first_alert_seconds * 1000)}, ${span((score.goal_seconds - score.first_alert_seconds) * 1000)} before the attacker reached the goal`;
   await expect(path.getByText(race, { exact: true })).toBeVisible();
   await path.getByRole("link", { name: title }).click();
   await expect(page).toHaveURL(new RegExp(`#/runs/recorded/${id}`));

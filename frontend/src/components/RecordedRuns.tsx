@@ -7,7 +7,7 @@ import { ArrowRight, FileUp, Radio, RotateCcw } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, type RecordingSummary } from "../lib/api";
-import { loopTurns, originWords, ownRuns, pairsInOrder, recordedOutcomeWords, recordedRaceWords, recordedRunPath, recordedScoreWords, recordedWhere, recordingKindWords } from "../lib/recorded-runs";
+import { listedTitle, loopTurns, originWords, ownRuns, pairsInOrder, recordedOutcomeWords, recordedRaceWords, recordedRunPath, recordedScoreWords, recordedWhere, recordingKindWords } from "../lib/recorded-runs";
 import { DefenderLoop, OtherComparisons } from "./DefenderLoop";
 import { Button, ErrorState, LoadingState, Panel } from "./Primitives";
 
@@ -103,7 +103,7 @@ export function RecordedRuns() {
     {unreadable > 0 ? <p className="workspace-note" role="status">{unreadable} imported {unreadable === 1 ? "recording no longer follows" : "recordings no longer follow"} the recording format and {unreadable === 1 ? "is" : "are"} not listed.</p> : null}
     {omitted > 0 ? <p className="workspace-note" role="status">{omitted} more imported {omitted === 1 ? "recording is" : "recordings are"} kept but not listed: the list reads the first 200.</p> : null}
     {recordings.isPending || (recordings.isSuccess && pairs.isPending) ? <LoadingState label="Loading recorded runs" />
-      : list?.length ? <ul className="recorded-run-list">{list.map((summary) => <RecordedRunItem key={summary.id} summary={summary} />)}</ul>
+      : list?.length ? <ul className="recorded-run-list">{list.map((summary) => <RecordedRunItem key={summary.id} summary={summary} title={listedTitle(summary, list)} />)}</ul>
       : recordings.isSuccess && inPairs === 0 ? <div className="inline-empty"><span>No recorded runs yet. Import a recording file made by the lab.</span></div> : null}
     {inPairs > 0 ? <p className="recorded-pairs-note">{inPairs === 1 ? "1 more recorded run is listed with its" : `${inPairs} more recorded runs are listed with their`} {pairList.length === 1 ? "pair" : "pairs"} under Before against after.</p> : null}
     {pairList.length > 0 ? <section className="recorded-pairs" aria-labelledby="recorded-pairs-heading">
@@ -134,13 +134,14 @@ function ScoreBar({ summary }: { summary: RecordingSummary }) {
   </span>;
 }
 
-function RecordedRunItem({ summary }: { summary: RecordingSummary }) {
+/** One recorded run on the list, under `title`: its case's title where it has one, which no run of another case on the list shares. */
+function RecordedRunItem({ summary, title }: { summary: RecordingSummary; title: string }) {
   const outcome = recordedOutcomeWords(summary);
   const race = recordedRaceWords(summary);
   return <li className={`recorded-run-item${summary.running ? " is-running" : ""}`}>
     <span className="recorded-run-symbol" aria-hidden="true"><Radio /></span>
     <div className="recorded-run-main">
-      <Link className="recorded-run-link" to={recordedRunPath(summary.id)}>{summary.title}</Link>
+      <Link className="recorded-run-link" to={recordedRunPath(summary.id)}>{title}</Link>
       <p className="recorded-run-meta">
         <span>{recordingKindWords(summary.kind)}</span>
         <span>{recordedWhere(summary)}</span>

@@ -59,6 +59,23 @@ describe("what the Overview offers of the recorded runs", () => {
     expect(screen.getByRole("link", { name: "Play the run: 60 published tests on one Linux host" })).toHaveAttribute("href", "/runs/recorded/lab-run-1");
   });
 
+  it("leads with a run of a case by the case's title, whether a guard stopped it and where, and whose judgement its score is", async () => {
+    const locked: RecordingSummary = {
+      ...shipped, id: "ssh-account-1", kind: "attack path", title: "An attack path of 5 steps through a network of 7 hosts",
+      case: { id: "ssh-account", title: "The SSH door first, with Wazuh's account lock on web" },
+      source: { ...shipped.source, started: "2026-12-02T10:16:10Z", finished: "2026-12-02T10:20:00Z" },
+      score: { steps: 5, took_effect: 3, alerted: 2, seen: 1, unseen: 0, stopped: 2, goal_reached: false, first_alert_seconds: 67.46 },
+      first_defense: { id: "wazuh-stock", name: "Wazuh with its stock rules", judged: "live" },
+      stops: [{ test: 2, stage: "The SSH door", place: 2, guard: "Wazuh's account lock on web" }, { test: 5, stage: "The shop's door", place: 3, guard: "Wazuh's account lock on web" }],
+    };
+    mount([shipped, locked], []);
+    const real = await screen.findByRole("region", { name: "A run recorded in CI" });
+    expect(within(real).getByText("The SSH door first, with Wazuh's account lock on web")).toBeVisible();
+    expect(within(real).getByText("The attacker did not reach its goal. Wazuh's account lock on web stopped step 2 at the SSH door and step 3 at the shop's door.")).toBeVisible();
+    expect(within(real).getByText("Wazuh with its stock rules, judged live: 2 of the 3 steps that took effect alerted, 1 seen, 0 unseen (5 steps ran)")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Play the run: The SSH door first, with Wazuh's account lock on web" })).toHaveAttribute("href", "/runs/recorded/ssh-account-1");
+  });
+
   it("says apart what the lab's own rules alert on in the run that leads, never as part of the score", async () => {
     mount([{ ...shipped, score: { ...shipped.score, alerted_with_lab_rules: 17 } }], []);
     const real = await screen.findByRole("region", { name: "A run recorded in CI" });

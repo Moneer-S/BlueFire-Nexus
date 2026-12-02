@@ -188,9 +188,13 @@ export type RecordingOrigin =
 export interface RecordingSummary {
   id: string;
   title: string;
+  /** The case the run is of, by its id and its own title, where the recording names it. */
+  case?: { id: string; title: string };
   kind: RecordingKind;
   source: { engine: string; environment: string; started: string; finished?: string; run_url?: string; commit?: string };
   score: RecordingScore;
+  /** Whose judgement `score` is: the first defense of a recording that names its defenses. */
+  first_defense?: { id: string; name: string; judged?: "live" | "after" };
   counts: { steps: number; events: number; alerts: number };
   /** The steps of an attack path that a guard stopped, in run order. Left out when none was. */
   stops?: RecordingStop[];
@@ -205,6 +209,8 @@ export interface RecordingStop {
   test?: number;
   /** The title of its stage. */
   stage?: string;
+  /** With a stage, the step's place there, from 1: among the stage's planned steps, or, with no plan, among its steps in run order. */
+  place?: number;
   /** The name of the guard that stopped it. */
   guard?: string;
 }
@@ -560,10 +566,14 @@ export function isRecordingSummary(value: unknown): value is RecordingSummary {
   const optional = (value: unknown, type: "number" | "string") => value === undefined || typeof value === type;
   const stop = (value: unknown) => {
     const item = jsonObject(value);
-    return item !== null && optional(item.test, "number") && optional(item.stage, "string") && optional(item.guard, "string");
+    return item !== null && optional(item.test, "number") && optional(item.stage, "string") && optional(item.place, "number") && optional(item.guard, "string");
   };
+  const kase = entry.case === undefined ? null : jsonObject(entry.case);
+  const first = entry.first_defense === undefined ? null : jsonObject(entry.first_defense);
   return typeof entry.id === "string" && RECORDING_ID.test(entry.id)
     && (entry.stops === undefined || (Array.isArray(entry.stops) && entry.stops.every(stop)))
+    && (entry.case === undefined || (kase !== null && typeof kase.id === "string" && typeof kase.title === "string"))
+    && (entry.first_defense === undefined || (first !== null && typeof first.id === "string" && typeof first.name === "string" && (first.judged === undefined || first.judged === "live" || first.judged === "after")))
     && typeof entry.title === "string"
     && (entry.kind === "test list" || entry.kind === "attack path")
     && typeof entry.running === "boolean"

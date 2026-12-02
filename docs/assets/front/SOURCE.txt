@@ -2,10 +2,10 @@ The pictures of the README in this folder are files of the artifact
 live-view-pictures, which the job "screens in a browser" of the app workflow
 (.github/workflows/app.yml) makes with frontend/tests/pictures/live-view.ts.
 
-CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46907104202
-Artifact: 15618369508; ZIP SHA-256 f0a673fd71aedd7c524072681c2698624fa04f86071448cb29c17facee0bca8c
-Workflow commit: d0d9cc02ee091dae00e8c1586f9f7cd76b76e26e, the GitHub merge
-of pull-request head 81beab887f2bedc05b1d78c5b8951d1f73713802 into its base
+CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46926630039
+Artifact: 15632770837; ZIP SHA-256 506cfd99b7488f9b7deb0ac0f18f02d49d1699ea70a731e3bd262a508813b667
+Workflow commit: 4761d2b6cdb29ba2d50e896b8caf80727d929f3d, the GitHub merge
+of pull-request head b70ef5103f234856e3a031ffef4628809d63534c into its base
 
 Each file here and the artifact file it is:
 live-view-loop.gif       live-view-loop.gif       the attack path, its loop

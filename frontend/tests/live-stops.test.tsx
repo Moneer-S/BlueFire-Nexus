@@ -2,6 +2,8 @@
 // timeline and Analyse say of the stop, the turn, the stages and the guard's cost, and what the
 // reader refuses. The recording is a small one written here by hand.
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveView } from "../src/live/LiveView";
@@ -14,7 +16,7 @@ import { runFacts } from "../src/live/moment";
 import { pathSaid } from "../src/live/RaceLine";
 import { readRecording, RecordingError } from "../src/live/recording";
 import type { Guard, Network, Recording, RecordingEvent, Step } from "../src/live/recording";
-import { COST_NOT_MEASURED, costSaid, hopInto, notReachedSentence, stageRuns, stoppedAt, stopsOf, stopsSentences, turnSentence } from "../src/live/stops";
+import { COST_NOT_MEASURED, costSaid, hopInto, notReachedSentence, stageNumber, stageRuns, stepAtStage, stoppedAt, stopsOf, stopsSentences, turnedFrom, turnSentence } from "../src/live/stops";
 import { alert, at, recording, step } from "./live-fixture";
 
 afterEach(() => {
@@ -56,8 +58,8 @@ const overSsh = { kind: "ssh", hops: [{ source: "attacker", target: "web", accou
 
 /**
  * A path of four steps through two stages. The account lock stopped step 2 at the SSH door, and the
- * attacker turned to the shop's door, where the lock stopped step 4. One planned step of each stage
- * was never reached, and the goal was not reached.
+ * attacker turned to the shop's door, where the lock stopped its second step, step 4 of the run. One
+ * planned step of each stage was never reached, and the goal was not reached.
  */
 function stoppedRun(): Recording {
   const steps: Step[] = [
@@ -141,10 +143,12 @@ describe("the head of a run a guard stopped", () => {
     unmount();
   });
 
-  it("says at the end that the goal was not reached, and every stop of each guard in one sentence", () => {
+  it("says at the end that the goal was not reached, and every stop of each guard in one sentence, each step by its place at its door", () => {
     const { container, unmount } = open(stoppedRun(), { step: "t2", at: 2, paused: true });
     expect(text(container, ".lv-winning")).toBe("The attacker did not reach its goal.");
-    expect(text(container, ".lv-path-where")).toBe("Wazuh's account lock on web stopped step 2 at the SSH door and step 4 at the shop's door.");
+    expect(text(container, ".lv-path-where")).toBe("Wazuh's account lock on web stopped step 2 at the SSH door and step 2 at the shop's door.");
+    // The timeline counts the steps of the run in the order they ran.
+    expect(text(container, ".lv-stepno b")).toBe("Step 4 of 4");
     expect(text(container, ".lv-path-detail")).toBe("No alert on any step.");
     unmount();
   });
@@ -166,10 +170,10 @@ describe("the head of a run a guard stopped", () => {
 });
 
 describe("the map of a run a guard stopped", () => {
-  it("tells the stop in a card at the host: where, by which guard, and in the guard's own words, with nothing about cost while the run plays", () => {
+  it("tells the stop in a card at the host: which step at which door, where, by which guard, and in the guard's own words, with nothing about cost while the run plays", () => {
     const { container, unmount } = open(stoppedRun(), { step: "s2", at: 1.5, paused: true });
     const card = container.querySelector(".lv-stop-card");
-    expect(card?.textContent).toBe("Stopped at web by Wazuh's account lock on webThe account webadmin had been locked on web, and web refused the login.");
+    expect(card?.textContent).toBe("Stopped step 2 at the SSH door, on web, by Wazuh's account lock on webThe account webadmin had been locked on web, and web refused the login.");
     expect(container.textContent).not.toContain("What it cost ordinary work");
     unmount();
   });
@@ -205,12 +209,13 @@ describe("the map of a run a guard stopped", () => {
     unmount();
   });
 
-  it("draws each stage's way in as a line of its own, named by the stage, with the numbers of its steps", () => {
+  it("draws each stage's way in as a line of its own, named by the stage, with the numbers its steps have at that door", () => {
     const { container, unmount } = open(stoppedRun(), { step: "t2", at: 2, paused: true });
     expect([...container.querySelectorAll(".lv-door-title")].map((title) => title.textContent)).toEqual(["The SSH door", "The shop's door"]);
-    expect([...container.querySelectorAll(".lv-hop-number")].map((numbers) => numbers.textContent)).toEqual(["1 · 2", "3 · 4"]);
+    expect([...container.querySelectorAll(".lv-hop-number")].map((numbers) => numbers.textContent)).toEqual(["1 · 2", "1 · 2"]);
+    expect(container.querySelectorAll(".lv-hop-number")[1]?.getAttribute("title")).toBe("The shop's door: step 1 and step 2, from attacker to web. Step 2 was stopped at web by Wazuh's account lock on web.");
     // A step stopped at the door keeps its number, marked as stopped.
-    expect([...container.querySelectorAll(".lv-hop-number .is-stopped")].map((number) => number.textContent)).toEqual(["2", "4"]);
+    expect([...container.querySelectorAll(".lv-hop-number .is-stopped")].map((number) => number.textContent)).toEqual(["2", "2"]);
     unmount();
   });
 
@@ -327,7 +332,7 @@ describe("the step's words, the timeline and Analyse", () => {
   it("say at the first step of the next stage which stop the attacker turned away from", () => {
     const { container, unmount } = open(stoppedRun(), { step: "t1", at: 0.5, paused: true });
     expect(text(container, ".lv-stage-chip")).toBe("The shop's door");
-    expect(text(container, ".lv-kicker-turn")).toBe("The attacker turned here after step 2 was stopped at the SSH door.");
+    expect(text(container, ".lv-kicker-turn")).toBe("The attacker turned here after step 2 at the SSH door was stopped.");
     unmount();
   });
 
@@ -348,7 +353,7 @@ describe("the step's words, the timeline and Analyse", () => {
     const rows = [...within(container).getByRole("group", { name: "The guards" }).querySelectorAll(".lv-gtab-row")];
     // The cost is the recording's own sentence, whole, and nothing else.
     expect(rows.map((row) => [text(row as HTMLElement, ".lv-gtab-name"), text(row as HTMLElement, ".lv-gtab-stops"), text(row as HTMLElement, ".lv-gcost")])).toEqual([
-      ["Wazuh's account lock on web", "step 2 at the SSH door and step 4 at the shop's door", "2 of 14 ordinary logins were refused."],
+      ["Wazuh's account lock on web", "step 2 at the SSH door and step 2 at the shop's door", "2 of 14 ordinary logins were refused."],
       ["The web firewall on web", "none", "Not measured in this run."],
     ]);
     const summary = within(container).getByRole("article", { name: "The whole run" });
@@ -366,10 +371,24 @@ describe("what a recording says of its stops, in words", () => {
     expect(stopsOf(value, Date.parse(at(21))).map((stop) => stop.label)).toEqual(["step 2"]);
     const [first, second] = stopsOf(value);
     if (!first || !second) throw new Error("fixture");
-    expect(stopsSentences([first, { ...second, guard: FIREWALL }])).toEqual(["Wazuh's account lock on web stopped step 2 at the SSH door.", "The web firewall on web stopped step 4 at the shop's door."]);
+    // A stop is named by its place in the run, and with its stage by its place among that stage's planned steps.
+    expect([second.label, second.place]).toEqual(["step 4", "step 2 at the shop's door"]);
+    expect(stopsSentences([first, { ...second, guard: FIREWALL }])).toEqual(["Wazuh's account lock on web stopped step 2 at the SSH door.", "The web firewall on web stopped step 2 at the shop's door."]);
     // A guard's name opens its sentence as the recording writes it, and a stop with no guard named is told by its step.
     expect(stopsSentences([{ ...first, guard: { ...LOCK, name: "fail2ban on web's SSH server" } }])).toEqual(["fail2ban on web's SSH server stopped step 2 at the SSH door."]);
-    expect(stopsSentences([{ ...first, guard: null, stage: null }])).toEqual(["Step 2 was stopped."]);
+    expect(stopsSentences([{ place: first.label, guard: null }])).toEqual(["Step 2 was stopped."]);
+  });
+
+  it("numbers a step at its stage by its place among the stage's planned steps, and with no plan by its place among the stage's steps that ran", () => {
+    const [, , turnedTo, stopped] = value.steps;
+    if (!turnedTo || !stopped) throw new Error("fixture");
+    expect([stageNumber(value, turnedTo), stageNumber(value, stopped)]).toEqual([1, 2]);
+    // The plan holds a step before t1 at the shop's door that did not run: t2 is still its third planned step.
+    const longer: Recording = { ...value, plan: [...(value.plan ?? []).slice(0, 3), { id: "t0", stage: "shop", title: "Look at the shop" }, ...(value.plan ?? []).slice(3)] };
+    expect([stageNumber(longer, stopped), stepAtStage(longer, stopped)]).toEqual([3, "step 3 at the shop's door"]);
+    expect(stageNumber({ ...value, plan: undefined }, stopped)).toBe(2);
+    // A step with no stage is named by its place in the run.
+    expect([stageNumber(value, { ...stopped, stage: undefined }), stepAtStage(value, { ...stopped, stage: undefined })]).toEqual([null, "step 4"]);
   });
 
   it("puts a stop at the host the recording names, else at the guard's host, else at the step's own", () => {
@@ -436,5 +455,29 @@ describe("the reader's check of what a recording says of its run", () => {
     ["a planned step in a stage the recording lacks", (value) => Object.assign(value.plan?.[2] ?? {}, { stage: "back door" }), 'Planned step "s3" names the stage "back door", which is not in the recording.'],
   ])("refuses %s, with a sentence that says what is wrong", (_what, change, sentence) => {
     expect(refusal(change)).toBe(sentence);
+  });
+});
+
+describe("the shipped run that Wazuh's account lock stopped at both doors (ssh-account)", { timeout: 60_000 }, () => {
+  // The lock stopped the second step at the SSH door; the attacker turned to the shop's door, where it stopped the
+  // third step, the fifth of the run.
+  const shipped = readRecording(JSON.parse(readFileSync(resolve(process.cwd(), "../bluefire/data/recordings/range-one-ssh-account.json"), "utf-8")));
+
+  it("names each stop with its door, by its place there, in the sentences, the turn and the doors on the map", () => {
+    expect(stopsSentences(stopsOf(shipped))).toEqual(["Wazuh's account lock on web stopped step 2 at the SSH door and step 3 at the shop's door."]);
+    const turnedTo = shipped.steps.find((item) => item.id === "t01");
+    expect(turnedTo ? turnedFrom(shipped, turnedTo)?.place : null).toBe("step 2 at the SSH door");
+    expect(stopAsk(shipped).doors.map((door) => [door.title, door.numbers])).toEqual([["The SSH door", "1 · 2"], ["The shop's door", "1 · 3"]]);
+  });
+
+  it("says them so on screen, while the timeline keeps the run's own order", () => {
+    const { container, unmount } = open(shipped, { step: "t03", at: 2, paused: true });
+    expect(text(container, ".lv-path-where")).toBe("Wazuh's account lock on web stopped step 2 at the SSH door and step 3 at the shop's door.");
+    expect(text(container, ".lv-stop-card .lv-stop-head")).toBe("Stopped step 3 at the shop's door, on web, by Wazuh's account lock on web");
+    expect(text(container, ".lv-stepno b")).toBe("Step 5 of 5");
+    unmount();
+    const turned = open(shipped, { step: "t01", at: 0.5, paused: true });
+    expect(text(turned.container, ".lv-kicker-turn")).toBe("The attacker turned here after step 2 at the SSH door was stopped.");
+    turned.unmount();
   });
 });
