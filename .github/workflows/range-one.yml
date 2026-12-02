@@ -379,7 +379,8 @@ jobs:
               {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               # shop-open again with one change: the manager loads the lab's file that raises two stock rules.
-              {"case": "shop-raised-rules", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False, "wazuh_raised_rules": "lab/rules/wazuh-raised/raised_rules.xml"},
+              # Its part of the scoreboard names shop-open as the case it is compared with ("against").
+              {"case": "shop-raised-rules", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False, "wazuh_raised_rules": "lab/rules/wazuh-raised/raised_rules.xml", "against": "shop-open"},
               {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "ssh-fail2ban", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "sshd", "waf_comparison": False},
@@ -1172,8 +1173,13 @@ jobs:
       # that the last job downloads no run folder. It is written and uploaded only once every
       # gate above has passed: the scoreboard holds no run that failed one.
       - name: Write this run's part of the scoreboard
+        env:
+          # Empty in every case but the one that raises stock Wazuh rules: there, shop-open.
+          AGAINST: ${{ matrix.against }}
         run: |
-          "$LAB" range scoreboard "$OUT/run" --out "$RUNNER_TEMP/scoreboard/scoreboard.json"
+          against=()
+          if [ -n "$AGAINST" ]; then against=(--against "$AGAINST"); fi
+          "$LAB" range scoreboard "$OUT/run" --out "$RUNNER_TEMP/scoreboard/scoreboard.json" "${against[@]}"
 
       - name: Upload this run's part of the scoreboard
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
