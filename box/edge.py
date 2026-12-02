@@ -404,7 +404,7 @@ class Recorder:
             if not toward_box:
                 line["passed"] = passed
                 # What the frame tells that the rules at the box's port look at, where it is not the box's own.
-                if self.box and seen.get("source") not in (None, self.box):
+                if self.box and seen["frame_type"] in ("ipv4", "arp") and seen.get("source") not in (None, self.box):
                     line["from_address"] = seen["source"]
                 own = hardware(self.box_hardware) if self.box_hardware is not None else None
                 for name in ("from_hardware", "sender_hardware"):

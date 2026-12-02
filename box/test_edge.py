@@ -237,11 +237,13 @@ class Rules(unittest.TestCase):
         self.recorder.frame(frame("172.17.0.2", GATEWAY, "tcp", 40000, 8787, flags=0x10), False, 1.1)
         self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40001, 8787, options=b"\x07\x01\x00\x00",
                                   sent_from=b"\x06" * 6), False, 1.2)
+        # The box's IPv6 addresses are its own, though not the one the rules know: IPv6 never passes.
+        self.recorder.frame(ipv6("fe80::5054:ff:febf:2", "ff02::2", 58, struct.pack("!BBHI", 133, 0, 0, 0)), False, 1.3)
         opened = [line for line in self.lines if line["event"] == "open"]
         self.assertEqual([(line["passed"], line.get("from_address"), line.get("from_hardware"), line.get("ip_options"))
                           for line in opened],
                          [(True, None, None, None), (False, "172.17.0.2", None, None),
-                          (False, None, "06:06:06:06:06:06", True)])
+                          (False, None, "06:06:06:06:06:06", True), (False, None, None, None)])
 
     def test_the_last_line_says_what_was_judged_dropped_beside_what_the_kernel_and_the_rules_counted(self):
         self.recorder.frame(frame(BOX, TARGET, "udp", 40000, 53), False, 1.0)

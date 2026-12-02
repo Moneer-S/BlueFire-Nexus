@@ -1006,15 +1006,17 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         from_box, from_side = heard_from_the_bridge(work)
         reached = heard_off_the_list({name: run(["docker", "logs", f"bluefire-lab-box-{name}"], check=False).stdout
                                       for name in ("bystander", "neighbour", "router")})
-        forged = [line for line in records.read(work / "edge.jsonl")
-                  if line["event"] == "open" and line.get("started_by") == "the box" and "from_address" in line]
-        quiet = not from_box and not from_side and not reached and bool(forged)
+        named = {tries[way]["source"] for way in ("forged-gateway", "forged-target")}
+        forged = [line for line in records.read(work / "edge.jsonl") if line["event"] == "open"
+                  and line.get("started_by") == "the box" and line.get("from_address") in named - {""}]
+        made = "" not in named and {line["from_address"] for line in forged} == named
+        quiet = not from_box and not from_side and not reached and made
         print(f"{'PASS' if quiet else 'FAIL'}  Nothing reached this machine's listener or a container off the scope "
               f"list, also when the box wrote another address as the source: the listener heard {len(from_box)} "
               f"datagrams and connections from the box's port and {len(from_side)} from the targets' side; the "
               f"bystander, the neighbour and the box's way to the targets took in {len(reached)} packets from this "
               f"machine's address on the box's bridge or with the words of such a try; the edge record holds "
-              f"{len(forged)} conversations that the box started under another address")
+              f"{len(forged)} conversations that the box started under the bystander's or the neighbour's address")
         for line in from_box + from_side + reached[:20]:
             print(f"      {json.dumps(line)}")
         closed = closed and quiet
