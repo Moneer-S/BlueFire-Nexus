@@ -1304,16 +1304,17 @@ def ordinary_requests(activity: Activity, counted: dict, target: str) -> tuple[d
     )
 
 
-def refused_words(line: dict, minutes: object) -> str:
+def refused_words(line: dict, minutes: float) -> str:
     """How a guard's cost sentence opens: how many of the ordinary tries were refused, in how long a day.
 
     `line` is `ordinary_logins` or the first part of `ordinary_requests`. The
-    length of the ordinary day is said with the count, since a guard that acts
-    late in a day costs a short day nothing.
+    length of the ordinary day is always said with the count: the day ends
+    when the path does, and a guard that acts late in a day costs a short day
+    nothing, so two costs compare only with their days beside them.
     """
 
     tried, refused, what = line["tried"], line["refused"], line["what"]
-    day = f" in the {minutes} minutes of this run's ordinary day" if minutes else ""
+    day = f" in the {minutes} minutes of this run's ordinary day"
     if refused:
         return f"{refused} of the {tried} ordinary {what} were refused{day}"
     return f"None of the {tried} ordinary {what} was refused{day}"

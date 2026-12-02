@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -511,7 +512,7 @@ def test_opened_and_reopened_pull_requests_select_by_the_whole_pull_request(
         "lab/tests/test_range_path_case_gate.py",
         [
             "lab/tests/test_range_fail2ban.py",
-            "lab/tests/test_range_waf_levels_gate.py",
+            "lab/tests/test_range_modsecurity.py",
             "lab/tests/conftest.py",
         ],
         "lab/tests/fixtures/range/ecs/run.json",
@@ -557,17 +558,10 @@ def test_push_outside_the_lab_starts_no_case_in_a_pull_request_that_changed_the_
     assert selected_matrix(tmp_path) == {"include": []}
 
 
-@pytest.mark.parametrize(
-    "changed_path",
-    [
-        "lab/bluefire_lab/range/fail2ban.py",
-        "lab/tests/range_fail2ban.py",
-    ],
-)
-def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, changed_path: str) -> None:
+def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
-        changed_path,
+        "lab/bluefire_lab/range/fail2ban.py",
         message="[skip ci] does not skip changed-file selection",
     )
 
@@ -575,19 +569,20 @@ def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, 
     assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
 
 
-@pytest.mark.parametrize(
-    "changed_path",
-    [
-        "lab/bluefire_lab/range/modsecurity.py",
-        "lab/tests/range_web_firewall.py",
-        "lab/tests/range_waf_levels.py",
-    ],
-)
-def test_web_firewall_only_push_selects_only_the_four_short_cases(tmp_path: Path, changed_path: str) -> None:
-    result = run_case_selector(tmp_path, changed_path)
+def test_web_firewall_only_push_selects_only_the_four_short_cases(tmp_path: Path) -> None:
+    result = run_case_selector(tmp_path, "lab/bluefire_lab/range/modsecurity.py")
 
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {"include": SHORT_CASES}
+
+
+def test_every_single_file_that_the_table_names_exists() -> None:
+    # A row that still names a removed file is the next contributor's wrong example.
+    table = case_selector_source().split("table = (", 1)[1].split("if not {case for row in table", 1)[0]
+    named = re.findall(r'"((?:lab|\.github)/[^"*]+)"', table)
+
+    assert "lab/bluefire_lab/range/fail2ban.py" in named and "lab/range/seal-check.yaml" in named
+    assert [name for name in named if not (ROOT / name).is_file()] == []
 
 
 @pytest.mark.parametrize(
@@ -619,7 +614,7 @@ def test_moved_file_counts_under_both_of_its_names(tmp_path: Path) -> None:
 def test_provider_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
-        "lab/tests/range_fail2ban.py",
+        "lab/bluefire_lab/range/fail2ban.py",
         prior_changed_path="lab/bluefire_lab/range/build.py",
     )
 
@@ -645,7 +640,7 @@ def test_push_with_shared_and_provider_changes_adds_the_cases_of_both(tmp_path: 
 def test_waf_gate_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
-        "lab/tests/range_waf_levels.py",
+        "lab/bluefire_lab/range/modsecurity.py",
         prior_changed_path="lab/bluefire_lab/range/engine.py",
     )
 
@@ -657,7 +652,7 @@ def test_mixed_provider_groups_add_the_cases_of_both(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
         [
-            "lab/tests/range_waf_levels.py",
+            "lab/bluefire_lab/range/modsecurity.py",
             "lab/bluefire_lab/range/fail2ban.py",
         ],
     )

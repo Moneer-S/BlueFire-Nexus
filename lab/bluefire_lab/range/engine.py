@@ -3731,7 +3731,8 @@ class Run:
 
         record = self.manifest.get("activity")
         counted = record.get("jobs") if isinstance(record, dict) else None
-        if not self.spec.activity or not counted or not record.get("stop"):
+        # A count of refused tries says nothing without the length of the day it was counted over.
+        if not self.spec.activity or not counted or not record.get("stop") or not record.get("minutes"):
             return
         jobs = self.spec.activity
         raw = self.out / "raw" / "hosts"
@@ -3793,7 +3794,7 @@ class Run:
                 }
             else:
                 entry["cost"] = {
-                    "plain": activity.refused_words(line, record.get("minutes")) + cause + ".",
+                    "plain": activity.refused_words(line, record["minutes"]) + cause + ".",
                     "ordinary": [line],
                 }
         self.write()

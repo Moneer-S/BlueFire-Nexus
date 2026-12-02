@@ -391,20 +391,18 @@ jobs:
               ("what only the jobs atomic-parity and seal read",
                ("lab/range/atomic_parity.py", "lab/range/argv_stub.py", "lab/range/seal-check.yaml"), none),
               ("stock fail2ban",
-               ("lab/bluefire_lab/range/fail2ban.py", "lab/tests/range_fail2ban.py"),
+               ("lab/bluefire_lab/range/fail2ban.py",),
                ("ssh-fail2ban", "shop-fail2ban")),
               # The four cases that a response ends early, so their jobs are the short ones.
               ("the web firewall",
-               ("lab/bluefire_lab/range/modsecurity.py", "lab/tests/range_web_firewall.py",
-                "lab/tests/range_waf_levels.py"),
+               ("lab/bluefire_lab/range/modsecurity.py",),
                ("ssh-account", "both-guards", "shop-waf-pl1", "shop-waf-pl2")),
               ("the SSH account response",
                ("lab/bluefire_lab/range/active_response.py",
                 "lab/bluefire_lab/range/end_account_sessions.py"),
                ("ssh-account", "both-guards")),
               # Everything else under lab/, and this workflow: two of the short cases, which
-              # between them take both routes, the account response, the firewall's block and
-              # both firewall gates.
+              # between them take both routes, the account response and the firewall's block.
               ("what every case runs through", ("lab/*", ".github/workflows/range-one.yml"),
                ("ssh-account", "shop-waf-pl1")),
           )

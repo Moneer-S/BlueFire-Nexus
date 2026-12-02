@@ -306,6 +306,22 @@ def test_a_cost_that_was_not_counted_gives_no_number(tmp_path: Path) -> None:
     assert all(guard["cost"]["plain"].startswith("Not measured: ") for guard in run.manifest["guards"])
 
 
+def test_a_cost_is_never_written_without_the_length_of_its_ordinary_day(tmp_path: Path) -> None:
+    # The day ends when the path does, so a count compares with another only beside its minutes.
+    run = a_run(tmp_path, fail2ban_mode=fail2ban.SSHD, web_firewall_mode=modsecurity.BLOCKING)
+    counted(run, refused={})
+    run.record_guards()
+    assert all(
+        "minutes of this run's ordinary day" in guard["cost"]["plain"] for guard in run.manifest["guards"]
+    )
+
+    unknown = a_run(tmp_path / "unknown", fail2ban_mode=fail2ban.SSHD, web_firewall_mode=modsecurity.BLOCKING)
+    counted(unknown, refused={})
+    unknown.manifest["activity"]["minutes"] = None
+    unknown.record_guards()
+    assert [guard["cost"] for guard in unknown.manifest["guards"]] == [UNMEASURED, UNMEASURED]
+
+
 def test_the_summary_says_where_each_guard_stopped_the_path_and_what_it_cost(tmp_path: Path) -> None:
     run = a_run(tmp_path, fail2ban_mode=fail2ban.SSHD)
     counted(run, refused={})
