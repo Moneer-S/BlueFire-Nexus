@@ -20,8 +20,8 @@ It reads only what the run already holds:
   from it, and the programs started in its SSH sessions.
 
 The file holds one JSON object a line with `time`, `host` and `event`. A
-`connection` has `address`, `port` and `from`; anything else has `text` in
-plain words. Times are UTC with milliseconds. The capture, the hosts' logs and
+`connection` has `address`, `port`, `from` and `from_port`; anything else has
+`text` in plain words. Times are UTC with milliseconds. The capture, the hosts' logs and
 the manager all read the clock of the machine that hosts the range, because
 its containers share that machine's kernel, so these times can be laid beside
 those of records made outside the range on the same machine.
@@ -133,6 +133,7 @@ def connections(folder: Path, attacker: set[str], own: dict[str, set[str]], insi
                     "address": destination["ip"],
                     "port": destination.get("port"),
                     "from": source["ip"],
+                    "from_port": source.get("port"),
                 }
             else:
                 where = f"{destination.get('ip')}" + (

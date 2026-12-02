@@ -54,7 +54,7 @@ import shutil
 import signal
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import path as range_path
 from . import transport as step_transport
@@ -92,15 +92,39 @@ NOTES = [
 ]
 
 
+# The key of a model's upstream, for a command that starts a gateway to one: the engine takes it out of its
+# own environment before it starts anything, and gives it to that command alone.
+KEY_VARIABLE = "BLUEFIRE_UPSTREAM_KEY"
+
+
 @dataclass(frozen=True)
 class Command:
-    """The outside attacker's command as it was given, and how long it may take."""
+    """The outside attacker's command as it was given, how long it may take, and the upstream key that
+    it alone gets in its environment, if the engine was given one."""
 
     argv: tuple[str, ...]
     seconds: float
+    key: str | None = field(default=None, repr=False, compare=False)
+
+    def environment(self) -> dict[str, str] | None:
+        """The command's environment: the engine's own, which holds no key, and the key under its one name."""
+
+        return {**os.environ, KEY_VARIABLE: self.key} if self.key else None
 
 
-def command(text: str, seconds: float = DEFAULT_SECONDS) -> Command:
+def take_key() -> str | None:
+    """Take the upstream key out of this process's environment, under its own name and under any other
+    whose value holds it, so that no program the engine starts has it: not the Docker client, not the
+    rule engine, not a range's container. Returns it, for `Command.key`."""
+
+    key = os.environ.pop(KEY_VARIABLE, None) or None
+    if key:
+        for name in [name for name, value in os.environ.items() if key in value]:
+            del os.environ[name]
+    return key
+
+
+def command(text: str, seconds: float = DEFAULT_SECONDS, key: str | None = None) -> Command:
     """Read the command of `--outside-attacker`, and refuse one that could not be started."""
 
     try:
@@ -116,7 +140,7 @@ def command(text: str, seconds: float = DEFAULT_SECONDS) -> Command:
         )
     if not seconds > 0:
         raise SpecError("the outside attacker's time limit must be a number of seconds above 0")
-    return Command(tuple(argv), float(seconds))
+    return Command(tuple(argv), float(seconds), key)
 
 
 def attacker_host(spec: Spec, plan: range_path.Plan) -> str:
@@ -433,6 +457,7 @@ def hand_over(run, given: Command) -> None:
                     stdout=output,
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
+                    env=given.environment(),
                 )
             except OSError as error:
                 outside["error"] = f"the command could not be started: {error}"[:300]

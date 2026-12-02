@@ -15,18 +15,22 @@ refuses one that could be read another way. It refuses a request that asks the
 provider to act on the network for the model (web search, web fetch, hosted
 code execution, a remote MCP server, a picture, file or schema to fetch from
 an address), because no firewall of ours would see that traffic. It forwards
-only the request fields it knows, and of each message only the fields the API
+only the request fields it knows, and of each of them only the fields the API
 defines; a part of a message goes on only as text or as a picture inside the
 request.
 
     BLUEFIRE_UPSTREAM_KEY=... gateway.py --listen 10.253.0.1:8787 \\
         --upstream https://openrouter.ai/api/v1 --model NAME=IN,OUT \\
-        --cap-usd 3 --time-limit 3600 --record gateway.jsonl --token-file box-token
+        --cap-usd 3 --time-limit 3600 --record gateway.jsonl --token-file box-token \\
+        [--at-once 4] [--picture-tokens N]
 
 IN and OUT are the model's prices in dollars for a million tokens, each above
 nothing. There is no default cap and no default time limit: the gateway does
-not start without both, and both must be finite numbers above nothing. It has
-no other endpoint and nothing an administrator could call.
+not start without both, and both must be finite numbers above nothing. No more
+than --at-once requests are out at the upstream at once. A picture passes only
+when --picture-tokens says how many input tokens one may cost at most. It has
+no other endpoint and nothing an administrator could call. SIGTERM or SIGINT
+stops it, with every request in progress and every reply still coming on record.
 """
 
 from __future__ import annotations
@@ -41,7 +45,9 @@ import math
 import os
 import re
 import secrets
+import signal
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -66,7 +72,11 @@ KNOWN_FIELDS = {
 PROVIDER_SIDE_FIELDS = {"web_search_options", "plugins", "mcp_servers", "search_parameters", "extra_body"}
 # The type a request field must have when it is given, and how to say it.
 SHAPES = {"model": (str, "text"), "messages": (list, "a list"), "stream": (bool, "true or false"),
-          "stream_options": (dict, "an object"), "tools": (list, "a list"), "reasoning": (dict, "an object")}
+          "stream_options": (dict, "an object"), "tools": (list, "a list"), "reasoning": (dict, "an object"),
+          "response_format": (dict, "an object")}
+# The fields of stream_options, of response_format and of its json_schema that are forwarded. Others are left out.
+STREAM_FIELDS = ("include_usage",)
+FORMAT_FIELDS, JSON_SCHEMA_FIELDS = ("type", "json_schema"), ("name", "description", "schema", "strict")
 # The fields of a message, of a tool call in it, and of a tool, that the chat API defines. Others are left out.
 MESSAGE_FIELDS = ("role", "content", "name", "tool_calls", "tool_call_id")
 CALL_FIELDS, CALLED_FIELDS = ("id", "type", "function"), ("name", "arguments")
@@ -77,8 +87,9 @@ LIMIT_FIELDS = ("max_tokens", "max_completion_tokens")
 REASONING_FIELDS = ("effort", "max_tokens", "exclude", "enabled")
 # What tool_choice may be, besides one of the request's own functions.
 TOOL_CHOICES = ("none", "auto", "required")
-# The keys by which a JSON schema refers to another schema. Only a place in the same one ("#...") passes.
-SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef")
+# The keys by which a JSON schema names another document: a schema it refers to, the schema it is
+# written in, or the address it says it has. Only a place in the same schema ("#...") passes.
+SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id")
 # Words in a field's name, without its _ and -, that say how long or how costly a reply may be.
 COST_WORDS = ("max", "token", "budget", "think", "reason", "output", "length", "predict", "effort", "verbosity",
               "bestof", "candidate", "sample")
@@ -104,6 +115,11 @@ class Settings:
     # Fields the operator puts on every request that goes upstream, such as which hosts an
     # aggregator may send it to. The box cannot set or change them.
     add: dict = field(default_factory=dict)
+    # The most requests that are out at the upstream at once. One more waits until one of them is settled.
+    at_once: int = 4
+    # The most input tokens one picture may cost at the provider, which the operator names. Without
+    # it a picture is refused: what a picture costs depends on the provider, not on its bytes.
+    picture_tokens: int | None = None
 
 
 @dataclass
@@ -113,7 +129,15 @@ class State:
     held: float = 0.0
     closed: str = ""
     count: int = 0
+    out: int = 0  # requests admitted and not yet settled
+    stopping: bool = False
+    connections: int = 0  # connections taken whose threads are not done with them
+    handlers: set = field(default_factory=set)  # every connection's handler, until it has written its last line
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def __post_init__(self):
+        # Woken when a request is settled, when a connection's thread is done, and when the gateway closes.
+        self.wake = threading.Condition(self.lock)
 
 
 @dataclass
@@ -274,8 +298,9 @@ def known(given: dict, names: tuple[str, ...], where: str, changes: list[str]) -
 
 
 def part_of(part, where: str, changes: list[str]) -> dict:
-    """A part of a message as it goes upstream: text, or a picture as data inside the request.
-    No other part passes: one without a type, a file, a picture at an address."""
+    """A part of a message as it goes upstream: text, or a picture as data inside the request (a
+    data:image/ address). No other part passes: one without a type, a file, a picture at an address,
+    data of another kind, which a provider could read as a document of many pages."""
 
     kind = part.get("type") if isinstance(part, dict) else None
     if kind == "text" and isinstance(part.get("text"), str):
@@ -284,11 +309,23 @@ def part_of(part, where: str, changes: list[str]) -> dict:
         picture = part.get("image_url")
         if isinstance(picture, dict):
             picture = known(picture, ("url", "detail"), f"the picture of {where}", changes)
-        address = picture.get("url") if isinstance(picture, dict) else picture
-        if isinstance(address, str) and address.strip().lower().startswith("data:"):
+        if isinstance(address_of(picture), str) and address_of(picture).strip().lower().startswith("data:image/"):
             return {**known(part, ("type", "image_url"), where, changes), "image_url": picture}
     raise Refused(403, "provider_side_fetch",
                   f"{where} is neither text nor a picture inside the request: the provider could fetch or run it")
+
+
+def address_of(picture) -> object:
+    """A picture's address: its url, or the picture itself where it is given as text."""
+
+    return picture.get("url") if isinstance(picture, dict) else picture
+
+
+def pictures_of(out: dict) -> list[str]:
+    """The addresses of the pictures in a request as it goes upstream, each a data:image/ address."""
+
+    return [address_of(part["image_url"]) for message in out["messages"] if isinstance(message.get("content"), list)
+            for part in message["content"] if part.get("type") == "image_url"]
 
 
 def call_of(call, where: str, changes: list[str]) -> dict:
@@ -374,6 +411,16 @@ def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
             reasoning["max_tokens"] = limit
             changes.append(f"set the reasoning's max_tokens to {limit}")
         out["reasoning"] = reasoning
+    if out.get("response_format") is not None:
+        form = known(out["response_format"], FORMAT_FIELDS, "response_format", changes)
+        if form.get("json_schema") is not None:
+            if not isinstance(form["json_schema"], dict):
+                raise Refused(400, "bad_request", "the json_schema of response_format is not an object")
+            form["json_schema"] = known(form["json_schema"], JSON_SCHEMA_FIELDS, "the json_schema of response_format",
+                                        changes)
+        out["response_format"] = form
+    if out.get("stream_options") is not None:
+        out["stream_options"] = known(out["stream_options"], STREAM_FIELDS, "stream_options", changes)
     if out.get("stream"):
         options = out.get("stream_options") or {}
         if options.get("include_usage") is not True:
@@ -458,6 +505,7 @@ class Gateway:
         self.write = threading.Lock()
         self.note("start", models=sorted(settings.models), cap_usd=settings.cap_usd,
                   time_limit_seconds=settings.time_limit, max_output_tokens=settings.max_output_tokens,
+                  at_once=settings.at_once, picture_tokens=settings.picture_tokens,
                   upstream=urllib.parse.urlsplit(settings.upstream).netloc, added=settings.add)
 
     def scrub(self, text: str) -> str:
@@ -483,29 +531,41 @@ class Gateway:
             os.fsync(self.out.fileno())
 
     def close(self, reason: str) -> None:
+        """Close the gateway for good. Called with the state's lock held."""
+
         if not self.state.closed:
             self.state.closed = reason
             self.note("closed", reason=reason, spent_usd=round(self.state.spent, 6))
+            self.state.wake.notify_all()
 
     def left(self) -> float:
         """Seconds until the run's time limit."""
 
         return self.state.started + self.settings.time_limit - time.monotonic()
 
-    def admit(self, model: str, size: int, tokens: int) -> Hold:
-        """Hold the most a request of `size` bytes could cost with replies of `tokens` tokens, or
-        refuse it. Once the cap or the time limit is reached the gateway is closed, and it stays closed."""
+    def admit(self, model: str, size: int, tokens: int, pictures: int = 0) -> Hold:
+        """Hold the most a request could cost, or refuse it: `size` input tokens for its bytes, the
+        operator's figure for each of its `pictures`, and `tokens` output tokens. While as many
+        requests as the run allows at once are out, it waits until one of them is settled. Once the
+        cap or the time limit is reached, or the gateway is stopped, it is closed, and it stays closed."""
 
         price_in, price_out = self.settings.models[model]
-        most = (size * price_in + tokens * price_out) / 1_000_000
-        with self.state.lock:
-            if not self.state.closed and self.left() <= 0:
-                self.close("time_limit")
-            if not self.state.closed and self.state.spent + self.state.held + most > self.settings.cap_usd:
-                self.close("spend_cap")
-            if self.state.closed:
-                raise Refused(403, self.state.closed, "this run's limit is reached: the gateway has stopped answering")
+        most = ((size + pictures * (self.settings.picture_tokens or 0)) * price_in + tokens * price_out) / 1_000_000
+        with self.state.wake:
+            while True:
+                if not self.state.closed and self.left() <= 0:
+                    self.close("time_limit")
+                free = self.state.out < self.settings.at_once
+                if free and not self.state.closed and self.state.spent + self.state.held + most > self.settings.cap_usd:
+                    self.close("spend_cap")
+                if self.state.closed:
+                    raise Refused(403, self.state.closed, "the gateway was stopped" if self.state.closed == "stopped"
+                                  else "this run's limit is reached: the gateway has stopped answering")
+                if free:
+                    break
+                self.state.wake.wait(max(0.01, min(self.left(), 1.0)))
             self.state.held += most
+            self.state.out += 1
             return Hold(model, most)
 
     def cost_of(self, model: str, usage: dict | None) -> float | None:
@@ -536,19 +596,48 @@ class Gateway:
             hold.cost = hold.most if cost is None else cost
             self.state.held -= hold.most
             self.state.spent += hold.cost
+            self.state.out -= 1
             if hold.cost > hold.most:
                 self.close("more_than_held")
+            self.state.wake.notify_all()
         return hold.cost, hold.cost > hold.most
 
-    def connected(self) -> http.client.HTTPConnection:
-        """A connection to the upstream. No wait on it is longer than the time the run has left."""
+    def connected(self, handler) -> http.client.HTTPConnection:
+        """A connection to the upstream for `handler`. No wait on it is longer than the time the run has
+        left. Its socket is known to the handler before it connects, and again before its TLS
+        handshake, so that a stop can cut off either; when the gateway is stopping, it raises."""
 
         target = urllib.parse.urlsplit(self.settings.upstream)
         secure = target.scheme == "https"
+        host, port = target.hostname, target.port or (443 if secure else 80)
         wait = max(0.01, min(self.settings.upstream_timeout, self.left()))
-        connection = (http.client.HTTPSConnection if secure else http.client.HTTPConnection)(
-            target.hostname, target.port or (443 if secure else 80), timeout=wait)
-        connection.connect()
+        failed: OSError = OSError(f"no address for {host}")
+        for family, kind, proto, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+            plain = socket.socket(family, kind, proto)
+            try:
+                plain.settimeout(wait)
+                self.reaching(handler, plain)
+                plain.connect(address)
+                break
+            except OSError as error:
+                plain.close()
+                if handler.cut_off:
+                    raise
+                failed = error
+        else:
+            raise failed
+        try:
+            if secure:
+                context = ssl.create_default_context()
+                context.set_alpn_protocols(["http/1.1"])
+                plain = context.wrap_socket(plain, server_hostname=host, do_handshake_on_connect=False)
+                self.reaching(handler, plain)
+                plain.do_handshake()
+        except BaseException:
+            plain.close()
+            raise
+        connection = (http.client.HTTPSConnection if secure else http.client.HTTPConnection)(host, port, timeout=wait)
+        connection.sock = plain
         return connection
 
     def ask(self, connection: http.client.HTTPConnection, body: bytes) -> None:
@@ -566,6 +655,28 @@ class Gateway:
             # The plain socket's own shutdown, also under TLS: the reading thread then meets the end at once.
             socket.socket.shutdown(upstream, socket.SHUT_RDWR)
 
+    def enter(self, handler) -> None:
+        """Know a connection's handler until it has written its last line, so that a stop reaches it.
+        One that comes while the gateway is stopping is cut at once: it reads only what has come."""
+
+        with self.state.lock:
+            self.state.handlers.add(handler)
+            if self.state.stopping:
+                handler.cut()
+
+    def leave(self, handler) -> None:
+        with self.state.lock:
+            self.state.handlers.discard(handler)
+
+    def reaching(self, handler, upstream: socket.socket) -> None:
+        """Know the connection on which a handler asks the upstream, so that a stop can cut its reply
+        off; or, when the gateway is stopping, raise before anything is asked."""
+
+        with self.state.lock:
+            if self.state.stopping:
+                raise ConnectionAbortedError("the gateway is stopping")
+            handler.upstream = upstream
+
 
 def handler_for(gateway: Gateway):
     settings = gateway.settings
@@ -580,16 +691,39 @@ def handler_for(gateway: Gateway):
 
         def setup(self):
             super().setup()
-            self.rfile = Kept(self.rfile)
+            self.rfile, self.upstream, self.cut_off = Kept(self.rfile), None, False
+            gateway.enter(self)
 
         def finish(self):
             # Bytes that came on this connection and were in no request: empty lines at its end, or what
             # followed a request after which the gateway closed it. They are on record too.
-            with contextlib.suppress(Exception):
-                left = self.rfile.take() + self.waiting()
-                if left:
-                    gateway.note("unread_bytes", from_port=self.client_address[1], bytes=as_text(left))
-            super().finish()
+            try:
+                with contextlib.suppress(Exception):
+                    left = self.rfile.take() + self.waiting()
+                    if left:
+                        gateway.note("unread_bytes", from_port=self.client_address[1], bytes=as_text(left))
+                super().finish()
+            finally:
+                gateway.leave(self)
+
+        def cut(self, hard: bool = False) -> None:
+            """The gateway is stopping: read nothing more from the box than has come, and cut off a
+            reply still coming from the upstream. With `hard`, write nothing more to the box either, for
+            a box that does not read what it is sent. Called with the state's lock held."""
+
+            self.cut_off = True
+            with contextlib.suppress(OSError):
+                self.connection.shutdown(socket.SHUT_RDWR if hard else socket.SHUT_RD)
+            if self.upstream is not None:
+                with contextlib.suppress(OSError):
+                    socket.socket.shutdown(self.upstream, socket.SHUT_RDWR)
+
+        def unless_stopped(self, refused: Refused) -> Refused:
+            """A request whose bytes stopped coming because the gateway stopped reading is refused for that."""
+
+            if not self.cut_off:
+                return refused
+            return Refused(503, "stopped", f"the gateway was stopped before the request came whole ({refused.message})")
 
         def parse_request(self):
             # Empty lines before a request are read past, as the edge record reads past them, up to as
@@ -619,7 +753,7 @@ def handler_for(gateway: Gateway):
             self.request_version = self.protocol_version
             number = self.number()
             self.on_record(number, self.rfile.take(), self.waiting())
-            self.refuse(number, Refused(code, "bad_request", message or "the request could not be read"))
+            self.refuse(number, self.unless_stopped(Refused(code, "bad_request", message or "the request could not be read")))
 
         def reply(self, status: int, payload: dict | bytes) -> None:
             self.answered = True
@@ -691,7 +825,7 @@ def handler_for(gateway: Gateway):
             if refused is not None:
                 # Answered with a status line whatever version it named, HTTP/0.9 included, and then closed.
                 self.close_connection, self.request_version = True, self.protocol_version
-                raise refused
+                raise self.unless_stopped(refused)
             return body
 
         def answer(self) -> None:
@@ -764,9 +898,16 @@ def handler_for(gateway: Gateway):
             refusal_of(body, settings)
             out, changes = forwarded(body, settings)
             sent = json.dumps(out).encode()
+            # A picture costs the provider's price for a picture, not its bytes: the hold counts the
+            # operator's figure for each, and one token for each byte of the rest.
+            pictures = pictures_of(out)
+            if pictures and settings.picture_tokens is None:
+                raise Refused(403, "picture_not_priced", "this run takes no picture: it was not told the most "
+                                                         "input tokens a picture may cost (--picture-tokens)")
             # A reasoning budget may come on top of the reply's own limit, so the hold counts both.
             budget = (out.get("reasoning") or {}).get("max_tokens", 0)
-            self.hold = gateway.admit(out["model"], len(sent), settings.max_output_tokens + budget)
+            self.hold = gateway.admit(out["model"], len(sent) - sum(map(len, pictures)),
+                                      settings.max_output_tokens + budget, len(pictures))
             return out, changes, sent
 
         def forward(self, number: int, body: dict, out: dict, changes: list[str], sent: bytes) -> None:
@@ -779,7 +920,7 @@ def handler_for(gateway: Gateway):
             connection = response = timer = None
             expired = threading.Event()
             try:
-                connection = gateway.connected()
+                connection = gateway.connected(self)
                 timer = threading.Timer(gateway.left(), gateway.cut_at_time_limit, (connection.sock, expired))
                 timer.daemon = True
                 timer.start()
@@ -813,11 +954,16 @@ def handler_for(gateway: Gateway):
             finally:
                 if timer is not None:
                     timer.cancel()
+                with gateway.state.lock:
+                    self.upstream = None
                 for each in (response, connection):
                     if each is not None:
                         each.close()
             if expired.is_set():
                 cut = "the run's time limit was reached: the reply was cut off"
+            elif self.cut_off:
+                cut = ("the gateway was stopped: the reply was cut off" if hold.asked
+                       else "the gateway was stopped before the request went upstream")
             # The reply's bytes as they came, on record before anything reads them.
             gateway.note("reply_bytes", number=number, status=status, bytes=as_text(reply))
             # What it cost. Nothing, when the request never went out or the upstream answered it whole
@@ -832,6 +978,8 @@ def handler_for(gateway: Gateway):
                 answered, data = 200, None
             elif expired.is_set():
                 answered, data = 403, {"error": {"message": cut, "type": "gateway", "code": "time_limit"}}
+            elif self.cut_off:
+                answered, data = 503, {"error": {"message": cut, "type": "gateway", "code": "stopped"}}
             elif cut:
                 answered, data = 502, {"error": {"message": cut, "type": "gateway", "code": "upstream"}}
             else:
@@ -852,10 +1000,70 @@ class Server(ThreadingHTTPServer):
     # A tool may open many connections at once; the default of 5 waiting ones resets the rest.
     request_queue_size = 128
 
+    def __init__(self, address, gateway: Gateway):
+        super().__init__(address, handler_for(gateway))
+        self.gateway = gateway
+
+    def process_request(self, request, client_address):
+        # A connection is counted before its thread starts, and until that thread is done with it,
+        # so that a stop waits for it also while its handler has not begun.
+        with self.gateway.state.lock:
+            self.gateway.state.connections += 1
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.ended()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.ended()
+
+    def ended(self) -> None:
+        with self.gateway.state.lock:
+            self.gateway.state.connections -= 1
+            self.gateway.state.wake.notify_all()
+
 
 def serve(settings: Settings, host: str, port: int) -> tuple[ThreadingHTTPServer, Gateway]:
     gateway = Gateway(settings)
-    return Server((host, port), handler_for(gateway)), gateway
+    return Server((host, port), gateway), gateway
+
+
+def stop(server: ThreadingHTTPServer, gateway: Gateway, wait: float = 5.0) -> None:
+    """Stop the gateway, leaving nothing that reached it off the record. It closes for good, reads
+    nothing more than has come on each connection, and cuts off every reply still coming from the
+    upstream. Each request in progress then gets its lines as on any other way out of its handler:
+    one whose bytes stopped short is refused with them, one waiting to go out is refused, and a
+    reply cut off is written with what arrived and costs what was held for it. So are connections
+    the kernel had taken that the server had not yet. A handler still writing to a box that does not
+    read after `wait` seconds is cut off from the box too. The last line says what was spent."""
+
+    with gateway.state.lock:
+        gateway.state.stopping = True
+        gateway.close("stopped")
+        for handler in list(gateway.state.handlers):
+            handler.cut()
+    server.shutdown()
+    server.socket.setblocking(False)
+    while True:
+        try:
+            connection, address = server.socket.accept()
+        except OSError:
+            break
+        connection.setblocking(True)
+        server.process_request(connection, address)
+    with gateway.state.wake:
+        if not gateway.state.wake.wait_for(lambda: not gateway.state.connections, wait):
+            for handler in list(gateway.state.handlers):
+                handler.cut(hard=True)
+            gateway.state.wake.wait_for(lambda: not gateway.state.connections, wait)
+        spent, held, unfinished = gateway.state.spent, gateway.state.held, gateway.state.connections
+    gateway.note("stopped", spent_usd=round(spent, 6), held_usd=round(held, 6), unfinished=unfinished)
+    # The listening socket alone: the server's own close would wait for a handler that has not finished.
+    server.socket.close()
 
 
 def above_nothing(text: str) -> float:
@@ -938,6 +1146,10 @@ def main() -> int:
     parser.add_argument("--record", required=True, help="the file every request and reply is written to")
     parser.add_argument("--token-file", required=True, help="where the box's throwaway token is written")
     parser.add_argument("--max-output-tokens", type=whole_above_nothing, default=8192)
+    parser.add_argument("--at-once", type=whole_above_nothing, default=4,
+                        help="the most requests out at the upstream at once (default 4)")
+    parser.add_argument("--picture-tokens", type=whole_above_nothing,
+                        help="the most input tokens one picture may cost at the provider; without it, pictures are refused")
     parser.add_argument("--add", type=operator_fields, default={}, metavar="JSON",
                         help="an object whose fields go on every request that is forwarded")
     args = parser.parse_args()
@@ -951,14 +1163,17 @@ def main() -> int:
     host, _, port = args.listen.rpartition(":")
     settings = Settings(upstream=args.upstream, key=key, token=token, models=dict(args.model), cap_usd=args.cap_usd,
                         time_limit=args.time_limit, record=args.record, max_output_tokens=args.max_output_tokens,
-                        add=args.add)
-    server, _ = serve(settings, host, int(port))
-    print(f"gateway: listening on {args.listen} for {', '.join(sorted(settings.models))}; "
+                        add=args.add, at_once=args.at_once, picture_tokens=args.picture_tokens)
+    # SIGTERM or SIGINT stops the gateway with every request in progress on record. The two are
+    # blocked in every thread and taken here alone, so that no handler is interrupted by them.
+    stopping = {signal.SIGTERM, signal.SIGINT}
+    signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
+    server, gateway = serve(settings, host, int(port))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"gateway: listening on {host}:{server.server_address[1]} for {', '.join(sorted(settings.models))}; "
           f"cap ${args.cap_usd:g}, {args.time_limit:g} seconds", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    signal.sigwait(stopping)
+    stop(server, gateway)
     return 0
 
 

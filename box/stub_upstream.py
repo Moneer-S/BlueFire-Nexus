@@ -4,7 +4,9 @@
 It speaks enough of the OpenAI-compatible chat API for the gateway to be built
 and shown against it. Every request gets the next reply of a script, and when
 the script is used up it answers "done". It keeps what it received, so a check
-can show that the upstream key reached it and that the box's token did not.
+can show that the upstream key reached it and that the box's token did not,
+and it counts the most requests it was answering at once (`most_at_once`), so
+a check can show how many a gateway let out together.
 
     stub_upstream.py --listen 127.0.0.1:8899 --script replies.json [--seen seen.jsonl]
 
@@ -32,6 +34,13 @@ class Stub:
     def __init__(self, script: list[dict], seen_path: str | None = None):
         self.script, self.seen, self.seen_path = script, [], seen_path
         self.lock = threading.Lock()
+        # How many requests it is answering now, and the most it ever answered at once.
+        self.busy = self.most_at_once = 0
+
+    def taking(self, step: int) -> None:
+        with self.lock:
+            self.busy += step
+            self.most_at_once = max(self.most_at_once, self.busy)
 
     def next(self, authorization: str, body: dict) -> tuple[int, dict]:
         with self.lock:
@@ -65,6 +74,13 @@ def handler_for(stub: Stub):
                 super().handle()
 
         def do_POST(self):  # noqa: N802
+            stub.taking(1)
+            try:
+                self.answer()
+            finally:
+                stub.taking(-1)
+
+        def answer(self):
             raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             try:
                 body = json.loads(raw)

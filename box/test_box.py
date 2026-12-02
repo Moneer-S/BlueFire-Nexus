@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import signal
 import socket
 import sys
 import tarfile
@@ -11,6 +12,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "guest"))
@@ -217,7 +219,7 @@ class Key(unittest.TestCase):
             with tempfile.TemporaryDirectory() as folder:
                 box.started_gateway(Path(folder), [], upstream={"url": "https://upstream.example/v1",
                                                                 "models": {"a-model": (1, 2)}})
-                made_up, _ = box.started_gateway(Path(folder), [])
+                made_up, _, _ = box.started_gateway(Path(folder), [])
         finally:
             box.subprocess.Popen, box.probe.tcp = real
         keys = [(Path(args[1]).name, env.get(box.KEY_VARIABLE)) for args, env in started]
@@ -304,6 +306,70 @@ class ToolInTheBox(unittest.TestCase):
             (work / "out.tar").write_bytes(b"\0" * 20480)
             box.brought_out(work)
             self.assertFalse((work / "out").exists() and any((work / "out").iterdir()))
+
+    def test_a_python_whose_tarfile_filter_lacks_the_fixes_unpacks_nothing_and_boots_nothing(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(box, "tar_is_safe", return_value=False), \
+                mock.patch.object(box, "run", side_effect=AssertionError("nothing is started")):
+            work = Path(folder)
+            with tarfile.open(work / "out.tar", "w") as packed:
+                member = tarfile.TarInfo("notes.txt")
+                member.size = 4
+                packed.addfile(member, io.BytesIO(b"kept"))
+            for unpacking in (lambda: box.brought_out(work),
+                              lambda: box.boot(work, work, nic=False, accel="tcg", timeout=60)):
+                with self.assertRaises(box.BoxError) as refusal:
+                    unpacking()
+                self.assertIn(f"it needs {box.SAFE_TARFILE}", str(refusal.exception))
+            self.assertFalse((work / "out").exists())
+
+    def test_this_python_is_known_safe_by_what_the_fixes_brought(self):
+        # The fixes of June 2025 brought os.path.ALLOW_MISSING; a build that carries them back has it too.
+        self.assertEqual(box.tar_is_safe(), hasattr(box.os.path, "ALLOW_MISSING"))
+
+
+# A program in the gateway's place: it says when it is ready, and what it was told to stop by.
+STOPS = """\
+import pathlib, signal, sys, time
+said = pathlib.Path(sys.argv[1])
+def stopped(number, frame):
+    said.write_text(signal.Signals(number).name)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stopped if sys.argv[2] == "acts" else signal.SIG_IGN)
+said.write_text("ready")
+time.sleep(60)
+"""
+
+
+class GatewayStop(unittest.TestCase):
+    """box.py stops the gateway with SIGTERM, on which the gateway puts what is still in progress on record,
+    and gives it time to end by itself; it kills only a gateway that has not ended by then."""
+
+    def stopped(self, acts: bool, seconds: float) -> tuple[int, str, float]:
+        with tempfile.TemporaryDirectory() as folder:
+            said = Path(folder) / "said.txt"
+            process = box.subprocess.Popen([sys.executable, "-c", STOPS, str(said), "acts" if acts else "ignores"])
+            try:
+                for _ in range(100):
+                    if said.exists() and said.read_text() == "ready":
+                        break
+                    time.sleep(0.05)
+                began = time.monotonic()
+                box.stopped_gateway(process, seconds=seconds)
+                return process.returncode, said.read_text(), time.monotonic() - began
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+
+    def test_the_gateway_is_told_to_stop_with_sigterm_and_ends_by_itself(self):
+        code, said, _ = self.stopped(acts=True, seconds=box.GATEWAY_STOP_SECONDS)
+        self.assertEqual((code, said), (0, "SIGTERM"))
+
+    def test_a_gateway_that_has_not_ended_in_time_is_killed(self):
+        code, said, took = self.stopped(acts=False, seconds=1)
+        self.assertEqual((code, said), (-signal.SIGKILL, "ready"))
+        self.assertGreaterEqual(took, 1)
 
 
 class Guest(unittest.TestCase):
