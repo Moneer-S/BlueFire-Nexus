@@ -1796,11 +1796,29 @@ def parse_recording_bytes(payload: bytes) -> Mapping[str, Any]:
     return validate_recording(value)
 
 
+def _stage_place(recording: Mapping[str, Any], step: Mapping[str, Any]) -> int:
+    """A step's place at its stage, from 1: among the stage's planned steps, or, where the
+    recording has no plan or its plan lacks the step, among the stage's steps in run order. So
+    "step 3 at the shop's door" is the third step planned at that door, whatever ran before it."""
+
+    ran = {item["id"]: item.get("stage") for item in recording["steps"]}
+    planned = [
+        item["id"]
+        for item in recording.get("plan", ())
+        if item.get("stage", ran.get(item["id"])) == step["stage"]
+    ]
+    if step["id"] in planned:
+        return planned.index(step["id"]) + 1
+    ran_here = [item["id"] for item in recording["steps"] if item.get("stage") == step["stage"]]
+    return ran_here.index(step["id"]) + 1
+
+
 def _stops(recording: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The steps of an attack path that a guard stopped, in run order, as the list of runs tells
     them: for each, its count among the path's tests when it is one of them, the title of its
-    stage and the name of the guard that stopped it, each where the recording has it. A hardened
-    rerun that its change stopped is not among them: no guard stopped the attacker there."""
+    stage with the step's place there, and the name of the guard that stopped it, each where the
+    recording has it. A hardened rerun that its change stopped is not among them: no guard
+    stopped the attacker there."""
 
     if recording["kind"] != "attack path":
         return []
@@ -1818,6 +1836,7 @@ def _stops(recording: Mapping[str, Any]) -> list[dict[str, Any]]:
             stop["test"] = tests
         if step.get("stage") in stages:
             stop["stage"] = stages[step["stage"]]
+            stop["place"] = _stage_place(recording, step)
         guard = step.get("stopped_by", {}).get("guard")
         if guard in guards:
             stop["guard"] = guards[guard]
@@ -1825,14 +1844,29 @@ def _stops(recording: Mapping[str, Any]) -> list[dict[str, Any]]:
     return stops
 
 
+def _first_defense(recording: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The defense a recording's top-level score is of: its first, by id and name, and how it
+    judged where the recording says. None for a recording that names no defenses."""
+
+    defenses = recording.get("defenses") or []
+    if not defenses:
+        return None
+    first = defenses[0]
+    return {key: first[key] for key in ("id", "name", "judged") if key in first}
+
+
 def summarize(recording: Mapping[str, Any], origin: Mapping[str, Any]) -> dict[str, Any]:
     """The list entry of one checked recording."""
 
     source = recording["source"]
     stops = _stops(recording)
+    first_defense = _first_defense(recording)
+    case = recording.get("case")
     return {
         "id": recording["id"],
         "title": recording["title"],
+        # The case a run is of, by its id and its own title, where the recording names it.
+        **({"case": {"id": case["id"], "title": case["title"]}} if case else {}),
         "kind": recording["kind"],
         "source": {
             key: source[key]
@@ -1840,6 +1874,8 @@ def summarize(recording: Mapping[str, Any], origin: Mapping[str, Any]) -> dict[s
             if key in source
         },
         "score": dict(recording["score"]),
+        # Whose judgement the score is: the first defense of a recording that names its defenses.
+        **({"first_defense": first_defense} if first_defense else {}),
         "counts": {
             "steps": len(recording["steps"]),
             "events": len(recording["events"]),

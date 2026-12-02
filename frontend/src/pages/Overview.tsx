@@ -5,7 +5,7 @@ import { objectiveLabel, shortRunId } from "../lib/run-presentation";
 import { profileChoiceLabel, scopeLabel } from "../lib/run-review-labels";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Boxes, CircleDot, GitBranch, GitCompareArrows, Network, Play, Radio, RotateCcw, ScanLine, Server } from "lucide-react";
-import { inListOrder, loopTurns, newestListed, originWords, ownRuns, pairsInOrder, recordedRunPath, recordedScoreWords, recordedWhere } from "../lib/recorded-runs";
+import { inListOrder, listedTitle, loopTurns, newestListed, originWords, ownRuns, pairsInOrder, recordedOutcomeWords, recordedRunPath, recordedScoreWords, recordedWhere } from "../lib/recorded-runs";
 import { movedWords, pairChangeWords, pairPath, pairResultWords } from "../lib/recording-pairs";
 import { DefenderLoop } from "../components/DefenderLoop";
 import { Link } from "react-router-dom";
@@ -33,7 +33,11 @@ export function OverviewPage() {
   // With nothing recorded and nothing compared, the workspace comes first, as it always did.
   const pairList = pairsInOrder(pairs.data?.deltas ?? []);
   const turns = loopTurns(pairList);
-  const heroRun = recordings.data && !pairs.isPending ? ownRuns(recordings.data.recordings, pairList)[0] ?? inListOrder(recordings.data.recordings)[0] : undefined;
+  const listed = recordings.data && !pairs.isPending ? ownRuns(recordings.data.recordings, pairList) : [];
+  const heroRun = recordings.data && !pairs.isPending ? listed[0] ?? inListOrder(recordings.data.recordings)[0] : undefined;
+  // A run is called here as Runs lists it: by its case's title, which no run of another case on the list shares.
+  const heroTitle = heroRun ? listedTitle(heroRun, listed) : "";
+  const heroOutcome = heroRun ? recordedOutcomeWords(heroRun) : null;
   // While the recordings are asked for, their place is held, so the workspace below does not jump down once they come.
   const realPending = recordings.isPending || pairs.isPending;
   const recent = runs.data?.runs.slice(0, 4);
@@ -57,12 +61,14 @@ export function OverviewPage() {
       {heroRun ? <div className="overview-watch">
         <div className="overview-watch-text">
           <h2 id="overview-real-heading">{heroRun.origin.kind === "shipped" ? "A run recorded in CI" : "An imported run"}</h2>
-          <p className="overview-watch-title">{heroRun.title}</p>
+          <p className="overview-watch-title">{heroTitle}</p>
+          {/* Whether the run was stopped, and where, leads: the score under it is one defense's judgement of it. */}
+          {heroOutcome ? <p className="overview-watch-outcome">{heroOutcome}</p> : null}
           <p className="overview-watch-outcome">{recordedScoreWords(heroRun)}</p>
           {heroRun.score.alerted_with_lab_rules !== undefined ? <p className="overview-watch-lab">With the lab's own rules too, {heroRun.score.alerted_with_lab_rules} of {heroRun.score.steps} alerted. The score counts only published rules.</p> : null}
           <p className="overview-watch-meta"><span>{recordedWhere(heroRun)}</span><span className={`recorded-run-origin is-${heroRun.origin.kind}`}>{originWords(heroRun.origin)}</span></p>
         </div>
-        <Link className="overview-watch-play" to={recordedRunPath(heroRun.id)}><span className="overview-watch-button" aria-hidden="true"><Play /></span>Play the run<span className="sr-only">: {heroRun.title}</span></Link>
+        <Link className="overview-watch-play" to={recordedRunPath(heroRun.id)}><span className="overview-watch-button" aria-hidden="true"><Play /></span>Play the run<span className="sr-only">: {heroTitle}</span></Link>
       </div> : <h2 id="overview-real-heading" className="sr-only">Real runs</h2>}
       {turns.length ? <div className="overview-loop">
         <h3>Before against after</h3>
@@ -99,7 +105,7 @@ export function OverviewPage() {
 
       <section className="work-section overview-recent-work" aria-labelledby="recent-work-heading">
         <header className="work-section-heading"><h2 id="recent-work-heading">Recent outcomes</h2><div className="work-section-actions"><Link to="/runs">View all<ArrowRight aria-hidden="true"/></Link><Button variant="ghost" size="small" aria-label="Refresh runs" disabled={runs.isFetching} onClick={() => { void runs.refetch(); }}><RotateCcw aria-hidden="true"/><span className="sr-only">{runs.isFetching ? "Refreshing" : "Refresh runs"}</span></Button></div></header>
-        {newestRecorded && "run" in newestRecorded ? <Link className="overview-recorded" to={recordedRunPath(newestRecorded.run.id)}><Radio aria-hidden="true"/><span>Watch the first recorded run on Runs: <strong>{newestRecorded.run.title}</strong><small>{originWords(newestRecorded.run.origin)} · {recordedScoreWords(newestRecorded.run)}</small></span><ArrowRight aria-hidden="true"/></Link> : null}
+        {newestRecorded && "run" in newestRecorded ? <Link className="overview-recorded" to={recordedRunPath(newestRecorded.run.id)}><Radio aria-hidden="true"/><span>Watch the first recorded run on Runs: <strong>{listedTitle(newestRecorded.run, listed)}</strong><small>{originWords(newestRecorded.run.origin)} · {recordedScoreWords(newestRecorded.run)}</small></span><ArrowRight aria-hidden="true"/></Link> : null}
         {newestRecorded && "pair" in newestRecorded ? <Link className="overview-recorded" to={pairPath(newestRecorded.pair.id)}><GitCompareArrows aria-hidden="true"/><span>See the newest change to the defense, before against after: <strong>{pairChangeWords(newestRecorded.pair)}</strong><small>{originWords(newestRecorded.pair.origin)} · {(newestRecorded.pair.comparable ? movedWords(newestRecorded.pair) : null) ?? pairResultWords(newestRecorded.pair).replaceAll("`", "")}</small></span><ArrowRight aria-hidden="true"/></Link> : null}
         {runs.isError ? <><ErrorState title="Run history unavailable" error={runs.error} retry={() => runs.refetch()}/>{recent ? <p className="workspace-note">Showing previously loaded runs. Their current state could not be checked.</p> : null}</> : null}
         {unavailable > 0 ? <p className="workspace-note" role="status">{unavailable} run {unavailable === 1 ? "record is" : "records are"} unavailable. Only readable records are shown.</p> : null}

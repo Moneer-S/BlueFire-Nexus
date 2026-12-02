@@ -159,10 +159,13 @@ describe("the recordings in the demo build", () => {
     for (const item of list.recordings) {
       const whole = readRecording((await demo.recording(item.id)).recording);
       const stopped = whole.steps.filter((step) => step.outcome === "stopped" && step.role !== "hardened");
+      const first = whole.defenses?.[0];
       expect(item).toEqual({
         id: whole.id, title: whole.title, kind: whole.kind,
+        ...(whole.case ? { case: { id: whole.case.id, title: whole.case.title } } : {}),
         source: { engine: whole.source.engine, environment: whole.source.environment, started: whole.source.started, finished: whole.source.finished, run_url: whole.source.run_url, commit: whole.source.commit },
         score: whole.score,
+        ...(first ? { first_defense: { id: first.id, name: first.name, ...(first.judged ? { judged: first.judged } : {}) } } : {}),
         counts: { steps: whole.steps.length, events: whole.events.length, alerts: whole.alerts.length },
         ...(stopped.length > 0 ? { stops: item.stops } : {}),
         origin: item.origin,
@@ -170,6 +173,13 @@ describe("the recordings in the demo build", () => {
       });
       expect(item.stops ?? []).toHaveLength(stopped.length);
     }
+    // Wazuh's account lock stopped the second step at the SSH door, and the third at the shop's door, the fifth of the run.
+    const locked = list.recordings.find((item) => item.id === shippedId("range-one-ssh-account.json"));
+    expect(locked?.stops).toEqual([
+      { test: 2, stage: "The SSH door", place: 2, guard: "Wazuh's account lock on web" },
+      { test: 5, stage: "The shop's door", place: 3, guard: "Wazuh's account lock on web" },
+    ]);
+    expect(locked?.first_defense).toEqual({ id: "wazuh-stock", name: "Wazuh with its stock rules", judged: "live" });
     const entry = await demo.recording(shipped?.id ?? "");
     expect(readRecording(entry.recording).steps).toHaveLength(91);
     await expect(demo.recording("not-shipped")).rejects.toMatchObject({ code: "recording_not_found", status: 404 });
