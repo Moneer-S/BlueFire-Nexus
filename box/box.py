@@ -1105,7 +1105,9 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         print(f"\nThe three records of the run, lined up by time ({len(listed)} lines; "
               "here the 45 from the stand-in's first request on):")
         print("\n".join(listed[first:first + 45]))
-        print("\nWhere the three records agree:")
+        print("\nWhere the three records agree. The first two lines speak only of connections opened in the ordinary "
+              "way: a program in the box that writes its own TCP handshakes by hand can make the edge record pair "
+              "bytes or a handshake with the wrong connection.")
         agreed = True
         for words, holds in records.agreement(*three, (HOST_IP, GATEWAY_PORT)):
             agreed = agreed and holds
