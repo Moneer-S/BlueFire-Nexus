@@ -194,7 +194,11 @@ jobs:
         id: run
         run: |
           sudo iptables -Z bluefire-offline
-          date -u +%s > "$RUNNER_TEMP/run-started"
+          # Docker's image events, followed as they happen: what `docker events --since` reads
+          # back later is only the daemon's last few hundred events, and a run makes thousands.
+          docker events --filter type=image --format '{{.Action}} {{.Actor.ID}}' \
+            > "$RUNNER_TEMP/image-events.txt" 2> "$RUNNER_TEMP/image-events.err" < /dev/null &
+          echo $! > "$RUNNER_TEMP/image-events.pid"
           sudo -u bluefire-offline -H env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             GITHUB_SERVER_URL="$GITHUB_SERVER_URL" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
             GITHUB_RUN_ID="$GITHUB_RUN_ID" \
@@ -206,18 +210,23 @@ jobs:
       - name: Show what the run sent out and what Docker pulled
         if: always() && (steps.run.outcome == 'success' || steps.run.outcome == 'failure')
         run: |
-          started=$(cat "$RUNNER_TEMP/run-started")
+          kill "$(cat "$RUNNER_TEMP/image-events.pid")"
           sudo iptables -L bluefire-offline -v -n -x | tee "$RUNNER_TEMP/rule.txt"
-          rejected=$(awk '$3 == "REJECT" { sum += $1 } END { print sum + 0 }' "$RUNNER_TEMP/rule.txt")
-          docker events --since "$started" --until "$(date -u +%s)" --filter type=image \
-            --format '{{.Action}} {{.Actor.ID}}' > "$RUNNER_TEMP/image-events.txt"
+          lookups=$(awk '$3 == "REJECT" && /dpt:53/ { sum += $1 } END { print sum + 0 }' "$RUNNER_TEMP/rule.txt")
+          others=$(awk '$3 == "REJECT" && !/dpt:53/ { sum += $1 } END { print sum + 0 }' "$RUNNER_TEMP/rule.txt")
           echo "What Docker did with images while the run lasted:"
           cat "$RUNNER_TEMP/image-events.txt"
           pulled=$(grep -c '^pull ' "$RUNNER_TEMP/image-events.txt" || true)
           {
-            echo "The run's user: the firewall rejected $rejected packets it sent during the run."
-            echo "Docker pulled $pulled images during the run."
+            echo "During the run the firewall rejected $lookups packets of name lookups by the run's user"
+            echo "and $others other packets it sent. Docker pulled $pulled images."
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          # box.py tags and saves the image its box carries during the run, so the stream has
+          # lines; one that had none would show nothing.
+          if [ ! -s "$RUNNER_TEMP/image-events.txt" ]; then
+            echo "the watch on Docker's image events saw nothing, so it shows nothing"
+            exit 1
+          fi
           if [ "$pulled" != 0 ]; then exit 1; fi
 
       - name: Give the run's files back to the runner's user
