@@ -1172,10 +1172,11 @@ def written_by_hand(gateway: list[dict], edge: list[dict], seen: list[dict], tar
                        f"{line['from_port']}")
     for line in edge:
         if line["event"] == "tcp-connection" and line.get("box_port") in ports and line.get("address") == target:
+            seen_of = " and ".join(name for name, there in (("the SYN", line.get("syn")),
+                                                            ("the SYN-ACK", line.get("syn_ack"))) if there)
             out.append(f"  The edge: from port {line['box_port']} at {line['began'][11:23]}, "
                        + (f"a whole handshake at {line['handshake'][11:23]}" if line.get("handshake") else
-                          "no whole handshake (" + ", ".join(name for name in ("syn", "syn_ack") if line.get(name))
-                          + " seen)"))
+                          f"no whole handshake ({seen_of or 'no part of one'} seen)"))
     return "\n".join(out) or "  none"
 
 

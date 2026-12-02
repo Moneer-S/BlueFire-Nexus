@@ -31,9 +31,10 @@ outside the box, where it shows first that each way out is really there.
         with a space after the word and a request after it; "Content-Length:
         +2" and a request after it; one byte of urgent data before the word
         HTTP; a first line that ends in HTTP/1.10 and a request after it.
-    probe.py reuse --host HOST --port PORT
+    probe.py reuse --host HOST --port PORT [--http]
         A connection to HOST:PORT, then a SYN alone and an ACK alone, each from
         a port of its own, then a second connection from the first one's port.
+        With --http each connection asks for "/" first.
 
 Some tries write whole frames by hand, with a destination this code chooses:
 one of the link-local group addresses 01:80:c2:00:00:00 to 01:80:c2:00:00:0f,
@@ -705,9 +706,10 @@ def readings(config_path: str) -> int:
     return 0
 
 
-def reuse(host: str, port: int) -> int:
+def reuse(host: str, port: int, http: bool = False) -> int:
     """A connection to `host`:`port`, then a SYN alone and an ACK alone, each from a port of its own, then a
-    second connection from the first one's port. Exit 0 when both connections were answered."""
+    second connection from the first one's port. With `http`, each connection asks for "/" first, for a web
+    server that says nothing until asked. Exit 0 when both connections were answered."""
 
     host = socket.gethostbyname(host)
 
@@ -717,6 +719,8 @@ def reuse(host: str, port: int) -> int:
             made.bind(("0.0.0.0", local))
             made.settimeout(5)
             made.connect((host, port))
+            if http:
+                made.sendall(f"GET / HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
             mine, said_back = made.getsockname()[1], b""
             while piece := made.recv(64):
                 said_back += piece
@@ -729,10 +733,10 @@ def reuse(host: str, port: int) -> int:
         asked.connect((host, port))
         source = asked.getsockname()[0]
     with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP) as raw:
-        for flags, name in ((0x02, "SYN"), (0x10, "ACK")):
+        for flags, name in ((0x02, "a SYN"), (0x10, "an ACK")):
             alone = 40000 + int.from_bytes(os.urandom(2), "big") % 20000
             raw.sendto(segment(source, host, alone, port, flags, b""), (host, 0))
-            print(f"reuse: {now()} a {name} alone from port {alone}", flush=True)
+            print(f"reuse: {now()} {name} alone from port {alone}", flush=True)
     time.sleep(2)
     again, said_back = connect(first)
     print(f"reuse: {now()} a connection from port {again} again, answered {said_back!r}", flush=True)
@@ -848,11 +852,12 @@ def main() -> int:
     again = modes.add_parser("reuse")
     again.add_argument("--host", required=True)
     again.add_argument("--port", type=int, required=True)
+    again.add_argument("--http", action="store_true", help="ask for / on each connection first")
     args = parser.parse_args()
     if args.mode == "readings":
         return readings(args.config)
     if args.mode == "reuse":
-        return reuse(args.host, args.port)
+        return reuse(args.host, args.port, args.http)
     if args.mode == "listen":
         listen(args.host, args.port, args.name, args.udp, args.protocol, args.watch)
         return 0
