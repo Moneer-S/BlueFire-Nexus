@@ -539,8 +539,11 @@ def _defenses(
             )
         judged = check.text(defense, "judged", where, required=False, choices=tuple(_JUDGED))
         if judged is not None and detectors is not None:
-            ran = {detectors_ran.get(item) for item in detectors if isinstance(item, str)}
-            if ran != {_JUDGED[judged]}:
+            # A list and not a set: a `when` that is no text, such as a list, cannot be in a set.
+            # It is reported where its detector stands, and nothing is concluded from it here.
+            ran = [detectors_ran.get(item) for item in detectors if isinstance(item, str)]
+            sound = all(isinstance(when, str) for when in ran)
+            if sound and (not ran or any(when != _JUDGED[judged] for when in ran)):
                 check.fail(
                     f"{where}.judged",
                     f"is {judged}, which holds only when the defense has rule sets and every one "
