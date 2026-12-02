@@ -39,8 +39,9 @@ describe("the outcome in a recorded run's row", () => {
     expect(recordedOutcomeWords(entry({ goal_reached: false }, stops))).toBe("The attacker did not reach its goal. Wazuh's account lock on web stopped step 2 at the SSH door. The web firewall on web stopped step 3 at the shop's door.");
   });
 
-  it("says that the goal was reached and that no step was stopped", () => {
-    expect(recordedOutcomeWords(entry({ goal_reached: true, goal_seconds: 650.7 }))).toBe("The attacker reached its goal. No step was stopped.");
+  it("says that the goal was reached, when, and that no step was stopped, as the live view says it", () => {
+    expect(recordedOutcomeWords(entry({ goal_reached: true, goal_seconds: 650.7 }))).toBe("The attacker reached its goal, 10:50.7 into the run. No step was stopped.");
+    expect(recordedOutcomeWords(entry({ goal_reached: true }))).toBe("The attacker reached its goal. Time unverified. No step was stopped.");
   });
 
   it("speaks of the run so far while it is still running", () => {

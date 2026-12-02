@@ -4,7 +4,7 @@
 import type { LiveMoment, LiveViewProps } from "../live/LiveView";
 import type { Recording } from "../live/recording";
 import { goalWasReached } from "../live/recording";
-import { count, day, onEnvironment, plural, span, unitWord } from "../live/format";
+import { count, day, elapsed, onEnvironment, plural, span, unitWord } from "../live/format";
 import { stopsSentences } from "../live/stops";
 import type { DeltaSummary, RecordingList, RecordingOrigin, RecordingSummary } from "./api";
 
@@ -119,7 +119,9 @@ export function recordedOutcomeWords(summary: Pick<RecordingSummary, "score" | "
   const stops = summary.stops ?? [];
   const said = summary.score.goal_reached !== undefined;
   if (!said && stops.length === 0) return null;
-  const lead = !said ? "" : goalWasReached(summary.score) ? "The attacker reached its goal. " : summary.running ? "The attacker has not reached its goal. " : "The attacker did not reach its goal. ";
+  const goal = summary.score.goal_seconds;
+  const reached = goal !== undefined ? `The attacker reached its goal, ${elapsed(goal)} into the run. ` : "The attacker reached its goal. Time unverified. ";
+  const lead = !said ? "" : goalWasReached(summary.score) ? reached : summary.running ? "The attacker has not reached its goal. " : "The attacker did not reach its goal. ";
   if (stops.length === 0) return `${lead}${summary.running ? "No step stopped so far." : "No step was stopped."}`;
   if (stops.some((stop) => stop.test === undefined)) return `${lead}${plural(stops.length, "step")} ${stops.length === 1 ? "was" : "were"} stopped.`;
   const told = stops.map((stop) => ({ label: `step ${stop.test}`, guard: stop.guard === undefined ? null : { id: stop.guard, name: stop.guard }, stage: stop.stage === undefined ? null : { title: stop.stage } }));
