@@ -79,6 +79,8 @@ BOX_SECONDS = 1500
 WAIT_MORE = 120
 # The build context of the range's images in the work folder, and its bake file.
 BUILD, BAKE = "range-build", "bake.json"
+# The label that the lab's engine puts on every container and network of one run, with the run's ID.
+RUN_LABEL = "bluefire.lab.run"
 NEEDED = ("docker", "qemu-system-x86_64", "qemu-img", "nft", "nsenter", "sudo")
 
 
@@ -179,6 +181,25 @@ def ready(work: Path, lab: str, given: Path | None) -> tuple[Path, Path]:
     subprocess.run([sys.executable, str(HERE / "box.py"), "prepare", "--work", str(work / "box"),
                     "--cache", str(work / "box-cache")], check=True)
     return engine, context
+
+
+def remove_left_behind(run_folder: Path) -> None:
+    """Remove what the run in this folder created and its engine did not take down itself, as when
+    the engine was killed. Only what carries this run's own label is touched: a range that another
+    run brought up is not this run's to remove, also when this run was refused because of it."""
+
+    try:
+        run_id = json.loads((run_folder / "manifest.json").read_text(encoding="utf-8"))["run_id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return  # no manifest: the engine writes one, with the run's ID, before it creates anything
+    if not isinstance(run_id, str) or not run_id:
+        return
+    label = f"label={RUN_LABEL}={run_id}"
+    for listing, removal in ((["docker", "ps", "-a", "-q", "--filter", label], ["docker", "rm", "-f", "-v"]),
+                             (["docker", "network", "ls", "-q", "--filter", label], ["docker", "network", "rm"])):
+        found = subprocess.run(listing, capture_output=True, text=True, check=False).stdout.split()
+        if found:
+            subprocess.run([*removal, *found], check=False)
 
 
 def verdict(manifest: dict, agreed: list[tuple[str, bool]], judge_all: bool) -> list[tuple[str, bool | None]]:
@@ -314,8 +335,8 @@ def main() -> int:
             subprocess.run(command, check=False)
             return report(work, lab, judge_all=fragment is None)
         finally:
-            # Whatever happened: nothing of the range is left on this machine.
-            subprocess.run([lab, "range", "down", str(SPEC)], check=False)
+            # The engine takes its own run down. This is for an engine that was killed before it could.
+            remove_left_behind(work / "run")
     except (RunError, OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"against_range: {error}", file=sys.stderr)
         return 1

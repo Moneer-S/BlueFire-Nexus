@@ -104,9 +104,9 @@ class Inside(unittest.TestCase):
         self.assertEqual(command[command.index("--timeout") + 1], "3600")
 
 
-class Ready(unittest.TestCase):
-    """What the command fetches and builds before a run, and what it starts. Docker and the lab
-    are stood in for: a render writes a bake file, a build and a pull make their images exist."""
+class StoodIn(unittest.TestCase):
+    """The command with Docker and the lab stood in for: a render writes a bake file, a build and a
+    pull make their images exist, and a run of the range leaves what a test says it leaves."""
 
     TAGS = ["bluefire-lab-r1-web:0123", "bluefire-lab-r1-attacker:0123"]
 
@@ -115,6 +115,8 @@ class Ready(unittest.TestCase):
         self.work = Path(self.folder.name) / "work"
         self.real = (against_range.shutil.which, against_range.subprocess.run, against_range.rule_engine, sys.argv)
         self.started, self.images, self.run_command = [], set(), []
+        # What Docker holds under a run's label, and what the lab's engine does when it is started.
+        self.labelled, self.engine = {}, lambda out: None
         against_range.shutil.which = lambda name: f"/usr/bin/{Path(name).name}"
         against_range.rule_engine = lambda work: work / "zircolite" / "Zircolite"
         against_range.subprocess.run = self.start
@@ -124,7 +126,7 @@ class Ready(unittest.TestCase):
         self.folder.cleanup()
 
     def start(self, command, **options):
-        command, code = [str(word) for word in command], 0
+        command, code, printed = [str(word) for word in command], 0, ""
         if command[1:3] == ["range", "render"]:
             self.started.append("render")
             folder = Path(command[command.index("--out") + 1])
@@ -141,12 +143,21 @@ class Ready(unittest.TestCase):
             self.images.add(command[-1])
         elif command[1:3] == [str(against_range.HERE / "box.py"), "prepare"]:
             self.started.append("box prepare")
-        elif command[1:3] in (["range", "run"], ["range", "down"]):
-            self.started.append(" ".join(command[1:3]))
-            self.run_command = command if command[2] == "run" else self.run_command
+        elif command[1:3] == ["range", "run"]:
+            self.started.append("range run")
+            self.run_command = command
+            self.engine(Path(command[command.index("--out") + 1]))
+        elif command[1:3] == ["range", "seen"]:
+            pass  # reads the run's folder, and starts nothing
+        elif command[:2] == ["docker", "ps"] or command[:3] == ["docker", "network", "ls"]:
+            label = command[command.index("--filter") + 1]
+            printed = "".join(f"{name}\n" for name in self.labelled.get((command[1], label), []))
+        elif command[:2] == ["docker", "rm"] or command[:3] == ["docker", "network", "rm"]:
+            self.started.append(" ".join(command))
         else:
+            # Among them `range down`, which removes every run's objects of the range.
             self.fail(f"not expected: {command}")
-        return subprocess.CompletedProcess(command, code)
+        return subprocess.CompletedProcess(command, code, printed, "")
 
     def main(self, *arguments):
         sys.argv = ["against_range.py", "--work", str(self.work), *arguments]
@@ -157,6 +168,45 @@ class Ready(unittest.TestCase):
 
     def option(self, name):
         return self.run_command[self.run_command.index(name) + 1]
+
+
+class LeftBehind(StoodIn):
+    """What the command removes when the range's run is over: only what that run itself created."""
+
+    OTHER = {("ps", "label=bluefire.lab.run=20261202T010000Z-aaaaaa"): ["c-of-the-other-run"],
+             ("network", "label=bluefire.lab.run=20261202T010000Z-aaaaaa"): ["n-of-the-other-run"]}
+
+    def engine_wrote(self, run_id):
+        def engine(out):
+            out.mkdir(parents=True)
+            (out / "manifest.json").write_text(json.dumps({"run_id": run_id, "result": "refused"}), encoding="utf-8")
+        return engine
+
+    def refused(self):
+        # Range one runs from another work folder. The engine refuses this start, having created nothing.
+        self.labelled = dict(self.OTHER)
+        code, _ = self.main("--build-context", str(self.work / "given"))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.started, ["pull", "box prepare", "range run"])
+
+    def test_a_start_that_was_refused_removes_nothing_of_the_range_that_is_up_already(self):
+        self.engine = self.engine_wrote("20261202T020000Z-bbbbbb")
+        self.refused()
+
+    def test_a_start_that_was_refused_before_the_engine_wrote_anything_removes_nothing(self):
+        self.refused()
+
+    def test_what_a_killed_engine_left_is_removed_by_its_own_runs_label(self):
+        ours = "label=bluefire.lab.run=20261202T020000Z-bbbbbb"
+        self.labelled = {**self.OTHER, ("ps", ours): ["c1", "c2"], ("network", ours): ["n1"]}
+        self.engine = self.engine_wrote("20261202T020000Z-bbbbbb")
+        self.main("--build-context", str(self.work / "given"))
+        self.assertEqual(self.started[-2:], ["docker rm -f -v c1 c2", "docker network rm n1"])
+        self.assertNotIn("of-the-other-run", " ".join(self.started))
+
+
+class Ready(StoodIn):
+    """What the command fetches and builds before a run, and what it starts."""
 
     def test_prepare_only_gets_everything_ready_and_starts_nothing(self):
         code, printed = self.main("--prepare-only")
@@ -169,12 +219,12 @@ class Ready(unittest.TestCase):
     def test_a_run_after_it_fetches_and_builds_nothing_and_uses_what_is_there(self):
         self.main("--prepare-only")
         self.main()
-        self.assertEqual(self.started, ["box prepare", "range run", "range down"])
+        self.assertEqual(self.started, ["box prepare", "range run"])
         self.assertEqual(self.option("--build-context"), str(self.work / "range-build"))
 
     def test_a_run_alone_gets_everything_ready_itself(self):
         self.main()
-        self.assertEqual(self.started, ["pull", "render", "build", "box prepare", "range run", "range down"])
+        self.assertEqual(self.started, ["pull", "render", "build", "box prepare", "range run"])
 
     def test_a_context_that_was_rendered_and_not_built_is_built_and_not_rendered_again(self):
         self.main("--prepare-only")
@@ -185,7 +235,7 @@ class Ready(unittest.TestCase):
     def test_a_given_context_is_used_as_it_is(self):
         given = Path(self.folder.name) / "given"
         self.main("--build-context", str(given))
-        self.assertEqual(self.started, ["pull", "box prepare", "range run", "range down"])
+        self.assertEqual(self.started, ["pull", "box prepare", "range run"])
         self.assertEqual(self.option("--build-context"), str(given))
         self.assertFalse((self.work / "range-build").exists())
 
