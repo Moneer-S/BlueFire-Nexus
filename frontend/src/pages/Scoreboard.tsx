@@ -16,8 +16,8 @@ import { Link } from "react-router-dom";
 import { ErrorState, LoadingState } from "../components/Primitives";
 import { api } from "../lib/api";
 import {
-  caseFor, cellWord, changesAgainst, costOf, defenseMoment, endMoment, goalWords, guardRows, inSentence, intoRun, judgedWords, legs, NOT_MEASURED, openCases, priceOf, readScoreboard,
-  repeatsWords, rowMoment, runName, shownRun, stageOf, stepMoment, stepsWords, stepTitle, stopMoment, stopWords, tally, turnWords, unitNoun, unitWords,
+  belowWords, caseFor, cellWord, changesAgainst, costOf, defenseMoment, endMoment, goalWords, guardRows, inSentence, intoRun, judgedWords, legs, NOT_MEASURED, openCases, priceOf, readScoreboard,
+  repeatsWords, rowMoment, runName, shownRun, stageOf, stepMoment, stepsWords, stepTitle, stopLines, stopMoment, stopWords, tally, turnWords, unitNoun, unitWords,
   type BoardCase, type BoardDefense, type BoardRun, type ChangeView, type GuardRow, type LegCell, type PriceList, type RunDefense, type Scoreboard,
 } from "../lib/scoreboard";
 import { count, day, plural } from "../live/format";
@@ -52,7 +52,7 @@ function Board({ board, kept }: { board: Scoreboard; kept: Kept }) {
   const after = judging.filter((defense) => defense.judged === "after").length;
   const noRun = board.cases.filter((kase) => kase.runs.length === 0);
   return <div className="sb">
-    <Head board={board} />
+    <Head board={board} kept={kept} />
     <section className="sb-section" aria-labelledby="sb-guards">
       <header className="sb-section-head">
         <h2 id="sb-guards">The guards</h2>
@@ -78,10 +78,11 @@ function Board({ board, kept }: { board: Scoreboard; kept: Kept }) {
   </div>;
 }
 
-function Head({ board }: { board: Scoreboard }) {
+function Head({ board, kept }: { board: Scoreboard; kept: Kept }) {
   const totals = tally(board);
   const repeats = board.source.repeats;
   const name = runName(board);
+  const inApp = board.cases.reduce((sum, kase) => sum + kase.runs.filter((run) => kept.has(run.run_id)).length, 0);
   return <header className="sb-head">
     <div>
       <div className="sb-eyebrow"><h1>Scoreboard</h1><span>{board.title}</span></div>
@@ -96,6 +97,7 @@ function Head({ board }: { board: Scoreboard }) {
       <div><dt>Cases</dt><dd>{count(board.cases.length)}{repeats ? `, each run ${repeats === 1 ? "once" : `${count(repeats)} times`}` : ""}</dd></div>
       {board.source.started ? <div><dt>Recorded</dt><dd>{day(board.source.started)}</dd></div> : null}
       {name && board.source.run_url ? <div><dt>From</dt><dd><a href={board.source.run_url} target="_blank" rel="noreferrer">{name}</a>{board.source.commit ? <> at commit <code>{board.source.commit.slice(0, 7)}</code></> : null}</dd></div> : null}
+      <div><dt>Recordings</dt><dd>{count(inApp)} of {count(totals.runs)} in this app</dd></div>
     </dl>
   </header>;
 }
@@ -143,6 +145,7 @@ function Case({ board, kase, run, kept }: { board: Scoreboard; kase: BoardCase; 
   const turn = turnWords(board, run);
   const guards = kase.guards ?? [];
   const times = reached.filter((item) => item.goal_seconds !== null && item.time_comparison !== "unverified");
+  const boardKept = board.cases.some((other) => other.runs.some((item) => kept.has(item.run_id)));
   return <>
     <PathMap board={board} kase={kase} run={run} linked={kept.has(run.run_id)} />
     <div className="sb-words">
@@ -152,7 +155,7 @@ function Case({ board, kase, run, kept }: { board: Scoreboard; kase: BoardCase; 
         {times.length ? <p className="sb-outcome-time">{several ? `${times.map((item) => `${intoRun(item.goal_seconds ?? 0)} into run ${runs.indexOf(item) + 1}`).join(", ")}` : `${intoRun(times[0]?.goal_seconds ?? 0)} into the run`}</p> : null}
         {several ? <p className={`sb-agree is-${repeats.state}`}>{repeats.head}</p> : null}
         {run.plain ? <p className="sb-how">{run.plain}</p> : null}
-        {sameStops ? <p className="sb-how">{stopWords(board, kase, run)}{turn ? ` ${turn}` : ""}</p>
+        {sameStops ? stopLines(board, kase, run).map((line, index) => <p key={index} className="sb-how">{line.lead ? <b>{line.lead}.</b> : null}{line.lead ? " " : ""}{line.text}</p>)
           : <p className="sb-how">{runs.map((item, index) => <span key={item.run_id} className="sb-how-run"><b>Run {index + 1}{index === 0 ? ", drawn here" : ""}.</b> {stopWords(board, kase, item)} </span>)}{turn}</p>}
         {repeats.lines.filter((line) => !line.minor).map((line, index) => <p key={`full-${index}`} className="sb-differs">{line.text}</p>)}
         {repeats.lines.filter((line) => line.minor).map((line, index) => <p key={`minor-${index}`} className="sb-differs is-minor">{line.text}</p>)}
@@ -170,13 +173,14 @@ function Case({ board, kase, run, kept }: { board: Scoreboard; kase: BoardCase; 
             </div>;
           })}
         </div>
-        <p className="sb-runs">
+        {/* Where the app keeps none of the board's recordings, the head says so once and a case adds nothing. */}
+        {!several || boardKept ? <p className="sb-runs">
           {several ? null : <span>{repeats.head}</span>}
           {runs.some((item) => kept.has(item.run_id)) ? runs.map((item, index) => kept.has(item.run_id)
-            ? <Link key={item.run_id} to={rowMoment(item)}>{several ? `Open run ${index + 1}` : "Open the run"} at {item.stops.length ? "the stop" : "the goal"}<ArrowRight aria-hidden="true" /></Link>
+            ? <Link key={item.run_id} to={rowMoment(item)}>{several ? `Open run ${index + 1}` : "Open the run"} at {item.stops.length ? "the stop" : item.goal_reached ? "the goal" : "its end"}<ArrowRight aria-hidden="true" /></Link>
             : <span key={item.run_id}>Run {index + 1}: its recording is not kept here</span>)
-            : <span>{several ? "The recordings of these runs are not kept here" : "Its recording is not kept here"}</span>}
-        </p>
+            : boardKept ? <span>{several ? "The recordings of these runs are not kept here" : "Its recording is not kept here"}</span> : null}
+        </p> : null}
       </div>
     </div>
   </>;
@@ -317,7 +321,7 @@ function Prices({ defense, result, run, kept }: { defense: BoardDefense; result:
       </div>
       <div className="sb-half is-cost">
         <p className={`sb-big ${price ? (price.ordinaryAsShipped ? "is-cost" : "is-free") : "is-unmeasured"}`}>{price ? `${unitWords(price.unit, price.ordinaryAsShipped)} on ordinary work` : NOT_MEASURED}</p>
-        {price ? <p className="sb-small">{unitWords(price.unit, price.ordinaryBelow)} more below the bar, which the defense does not count as alerts.</p> : null}
+        {price ? <p className="sb-small">{belowWords(price.unit, price.ordinaryBelow)}</p> : null}
       </div>
     </div>
     {price ? price.lists.map((list) => <PriceTable key={list.scale.id} list={list} run={run} defense={defense} kept={kept} several={price.lists.length > 1} />) : null}

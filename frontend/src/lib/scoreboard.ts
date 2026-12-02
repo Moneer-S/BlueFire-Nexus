@@ -232,6 +232,33 @@ export function stopWords(board: Scoreboard, kase: BoardCase, run: BoardRun): st
   return [...byGuard].map(([guard, places]) => `${guard} stopped ${joined(places)}.`).join(" ");
 }
 
+/** One line of what stopped a run: a stop, with its place as the lead when the guard's own words follow, or a turn to another way in. */
+export interface StopLine { lead: string | null; text: string }
+
+/**
+ * What stopped the run and where, as lines in the order it happened. Where the
+ * file holds the guard's own words for every stop, each stop is a line that
+ * leads with its place, and a turn to another way in stands between the stops
+ * it came between. Without them it is the one sentence of `stopWords`, then
+ * the turn. A run with no guard and no stop has no line: its band already says
+ * that no guard was on.
+ */
+export function stopLines(board: Scoreboard, kase: BoardCase, run: BoardRun): StopLine[] {
+  if (run.stops.length === 0 && (kase.guards ?? []).length === 0) return [];
+  if (run.stops.length === 0 || !run.stops.every((stop) => stop.plain)) {
+    const turn = turnWords(board, run);
+    return [{ lead: null, text: stopWords(board, kase, run) }, ...(turn ? [{ lead: null, text: turn }] : [])];
+  }
+  const lines: StopLine[] = [];
+  run.steps.forEach((step, index) => {
+    const stop = run.stops.find((item) => item.step === step.id);
+    if (stop?.plain) lines.push({ lead: `Step ${index + 1} at ${inSentence(stageOf(board, stageOfStop(run, stop)).title)}${stop.at ? `, on ${stop.at}` : ""}`, text: stop.plain });
+    const next = run.steps[index + 1];
+    if (step.happened === "blocked" && next && next.stage !== step.stage) lines.push({ lead: null, text: `After the stop at ${inSentence(stageOf(board, step.stage).title)} the attacker turned to ${inSentence(stageOf(board, next.stage).title)}.` });
+  });
+  return lines;
+}
+
 /** After which stops the attacker turned to another way in, and to which: "After the stop at the SSH door the attacker turned to the shop's door." */
 export function turnWords(board: Scoreboard, run: BoardRun): string | null {
   const turns: string[] = [];
@@ -260,13 +287,13 @@ export interface RepeatsLine { text: string; minor: boolean }
 export interface RepeatsView { state: "once" | "agreed" | "differed"; head: string; lines: RepeatsLine[] }
 
 /**
- * The two things the lab says of runs that are no verdict (docs/RECORDING.md,
- * "A scoreboard"): the most severe level at which a defense matched a step,
- * and how many false alerts it raised. The page says them smaller than a
- * difference in where the attacker was stopped or in what a defense made of a
- * step. A sentence it does not know is said in full size.
+ * A difference that is only a level (docs/RECORDING.md, "A scoreboard"): the
+ * most severe level at which a defense matched a step. The page says it
+ * smaller than a difference in where the attacker was stopped, in what a
+ * defense made of a step or in how many false alerts it raised. Every other
+ * sentence, and one the page does not know, is said in full size.
  */
-const NO_VERDICT = /^(The most severe level at which |How many false alerts )/;
+const ONLY_A_LEVEL = /^The most severe level at which /;
 
 /**
  * Where the runs of one case agreed. One run has nothing to agree with and
@@ -276,7 +303,7 @@ const NO_VERDICT = /^(The most severe level at which |How many false alerts )/;
  */
 export function repeatsWords(kase: BoardCase): RepeatsView {
   const { agreement } = kase;
-  const lines = agreement.differences.map((text) => ({ text, minor: NO_VERDICT.test(text) }));
+  const lines = agreement.differences.map((text) => ({ text, minor: ONLY_A_LEVEL.test(text) }));
   if (agreement.runs <= 1) return { state: "once", head: agreement.runs === 1 ? "Run once" : "No run", lines };
   const sameStops = agreement.same_stops !== false, sameGoal = agreement.same_goal !== false;
   if (sameStops && sameGoal) {
@@ -295,6 +322,12 @@ export function unitWords(unit: Unit | undefined, value: number): string {
 /** "alerts" or "rule matches", by what the scale counts. */
 export function unitNoun(unit: Unit | undefined): string {
   return unit === "rule matches" ? "rule matches" : "alerts";
+}
+
+/** What the ordinary day raised under the bar as shipped: "236 more alerts written below the bar, which the defense does not count." */
+export function belowWords(unit: Unit | undefined, value: number): string {
+  const what = unit === "rule matches" ? plural(value, "more rule match", "more rule matches") : plural(value, "more alert written", "more alerts written");
+  return `${what} below the bar, which the defense does not count.`;
 }
 
 /** A scale's level in words: "level 12" for Wazuh, "priority 2" for Suricata, "high" for Sigma. */

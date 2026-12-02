@@ -311,10 +311,10 @@ shown there as text, never as a link to the run that made the recording.
 
 ## Scoreboard
 
-**Scoreboard** sets the cases of one network side by side, from the one
-scoreboard file that ships with BlueFire ([RECORDING.md](RECORDING.md), "A
-scoreboard"). While none ships, the page says "No scoreboard has been recorded
-yet."
+**Scoreboard**, in the menu and linked at the top of **Runs**, sets the cases
+of one network side by side, from the one scoreboard file that ships with
+BlueFire ([RECORDING.md](RECORDING.md), "A scoreboard"). While none ships, the
+page says "No scoreboard has been recorded yet."
 
 The page first says how many runs it holds and in how many the attacker reached
 its goal. Then come the guards, one band for each: the cases with no guard
@@ -330,8 +330,8 @@ did not measure reads "Not measured in this run", never as zero.
 A case that ran more than once is drawn by its first run. Under the outcome the
 page says whether the runs agreed, and each thing that differed in the file's
 own sentence. Runs that were not stopped at the same step are each told by
-themselves. A difference that is no verdict, such as the level at which a rule
-matched, is said smaller. Nothing is averaged.
+themselves. A difference only in the level at which a rule matched is said
+smaller. Nothing is averaged.
 
 Under the guards, each run with no guard is priced by each defense, which says
 whether it judged live or after the run. Its first line is the defense as
@@ -345,8 +345,10 @@ before against after, each run by itself.
 
 A stopped step on a map, a step that begins to alert in a price list and a
 defense's first alert open the live view of that run at that moment, and every
-run has a link that opens it at its stop or at its goal, where the app keeps
-the run's recording. Where it does not, the page says so in plain text.
+run has a link that opens it at its stop, at its goal or at its end, where the
+app keeps the run's recording. The top of the page says how many of the runs'
+recordings the app keeps. Where it keeps some but not all, each run without one
+says so in plain text.
 
 Like the live view, the page keeps its dark look in the light theme.
 

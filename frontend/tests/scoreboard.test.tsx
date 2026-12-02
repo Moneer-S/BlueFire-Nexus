@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type RecordingSummary } from "../src/lib/api";
 import {
-  changesAgainst, costOf, guardRows, NOT_MEASURED, priceOf, readScoreboard, repeatsWords, stepsWords, stopWords, turnWords,
+  changesAgainst, costOf, guardRows, NOT_MEASURED, priceOf, readScoreboard, repeatsWords, stepsWords, stopLines, stopWords, turnWords,
   type BoardCase, type BoardRun, type RunDefense, type Scoreboard,
 } from "../src/lib/scoreboard";
 import { ScoreboardPage } from "../src/pages/Scoreboard";
@@ -171,12 +171,26 @@ describe("what the scoreboard's words say", () => {
     const through = caseOf(board, "yard-lock");
     expect(stopWords(board, through, firstRun(through))).toBe("With A lock on the front door switched on, no step was stopped.");
     expect(turnWords(board, firstRun(through))).toBeNull();
+    // A run with no guard has no stop line: its band already says that no guard was on.
+    const open = caseOf(board, "door-open");
+    expect(stopLines(board, open, firstRun(open))).toEqual([]);
+    expect(stopLines(board, through, firstRun(through))).toEqual([{ lead: null, text: "With A lock on the front door switched on, no step was stopped." }]);
   });
 
   it("tells a stop in the guard's own words when the file holds them", () => {
     const board = house(), kase = caseOf(board, "door-lock"), run = structuredClone(firstRun(kase));
     run.stops = [{ step: "d2", stage: "door", guard: "lock", at: "the porch", plain: "The door had been locked, and the key did not turn." }, { step: "y2", stage: "yard", guard: "lock", plain: "The gate had been locked too." }];
     expect(stopWords(board, kase, run)).toBe("Step 2 at the front door, on the porch: The door had been locked, and the key did not turn. Step 4 at the back yard: The gate had been locked too.");
+    // On the page each stop is a line of its own, and the turn stands between the stops it came between.
+    expect(stopLines(board, kase, run)).toEqual([
+      { lead: "Step 2 at the front door, on the porch", text: "The door had been locked, and the key did not turn." },
+      { lead: null, text: "After the stop at the front door the attacker turned to the back yard." },
+      { lead: "Step 4 at the back yard", text: "The gate had been locked too." },
+    ]);
+    expect(stopLines(board, kase, firstRun(kase))).toEqual([
+      { lead: null, text: "A lock on the front door stopped step 2 at the front door and step 4 at the back yard." },
+      { lead: null, text: "After the stop at the front door the attacker turned to the back yard." },
+    ]);
   });
 
   it("reads a cost that was not measured as not measured, never as none", () => {
@@ -186,13 +200,15 @@ describe("what the scoreboard's words say", () => {
     expect(NOT_MEASURED).toBe("Not measured in this run");
   });
 
-  it("says whether the runs of a case agreed, and says a difference in a level smaller than one in a stop", () => {
+  it("says whether the runs of a case agreed, and says a difference that is only a level smaller than any other", () => {
     const board = house();
     expect(repeatsWords(caseOf(board, "door-open"))).toEqual({ state: "once", head: "Run once", lines: [] });
     expect(repeatsWords(caseOf(board, "door-lock"))).toEqual({ state: "agreed", head: "3 runs: the same stops and the same outcome in each", lines: [] });
     expect(repeatsWords(caseOf(board, "door-fence"))).toEqual({ state: "differed", head: "The 2 runs were not stopped at the same step", lines: [{ text: WHERE, minor: false }, { text: LEVEL, minor: true }] });
-    const onlyLevel = { ...caseOf(board, "door-lock"), agreement: { runs: 3, same_stops: true, same_goal: true, same_verdicts: true, differences: [LEVEL] } };
-    expect(repeatsWords(onlyLevel)).toMatchObject({ state: "agreed", lines: [{ text: LEVEL, minor: true }] });
+    // A different count of false alerts is a different cost, so it is said in full size.
+    const falseAlerts = "How many false alerts live raised differed: 0 in run 1; 2 in run 2 and 3.";
+    const agreed = { ...caseOf(board, "door-lock"), agreement: { runs: 3, same_stops: true, same_goal: true, same_verdicts: true, differences: [LEVEL, falseAlerts] } };
+    expect(repeatsWords(agreed)).toMatchObject({ state: "agreed", lines: [{ text: LEVEL, minor: true }, { text: falseAlerts, minor: false }] });
   });
 
   it("prices each lower bar: the steps that begin to alert there and what the ordinary day raised from there up", () => {
@@ -282,7 +298,8 @@ describe("the scoreboard page", () => {
     const locked = await band("A lock on the front door");
     // The front door first: three runs, the second with no measured cost.
     expect(within(locked).getByText("The attacker did not reach its goal")).toBeInTheDocument();
-    expect(within(locked).getByText("A lock on the front door stopped step 2 at the front door and step 4 at the back yard. After the stop at the front door the attacker turned to the back yard.")).toBeInTheDocument();
+    expect(within(locked).getByText("A lock on the front door stopped step 2 at the front door and step 4 at the back yard.")).toBeInTheDocument();
+    expect(within(locked).getByText("After the stop at the front door the attacker turned to the back yard.")).toBeInTheDocument();
     expect(within(locked).getAllByText("5 of 23 ordinary visitors were refused.")).toHaveLength(2);
     expect(within(locked).getByText("3 runs: the same stops and the same outcome in each")).toBeInTheDocument();
     // The back yard first: one run, the goal reached, the cost not measured.
@@ -309,12 +326,23 @@ describe("the scoreboard page", () => {
     expect(within(fenced).getByText("Not run with this guard in this range.")).toBeInTheDocument();
   });
 
+  it("says once, at the top, when the app keeps none of the board's recordings, and says no guard once for a run with none", async () => {
+    mount(house());
+    expect(await screen.findByText("0 of 8 in this app")).toBeInTheDocument();
+    expect(screen.queryByText(/not kept here/)).toBeNull();
+    expect(within(await band("A lock on the front door")).getByText("Run once")).toBeInTheDocument();
+    const open = await band("No guard");
+    expect(within(open).getByText("No guard was switched on")).toBeInTheDocument();
+    expect(within(open).queryByText("No guard was switched on.")).toBeNull();
+  });
+
   it("prices each defense on the run with no guard, as shipped and at each lower bar, in what its scale counts", async () => {
     mount(house(), ["open-run-1"]);
     const watching = (await screen.findByRole("heading", { name: "Rules that watch live", level: 4 })).closest("article") as HTMLElement;
     expect(within(watching).getByText("Judged live")).toBeInTheDocument();
     expect(within(watching).getByText("1 of 3 steps alerted")).toBeInTheDocument();
     expect(within(watching).getByText("0 alerts on ordinary work")).toBeInTheDocument();
+    expect(within(watching).getByText("42 more alerts written below the bar, which the defense does not count.")).toBeInTheDocument();
     expect(within(watching).getByRole("columnheader", { name: "alerts on ordinary work" })).toBeInTheDocument();
     const lower = within(watching).getByRole("row", { name: /^From level 7/ });
     expect(within(lower).getByRole("link", { name: "2" })).toHaveAttribute("href", "/runs/recorded/open-run-1?step=d2&at=0.97&paused=1&defense=live");
@@ -325,6 +353,7 @@ describe("the scoreboard page", () => {
     const reading = screen.getByRole("heading", { name: "Rules read afterwards", level: 4 }).closest("article") as HTMLElement;
     expect(within(reading).getByText("Judged after the run")).toBeInTheDocument();
     expect(within(reading).getByText("0 rule matches on ordinary work")).toBeInTheDocument();
+    expect(within(reading).getByText("200 more rule matches below the bar, which the defense does not count.")).toBeInTheDocument();
     expect(within(reading).getByRole("columnheader", { name: "rule matches on ordinary work" })).toBeInTheDocument();
     // The file holds no change to a defense, so the page has no block for one.
     expect(screen.queryByText("A change to this defense, run for real")).toBeNull();

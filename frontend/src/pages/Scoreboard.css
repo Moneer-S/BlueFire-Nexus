@@ -87,6 +87,8 @@
 .sb-outcome { margin: 2px 0 0; font-size: 17px; font-weight: 650; line-height: 1.2; letter-spacing: -0.015em; }
 .sb-outcome-time { margin: 1px 0 0; color: var(--sb-muted-strong); font-size: 12px; }
 .sb-how { margin: 3px 0 0; color: var(--sb-muted-strong); font-size: 12px; line-height: 1.38; }
+.sb-how + .sb-how { margin-top: 1px; }
+.sb-how > b { color: var(--sb-text-soft); font-weight: 650; }
 .sb-how-run { display: block; }
 .sb-how-run b { color: var(--sb-text-soft); font-weight: 650; }
 .sb-cost { margin-top: 6px; }
@@ -150,11 +152,11 @@
 .sb-defense-head h4 { margin: 0; font-size: 14px; font-weight: 650; line-height: 1.28; }
 .sb-judged { display: inline-block; padding: 0 6px; border: 1px solid var(--sb-line-strong); border-radius: 3px; color: var(--sb-muted-strong); font-size: 9.5px; font-weight: 650; letter-spacing: 0.08em; line-height: 16px; text-transform: uppercase; white-space: nowrap; }
 .sb-judged.is-live { border-color: rgba(123, 202, 255, 0.6); color: var(--sb-blue-soft); }
-.sb-shipped { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+.sb-shipped { display: grid; grid-template-columns: minmax(0, 1fr) 330px; }
 .sb-half { min-width: 0; }
 .sb-half.is-gain { padding-right: 16px; }
 .sb-half.is-cost { padding-left: 14px; border-left: 2px solid var(--sb-line-strong); }
-.sb-big { margin: 0; font-size: clamp(17px, 1.1vw, 20px); font-weight: 650; line-height: 1.2; letter-spacing: -0.015em; }
+.sb-big { margin: 0; font-size: clamp(17px, 1.05vw, 19px); font-weight: 650; line-height: 1.2; letter-spacing: -0.015em; }
 .sb-big.is-alerted { color: var(--sb-flame); }
 .sb-big.is-nothing, .sb-big.is-unmeasured { color: var(--sb-muted-strong); }
 .sb-big.is-cost { color: var(--sb-amber-soft); }
@@ -167,7 +169,7 @@
 .sb-prices tr.is-shipped th { color: var(--sb-text); font-weight: 650; }
 .sb-prices .is-number { padding: 3px 12px 3px 8px; color: var(--sb-text-soft); font-weight: 650; text-align: right; white-space: nowrap; }
 .sb-prices thead .is-number { font-weight: 700; }
-.sb-prices .is-cost { width: 300px; padding-left: 14px; border-left: 2px solid var(--sb-line-strong); white-space: nowrap; }
+.sb-prices .is-cost { width: 330px; padding-left: 14px; border-left: 2px solid var(--sb-line-strong); white-space: nowrap; }
 .sb-prices thead .is-cost { white-space: normal; }
 .sb-prices td.is-cost b { display: inline-block; width: 44px; color: var(--sb-amber-soft); font-weight: 700; text-align: right; }
 .sb-prices td.is-cost b.is-zero { color: rgba(144, 166, 188, 0.6); font-weight: 400; }
