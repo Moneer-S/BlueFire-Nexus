@@ -90,7 +90,8 @@ STEP_KEYS = {
 STEP_REQUIRED = {"id", "technique", "guid", "name", "host", "account", "workdir", "args", "cleanup", "check"}
 PATH_KEYS = {"start", "hand_off", "goal", "steps", "default_route", "routes"}
 NAMED_PATH_KEYS = {"start", "hand_off", "default_route", "routes", "edges"}
-ROUTE_KEYS = {"name", "steps", "goal"}
+# A route's title and plain sentence are for a recording's stages; the path does not use them.
+ROUTE_KEYS = {"name", "title", "plain", "steps", "goal"}
 DEFAULT_TIMEOUT = 120
 LONGEST_TIMEOUT = 3600
 GRACE_SECONDS = 5

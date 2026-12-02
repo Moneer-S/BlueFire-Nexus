@@ -61,9 +61,13 @@ does this for every text and key it writes.
 | `id` | string | The engine's id of the run. Letters, digits, `-` and `_`, at most 64. |
 | `title` | string | A few plain words, such as "60 published tests on one Linux host". |
 | `kind` | string | `test list`: independent steps, one after another. `attack path`: steps that build on each other toward a goal. |
+| `case` | object | Optional. Which of several compared runs this one is. See [The run as a whole](#the-run-as-a-whole). |
 | `source` | object | Where and when the run happened. See below. |
 | `network` | object | The hosts, their links, the sensors and the detectors. See below. |
 | `attacker` | object | Who drove the steps. See below. |
+| `stages` | array | Optional. The stages the run went through, in the order they began. See [The run as a whole](#the-run-as-a-whole). |
+| `guards` | array | Optional. What could stop the attacker in this run. Empty when nothing could. See [The run as a whole](#the-run-as-a-whole). |
+| `plan` | array | Optional. Every step that was planned, in order, also the ones the run never reached. See [The run as a whole](#the-run-as-a-whole). |
 | `steps` | array | Every step that ran, in the order it ran. A test the engine dropped before the run, for example because the host lacks a program it needs, is not a step: `notes` names it and gives the reason. See below. |
 | `events` | array | What the sensors recorded for the steps, in time order. See below. |
 | `alerts` | array | Every rule match on those events, in time order. See below. |
@@ -93,9 +97,18 @@ does this for every text and key it writes.
 | `images` | object | The image each host ran on, by host id. The lab writes the runner's image name and version, such as `ubuntu24 20261116.133.1`. |
 | `kernels` | object | The kernel each host ran, by host id. GitHub hands out runners with different kernels under the same image. |
 | `sensors` | object | The SHA-256 of each sensor's settings as the sensor loaded them, by sensor id: for the lab, of the Sysmon configuration and of the audit rules with the test account's home folder filled in. |
+| `time_comparison` | string | Only ever `unverified`, and absent otherwise. The run could not show that its steps' times and its alerts' times are on one clock, so the recording compares none of them: no `score`, the top level's or a defense's, holds `first_alert_seconds` or `goal_seconds`. Each step's own times, events and alerts are as recorded, and `score.goal_reached` still says whether the goal was reached. |
 
 A reader treats any other key of `setup` the same way: a text, or an object of texts by id, that two
 runs must share.
+
+A range run checks its clocks on every run: a step's times are the Docker
+daemon's, an alert's the defense's own, and the check places what a sensor
+logged inside a step against that step's times. The lab writes
+`time_comparison` when that check did not pass, and one of the `notes` gives the
+reason: the run held nothing to check by (a path that was stopped before any
+step ran on a host with a sensor), a step had no times on the daemon's clock, or
+something a step logged fell outside the step's times.
 
 ## `network`
 
@@ -177,6 +190,57 @@ attack path in plain words, or null for a test list: it is always there. An
 attack path with `score.goal_seconds` has a goal, and the live view names it
 where it says the goal was reached.
 
+## The run as a whole
+
+Four optional keys say how the run went as a whole. A recording written before
+them has none, and a reader then says nothing of them: it does not guess a
+stage from a step's id or a guard from a sentence.
+
+A **guard** is something that can stop the attacker: an account lock, a ban, a
+web firewall. A **defense** (see [Defenses](#defenses)) is a way of judging what
+was recorded: sensors with rule sets. One run has both, and a step that a guard
+stopped is `stopped` in every defense's view.
+
+**`case`** is `{ "id", "title", "plain" }`: which of several compared runs
+this one is. `id` is the name the runs' workflow gives the case, such as
+`ssh-fail2ban` (letters, digits, `-` and `_`, at most 64). `title` is a few
+plain words and `plain` one sentence: which way in was tried first and which
+guards were on. The lab takes the id from `bluefire-lab range run --case` and
+makes the two texts from the first stage and the guards.
+
+**`stages`** is an array of at most 16 objects, each `{ "id", "title",
+"plain" }`, in the order the stages began: the parts of the run, each a way in
+that the attacker followed. `plain`, one sentence, is optional. In a range a
+stage is a named route of the spec. A run that never left its first way in has
+one stage. A step's `stage` names its stage, and a step's `turn` moves the run
+to the stage of the step it names.
+
+**`guards`** is an array of at most 16 objects: what could stop the attacker in
+this run. It is empty when nothing could, which is not the same as absent: an
+older recording does not say.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | Unique among the guards. A step's `stopped_by.guard` names it. |
+| `name` | string | A few plain words, such as "fail2ban on web's SSH server". |
+| `kind` | string | Optional. One short word: `ban`, `lock`, `firewall`, or another. |
+| `host` | string | Optional. The id of the host the guard acts on. |
+| `plain` | string | Optional. What it does, in one or two sentences. |
+| `stock` | boolean | Optional. True when the guard runs as it ships, false when its settings were changed. Left out when the run did not establish either. |
+| `cost` | object | Optional. What the guard did to ordinary work in this run: `{ "plain", "ordinary" }`. `plain` is one sentence. `ordinary` lists `{ "what", "tried", "refused" }`: a kind of ordinary work in plain words, how many times it was tried while the run lasted, and how many of those the guard refused, never more than `tried`. Absent when the run did not measure it, which does not mean the guard cost nothing. |
+
+**`plan`** is an array of `{ "id", "stage", "title" }`: every step that was
+planned, in order, in the stages the run entered. `stage` and `title` are
+optional. A planned id with no entry in `steps` did not run: the run never
+reached it. A stage that the run left at a stopped step keeps the steps it had
+still planned there, so for a range the plan is every declared step of each
+route the run entered, the first route first.
+
+A step that a guard stopped carries `stopped_by` (see [A step](#a-step)). Its
+`at` is the host where the step was refused, which is not always the step's own
+`host`: a step that runs on one host can be refused at the door of another
+that it had to pass.
+
 ## A step
 
 | Key | Type | Meaning |
@@ -184,16 +248,20 @@ where it says the goal was reached.
 | `id` | string | Unique in the recording. In a recording with `source.setup` it is also stable: the same test with the same input arguments in the same role has the same id in every run of the same list, so two recordings pair their steps by it. See below. An older recording has the step's `order` as text. Treat it as an opaque key. |
 | `order` | number | Its position among everything the run did, from 1. Steps are sorted by it. Positions that were not steps, such as ordinary administration, are skipped, so do not use it as an index or a count: use the step's place in `steps`, and `score.steps` for the total. |
 | `role` | string | One of `test`, a step that counts; `canary`, a step the defenses are known to catch; `control`, a step that must raise no alert; `hardened`, a test run again with a hardening change in place; and `variant`, a test run again with changed arguments. |
+| `stage` | string | Optional. The id of the stage the step belongs to, one of `stages`. See [The run as a whole](#the-run-as-a-whole). |
 | `title` | string | The published name of the test. |
 | `plain` | string | Optional. What the step does, in one plain sentence. |
-| `technique` | object | `{ "id", "name", "tactic" }` from MITRE ATT&CK. `name` and `tactic` are optional. `tactic` is the tactic the published index lists the test under, in the index's lowercase spelling, and several joined with `, ` when it lists more than one. |
+| `technique` | object | `{ "id", "name", "tactic" }` from MITRE ATT&CK. `name` and `tactic` are optional. `tactic` is the tactic the published index lists the test under, in the index's lowercase spelling, and several joined with `, ` when it lists more than one. A step that ran a published tool (`tool`) and no published test may leave `technique` out: a tool is not one technique. |
 | `test` | object | Optional. `{ "project", "guid", "executor", "elevated" }`: the published test this step ran. `elevated` is a boolean: true when the test ran as root. |
+| `tool` | object | Optional. `{ "name", "version" }`: the published tool this step ran in place of a published test, such as `sqlmap` and the version the run observed in the host that ran it. Both are non-empty texts of at most 200 characters. A step names a test or a tool, never both. |
 | `host` | string | The id of the host the step ran on. |
 | `from` | string | Optional. The id of the host the step came from, for a step that crosses the network. |
 | `started`, `ended` | time | When the step's attack command started and ended. Left out when the engine could not measure them, as for a test whose attack did not start. `ended` is never earlier than `started`. See "Steps run forward" below. |
 | `command` | string | Optional. What ran, as text. It keeps its start: when it is cut it ends in `...`. |
 | `output` | string | Optional. What the step printed. It keeps its end: when it is cut it starts with `...`. |
 | `happened` | object | `{ "answer", "basis" }`. `answer` is `took effect`, `attempted without effect`, `blocked`, `not attempted` (the attack did not start) or `inconclusive`. `basis` says what the answer rests on. |
+| `stopped_by` | object | Optional, and only on a step whose `happened.answer` is `blocked`. `{ "guard", "at", "plain" }`: the id of the guard that stopped the step, one of `guards`; `at`, optional, the id of the host where the step was refused, which can be another host than the step's own; and `plain`, optional, what happened in one sentence. See [The run as a whole](#the-run-as-a-whole). |
+| `turn` | object | Optional, and only on a step whose `happened.answer` is `blocked` and whose `outcome` is `stopped`. Exactly `{ "outcome", "to_step" }`: `outcome` is `blocked`, and `to_step` is the id of the next step in `steps`, where the run went on by another way in after this one was stopped. A turn moves the run to the stage of `to_step`. A stopped step without it ended the run. |
 | `visibility` | object | `{ "answer", "basis", "events" }`. `answer` is `alert`, `telemetry only`, `no telemetry`, `inconclusive` or `not applicable`. `answer` and `basis` count the pinned rules included in the defense, like `outcome`; a match of an ad hoc lab rule shows in `outcome_with_lab_rules` and in the step's alerts. `events` counts the sensor events tied to the step, and is left out when the engine could not tie events to it (`inconclusive` or `not applicable`). When the recording holds fewer of them than that, `kept` says how many. |
 | `outcome` | string | The score word for the step, counting the pinned rules included in the defense. See below. |
 | `outcome_with_lab_rules` | string | Optional. The score word when ad hoc local rules count too. Present on every step when the run evaluated such rules, and absent when it did not. |
@@ -202,6 +270,14 @@ where it says the goal was reached.
 | `first_alert_with_lab_rules` | time | Optional. The same, when ad hoc local rules count too. Written only when the run evaluated such rules and one of the two kinds alerted on the step. A step whose `outcome` is `seen` or `stopped` can carry it. |
 | `compared_with` | string | Optional. For a `hardened` or `variant` step only: the id of the step it repeats, an earlier step that is itself neither `hardened` nor `variant`, never the step itself. |
 | `defense` | object | Optional. For a `hardened` step: `{ "title", "why" }` of the hardening change. |
+
+A step of a range can also carry two keys that say how its command got to its
+host, which the readers accept and no screen shows yet. `launcher` is
+`{ "host", "account" }`: where the engine started the command. `transport` is
+`{ "kind", "hops", "credential" }`: the hops, each `{ "source", "target",
+"account" }`, that carried the command from there to the step's `host` as the
+step's account, `kind` `ssh`, and where the step took the password it logged in
+with (`{ "kind", "path", "from_step" }`).
 
 The lab makes a step's id from parts joined by `:`: its `role`; the first 8
 characters of its test's GUID; when it ran with input arguments, the first 6 hex
@@ -361,7 +437,8 @@ alert.
 | `alerted_with_lab_rules` | number | Optional. The same count of alerted steps when ad hoc local rules count too. Present when the run evaluated such rules. |
 | `stopped` | number | Steps of any role with outcome `stopped`. |
 | `first_alert_seconds` | number | Optional, attack path only: seconds from the `started` of the first step, which is of role `test`, to the first alert of a pinned rule in the defense on a step of role `test`, and zero when that alert's stamp is a moment earlier. An alert counts from its `raised` time when its detector ran live, and from its `time` when the rules ran after the run. Not written for a test list, whose steps do not build on each other: read each step's `first_alert` there. |
-| `goal_seconds` | number | Optional, attack path only: seconds from the same start, the first step's `started`, to the end of the step that reached the goal. Written only with an `attacker.goal`. Not written for a test list. |
+| `goal_reached` | boolean | Optional, attack path only, and only with an `attacker.goal`: whether the attacker reached its goal, whatever the time it took. It is the run's, so it is the same in every defense's score. A recording whose time comparison is unverified has no `goal_seconds`, and says here whether the goal was reached. A recording written before this key has none: there, `goal_seconds` says that the goal was reached, and its absence does not say that it was not. |
+| `goal_seconds` | number | Optional, attack path only: seconds from the same start, the first step's `started`, to the end of the step that reached the goal. Written only with an `attacker.goal`, and never beside a `goal_reached` that is false. Not written for a test list. |
 | `false_alerts` | number | Optional, and only with `ordinary`. Rules included in the defense that matched ordinary activity (see `ordinary`) at a level that counts as an alert. Each such rule is one false alert, whatever the number of events it matched. |
 
 ## Defenses
@@ -379,11 +456,13 @@ defense, which has no name: every sensor and every detector of its network.
 | --- | --- | --- |
 | `id` | string | Unique among the defenses. Letters, digits, `-` and `_`, at most 64. |
 | `name` | string | A few plain words, such as "Wazuh with its stock rules". |
+| `judged` | string | Optional. `live`: every rule set of the defense ran in the range while the run went on, so its alerts existed during the run. `after`: every one was run over the run's kept records afterwards, so nothing of it existed while the attacker worked. Left out for a defense that has rule sets of both kinds, or none. It follows from the `when` of the defense's detectors, and a reader says it wherever it names a defense with a result. |
 | `sensors` | array of strings | Ids of `network.sensors`: what this defense records with. At least one. |
 | `detectors` | array of strings | Ids of `network.detectors`: the rule sets this defense runs, at most 4. May be empty, for a defense that only records. |
 | `steps` | object | This defense's verdict on each step, by the step's `id`: `{ "visibility", "outcome", "first_event", "first_alert", "outcome_with_lab_rules", "first_alert_with_lab_rules" }`, each with the meaning and the rules the same key has on a step. `visibility` and `outcome` are always there, and the others as on a step. It has an entry for every step of the recording, and for no other id. |
 | `ordinary` | object | Optional, as the top-level `ordinary`: the events of ordinary activity this defense's sensors recorded, and the rules included in this defense that matched them. |
 | `score` | object | As the top-level `score`, counted from this defense's `steps` and `ordinary`. |
+| `alert_cost` | object | Optional. Everything the defense gave its reader to read, counted by level. See [What a defense gave its reader to read](#what-a-defense-gave-its-reader-to-read). |
 
 **A defense is a view of the recording.** The view of a defense is the
 recording with:
@@ -427,6 +506,89 @@ Every event is of a sensor that at least one defense has, and every alert is
 in the view of at least one defense: no alert names an event that no defense
 with its rule set recorded.
 
+## What a defense gave its reader to read
+
+`alerts` holds only the matches on the steps, and `ordinary.matches` only the
+rules that matched ordinary activity. A defense's `alert_cost` counts
+everything: every alert the defense wrote and every match of its rules during
+the run, at the level its own rules give it, whatever it was on.
+
+```
+"alert_cost": {
+  "scales": [
+    {
+      "id": "wazuh-level",
+      "title": "Wazuh rule level",
+      "order": "higher is more severe",
+      "counts_from": "12",
+      "unit": "alerts written",
+      "levels": [
+        {"level": "12", "counts": true,  "on_steps": 2,    "on_ordinary": 0,  "on_neither": 0},
+        {"level": "5",  "counts": false, "on_steps": 1305, "on_ordinary": 72, "on_neither": 57}
+      ]
+    }
+  ],
+  "steps": {
+    "s01": {"scale": "wazuh-level", "level": "12"},
+    "s06": null
+  },
+  "unit": "alerts written"
+}
+```
+
+**`scales`** has one entry for each kind of rules the defense runs, at most 8,
+in the order the defense names them. Most defenses have one.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | Unique among the defense's scales. The lab writes `wazuh-level`, `sigma-level` and `suricata-priority`. |
+| `title` | string | A few plain words, such as "Wazuh rule level". |
+| `order` | string | `higher is more severe` or `lower is more severe`. Wazuh's levels run from 0 up to 16 and Sigma's from `informational` up to `critical`; Suricata's priority 1 is its most severe. |
+| `counts_from` | string | The level of this scale from which a match counts as an alert in this recording: `12` for Wazuh, `high` for Sigma, `1` for Suricata. |
+| `unit` | string | Optional. What this scale's numbers count: `alerts written` or `rule matches`. See below. |
+| `levels` | array | At most 64. Every level at which the defense had at least one alert or match, the most severe first. A level with none is not listed, and a defense that matched nothing has an empty list. |
+
+A level is `{ "level", "counts", "on_steps", "on_ordinary", "on_neither" }`.
+`level` is the level as the rules' own scale writes it, as text. `counts`,
+optional, says whether a match at this level counts as an alert, so that a
+reader does not need to know the scale's order. The three numbers add up to
+everything the defense had at that level:
+
+- `on_steps`: on an event that is tied to a step of the attack;
+- `on_ordinary`: on an event of a job of the ordinary activity;
+- `on_neither`: on anything else. In a range that is the engine's own work (its
+  checks, its marks and the cleanups it runs after a step), an event the scorer
+  could tie to neither a step nor a job, and the defense's alerts about itself.
+  An ordinary job's event that the scorer could not tie to its job is here too,
+  and not under `on_ordinary`: nothing is dropped, and nothing is guessed.
+
+The numbers are occurrences: one for each alert or match, never one for each
+distinct rule. `score.false_alerts` and `ordinary.matches` count rules, so one
+rule that matched 4,000 ordinary events is one entry there and 4,000 here.
+
+**`unit`** says what is counted. `alerts written` are the alerts a live
+defense wrote to its alert log while the run went on. For Wazuh that is not
+every rule match: the manager writes an alert only from its `log_alert_level`
+up (3 as it ships), and a rule that matched an archived line below that level
+wrote none and is not counted. `rule matches` are the matches of a rule set
+that was run over the run's kept records afterwards: nothing wrote them as
+alerts, and there is no level below which a match is left out. The key on
+`alert_cost` itself is there when every scale of the defense counts the same
+thing, and each scale's own `unit` when the lab wrote it.
+
+**`steps`** gives, for each step by its id, the scale and the most severe
+level at which a rule of the defense matched an event of the step, or null
+when no rule matched it at any level. The level is one of that scale's
+`levels`. It answers "from which level would this defense have alerted on this
+step". Where rules of two scales matched a step, the entry is the one whose
+level is the more severe in the format's five words (see [An alert](#an-alert);
+Suricata's priority 1 reads `high`, 2 `medium`, 3 `low`), and the scale the
+defense names first when they are the same word.
+
+A recording's level words stay as they are: an alert's `rule.level` is one of
+the five words and `counts` follows from it. `alert_cost` adds each scale's own
+levels beside them, and changes no verdict.
+
 ## A recording that is still running
 
 A recording without `source.finished` is still running: its engine has not
@@ -469,7 +631,8 @@ follows this format and its parts agree with each other:
   rule, `ordinary`, and a defense with its verdict on each step, its `ordinary`
   and its `score`. Every word is one the tables allow, and every time is a
   UTC time. An optional key is left out when it is not known, never null; only
-  `attacker.goal` and the values of an event's `fields` may be null. A value of
+  `attacker.goal`, the values of an event's `fields` and a step's entry in a
+  defense's `alert_cost.steps` may be null. A value of
   `fields` is text, a number no further than 2^53 from zero (written as a whole
   number or with a decimal point or an exponent alike), true, false or null.
   The replay page reads every one of these keys, so a recording the app
@@ -522,7 +685,30 @@ follows this format and its parts agree with each other:
   to the alert's `raised` time where its detector ran live (zero when the
   alert's stamp is earlier than that start), and its `goal_seconds`, written
   only with a goal, the time from that start to the end of one of the steps.
-  Which step reached the goal is not checked.
+  Which step reached the goal is not checked. `goal_reached` is true or false,
+  only on an attack path with a goal, never false beside a `goal_seconds`, and
+  the same in every defense's score. A recording whose
+  `source.setup.time_comparison` is `unverified`, the only value the key takes,
+  holds no `first_alert_seconds` and no `goal_seconds` in any score. The live
+  view takes `goal_reached` as the answer where a recording has it, and
+  `goal_seconds` only as the time: a goal reached without a time is told as
+  reached, with "Time unverified" where the time would stand.
+- What the recording says of its run as a whole holds together. A `case` has
+  an id, a title and a sentence. There are at most 16 `stages` and 16 `guards`,
+  each with an id of its own and a title or a name; a guard's `host` is a host
+  of the network, and no kind of ordinary work in its `cost` was refused more
+  often than it was tried. Every id in `plan` is there once, and a `stage`
+  that a planned step or a step names is one of `stages`. A step's
+  `stopped_by` is only on a step that happened `blocked`, names one of
+  `guards`, and its `at` a host of the network.
+- A defense's `judged` is `live` only when it has rule sets and every one of
+  them ran live, and `after` only when every one ran after the run. Its
+  `alert_cost` has at most 8 scales with an id of their own, each running one
+  of the two ways, with at most 64 levels, each named once with its three
+  counts; a step it gives a level for is a step of the recording, on one of its
+  scales, at a level that scale lists. That its counts add up to what the
+  defense wrote is not checked: the recording does not hold what was on
+  ordinary activity or on neither.
 - A recording with `defenses` has from 1 to 8 of them. Each has an id of its
   own, sensors and detectors that the network has, at least one sensor, at most
   4 detectors, and a verdict on every step and on no other id; the network has

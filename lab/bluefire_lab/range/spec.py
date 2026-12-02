@@ -2057,7 +2057,7 @@ def _steps(
         entry = _mapping(
             item,
             f"path.routes item {number}",
-            {"name", "steps", "goal"},
+            {"name", "title", "plain", "steps", "goal"},
             {"name", "steps"},
         )
         name = entry["name"]
@@ -2068,6 +2068,11 @@ def _steps(
         if name in seen_names:
             raise SpecError(f"path.routes lists route {name!r} twice")
         seen_names.add(name)
+        # What a recording calls the route as a stage of the run: a short title and one plain sentence.
+        for key in ("title", "plain"):
+            words = entry.get(key, name)
+            if not isinstance(words, str) or not words.strip() or "\n" in words:
+                raise SpecError(f"route {name}: {key} must be one line of text")
         if not isinstance(entry["steps"], list) or not entry["steps"]:
             raise SpecError(f"route {name} must have steps, a non-empty list")
         atomics, step_ids, route_steps = _atomic_steps(

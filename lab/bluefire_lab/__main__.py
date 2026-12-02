@@ -139,6 +139,12 @@ def main(arguments: list[str] | None = None) -> int:
         help="named route to run; without it a named path uses its declared default",
     )
     bringing.add_argument(
+        "--case",
+        metavar="NAME",
+        help="the name of this run among the cases a workflow compares, such as ssh-fail2ban; the "
+        "recording carries it with a title made from the route and the guards that were on",
+    )
+    bringing.add_argument(
         "--ssh-response-mode",
         choices=active_response.MODES,
         default=active_response.OFF,
@@ -275,6 +281,11 @@ def main(arguments: list[str] | None = None) -> int:
         help="a pinned Suricata image already present locally: with it, packet rule sets judge the retained "
         "captures offline; the evaluator never pulls it or joins a network",
     )
+    scoring.add_argument(
+        "--case",
+        metavar="NAME",
+        help="the name of the run's case, for a folder whose run was given none",
+    )
     retaining = actions.add_parser(
         "retain",
         help=(
@@ -329,6 +340,7 @@ def main(arguments: list[str] | None = None) -> int:
                 rule_engine=options.engine,
                 defenses=options.defenses,
                 suricata_image=options.suricata_image,
+                **({"case": options.case} if options.case is not None else {}),
             )
         if options.action == "retain":
             return range_retain.main(options.run, options.spec, options.out)
@@ -363,6 +375,8 @@ def main(arguments: list[str] | None = None) -> int:
         if options.outside_attacker is not None:
             response_options["outside_attacker"] = options.outside_attacker
             response_options["outside_attacker_seconds"] = options.outside_attacker_seconds
+        if options.case is not None:
+            response_options["case"] = options.case
         return range_engine.run(
             options.spec,
             options.out,

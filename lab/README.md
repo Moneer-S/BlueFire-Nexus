@@ -1883,7 +1883,11 @@ containers; the engine's own clock is not used. Each run checks it: every
 program start snoopy logged in a step's session, at rsyslog's time in its
 container, must fall inside its step's daemon times, and every step's times
 must be the daemon's, in order. When the check fails, the race is labelled
-"not a result" in the score, no recording is written, and the CI job fails.
+"not a result" in the score, and the recording says that its time comparison
+is unverified (`source.setup.time_comparison`) and holds no race seconds. The
+CI job fails only when the check found a contradiction: a run that held
+nothing to check its clocks by, as a path stopped before any step ran on a host
+with an agent, is recorded and passes.
 The manager's own time of a line can run seconds behind the time rsyslog
 wrote on it, so an alert counts from the manager's time of it, or from its
 line's time when that is later, and the score gives the spread it measured.
@@ -1911,7 +1915,17 @@ verdicts, ordinary day and score are those of a recording of the spec without
 defenses, except that the recording also keeps each event beyond a step's cut
 that another defense's rules matched, and a step's `kept` counts it. The
 recording's `alerts` are those of every defense, numbered together in time
-order. The app's import refuses a key that its [recording
+order. The recording also says how the run went as a whole
+([the format](../docs/RECORDING.md#the-run-as-a-whole)): its case, the name
+given with `range run --case`; the stages it went through, which are the
+spec's routes with their `title` and `plain`; every step those stages had
+planned, so that a planned step with no entry among the steps was never
+reached; the guards that were switched on; and, on a step a guard stopped,
+which one. Each defense says whether its rules ran live or after the run, and
+carries the count of its alerts and matches at each level of its own scale, on
+the steps, on ordinary work and on neither
+([what a defense gave its reader to read](../docs/RECORDING.md#what-a-defense-gave-its-reader-to-read)).
+The app's import refuses a key that its [recording
 format](../docs/RECORDING.md) does not list, so it takes a recording with
 `defenses` only when that format lists the key; it takes a recording of a
 spec without defenses as before. A single page that plays a recording is made
