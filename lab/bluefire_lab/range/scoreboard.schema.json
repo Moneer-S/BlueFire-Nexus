@@ -62,10 +62,11 @@
    "type": "array",
    "items": {
     "type": "object",
-    "required": ["case", "run_id", "plain"],
+    "required": ["case", "repeat", "run_id", "plain"],
     "additionalProperties": false,
     "properties": {
      "case": {"$ref": "#/$defs/case_id"},
+     "repeat": {"$ref": "#/$defs/repeat"},
      "run_id": {"$ref": "#/$defs/id"},
      "plain": {"$ref": "#/$defs/text"}
     }
@@ -78,6 +79,11 @@
   "case_id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64},
   "time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"},
   "count": {"type": "integer", "minimum": 0},
+  "repeat": {
+   "description": "The run's place among the runs of its case: the repeat index the workflow gave the job that made it, from 1.",
+   "type": "integer",
+   "minimum": 1
+  },
   "seconds": {"type": ["number", "null"], "minimum": 0},
   "stage": {
    "type": "object",
@@ -139,9 +145,10 @@
   },
   "run": {
    "type": "object",
-   "required": ["run_id", "recording_sha256", "goal_reached", "goal_seconds", "stops", "steps", "guard_costs", "defenses"],
+   "required": ["repeat", "run_id", "recording_sha256", "goal_reached", "goal_seconds", "stops", "steps", "guard_costs", "defenses"],
    "additionalProperties": false,
    "properties": {
+    "repeat": {"$ref": "#/$defs/repeat"},
     "run_id": {"$ref": "#/$defs/id"},
     "recording_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
     "plain": {"$ref": "#/$defs/text"},

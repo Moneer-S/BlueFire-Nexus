@@ -1248,8 +1248,11 @@ raised on the jobs is scored in
 - **The engine.** After the seal's segmentation phase and the plant checks, the engine
   writes `/run/bluefire/go` on each host that runs a job (tag `engine:go`) and
   waits `warmup_seconds` (30). Then comes the place of the path. After it, the
-  jobs run `tail_seconds` (15) more and the engine removes the file again (tag
-  `engine:stop`), so the activity has an end; then the seal is checked again.
+  jobs run `tail_seconds` (15) more, and on until the job `monitor` has
+  finished its first scan of every port of `web` and `db`: where a guard
+  stopped the path in its first minutes, that scan ends the day, not the
+  path. Then the engine removes the file again (tag `engine:stop`), so the
+  activity has an end; then the seal is checked again.
   `manifest.json` records each host's go and stop in the container's clock.
 - **What was done, and what was seen.** After the collection, for each job:
   how many times it ran, from the host it acts on (for a cron job, snoopy's
@@ -1440,14 +1443,23 @@ place) is no result either: its `score.md` is headed "not a result" with the
 run's result, exit code and reason, and its numbers follow under that, or,
 when the day could not be scored, the words that say why. The
 engine starts the seal's probes after the stop only once every job's window
-has closed, and a file whose modification time is before the go is no job's.
-A file a job links rather than writes keeps its older time: the first clone
-of `build` hard-links git's objects from the server's repository, so those
-file events count as unattributed. The `range-one` job shows `score.md` in
+has closed, and a file whose modification time falls between the start of
+the run and the go is no job's: the engine's plant checks may have written
+it. A file older than the run came with its host's image. When such a file is
+added to a job's folder in the job's window, the job put it there with a
+link or a copy that keeps the time, and it is the job's: the first clone of
+`build` hard-links git's objects from the repository in `build`'s image. The
+start of the run is the one the recording gives as `source.started`, its
+first Docker event; where the run's files do not say when it started, every
+file older than the go is no job's. The `range-one` job shows `score.md` in
 its summary, keeps both ECS files in its artifact, and fails when the
 conversion fails or the day was not scored. The score also lists what the
-jobs do, which is all it prices: a rule that fires only on something else,
-such as a password login or a failed login, is not priced by it.
+jobs do, which is all it prices: a rule that fires only on something no job
+does is not priced by it. `mistyped-admin` logs in with a password and
+sometimes types a wrong one first, so a password login and a failed login
+are priced: each wrong password writes sshd's line and PAM's line in one sshd
+process (rules 5760 and 5503), and both are counted on the job, PAM's by the
+address and the account the decoder takes out of it.
 
 [Run 45358678900](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45358678900)
 of the `range-one` job on a GitHub-hosted runner, with the range held 90 s:
@@ -1664,9 +1676,12 @@ server (`--fail2ban-mode sshd`), and the web firewall in front of the shop
 it refused the step. The step's `block` in `manifest.json` names the guard
 (`response`), the host where the connection or the request was refused
 (`at`), and the evidence. A step that runs "on build from web" and is refused
-at `web`'s SSH door was stopped at `web`. When a step is blocked, the path
-turns to the first step of the other route (`path.edges` in the spec), and a
-second stop ends it.
+at `web`'s SSH door was stopped at `web`. When a step of the SSH door is
+blocked, the path turns to `t01`, the first step of the shop's door
+(`path.edges` in the spec), and a second stop ends it. No edge leaves the
+shop's door, so a stop there ends the path, also when it is the first stop:
+in `shop-waf-pl1` and `shop-waf-pl2` the firewall stopped `t01` and the SSH
+door was not tried.
 
 - **fail2ban and the guessing.** The published guessing test s01 opens its
   own SSH connections, one for each pair of its list. fail2ban bans
@@ -1711,8 +1726,9 @@ second stop ends it.
 What the runs showed:
 [run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793)
 on `main`, started by hand, made each case three times, and the figures below
-are its scoreboard's, the three runs of a case in the order they started
-([the scoreboard](#range-one-the-scoreboard-of-its-cases)). In every case the
+are its scoreboard's, the three runs of a case in the order they started, as
+that scoreboard numbered them; a scoreboard made now numbers them by their
+jobs ([the scoreboard](#range-one-the-scoreboard-of-its-cases)). In every case the
 three runs were stopped at the same steps and agreed on the goal.
 [docs/RESULTS.md](../docs/RESULTS.md) sets these beside what each defense saw.
 
@@ -1736,13 +1752,17 @@ three runs were stopped at the same steps and agreed on the goal.
   open (above).
 - In `shop-fail2ban` the attacker never fails a login, so fail2ban never bans
   it, and the path reached the goal. What fail2ban did ban is the staff
-  machine: the ordinary job `mistyped-admin` types a wrong password for
-  `siteadmin` before each right one, and the fifth of them within ten minutes
-  brought the ban.
-- An ordinary day ends when its path does. The days of the cases whose path
-  stopped early lasted 4.64 to 6.45 minutes, against 11.33 to 13.38 minutes
-  where the path ran to its end: a 0 there is the cost of a shorter day, not
-  of a milder guard.
+  machine: the ordinary job `mistyped-admin` logs in as `siteadmin` with a
+  password, and before one login of every two, as its seed draws them, it
+  types one to three wrong passwords first. The fifth wrong password within
+  ten minutes brought the ban.
+- An ordinary day does not end when its path does: it runs 15 s past the
+  path's last step, and on until the job `monitor` has finished its first
+  scan of every port of `web` and `db`. Where a guard stopped the path in its
+  first minutes, that scan set the day's end, and the day went on after the
+  path's last step. The days of the cases whose path stopped early lasted
+  4.64 to 6.45 minutes, against 11.33 to 13.38 minutes where the path ran to
+  its end: a 0 there is the cost of a shorter day, not of a milder guard.
 - In earlier runs
   ([46780515580](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46780515580)
   and [46797582183](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46797582183)),
@@ -2276,6 +2296,17 @@ or 3) and makes every case that many times. The scoreboard then says, for each
 case, whether its runs had the same stops, the same goal result and the same
 verdicts, and names each thing that differed in a plain sentence.
 
+A run's number is the repeat index of the job that made it. Each case's job
+gives it to its part (`range scoreboard <run folder> --repeat <n>`; a run
+folder given alone without it is run 1), and the scoreboard lists a case's
+runs in that order and writes each run's number as `repeat`. So "run 2" means
+the same run in the scoreboard, in its sentences, in the job named "run 2 of
+3" and in the artifacts with the suffix `-2`, whichever of the three started
+first. A case whose run 2 failed lists runs 1 and 3. The job "raised Wazuh
+rules, before against after" compares run 1 of each of its two cases. The
+scoreboard of run 46856272793, below, was made before runs carried their
+number, and numbers them in the order they started.
+
 [Run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793),
 on `main`, made each of the eleven cases three times, and its last job wrote
 the scoreboard of the 33 runs, which ships with the app as
@@ -2487,7 +2518,10 @@ change. A push that changes the rules file or `tests/range_raised_rules.py`
 starts both cases, and so does a start of the workflow by hand. The job
 "raised Wazuh rules, before against after" then takes both cases of the same
 workflow run. Where a start by hand made every case more than once, it takes
-the first run of each, and its summary says so. It runs
+run 1 of each, the jobs named "run 1 of" the repeats, which the scoreboard
+calls run 1 too, and its summary says so. In run 46856272793, whose
+scoreboard numbered runs in the order they started, it compared that
+scoreboard's run 2 of `shop-open` with run 1 of `shop-raised-rules`. It runs
 [`bluefire-lab compare`](#comparing-two-recordings) on the two recordings with
 the manager's rules as the declared change, and it counts each run's own alert
 lines with `tests/range_raised_rules.py`: the first step's outcome, the first
