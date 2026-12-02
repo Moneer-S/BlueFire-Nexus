@@ -517,6 +517,16 @@ def test_a_defenses_first_alert_names_its_step_also_when_a_guard_stopped_that_st
     stopped = {"guard": "web-firewall", "plain": "The web firewall answered the request with HTTP 403."}
     told = {
         "id": FIRST,
+        # The run did not reach the end of its ordinary day, so its record of the guard says it measured nothing.
+        "guards": [
+            {
+                "id": "web-firewall",
+                "cost": {
+                    "plain": "Not measured: the run did not reach the end of its ordinary day.",
+                    "ordinary": [],
+                },
+            }
+        ],
         "steps": [
             {"id": "t01", "stage": "shop", "happened": {"answer": "blocked"}, "stopped_by": stopped},
             {"id": "t02", "stage": "shop", "happened": {"answer": "took effect"}},
@@ -546,7 +556,7 @@ def test_a_defenses_first_alert_names_its_step_also_when_a_guard_stopped_that_st
 
     # The stop carries the run's own sentence, and no host: this recording does not say where.
     assert run["stops"] == [{"step": "t01", "stage": "shop", **stopped}]
-    # The run measured no guard's cost, so none is written: an absent cost is not a cost of zero.
+    # The run measured no guard's cost, so none is written: a cost not measured is not a cost of zero.
     assert run["guard_costs"] == []
     first, second = run["defenses"]
     assert (first["first_alert_seconds"], first["first_alert_step"]) == (72.187, "t01")

@@ -158,10 +158,12 @@ def run_entry(told: dict, sha256: str | None, plain: str | None = None, own: boo
     if "plan" in told:
         ran = {step["id"] for step in steps}
         made["not_reached"] = [entry["id"] for entry in told["plan"] if entry["id"] not in ran]
+    # What a guard cost ordinary work where the run measured it. A cost with no line under `ordinary` is
+    # the run's sentence that it was not measured: it is no cost, and is not written as one.
     made["guard_costs"] = [
         {"guard": guard["id"], **guard["cost"]}
         for guard in told.get("guards") or []
-        if isinstance(guard.get("cost"), dict)
+        if isinstance(guard.get("cost"), dict) and guard["cost"].get("ordinary")
     ]
     made["defenses"] = [
         {
