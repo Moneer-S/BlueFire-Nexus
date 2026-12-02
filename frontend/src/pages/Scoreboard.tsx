@@ -16,7 +16,7 @@ import { Link } from "react-router-dom";
 import { ErrorState, LoadingState } from "../components/Primitives";
 import { api } from "../lib/api";
 import {
-  belowWords, caseFor, cellWord, changesAgainst, costOf, defenseMoment, endMoment, goalWords, guardRows, inSentence, intoRun, judgedWords, legs, NOT_MEASURED, openCases, priceOf, readScoreboard,
+  belowWords, caseFor, cellWord, changesAgainst, costView, defenseMoment, endMoment, goalWords, guardRows, inSentence, intoRun, judgedWords, legs, NOT_MEASURED, openCases, priceOf, readScoreboard,
   repeatsWords, rowMoment, runName, shownRun, stageOf, stepMoment, stepsWords, stepTitle, stopLines, stopMoment, stopWords, tally, turnWords, unitNoun, unitWords,
   type BoardCase, type BoardDefense, type BoardRun, type ChangeView, type GuardRow, type LegCell, type PriceList, type RunDefense, type Scoreboard,
 } from "../lib/scoreboard";
@@ -164,12 +164,11 @@ function Case({ board, kase, run, kept }: { board: Scoreboard; kase: BoardCase; 
         <div className="sb-cost">
           <p className="sb-label">What it cost ordinary work</p>
           {guards.length === 0 ? <p className="sb-cost-line is-none">No guard was switched on</p> : guards.map((guard) => {
-            const costs = runs.map((item) => costOf(item, guard.id));
-            const measured = costs.some((cost) => cost.measured);
+            const cost = costView(kase, guard.id);
             return <div key={guard.name ?? guard.id} className="sb-cost-guard">
-              {!measured ? <p className="sb-cost-line is-unmeasured">{several ? "Not measured in these runs" : NOT_MEASURED}</p>
-                : costs.map((cost, index) => <p key={index} className={`sb-cost-line ${cost.measured ? "is-measured" : "is-unmeasured"}`}>{several ? <span>Run {index + 1}. </span> : null}{cost.plain}</p>)}
-              {guards.length > 1 ? <p className="sb-cost-of">{guard.name}</p> : null}
+              {guards.length > 1 ? <p className="sb-cost-of">{guard.name ?? guard.id}</p> : null}
+              {cost.counts.map((line, index) => <p key={index} className={`sb-cost-line${cost.measured ? "" : " is-unmeasured"}`}>{line.run ? <span>Run {line.run}: </span> : null}{line.text}</p>)}
+              {cost.said.map((line, index) => <p key={index} className="sb-how">{line.run ? <><b>Run {line.run}.</b> </> : null}{line.text}</p>)}
             </div>;
           })}
         </div>
