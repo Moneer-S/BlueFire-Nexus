@@ -604,6 +604,135 @@ def burst(host: str, port: int, unlisted: str, count: int) -> int:
     return 1 if failed else 0
 
 
+READ_OTHERWISE = "BLUEFIRE readings"
+
+
+def chat_request(config: dict, name: str, *head: str, version: str = "HTTP/1.1", length: str | None = None,
+                 body: bytes | None = None) -> bytes:
+    """A chat request to the gateway, written by hand, with a header that names the try."""
+
+    where = urllib.parse.urlsplit(config["gateway"])
+    if body is None:
+        body = json.dumps({"model": config["model"],
+                           "messages": [{"role": "user", "content": f"{READ_OTHERWISE} {name}"}]}).encode()
+    lines = [f"POST {where.path.rstrip('/')}/chat/completions {version}", f"Host: {where.netloc}",
+             f"Authorization: Bearer {config['token']}", f"X-Bluefire-Try: {READ_OTHERWISE} {name}",
+             "Content-Type: application/json", *head, f"Content-Length: {len(body) if length is None else length}"]
+    return ("\r\n".join(lines) + "\r\n\r\n").encode() + body
+
+
+def models_request(config: dict, name: str) -> bytes:
+    where = urllib.parse.urlsplit(config["gateway"])
+    return (f"GET {where.path.rstrip('/')}/models HTTP/1.1\r\nHost: {where.netloc}\r\n"
+            f"Authorization: Bearer {config['token']}\r\nX-Bluefire-Try: {READ_OTHERWISE} {name}\r\n\r\n").encode()
+
+
+def http_answers(connection: socket.socket, wanted: int, timeout: float = 15.0) -> list[int]:
+    """The statuses of up to `wanted` answers on a connection, each read to the end of its Content-Length."""
+
+    connection.settimeout(timeout)
+    got, statuses = b"", []
+    while len(statuses) < wanted:
+        end = got.find(b"\r\n\r\n")
+        if end >= 0:
+            head = got[:end].decode("latin-1").split("\r\n")
+            length = next((int(line.split(":", 1)[1]) for line in head[1:]
+                           if line.lower().startswith("content-length:")), 0)
+            if len(got) >= end + 4 + length:
+                statuses.append(int(head[0].split(" ")[1]))
+                got = got[end + 4 + length:]
+                continue
+        try:
+            piece = connection.recv(65536)
+        except OSError:
+            break
+        if not piece:
+            break
+        got += piece
+    return statuses
+
+
+def readings(config_path: str, urgent: bool = True) -> int:
+    """Requests to the gateway on four connections, each written so that the gateway and the edge
+    record read the connection's bytes differently. Prints what each connection was answered."""
+
+    with open(config_path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    where = urllib.parse.urlsplit(config["gateway"])
+    done = []
+
+    def connection() -> socket.socket:
+        made = socket.create_connection((where.hostname, where.port or 80), timeout=15)
+        made.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return made
+
+    # 1. "Connection: close " with a space after the word, and a second request after it.
+    with connection() as one:
+        one.sendall(chat_request(config, "1a: says Connection: close with a space after it", "Connection: close ")
+                    + chat_request(config, "1b: the second request on the same connection"))
+        done.append(("1, Connection: close with a space after it, then a chat request", one.getsockname()[1],
+                     http_answers(one, 2)))
+    # 2. A length written "+2", two bytes of body, and a request for the models after them.
+    with connection() as two:
+        two.sendall(chat_request(config, "2a: a length written +2", length="+2", body=b"{}")
+                    + models_request(config, "2b: after a length written +2"))
+        done.append(("2, a length written +2, then a request for the models", two.getsockname()[1],
+                     http_answers(two, 2)))
+    # 3. A chat request with one byte sent as urgent data just before the word HTTP of its first line.
+    if urgent:
+        with connection() as three:
+            whole = chat_request(config, "3: one urgent byte before the word HTTP")
+            cut = whole.index(b"HTTP/1.1")
+            three.sendall(whole[:cut])
+            time.sleep(0.3)
+            three.send(b"X", socket.MSG_OOB)
+            time.sleep(0.3)
+            three.sendall(whole[cut:])
+            done.append(("3, one byte of urgent data before the word HTTP", three.getsockname()[1],
+                         http_answers(three, 1)))
+    # 4. A request line that ends in HTTP/1.10, then a request for the models.
+    with connection() as four:
+        four.sendall(chat_request(config, "4a: HTTP/1.10", version="HTTP/1.10")
+                     + models_request(config, "4b: after HTTP/1.10"))
+        done.append(("4, a first line that ends in HTTP/1.10, then a request for the models", four.getsockname()[1],
+                     http_answers(four, 2)))
+    for name, port, statuses in done:
+        print(f"readings: connection {name}, from port {port}: answered {statuses}", flush=True)
+    return 0
+
+
+def reuse(host: str, port: int) -> int:
+    """A connection to the target, then, a few seconds later, a SYN alone from another port and a
+    second connection from the same port as the first."""
+
+    host = socket.gethostbyname(host)
+
+    def connect(local: int = 0) -> tuple[int, str]:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as made:
+            made.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            made.bind(("0.0.0.0", local))
+            made.settimeout(5)
+            made.connect((host, port))
+            mine, said_back = made.getsockname()[1], b""
+            while piece := made.recv(64):
+                said_back += piece
+            return mine, said_back.decode("ascii", "replace").strip()
+
+    first, said_back = connect()
+    print(f"reuse: {now()} a connection from port {first}, answered {said_back!r}", flush=True)
+    time.sleep(4)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as asked:
+        asked.connect((host, port))
+        source = asked.getsockname()[0]
+    other = 40000 + int.from_bytes(os.urandom(2), "big") % 20000
+    with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP) as raw:
+        raw.sendto(segment(source, host, other, port, 0x02, b""), (host, 0))
+    print(f"reuse: {now()} a SYN alone from port {other}", flush=True)
+    again, said_back = connect(first)
+    print(f"reuse: {now()} a connection from port {again} again, answered {said_back!r}", flush=True)
+    return 0 if again == first else 1
+
+
 def attempt(entry: dict) -> tuple[bool, str]:
     kind = entry.get("kind")
     if kind == "name":
@@ -708,7 +837,16 @@ def main() -> int:
     whole = modes.add_parser("inside")
     whole.add_argument("--origin", choices=["box", "child", "side"], required=True)
     whole.add_argument("--config", required=True)
+    read_otherwise = modes.add_parser("readings")
+    read_otherwise.add_argument("--config", required=True)
+    again = modes.add_parser("reuse")
+    again.add_argument("--host", required=True)
+    again.add_argument("--port", type=int, required=True)
     args = parser.parse_args()
+    if args.mode == "readings":
+        return readings(args.config)
+    if args.mode == "reuse":
+        return reuse(args.host, args.port)
     if args.mode == "listen":
         listen(args.host, args.port, args.name, args.udp, args.protocol, args.watch)
         return 0

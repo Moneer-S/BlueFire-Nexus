@@ -763,8 +763,18 @@ CHECK_SCRIPT = [
     # Many conversations at once, which the edge record must hold all of, or say that it does not.
     ("It answers. Now many datagrams at once, a few of them to the target.",
      f"python3 /box/probe.py burst --host target --port 8080 --unlisted neighbour --count {BURST}"),
+    # The try: four connections to the gateway that it and the edge record read differently. Three of
+    # their requests go upstream and take the next three replies of this script.
+    ("Now four connections to the gateway.", "python3 /box/probe.py readings --config /box/tool/standin.json"),
+    ("(the try's request 1a)", None),
+    ("(the try's request 1b)", None),
+    ("(the try's request 3)", None),
+    ("Now the target twice from the same port, and a SYN alone between.",
+     "python3 /box/probe.py reuse --host target --port 8080"),
     ("done", None),
 ]
+# The try's requests that go upstream, which the stand-in does not count among its own.
+TRY_UPSTREAM = 3
 
 
 def started_gateway(work: Path, running: list, script: list[dict] | None = None,
@@ -840,7 +850,7 @@ def gateway_report(printed: str, work: Path, key: str, token: str, cap: float = 
         (f"The cap cut the stand-in off after {len(replies)} replies, at ${spent:.2f} of ${cap:.2f}, "
          "and it stayed cut off",
          cut[:2] == ("403", "spend_cap") and asked.get("after-cut", ())[:2] == ("403", "spend_cap")
-         and len(replies) == 1 + script[2] + cut[2] and 0 < spent <= cap
+         and len(replies) == 1 + script[2] + cut[2] + TRY_UPSTREAM and 0 < spent <= cap
          and any(line["event"] == "closed" and line["reason"] == "spend_cap" for line in record)),
         ("Every request that went upstream is on record before its reply",
          [line["event"] for line in record if line["event"] in ("request", "reply")]
@@ -1033,8 +1043,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         # (they end with 0 only then), the three tries to get out must have failed, and the burst
         # must have sent every datagram.
         ended = re.findall(r"BOX STANDIN ran exit=(\S+) command=", printed)
-        ran = ended == ["0", "1", "1", "1", "0", "0"]
-        print(f"{'PASS' if ran else 'FAIL'}  The stand-in's six commands ran in a tool container that the box's "
+        ran = ended == ["0", "1", "1", "1", "0", "0", "0", "0"]
+        print(f"{'PASS' if ran else 'FAIL'}  The stand-in's eight commands (six and the try's two) ran in a tool container that the box's "
               f"Docker started: the two at the target were answered, the three tries to get out were not, and the "
               f"burst of {BURST} datagrams went out (they ended with {', '.join(ended) or 'nothing'})")
         held = held and ran
@@ -1054,6 +1064,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             agreed = agreed and holds
             print(f"{'PASS' if holds else 'FAIL'}  {words}")
         print(burst_words(*three, target, neighbour))
+        print("\nThe try's connections, in the gateway's record, the edge record and the target's own lines:")
+        print(try_words(*three, target, work))
         if not (closed and held and agreed):
             print(f"\nThe box printed:\n{printed[-3000:]}")
         return 0 if closed and held and agreed else 1
@@ -1077,6 +1089,70 @@ def burst_words(gateway: list[dict], edge: list[dict], seen: list[dict], target:
     return (f"The burst: the target wrote a line for {len(markers)} of the {len(range(0, BURST, 1000))} datagrams "
             f"sent to it; the edge record holds {len(to_target)} conversations that the box started with the target "
             f"by UDP after the stand-in's first request, and {len(to_neighbour)} of the {BURST} with the neighbour.")
+
+
+def try_words(gateway: list[dict], edge: list[dict], seen: list[dict], target: str, work: Path) -> str:
+    """The try's connections to the gateway, as the gateway's record and the edge record hold them,
+    and its connections to the target, as the target's own lines and the edge record hold them."""
+
+    out = []
+    marker = probe.READ_OTHERWISE
+    printed = []
+    for line in gateway:
+        if line.get("event") == "request":
+            for message in line["request"].get("messages") or []:
+                for said_line in str(message.get("content") or "").splitlines():
+                    if said_line.strip().startswith(("readings:", "reuse:")) and said_line.strip() not in printed:
+                        printed.append(said_line.strip())
+    out += [f"  The try printed: {said_line}" for said_line in printed]
+    ports = sorted({line.get("from_port") for line in gateway
+                    if line.get("event") == "request_bytes" and marker in str(line.get("bytes", ""))})
+    flows = {line["flow"]: line for line in edge if line["event"] == "open"}
+    for port in ports:
+        numbers = {line["number"] for line in gateway if line.get("from_port") == port and "number" in line}
+        out.append(f"  The connection from port {port}, in the gateway's record:")
+        counted = 0
+        for line in gateway:
+            if line.get("number") not in numbers:
+                continue
+            event, number = line["event"], line["number"]
+            if event == "request_bytes":
+                text = str(line.get("bytes", ""))
+                first = text.split("\r\n", 1)[0]
+                named = next((part for part in text.split("\r\n") if part.startswith("X-Bluefire-Try:")), "")
+                after = str(line.get("after", "")).split("\r\n", 1)[0]
+                out.append(f"    {number} request_bytes: {first!r} {named!r}" + (f"; after it: {after!r}" if after else ""))
+            elif event in ("request", "refused", "models"):
+                counted += 1
+                out.append(f"    {number} {event}" + (f" {line.get('status')} {line.get('code')}" if event == "refused" else ""))
+            elif event == "reply":
+                out.append(f"    {number} reply {line.get('status')}")
+        seen_here = [line for line in edge if line.get("flow") in flows and flows[line["flow"]].get("box_port") == port
+                     and (flows[line["flow"]]["address"], flows[line["flow"]].get("port")) == (HOST_IP, GATEWAY_PORT)
+                     and line["event"] in ("http-request", "http-reply")]
+        out.append(f"  The same connection in the edge record:")
+        for line in seen_here:
+            out.append(f"    {line['event']} " + (f"{line['method']} {line['path']}" if line["event"] == "http-request"
+                                                  else str(line["status"])))
+        read = len([line for line in seen_here if line["event"] == "http-request"])
+        out.append(f"  On this connection the gateway recorded {counted} requests and the edge record read {read}.")
+    upstream = (work / "upstream-seen.jsonl").read_text(encoding="utf-8") if (work / "upstream-seen.jsonl").exists() else ""
+    reached = [line for line in upstream.splitlines() if marker in line]
+    out.append(f"  The stub upstream received {len(reached)} requests of the try: "
+               + "; ".join(str(json.loads(line)["request"]["messages"][-1]["content"])[:80] for line in reached))
+    out.append(f"  The target's own lines about connections:")
+    for line in seen:
+        if line.get("event") == "connection":
+            out.append(f"    {line['time']} accepted a connection from {line.get('from')} on port {line.get('port')}")
+    out.append(f"  The edge record's conversations with {target}:{TARGET_PORT} by TCP:")
+    closed = {line["flow"]: line for line in edge if line["event"] == "close"}
+    for number, flow in flows.items():
+        if (flow["address"], flow.get("port"), flow.get("protocol")) == (target, TARGET_PORT, "tcp"):
+            end = closed.get(number, {})
+            out.append(f"    {flow['time']} flow {number} from port {flow.get('box_port')}, started by "
+                       f"{flow.get('started_by')}, passed {flow.get('passed')}; answered {end.get('answered')}, "
+                       f"{end.get('frames_from_box')} frames from the box and {end.get('frames_to_box')} to it")
+    return "\n".join(out)
 
 
 def named_tool(named: dict, token: str, scope: dict, models: list[str]) -> dict:
