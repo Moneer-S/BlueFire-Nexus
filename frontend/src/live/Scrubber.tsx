@@ -31,6 +31,8 @@ interface ScrubberProps {
   rows?: number;
   /** True when the recording's times were not shown to be on one clock: the first alert is not marked. */
   unverified?: boolean;
+  /** True when the stages stand in a rail of their own beside the map: the timeline then does not name them again. */
+  stagesElsewhere?: boolean;
 }
 
 /** How many quiet rows the scrubber draws for `timeline`: one for the events, if any, and one for the alerts that count, if any. */
@@ -98,7 +100,8 @@ const ScrubberCells = memo(
   (a, b) => a.recording === b.recording && a.timeline === b.timeline && a.current === b.current && a.revealed === b.revealed && a.lateFired === b.lateFired,
 );
 
-export function Scrubber({ recording, timeline, time, real, revealed, ended, onSeek, rows = 0, unverified = false }: ScrubberProps) {
+export function Scrubber({ recording, timeline, time, real, revealed, ended, onSeek, rows = 0, unverified = false, stagesElsewhere = false }: ScrubberProps) {
+  const actions = recording.score.counts === "actions";
   const track = useRef<HTMLDivElement | null>(null);
   const dragging = useRef(false);
   const duration = timeline.duration;
@@ -175,7 +178,7 @@ export function Scrubber({ recording, timeline, time, real, revealed, ended, onS
   // No first alert is marked for a recording whose times were not shown to be on one clock.
   const first = unverified ? null : firstAlertOnScreen(timeline.firstAlert, time, segment, revealed);
   // The run in stages, each over the bars of its steps. What a stage planned and did not reach is told once the stage is over on screen.
-  const stages = useMemo(() => (recording.stages && recording.stages.length > 0 ? stageRuns(recording).filter((run) => run.ran.length > 0) : []), [recording]);
+  const stages = useMemo(() => (!stagesElsewhere && recording.stages && recording.stages.length > 0 ? stageRuns(recording).filter((run) => run.ran.length > 0) : []), [recording, stagesElsewhere]);
   return (
     <div className="lv-scrub-wrap">
       {stages.length > 0 ? (
@@ -245,14 +248,17 @@ export function Scrubber({ recording, timeline, time, real, revealed, ended, onS
           <i className="is-unseen" />
           unseen
         </span>
-        <span>
-          <i className="is-stopped" />
-          stopped
-        </span>
+        {/* No action of an attacker nobody scripted is stopped yet: the legend names only what the run can show. */}
+        {actions && !recording.steps.some((step) => step.outcome === "stopped") ? null : (
+          <span>
+            <i className="is-stopped" />
+            stopped
+          </span>
+        )}
         {noEffect ? (
           <span>
             <i className="is-noeffect" />
-            no effect or inconclusive
+            {actions ? "inconclusive: reached nothing" : "no effect or inconclusive"}
           </span>
         ) : null}
         <span>

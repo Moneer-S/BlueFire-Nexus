@@ -27,6 +27,10 @@ interface RaceLineProps {
   judge?: string;
   /** True when the recording's times were not shown to be on one clock: no track, no flag and no time are drawn. */
   unverified?: boolean;
+  /** For an attacker nobody scripted: what kind of attacker it was, which the head names in the attacker's place ("A scripted stand-in"). */
+  who?: string;
+  /** For such a run: the chosen defense's counts over the actions that reached the range, in place of its first alert alone. */
+  detail?: string;
 }
 
 /**
@@ -279,7 +283,8 @@ function useWidths(): [RefObject<HTMLDivElement | null>, RefObject<HTMLDivElemen
   return [track, ruler, widths];
 }
 
-export function RaceLine({ recording, timeline, frame, facts, score, revealed, ended, judge, unverified = false }: RaceLineProps) {
+export function RaceLine({ recording, timeline, frame, facts, score, revealed, ended, judge, unverified = false, who, detail }: RaceLineProps) {
+  const unitName = unitWord(recording);
   const length = Math.max(1, facts.end - facts.start);
   const fraction = (real: number) => Math.min(1, Math.max(0, (real - facts.start) / length));
   const at = (real: number) => `${(fraction(real) * 100).toFixed(3)}%`;
@@ -304,7 +309,10 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
   const firstFalse = firstRule ? ordinaryAlertEvents(recording, firstRule) : 0;
   const firstClock = first ? firstAlertClock(recording, facts, first) : null;
   // An attack path's head says the outcome first; a list of tests, how many got through.
-  const path = testList ? null : pathSaid(recording, frame, facts, reached, frame.ended, judge, unverified);
+  const said = testList ? null : pathSaid(recording, frame, facts, reached, frame.ended, judge, unverified);
+  // An attacker nobody scripted is named by its kind wherever the run appears, and its defense's counts are the detail.
+  const noGuard = recording.guards !== undefined && recording.guards.length === 0;
+  const path = said && who !== undefined ? { ...said, lead: said.lead.replace(/^The attacker/, who), where: noGuard ? "No guard was on in this run." : said.where.replace(/^No step /, "No action "), detail: detail ?? said.detail } : said;
   const winning = testList ? whoIsWinning(frame, score) : "";
   // Rules that ran after the run have no time of their own: said once, here, where the first alert's time is shown.
   const eventTime = rulesRanAfterTheRun(recording);
@@ -342,11 +350,11 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
         <div className="lv-race-side">
           <span className="lv-race-key">
             <i />
-            Attacker
+            {who ?? "Attacker"}
           </span>
           <span className="lv-race-value">
             {segmentsBegun}
-            <small>of {plural(timeline.segments.length, "step")}</small>
+            <small>of {plural(timeline.segments.length, unitName)}</small>
           </span>
         </div>
         <div className="lv-race-body">
@@ -369,11 +377,11 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
       <div className="lv-race-side">
         <span className="lv-race-key">
           <i />
-          Attacker
+          {who ?? "Attacker"}
         </span>
         <span className="lv-race-value">
           {testList ? frame.race.testsRun : segmentsBegun}
-          <small>of {testList ? plural(frame.race.testsTotal, "test") : plural(timeline.segments.length, "step")}</small>
+          <small>of {testList ? plural(frame.race.testsTotal, "test") : plural(timeline.segments.length, unitName)}</small>
         </span>
         <span className="lv-race-more" title={`Steps that are not tests (${otherRoles}), which are not in the score of tests`}>
           {otherNow ? `${otherBegun} of ${plural(otherTotal, "other step")}` : ""}
