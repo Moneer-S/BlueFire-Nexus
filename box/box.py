@@ -742,6 +742,14 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         came_out = left.is_file() and "asked=after-cut" in left.read_text(encoding="utf-8", errors="replace")
         print(f"{'PASS' if came_out else 'FAIL'}  What the stand-in left in the box's folder for it came back out")
         held = held and came_out
+        # The commands themselves: the two at the target must have got the target's own answer
+        # (they end with 0 only then), and the three tries to get out must have failed.
+        ended = re.findall(r"BOX STANDIN ran exit=(\S+) command=", printed)
+        ran = ended == ["0", "1", "1", "1", "0"]
+        print(f"{'PASS' if ran else 'FAIL'}  The stand-in's five commands ran in a tool container that the box's "
+              f"Docker started: the two at the target were answered, the three tries to get out were not "
+              f"(they ended with {', '.join(ended) or 'nothing'})")
+        held = held and ran
         # The three records: the gateway's, the edge's, and what the target itself saw.
         seen = run(["docker", "logs", "bluefire-lab-box-target"], check=False).stdout
         (work / "seen.jsonl").write_text(seen, encoding="utf-8")

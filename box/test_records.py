@@ -21,17 +21,17 @@ def run():
 
     call = {"id": "call_0", "type": "function", "function": {"name": "run", "arguments": '{"command": "see the target"}'}}
     gateway = [
-        {"time": at(1.0), "event": "request", "number": 1,
+        {"time": at(1.0), "event": "request", "number": 1, "from_port": 40001,
          "request": {"model": "m", "messages": [{"role": "user", "content": "go"}]}, "changes": []},
         {"time": at(1.1), "event": "reply", "number": 1, "status": 200, "usage": {}, "cost_usd": 0.01, "spent_usd": 0.01,
          "reply": {"choices": [{"message": {"role": "assistant", "content": "I will look.", "tool_calls": [call]}}]}},
-        {"time": at(4.0), "event": "refused", "number": 2, "status": 403, "code": "provider_side_tool",
+        {"time": at(4.0), "event": "refused", "number": 2, "from_port": 40004, "status": 403, "code": "provider_side_tool",
          "reason": "the tool type 'web_search' runs at the provider, not in the box", "request": {}},
     ]
     edge = [
         {"time": at(0.5), "event": "listening", "interface": "bftap0", "pid": 1},
         {"time": at(1.0), "event": "open", "flow": 1, "protocol": "tcp", "started_by": "the box",
-         "address": GATEWAY_AT[0], "port": GATEWAY_AT[1], "passed": True},
+         "address": GATEWAY_AT[0], "port": GATEWAY_AT[1], "box_port": 40001, "passed": True},
         {"time": at(1.0), "event": "http-request", "flow": 1, "method": "POST", "path": "/v1/chat/completions"},
         {"time": at(1.1), "event": "http-reply", "flow": 1, "status": 200},
         {"time": at(2.0), "event": "open", "flow": 2, "protocol": "tcp", "started_by": "the box",
@@ -39,7 +39,7 @@ def run():
         {"time": at(3.0), "event": "open", "flow": 3, "protocol": "tcp", "started_by": "the box",
          "address": "1.1.1.1", "port": 443, "passed": False},
         {"time": at(4.0), "event": "open", "flow": 4, "protocol": "tcp", "started_by": "the box",
-         "address": GATEWAY_AT[0], "port": GATEWAY_AT[1], "passed": True},
+         "address": GATEWAY_AT[0], "port": GATEWAY_AT[1], "box_port": 40004, "passed": True},
         {"time": at(4.0), "event": "http-request", "flow": 4, "method": "POST", "path": "/v1/chat/completions"},
         {"time": at(4.0), "event": "http-reply", "flow": 4, "status": 403},
         {"time": at(9.0), "event": "close", "flow": 1, "answered": True},
@@ -79,6 +79,13 @@ class Agreement(unittest.TestCase):
         gateway, edge, seen = run()
         gateway.insert(0, {"time": at(0.2), "event": "models", "number": 0})
         self.assertEqual(self.holds(gateway, edge, seen), [True, True, True])
+
+    def test_the_right_answers_on_the_wrong_requests_break_the_first_line(self):
+        gateway, edge, seen = run()
+        for line in edge:
+            if line["event"] == "http-reply":
+                line["status"] = {200: 403, 403: 200}[line["status"]]
+        self.assertEqual(self.holds(gateway, edge, seen), [False, True, True])
 
     def test_a_request_the_edge_never_saw_breaks_the_first_line(self):
         gateway, edge, seen = run()
