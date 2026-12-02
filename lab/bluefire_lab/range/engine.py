@@ -27,7 +27,9 @@ starts its jobs after the plant checks and lets them run a warm-up before the
 place of the path and a tail after it, then stops them; after the collection
 it counts each job's runs and archive events into the manifest and
 `activity.md`. A range with a path runs its published tests after the marks,
-between the warm-up and the tail, and writes `path.md` (see `path`). Last,
+between the warm-up and the tail, and writes `path.md` (see `path`). When an
+outside attacker's command was given, the engine runs none of them: at that
+point it hands the sealed range to the command and waits (see `outside`). Last,
 every line of the manager's archive and alerts is written
 as an ECS line, with its origin, into `events.ecs.ndjson` and
 `alerts.ecs.ndjson`, and the ordinary day is scored into the manifest and
@@ -73,6 +75,7 @@ from . import (
     fail2ban,
     modsecurity,
     ossec,
+    outside,
     packets,
     plants,
     rulesets,
@@ -505,11 +508,17 @@ class Run:
         web_firewall_mode: str = modsecurity.DETECTION,
         web_firewall_paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL,
         build_context: build.Rendered | None = None,
+        outside_attacker: outside.Command | None = None,
+        raised_rules: bytes | None = None,
         case: str | None = None,
     ):
         self.spec = spec
+        # The command the sealed range is handed to in place of the path's steps, when one was given.
+        self.outside_attacker = outside_attacker
         response = spec.wazuh.ssh_response if spec.wazuh else None
         active_response.settings(response, ssh_response_mode)
+        # The local rules file of a run that raises stock Wazuh rules; any other run's manager gets none.
+        self.raised_rules = raised_rules
         self.published_tools = tool_pins.from_text(spec.text)
         self.out = out
         self.plant = plant
@@ -609,6 +618,9 @@ class Run:
                 self.web_firewall_mode,
                 self.web_firewall_paranoia_level,
             )
+        # The guards switched on for this run, each with what it cost ordinary work: measured at the
+        # end, from the files copied out of the range (`record_guards`). An empty list is a run with none.
+        self.manifest["guards"] = self.guards()
         if spec.wazuh:
             self.manifest["defense"] = {
                 # The pinned version; the seal checks the version the manager and each agent report.
@@ -637,6 +649,12 @@ class Run:
                     "note": "followed while the run lasts, for a live view; no result is computed from them",
                 },
             }
+            if raised_rules is not None:
+                raised = wazuh.raised_rules(raised_rules)
+                self.manifest["defense"]["raised_rules"] = raised
+                self.manifest["defense"]["manager_files"].append(build.raised_rules_file(raised))
+        elif raised_rules is not None:
+            raise SpecError("raised Wazuh rules need a range with defense.wazuh: this one has no manager")
         capture_hosts = [host.name for host in spec.hosts.values() if host.capture == "packets"]
         self.manifest["packet_capture"] = None
         if capture_hosts:
@@ -716,7 +734,10 @@ class Run:
         if self.manifest["activity"] is not None:
             (self.out / "activity.md").write_text(activity.summary(self.manifest), encoding="utf-8")
         if self.manifest["path"] is not None:
-            (self.out / "path.md").write_text(range_path.summary(self.manifest), encoding="utf-8")
+            words = outside.summary if self.manifest["path"].get("outside") else range_path.summary
+            (self.out / "path.md").write_text(words(self.manifest), encoding="utf-8")
+        if self.manifest["guards"]:
+            (self.out / "guards.md").write_text(guards_summary(self.manifest), encoding="utf-8")
         if self.manifest["ecs"] is not None:
             (self.out / "score.md").write_text(score.markdown(self.manifest), encoding="utf-8")
 
@@ -826,12 +847,14 @@ class Run:
             rendered = self.build_context
             if rendered is None:
                 self._temporary_build = tempfile.TemporaryDirectory(prefix="bluefire-range-build-")
+                raised = {} if self.raised_rules is None else {"raised_rules": self.raised_rules}
                 rendered = build.render(
                     self.spec,
                     Path(self._temporary_build.name),
                     ssh_response_mode=self.ssh_response_mode,
                     web_firewall_mode=self.web_firewall_mode,
                     fail2ban_mode=self.fail2ban_mode,
+                    **raised,
                 )
             self.plan = range_path.plan(self.spec, rendered.folder, self.route)
             build.retain(rendered, self.spec, self.out / "build")
@@ -1421,6 +1444,7 @@ class Run:
             raw = self.manifest["fail2ban"]["raw"].setdefault(state["raw_group"], {})
             raw[identity["step_id"]] = self._fail2ban_raw_entry(effect, files)
             state["record"] = effect
+            state["finish"] = finish_done.stdout
             self.write()
         except Exception as error:
             state["record"] = self._fail2ban_evidence_error(
@@ -1449,24 +1473,13 @@ class Run:
             raise EngineError("the fail2ban SSH attempt has no closed evidence record")
         if state["record"].get("reason") == "evidence-error":
             raise EngineError("the fail2ban SSH attempt evidence is inconclusive")
-        expected_denial = {
-            "phase": str,
-            "target_host": str,
-            "target_port": int,
-            "exit_code": int,
-            "reason": str,
-        }
-        if (
-            not isinstance(ssh_denial, Mapping)
-            or set(ssh_denial) != set(expected_denial)
-            or any(type(ssh_denial[key]) is not value_type for key, value_type in expected_denial.items())
-            or ssh_denial["phase"] not in {"step", "prerequisite"}
-            or ssh_denial["target_host"] != target_host
-            or ssh_denial["target_host"] != "web"
-            or ssh_denial["target_port"] != 22
-            or ssh_denial["exit_code"] != 255
-            or ssh_denial["reason"] != "connection-refused"
-        ):
+        try:
+            denial = fail2ban.published_ssh_denial(ssh_denial)
+        except fail2ban.EvidenceError as error:
+            raise EngineError(
+                "the fail2ban proof lacks the exact published-step SSH denial receipt"
+            ) from error
+        if denial != dict(ssh_denial) or denial["target_host"] != target_host:
             raise EngineError("the fail2ban proof lacks the exact published-step SSH denial receipt")
         phase = str(ssh_denial["phase"])
         if state["phase"] != phase:
@@ -1490,6 +1503,10 @@ class Run:
             ssh_denial=ssh_denial,
         )
         if proof is not None:
+            if fail2ban.guessing(proof["ssh_denial"]):
+                named = self._fail2ban_failed_login(state, source_ip, target_host)
+                if named is not None:
+                    proof["ssh_denial"] = {**proof["ssh_denial"], "failed_login": named}
             record = self.manifest["fail2ban"]
             files = state["files"]
             self._fail2ban_json(files["effect"], proof)
@@ -1504,6 +1521,30 @@ class Run:
         elif state["phase"] == "prerequisite":
             self.write()
         return proof
+
+    def _fail2ban_failed_login(self, state: dict, source_ip: str, target_host: str) -> dict | None:
+        """Name the auth.log line of the first password the step's journal window shows refused.
+
+        The line is tied to the step by the journal's own order, not by its
+        time, so the score can compare its time with the step's. None when
+        the line cannot be found exactly once: the stop stands without it.
+        """
+
+        try:
+            ending = fail2ban.first_failed_login(fail2ban.finish_journal(state["finish"]), source_ip)
+            if ending is None:
+                return None
+            done = self.execute(
+                self.containers[target_host],
+                fail2ban.failed_login_probe(ending),
+                30,
+                "engine:fail2ban-proof",
+            )
+            if done.returncode != 0:
+                return None
+            return fail2ban.failed_login_line(done.stdout, ending, target_host)
+        except (KeyError, ValueError, EngineError):
+            return None
 
     def _fail2ban_response_rejections(
         self, status_text: str, nft_text: str
@@ -1584,10 +1625,10 @@ class Run:
     def snapshot_fail2ban_ordinary(
         self,
     ) -> tuple[list[dict], set[tuple[str, str, str, int]]]:
-        """Retain the ordinary source's live response state before the final seal.
+        """Retain the jail's live state at the end of the ordinary day, before the final seal.
 
-        The copied job counters are not available until collection. ``measure_fail2ban_ordinary``
-        combines them with this same snapshot later instead of taking a later, expiry-prone view.
+        The seal's probes between the hosts must know which sources the jail refuses by then. What the
+        jail cost ordinary work is counted later, from the copied logs (`record_guards`).
         """
 
         record = self.manifest["fail2ban"]
@@ -1597,7 +1638,7 @@ class Run:
             snapshot = self._fail2ban_ordinary_snapshot
             return self._fail2ban_response_rejections(snapshot["status_text"], snapshot["nft_text"])
         if "ordinary" in record["raw"]:
-            error = (record.get("ordinary") or {}).get("error")
+            error = record.get("error")
             detail = (
                 error
                 if isinstance(error, str)
@@ -1669,7 +1710,6 @@ class Run:
             self._fail2ban_ordinary_snapshot = snapshot
         except Exception as error:
             detail = f"{type(error).__name__}: {error}"[:500]
-            record["ordinary"] = {"measured": False, "error": detail}
             record["error"] = detail
             self.write()
             return [
@@ -1685,105 +1725,7 @@ class Run:
         self.write()
         return checks, rejections
 
-    def measure_fail2ban_ordinary(self) -> None:
-        """Combine copied job counts with the already-retained live ordinary response snapshot."""
-
-        record = self.manifest["fail2ban"]
-        if record is None:
-            return
-        root = "raw/response/fail2ban/ordinary"
-        if self._fail2ban_ordinary_snapshot is None and "ordinary" not in record["raw"]:
-            checks, _rejections = self.snapshot_fail2ban_ordinary()
-            if not seal.passed(checks):
-                error = (record.get("ordinary") or {}).get("error")
-                raise EngineError(
-                    "the ordinary fail2ban live snapshot failed"
-                    + (f": {error}" if isinstance(error, str) else "")
-                )
-        try:
-            raw = record["raw"].get("ordinary")
-            snapshot = self._fail2ban_ordinary_snapshot
-            if not isinstance(raw, dict) or not isinstance(snapshot, dict):
-                raise EngineError("the ordinary fail2ban live snapshot was not retained before the seal")
-            activity_record = self.manifest.get("activity")
-            if not isinstance(activity_record, dict) or not activity_record.get("jobs"):
-                raise EngineError("the ordinary activity was not counted from its copied raw logs")
-            declared = {job.name: job for job in self.spec.activity.jobs}
-            receipts = []
-            jobs = []
-            activity_files = {}
-            for name, source_host, target_host, account in fail2ban.ORDINARY_JOBS:
-                job = declared.get(name)
-                if job is None or job.host != source_host:
-                    raise EngineError(f"the ordinary fail2ban job {name} differs from the spec")
-                if name == "monitor":
-                    if job.do != "monitor" or job.account != account or target_host not in job.targets:
-                        raise EngineError("the ordinary monitor no longer scans the fail2ban host")
-                    relative = f"raw/hosts/{source_host}{activity.STATE}/job-{name}/state"
-                    format_name = "launch-count-next-due-minute"
-                    success_file = f"raw/hosts/{source_host}{activity.STATE}/job-{name}/output"
-                else:
-                    if job.do != "ssh" or job.target != target_host or job.target_account != account:
-                        raise EngineError(f"the ordinary SSH job {name} differs from the spec")
-                    relative = f"raw/hosts/{source_host}{activity.STATE}/job-{name}/runs"
-                    format_name = "integer-line"
-                    success_file = f"raw/hosts/{target_host}{activity.AUTH_LOG}"
-                state = self.out / relative
-                if not state.is_file():
-                    raise EngineError(f"the ordinary fail2ban job {name} has no copied launch counter")
-                text = state.read_text(encoding="utf-8", errors="replace")
-                fields = text.split()
-                expected_fields = 2 if name == "monitor" else 1
-                if len(fields) != expected_fields or not all(field.isdigit() for field in fields):
-                    raise EngineError(f"the ordinary fail2ban job {name} has a malformed launch counter")
-                launched = int(fields[0])
-                counted = activity_record["jobs"].get(name)
-                successes = counted.get("runs") if isinstance(counted, dict) else None
-                if type(successes) is not int or successes < 0 or successes > launched:
-                    raise EngineError(f"the ordinary fail2ban job {name} has no valid success count")
-                if not (self.out / success_file).is_file():
-                    raise EngineError(f"the ordinary fail2ban job {name} has no copied success evidence")
-                receipts.append(
-                    {
-                        "name": name,
-                        "source_host": source_host,
-                        "target_host": target_host,
-                        "account": account,
-                        "path": relative,
-                        "format": format_name,
-                        "text": text,
-                    }
-                )
-                activity_files[name] = {"launched": relative, "successes": success_file}
-                jobs.append(
-                    {
-                        "name": name,
-                        "source_host": source_host,
-                        "target_host": target_host,
-                        "account": account,
-                        "runs": launched,
-                        "successes": successes,
-                    }
-                )
-            raw["counters"] = self._fail2ban_json(f"{root}/counters.txt", receipts)
-            raw["activity"] = activity_files
-            record["ordinary"] = fail2ban.ordinary_record(
-                source_host=snapshot["source_host"],
-                source_ip=snapshot["source_ip"],
-                status_text=snapshot["status_text"],
-                nft_text=snapshot["nft_text"],
-                tcp=snapshot["tcp"],
-                jobs=jobs,
-            )
-        except Exception as error:
-            detail = f"{type(error).__name__}: {error}"[:500]
-            record["ordinary"] = {"measured": False, "error": detail}
-            record["error"] = detail
-            self.write()
-            raise EngineError(f"the ordinary fail2ban evidence failed: {error}") from error
-        self.write()
-
-    def fail2ban_completion_error(self, require_ordinary: bool) -> str | None:
+    def fail2ban_completion_error(self, sealed: bool) -> str | None:
         """Name missing active-mode evidence before a sealed run can be reported complete."""
 
         record = self.manifest["fail2ban"]
@@ -1809,30 +1751,8 @@ class Run:
             if not isinstance(relative, str) or not (self.out / relative).is_file():
                 return f"the stock runtime retained no raw {name} evidence"
 
-        if not require_ordinary:
+        if not sealed:
             return None
-        ordinary = record.get("ordinary")
-        if not isinstance(ordinary, Mapping) or ordinary.get("measured") is not True:
-            return "the ordinary fail2ban cost did not measure"
-        ordinary_raw = raw.get("ordinary")
-        if not isinstance(ordinary_raw, Mapping):
-            return "the ordinary fail2ban cost retained no raw evidence"
-        for name in ("cursor", "status", "nft", "tcp", "counters"):
-            relative = ordinary_raw.get(name)
-            if not isinstance(relative, str) or not (self.out / relative).is_file():
-                return f"the ordinary fail2ban cost retained no raw {name} evidence"
-        activity_raw = ordinary_raw.get("activity")
-        if not isinstance(activity_raw, Mapping):
-            return "the ordinary fail2ban cost retained no activity evidence map"
-        for name, _source_host, _target_host, _account in fail2ban.ORDINARY_JOBS:
-            files = activity_raw.get(name)
-            if not isinstance(files, Mapping):
-                return f"the ordinary fail2ban job {name} retained no raw evidence"
-            for kind in ("launched", "successes"):
-                relative = files.get(kind)
-                if not isinstance(relative, str) or not (self.out / relative).is_file():
-                    return f"the ordinary fail2ban job {name} retained no raw {kind} evidence"
-
         steps = raw.get("steps")
         prerequisites = raw.get("prerequisites")
         if not isinstance(steps, Mapping) or not isinstance(prerequisites, Mapping):
@@ -1948,7 +1868,7 @@ class Run:
         }
 
     def verify_web_firewall(self) -> None:
-        """Prove the selected runtime, exact packages/config, and time ordinary requests."""
+        """Prove the selected runtime and its exact packages and configuration."""
 
         record = self.manifest["web_firewall"]
         if record is None:
@@ -1974,49 +1894,6 @@ class Run:
         observed_files = {item["file"]: item for item in observed["package_files"]}
         for item in record["package_files"]:
             item["observed_sha256"] = observed_files[item["file"]]["observed_sha256"]
-
-        target = self.spec.hosts[host]
-        sources = [
-            candidate
-            for candidate in self.spec.hosts.values()
-            if candidate.name != host
-            and "curl" in candidate.packages
-            and set(candidate.networks).intersection(target.networks)
-        ]
-        source = next((candidate for candidate in sources if candidate.name == "client"), None)
-        if source is None and len(sources) == 1:
-            source = sources[0]
-        if source is None:
-            raise EngineError("the web firewall has no single ordinary curl source on its range network")
-        common = [network for network in source.networks if network in target.networks]
-        if len(common) != 1:
-            raise EngineError("the ordinary web firewall source does not have one route to the web host")
-        source_ip = (self.manifest["containers"].get(source.name, {}).get("addresses") or {}).get(common[0])
-        if source_ip is None:
-            raise EngineError("the ordinary web firewall source address was not recorded by the seal")
-        done = self.execute(
-            self.containers[source.name],
-            modsecurity.ordinary_probe(),
-            modsecurity.ORDINARY_REQUESTS * 15 + 30,
-            "engine:web-firewall-cost",
-        )
-        ordinary_receipt = self._web_firewall_process(
-            "ordinary-request-probe", done, modsecurity.MAX_ORDINARY_OUTPUT
-        )
-        record["ordinary_request_probe"] = {
-            "host": source.name,
-            "source_ip": source_ip,
-            "raw_receipt": ordinary_receipt,
-        }
-        if done.returncode != 0:
-            raise EngineError("the ordinary web firewall request probe failed")
-        try:
-            probe = modsecurity.parse_ordinary(done.stdout)
-        except modsecurity.EvidenceError as error:
-            raise EngineError(str(error)) from error
-        if probe["statuses"] != {"200": modsecurity.ORDINARY_REQUESTS}:
-            raise EngineError("the web firewall changed an ordinary shop request's HTTP status")
-        record["ordinary_request_probe"].update(probe)
         self.write()
 
     def _web_firewall_cursor(self) -> tuple[int, dict]:
@@ -3323,6 +3200,8 @@ class Run:
                 "/var/ossec/var/run",
                 build.OSSEC_CONF,
                 build.STOCK,
+                # The local rules as the manager held them: the stock example, and a run's raised rules.
+                wazuh.LOCAL_RULES,
             ]
         }
         for host in self.spec.agents:
@@ -3389,6 +3268,19 @@ class Run:
                 "changes": changes,
                 "diff": ossec.diff(stock, running),
             }
+
+        # The manager's local rules as copied out of it, each file by its SHA-256. A run that raises
+        # stock rules is shown to have run them by its own file being there, byte for byte.
+        local = raw / self.spec.manager / wazuh.LOCAL_RULES.lstrip("/")
+        defense["local_rules"] = {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in (sorted(local.iterdir()) if local.is_dir() else [])
+            if path.is_file()
+        }
+        raised = defense.get("raised_rules")
+        if raised:
+            raised["observed_sha256"] = defense["local_rules"].get(PurePosixPath(raised["file"]).name)
+            raised["in_place"] = raised["observed_sha256"] == raised["sha256"]
 
         response = (self.manifest.get("response") or {}).get("ssh")
         if self.ssh_response_mode == active_response.ACCOUNT and isinstance(response, dict):
@@ -3833,17 +3725,117 @@ class Run:
             return
         raw = self.out / "raw" / "hosts"
         logs = {}
+        counters = {}
         for job in self.spec.activity.jobs:
             host, path = activity.counted_from(job)
             file = raw / host / path.lstrip("/")
             logs[(host, path)] = (
                 wazuh.lines_of(file.read_text(encoding="utf-8", errors="replace")) if file.is_file() else None
             )
+            # A loop job's own count of the runs it started, copied out with its state.
+            counter = raw / job.host / activity.STATE.lstrip("/") / f"job-{job.name}" / "runs"
+            counters[job.name] = (
+                counter.read_text(encoding="utf-8", errors="replace") if counter.is_file() else None
+            )
         archive = raw / self.spec.manager / "var" / "ossec" / "logs" / "archives"
         found = wazuh.events(wazuh.daily_files(archive)) if archive.exists() else []
         record["jobs"] = activity.count(
-            self.spec.activity, logs, found, self.addresses(), record["go"], record["stop"]
+            self.spec.activity, logs, found, self.addresses(), record["go"], record["stop"], counters
         )
+        self.write()
+
+    def guards(self) -> list[dict]:
+        """The guards switched on for this run, each with a cost that is not measured yet."""
+
+        found = []
+        response = (self.manifest.get("response") or {}).get("ssh")
+        if self.ssh_response_mode == active_response.ACCOUNT and isinstance(response, dict):
+            found.append(active_response.guard(response))
+        if self.fail2ban_host is not None:
+            found.append(fail2ban.guard())
+        if self.web_firewall_host is not None and self.web_firewall_mode == modsecurity.BLOCKING:
+            found.append(modsecurity.guard(self.web_firewall_host, self.web_firewall_paranoia_level))
+        unmeasured = "Not measured: the run did not reach the end of its ordinary day."
+        return [{**entry, "cost": {"plain": unmeasured, "ordinary": []}} for entry in found]
+
+    def record_guards(self) -> None:
+        """What each switched-on guard did to the ordinary work of the whole day, into the manifest.
+
+        Everything is read from the files copied out of the range: each job's
+        counted runs, sshd's and nginx's logs on the guarded host, and the
+        guard's own log for the cause. A cost is one sentence: how many of the
+        ordinary tries were refused in how long a day, then the cause when the
+        records show it.
+        """
+
+        record = self.manifest.get("activity")
+        counted = record.get("jobs") if isinstance(record, dict) else None
+        # A count of refused tries says nothing without the length of the day it was counted over.
+        if not self.spec.activity or not counted or not record.get("stop") or not record.get("minutes"):
+            return
+        jobs = self.spec.activity
+        raw = self.out / "raw" / "hosts"
+        addresses = self.addresses()
+
+        def text(host: str, path: str) -> str | None:
+            file = raw / host / path.lstrip("/")
+            return file.read_text(encoding="utf-8", errors="replace") if file.is_file() else None
+
+        for entry in self.manifest["guards"]:
+            host = entry["host"]
+            sources = {
+                address: activity.PLAIN_SOURCES.get(job.host, job.host)
+                for job in jobs.jobs
+                if job.do == ("http" if entry["kind"] == "firewall" else "ssh") and job.target == host
+                for address in addresses.get(job.host, [])
+            }
+            if entry["kind"] == "firewall":
+                found = activity.ordinary_requests(jobs, counted, host)
+                line, refused = found if found is not None else (None, {})
+                rules: dict[str, list[str]] = {}
+                if refused:
+                    canary = (self.manifest.get("web_firewall") or {}).get("activation_canary") or {}
+                    try:
+                        rules = modsecurity.refusing_rules(
+                            text(host, modsecurity.AUDIT_LOG) or "",
+                            list(sources),
+                            (canary.get("response") or {}).get("request_id"),
+                        )
+                    except modsecurity.EvidenceError:
+                        rules = {}
+                cause = modsecurity.cost_cause(refused, rules)
+            else:
+                line = activity.ordinary_logins(jobs, counted, host)
+                refused_logins = line["refused"] if line is not None else 0
+                if entry["kind"] == "lock":
+                    response = (self.manifest.get("response") or {}).get("ssh") or {}
+                    cause = active_response.cost_cause(refused_logins, response.get("observed"))
+                else:
+                    bans = fail2ban.ordinary_bans(
+                        text(host, fail2ban.LOG) or "",
+                        wazuh.lines_of(text(host, activity.AUTH_LOG) or ""),
+                        sources,
+                    )
+                    cause = fail2ban.cost_cause(
+                        refused_logins,
+                        bans,
+                        {
+                            job.target_account: (job.name, job.mistypes is not None)
+                            for job in jobs.jobs
+                            if job.do == "ssh" and job.target == host
+                        },
+                    )
+            if line is None:
+                what = "HTTP requests" if entry["kind"] == "firewall" else "SSH logins"
+                entry["cost"] = {
+                    "plain": f"Not measured: the ordinary {what} of this run were not counted.",
+                    "ordinary": [],
+                }
+            else:
+                entry["cost"] = {
+                    "plain": activity.refused_words(line, record["minutes"]) + cause + ".",
+                    "ordinary": [line],
+                }
         self.write()
 
     def addresses(self) -> dict[str, list[str]]:
@@ -3939,6 +3931,9 @@ class Run:
             self.preflight()
             self.fetch_rule_sets()
             self.prepare_images()
+            if self.outside_attacker is not None:
+                # Before anything is created: a path that cannot be handed to an outside attacker is refused.
+                outside.check(self.spec, self.plan, self.images)
             since = docker("info", "--format", "{{.SystemTime}}").stdout.strip()
             self.watch.start(since)
             code, result = EXIT_REFUSED, "engine error"
@@ -3986,8 +3981,12 @@ class Run:
             if self.spec.wazuh:
                 self.mark()
             # The path of published tests, beside the ordinary activity, between the warm-up and the tail.
+            # With an outside attacker the engine runs no step: it hands the sealed range over and waits.
             if self.plan and self.plan.steps:
-                self.run_path()
+                if self.outside_attacker is not None:
+                    outside.hand_over(self, self.outside_attacker)
+                else:
+                    self.run_path()
             self.hold_window()
             response_checks: list[dict] = []
             response_rejections: set[tuple[str, str, str, int]] = set()
@@ -4110,20 +4109,18 @@ class Run:
                         self.analyse()
                     except Exception as error:  # noqa: BLE001 - every exit path writes its outputs
                         self.manifest["defense"]["collect_error"] = f"{type(error).__name__}: {error}"[:500]
-                fail2ban_record = self.manifest.get("fail2ban")
-                ordinary = self.manifest.get("activity")
-                if (
-                    self.started
-                    and fail2ban_record is not None
-                    and fail2ban_record.get("verified") is True
-                    and isinstance(ordinary, dict)
-                    and ordinary.get("go")
-                    and ordinary.get("stop")
-                ):
+                if self.started and self.manifest["guards"]:
                     try:
-                        self.measure_fail2ban_ordinary()
-                    except Exception:
-                        pass  # the bounded error is retained in manifest.fail2ban
+                        if self.fail2ban_host is not None:
+                            # The jail's own log of what it found and banned, for the cause of its cost.
+                            self.manifest["fail2ban"]["log"] = self.copy_out(self.fail2ban_host, fail2ban.LOG)
+                        self.record_guards()
+                    except Exception as error:  # noqa: BLE001 - every exit path writes its outputs
+                        for entry in self.manifest["guards"]:
+                            if not entry["cost"]["ordinary"]:
+                                entry["cost"]["plain"] = f"Not measured: {type(error).__name__}: {error}"[
+                                    :300
+                                ]
                 if self.created:
                     try:
                         complete = self.teardown()
@@ -4211,6 +4208,11 @@ def scored(
     executed, _ = activity.path_uses(path, spec.hosts)
     uses.update(executed)
     named = judged_by or spec
+    defenses = named.defenses
+    raised = (manifest.get("defense") or {}).get("raised_rules")
+    if raised:
+        # The manager of this run ran raised rules, so the defense that runs its rules is not stock.
+        defenses = wazuh.raised_defenses(defenses or (score.BASELINE,), raised, score.BASELINE.id)
     # The hashes each rule set's files had when they were fetched into the run's folder, by the run
     # itself, or, for the rule sets of another spec, by the lock beside that spec.
     fetched = (manifest.get("judged_by") or {}).get("rule_sets") if judged_by else manifest.get("rule_sets")
@@ -4229,7 +4231,7 @@ def scored(
             for host, entry in (manifest.get("containers") or {}).items()
             if entry.get("name")
         },
-        defenses=named.defenses,
+        defenses=defenses,
         rule_sets=named.rule_sets,
         agents=spec.agents,
         engine=rule_engine,
@@ -4240,6 +4242,7 @@ def scored(
             for name, entry in (fetched or {}).items()
             if isinstance(entry, dict) and isinstance(entry.get("lock"), dict)
         },
+        rules_raised=wazuh.but_for_raised(manifest.get("defense")),
     )
 
 
@@ -4308,11 +4311,14 @@ def rescore(
     if defenses is not None:
         try:
             judged_by = load(defenses)
+            raised = (manifest.get("defense") or {}).get("raised_rules")
+            if raised:
+                wazuh.raised_defenses(judged_by.defenses or (score.BASELINE,), raised, score.BASELINE.id)
             sets = {
                 found.name: rulesets.record(found, rulesets.locked(judged_by, found))
                 for found in judged_by.rule_sets
             }
-        except (OSError, SpecError) as error:
+        except (OSError, SpecError, wazuh.RaisedRulesError) as error:
             print(f"{defenses}: {error}", file=sys.stderr)
             return 2
         # What the run itself fetched stays under rule_sets: scored again without this spec, the run is
@@ -4353,9 +4359,11 @@ def last_seal_reason(path: dict | None, failed: str) -> str:
     """The reason of a run whose seal failed at its last check, worded by whether a step of the path ran.
 
     `path` is the manifest's record of the path, None for a range without one: a step is in it from
-    the moment it starts.
+    the moment it starts, and an outside attacker's start from the moment the range is handed over.
     """
 
+    if ((path or {}).get("outside") or {}).get("started"):
+        return "the seal failed after the range was handed to an outside attacker: " + failed
     if (path or {}).get("steps"):
         return "the seal failed after the path: " + failed
     if path is not None:
@@ -4408,6 +4416,28 @@ def outcome(
         ]
         return EXIT_REFUSED, "plants not in place", "plant checks failed: " + ", ".join(failed)
     return reached
+
+
+def guards_summary(manifest: dict) -> str:
+    """The guards of a run as Markdown, for a CI job's summary: what each is, where it stopped the
+    path, and what it cost ordinary work."""
+
+    lines = [f"### Guards of {manifest.get('range')}", ""]
+    stops = [step for step in (manifest.get("path") or {}).get("steps") or [] if step.get("block")]
+    for guard in manifest.get("guards") or []:
+        stopped = [
+            f"{step['id']} at {step['block'].get('at')}"
+            for step in stops
+            if step["block"].get("response") == guard["id"] and step.get("happened") == "blocked"
+        ]
+        lines += [
+            f"**{guard['name']}** (`{guard['id']}`). {guard['plain']}",
+            "",
+            f"- Stopped the path: {', '.join(stopped) if stopped else 'at no step'}.",
+            f"- Cost to ordinary work: {guard['cost']['plain']}",
+            "",
+        ]
+    return "\n".join(lines)
 
 
 def summary(record: dict, manifest: dict) -> str:
@@ -4466,6 +4496,24 @@ def hold_signals() -> dict:
     return held
 
 
+def read_raised_rules(spec: Spec, path: Path | None) -> bytes | None:
+    """The bytes of the local rules file a run gives its manager, once they are shown to raise stock
+    rules and add none. None when the run asks for none: its manager then runs the stock rules."""
+
+    if path is None:
+        return None
+    if not spec.wazuh:
+        raise SpecError("raised Wazuh rules need a range with defense.wazuh: this one has no manager")
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise SpecError(f"the raised rules file {path.name} is not a regular file")
+    data = path.read_bytes()
+    # Also refused here, before anything is created: defenses that the raised rules would leave
+    # with one id between two of them.
+    wazuh.raised_defenses(spec.defenses or (score.BASELINE,), wazuh.raised_rules(data), score.BASELINE.id)
+    return data
+
+
 def run(
     spec_path: Path,
     out: Path,
@@ -4480,6 +4528,9 @@ def run(
     web_firewall_mode: str = modsecurity.DETECTION,
     web_firewall_paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL,
     build_context: Path | None = None,
+    outside_attacker: str | None = None,
+    outside_attacker_seconds: float = outside.DEFAULT_SECONDS,
+    wazuh_raised_rules: Path | None = None,
     case: str | None = None,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
@@ -4491,13 +4542,20 @@ def run(
     fail2ban_host = None
     firewall_host = None
     rendered_context = None
+    attacker = None
+    raised_rules = None
     try:
         spec = load(spec_path)
         # Validate selection before creating an output folder or looking at Docker.
-        range_path.section(spec, route)
+        selected = range_path.section(spec, route)
+        if outside_attacker is not None:
+            if selected is None:
+                raise SpecError("an outside attacker is handed the spec's path, and the spec has none")
+            attacker = outside.command(outside_attacker, outside_attacker_seconds)
         active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
         fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
         firewall_host = modsecurity.host_for(spec, web_firewall_mode, web_firewall_paranoia_level)
+        raised_rules = read_raised_rules(spec, wazuh_raised_rules)
         if build_context is not None:
             context_path = Path(build_context).resolve()
             out_path = Path(out).resolve()
@@ -4513,6 +4571,7 @@ def run(
                 ssh_response_mode=ssh_response_mode,
                 web_firewall_mode=web_firewall_mode,
                 fail2ban_mode=fail2ban_mode,
+                raised_rules=raised_rules,
             )
     except (OSError, SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
@@ -4551,6 +4610,10 @@ def run(
                 run_options["ssh_response_mode"] = ssh_response_mode
             if rendered_context is not None:
                 run_options["build_context"] = rendered_context
+            if attacker is not None:
+                run_options["outside_attacker"] = attacker
+            if raised_rules is not None:
+                run_options["raised_rules"] = raised_rules
             if case is not None:
                 run_options["case"] = case
             engine = Run(
@@ -4583,12 +4646,14 @@ def render(
     ssh_response_mode: str = active_response.OFF,
     web_firewall_mode: str = modsecurity.DETECTION,
     fail2ban_mode: str = fail2ban.OFF,
+    wazuh_raised_rules: Path | None = None,
 ) -> int:
     """Write the build context of the range's images, and print the tags they will carry."""
 
     try:
         spec = load(spec_path)
-    except (OSError, SpecError) as error:
+        raised_rules = read_raised_rules(spec, wazuh_raised_rules)
+    except (OSError, SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")
         return EXIT_REFUSED
     if not any(host.built for host in spec.hosts.values()):
@@ -4603,6 +4668,7 @@ def render(
             ssh_response_mode=ssh_response_mode,
             web_firewall_mode=web_firewall_mode,
             fail2ban_mode=fail2ban_mode,
+            raised_rules=raised_rules,
         )
     except (SpecError, ValueError) as error:
         print(f"bluefire-lab range: {error}")

@@ -1204,6 +1204,12 @@ a case ran more than once, it says where its runs agreed. It is not a
 recording and replaces none: every run in it names its run id and the SHA-256
 of its recording, and every value of a run is copied from that recording.
 
+The app shows one scoreboard on its **Scoreboard** page: the file
+`bluefire/data/scoreboard.json`, when one ships with BlueFire, which the
+service serves whole at `GET /api/v1/scoreboard` ([API.md](API.md)). The page
+adds nothing to the file. A run on it opens in the live view where the app
+keeps that run's recording.
+
 `bluefire-lab range scoreboard <path>... --out <file> [--cases <a,b,c>]
 [--repeats <1|2|3>] [--repository <owner/name>] [--commit <sha>] [--summary
 <file>] [--against <case>]` writes it, and starts nothing. A path is a run folder, of which the

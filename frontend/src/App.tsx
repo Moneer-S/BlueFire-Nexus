@@ -23,6 +23,7 @@ import { OverviewPage } from "./pages/Overview";
 import { RecordedRunPage } from "./pages/RecordedRun";
 import { RunsPage } from "./pages/Runs";
 import { ScenariosPage } from "./pages/Scenarios";
+import { ScoreboardPage } from "./pages/Scoreboard";
 import { S3AccessPage } from "./pages/S3Access";
 import { HelpPage, SettingsPage } from "./pages/SettingsHelp";
 
@@ -41,6 +42,7 @@ export default function App() {
         <Route path="runs/recorded/:recordingId/fix/:stepId" element={<FixStepPage />} />
         <Route path="runs/recorded/:recordingId/:file/fix/:stepId" element={<FixStepPage />} />
         <Route path="runs/compared/:deltaId" element={<ComparedRunsPage />} />
+        <Route path="scoreboard" element={<ScoreboardPage />} />
         <Route path="compare" element={<ComparePage />} />
         <Route path="composition" element={<CompositionPage />} />
         <Route path="environments" element={<EnvironmentsPage />} />

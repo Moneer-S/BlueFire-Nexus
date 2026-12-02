@@ -108,6 +108,7 @@ from ..recording import outcome as score_word
 from ..report import count
 from . import activity, ecs, packets, rulesets, sigma, suricata, wazuh
 from .spec import (
+    FAIL2BAN_RESPONSE,
     PACKET_CAPTURE,
     SSH_ACCOUNT_RESPONSE,
     WAZUH_AGENT,
@@ -1296,28 +1297,53 @@ def response_clock_lines(
     checked, outside, missing = 0, 0, 0
     for record in records:
         block = record.get("block")
-        if (
-            record.get("happened") != "blocked"
-            or not isinstance(block, dict)
-            or block.get("response") != SSH_ACCOUNT_RESPONSE
-        ):
+        if record.get("happened") != "blocked" or not isinstance(block, dict):
             continue
         evidence = block.get("evidence")
-        effects = (
-            [
-                item
-                for item in evidence
+        if block.get("response") == FAIL2BAN_RESPONSE:
+            # A guessing test that fail2ban stopped: its proof names the auth.log line of the first
+            # password that web refused in the step's journal window. A refused connection of the
+            # lab's own SSH hop leaves no line on web, and so nothing to compare.
+            named = [
+                item["ssh_denial"]["failed_login"]
+                for item in (evidence if isinstance(evidence, list) else [])
                 if isinstance(item, dict)
-                and item.get("kind") == "ssh-password-denied"
                 and item.get("step") == record.get("id")
+                and isinstance(item.get("ssh_denial"), dict)
+                and isinstance(item["ssh_denial"].get("failed_login"), dict)
             ]
-            if isinstance(evidence, list)
-            else []
-        )
+            if not named:
+                continue
+            effects = [
+                {
+                    "source": item.get("source_host"),
+                    "target": item.get("target_host"),
+                    "account": r"(?:invalid user )?\S+",
+                    "source_ip": item.get("source_ip"),
+                    "auth": named[0],
+                }
+                for item in evidence
+                if isinstance(item, dict) and item.get("step") == record.get("id")
+            ]
+        elif block.get("response") == SSH_ACCOUNT_RESPONSE:
+            effects = (
+                [
+                    item
+                    for item in evidence
+                    if isinstance(item, dict)
+                    and item.get("kind") == "ssh-password-denied"
+                    and item.get("step") == record.get("id")
+                ]
+                if isinstance(evidence, list)
+                else []
+            )
+        else:
+            continue
         if block.get("result") != "pass" or len(effects) != 1:
             missing += 1
             continue
         effect = effects[0]
+        guessed = block.get("response") == FAIL2BAN_RESPONSE
         auth = effect.get("auth")
         ref = auth.get("raw") if isinstance(auth, dict) else None
         target, account, source_ip = (
@@ -1329,8 +1355,11 @@ def response_clock_lines(
         number = ref.get("line") if isinstance(ref, dict) else None
         if (
             effect.get("source") != "attacker"
-            or (record.get("id"), account, effect.get("exit_code"))
-            not in (("s02", "webadmin", 5), ("t03", "release-manager", 255))
+            or (
+                not guessed
+                and (record.get("id"), account, effect.get("exit_code"))
+                not in (("s02", "webadmin", 255), ("t03", "release-manager", 255))
+            )
             or not isinstance(target, str)
             or HOST_TOKEN.fullmatch(target) is None
             or not isinstance(account, str)
@@ -1359,7 +1388,8 @@ def response_clock_lines(
             continue
         wanted = (
             rf"^{re.escape(stamp)} {re.escape(target)} sshd\[\d+\]: "
-            rf"Failed password for {re.escape(account)} from {re.escape(source_ip)} port \d+ ssh2$"
+            rf"Failed password for {account if guessed else re.escape(account)} "
+            rf"from {re.escape(source_ip)} port \d+ ssh2$"
         )
         if re.fullmatch(wanted, line) is None:
             missing += 1
@@ -1462,8 +1492,11 @@ def path_score(
     picked: list[tuple],
     alert_level: int,
     out: Path,
+    rules_raised: str = "",
 ) -> dict:
-    """What the defense made of each step of the path, the race, and how the run's clocks agree."""
+    """What the defense made of each step of the path, the race, and how the run's clocks agree.
+
+    `rules_raised` says which of the manager's stock rules the run raised, when it raised any."""
 
     scored = []
     started = {stretch.step for stretch in steps}
@@ -1570,8 +1603,8 @@ def path_score(
             "only through what they leave in the logs and files the agents watch.",
             "Snoopy misses the first program of each docker exec, the published sh -c itself, which is the "
             "step's command.",
-            "The defense is the stock Wazuh rules with the lab's agent configuration (its diff is in the "
-            "manifest). One run is one sample: variation between runs is not yet shown.",
+            f"The defense is the stock Wazuh rules{rules_raised} with the lab's agent configuration (its diff "
+            "is in the manifest). One run is one sample: variation between runs is not yet shown.",
         ],
     }
 
@@ -2336,6 +2369,7 @@ def record(
     locks: dict[str, dict[str, str]] | None = None,
     packet_capture: dict | None = None,
     suricata_image: str | None = None,
+    rules_raised: str = "",
 ) -> tuple[dict, dict | None]:
     """Write events.ecs.ndjson and alerts.ecs.ndjson from the manager's copied logs, and score the run.
 
@@ -2355,6 +2389,8 @@ def record(
     set is evaluated only from files of the run's folder that have them.
     `packet_capture` is the retained manifest section and `suricata_image` the
     already-present pinned image used for its rule-independent and per-set passes.
+    `rules_raised` says which of the manager's stock rules the run raised, for the
+    note that names the defense; a run that raised none leaves it empty.
     """
 
     section: dict = {
@@ -2436,7 +2472,9 @@ def record(
         result = ordinary_day(alerts, [p[:2] for p in picked], counts, alert_level, jobs, activity_record)
         result["unattributed events by host and source"] = dict(sorted(unattributed.items()))
         if path and path.get("steps"):
-            result["path"] = path_score(path, steps, events, found, alerts, picked, alert_level, out)
+            result["path"] = path_score(
+                path, steps, events, found, alerts, picked, alert_level, out, rules_raised
+            )
             written = []
             for step_record in path["steps"]:
                 scored = next(s for s in result["path"]["steps"] if s["id"] == step_record["id"])
@@ -2683,7 +2721,8 @@ def summary(manifest: dict) -> str:
             f"{name} {n['runs']} {'run' if n['runs'] == 1 else 'runs'} ({n['archived runs']} in the archive)"
             for name, n in runs.items()
         )
-        + ", the stock rules raised these alerts on the shop's own work. False alerts are the distinct "
+        + f", the stock rules{wazuh.but_for_raised(manifest.get('defense'))} raised these alerts on the "
+        "shop's own work. False alerts are the distinct "
         f"rules at level {level} or higher among alerts on ordinary events; rules from level "
         f"{score['for_review_from']} to {level - 1} are for review, and never added to them.",
         "",
@@ -2766,7 +2805,8 @@ def _rule_words(manifest: dict, defense: dict) -> str:
     for rules in defense["rules"]:
         if rules == WAZUH_RULES:
             version = (manifest.get("defense") or {}).get("wazuh_version")
-            said.append(f"Wazuh{' ' + version if version else ''} stock rules, {LIVE}")
+            raised = wazuh.but_for_raised(manifest.get("defense"))
+            said.append(f"Wazuh{' ' + version if version else ''} stock rules{raised}, {LIVE}")
             continue
         entry = sets.get(rules) or {}
         repo, _, commit = str(entry.get("source") or rules).partition("@")

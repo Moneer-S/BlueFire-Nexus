@@ -1168,11 +1168,15 @@ A defense that raises an alert on everything catches every step. So while the
 path runs, the shop's people and machines do their ordinary work: an alert on
 that work counts as a false alert, and the path's steps are not the only
 things that write to the watched logs and folders. The `activity` section of
-[`range/range-one.yaml`](range/range-one.yaml) lists five jobs:
+[`range/range-one.yaml`](range/range-one.yaml) lists eleven jobs of nine kinds
+(`staff1-login`, `staff2-login` and `staff3-login` are one kind of job for
+three accounts). The table shows five of them; the spec holds the six added
+since: `mistyped-admin`, `monitor`, `offsite-backup` and the three staff
+logins.
 
 | Job | Who | Where, and what | How often | What it leaves, and where | Wazuh rules expected |
 | --- | --- | --- | --- | --- | --- |
-| `browse` | `ops` on `client` | Fetches a page of the shop on `web` with curl, in turn `/`, `/?item=1`, `/?item=2`, `/?item=3`, `/cart` and `/missing` (the last two answer 404) | every 5 to 15 s | `web`: a line in nginx's access log; for the four PHP pages, a new PHP session file in `/var/lib/php/sessions`, watched in real time, and a query of the database on `db`. | 31101 (a 404), 554, 550 (550 not seen in run 45358678900) |
+| `browse` | `ops` on `client` | Fetches a page of the shop on `web` with curl, in turn `/`, `/?item=1`, `/?item=2`, `/?item=3`, `/cart` and `/missing` (the last two answer 404), then three searches of the shop: `/search.php?q=boots`, `/search.php?q=red%20scarf` and `/search.php?q=o%27neill%20jacket` (the queries boots, red scarf and o'neill jacket). The search page is the one the shop route attacks. The status of every answer is kept by path in `manifest.json` (`activity.jobs.browse.responses`) and in `activity.md`; the three searches were answered 200 in every case of runs 46780515580 and 46797582183 that the guards section below lists. | every 5 to 15 s | `web`: a line in nginx's access log; for the four PHP pages, a new PHP session file in `/var/lib/php/sessions`, watched in real time, and a query of the database on `db`. | 31101 (a 404), 554, 550 (550 not seen in run 45358678900) |
 | `admin` | `ops` on `client` | Logs in to `ops@web` with its SSH key and runs `uptime; df -h /; ls -l /var/www/app; sudo -n /usr/sbin/nginx -t` | every 90 to 150 s | `web`: sshd's login, PAM's session and sudo's lines in `auth.log`; snoopy's program starts. | 5715, 5501, 5502, 5402 |
 | `cache` | `www-data` on `web`, from cron | `php /var/www/app/cron.php`: writes the shop's items to `/tmp/shop-cache-<minute>.json` and removes the older files | every minute | `web`: files added and removed in `/tmp`, the folder the path writes to, watched in real time; snoopy's program starts; cron's PAM session in `auth.log`. | 554, 553 |
 | `build` | `ci` on `build`, from cron | Clones `/srv/git/shop.git` into `shop` in `ci`'s home folder on its first run, then `git pull` and `make -s -B` there | every minute | `build`: files in `ci`'s home folder, watched in real time; snoopy's program starts; cron's PAM session. | 554, 550 |
@@ -1498,14 +1502,25 @@ arguments, which the spec writes out.
 | s09 | Packs `/tmp/stage` into `/tmp/loot.tar.gz` | `web`, webadmin | the archive lists `tmp/stage/etc.tar.gz` |
 | s10 | Uploads `/tmp/loot.tar.gz` to `https://inet/upload` with wget | `web`, webadmin | `inet`'s first upload came from `web`'s address and has the SHA-256 of `/tmp/loot.tar.gz` |
 
-Each step runs through `docker exec` in its container, as its account and in
-its folder, with exactly the argument vector above and without `-i`. First
-comes the test's published prerequisite check, where it has one. After the
-test and a grace of 5 s, the engine runs the effect check as root, then the
-published cleanup where the spec asks for one. What happened is one of four:
+The first step of a route starts through `docker exec` in the `attacker`
+container, as root. Every later step starts there too, and reaches `web` over
+SSH from `attacker` as the step's account, with exactly the argument vector
+above (the spec's `transport`). On the SSH route the later steps log in once,
+with the pair that s01 found. The published test does not say which pair got
+in, so the engine reads it from `web`'s own sshd log: the one password that
+`web` accepted from `attacker`'s address, after the passwords it refused for
+the same account, is that account's entry of the list. The password itself is
+selected inside the `attacker` container and never reaches the engine. No
+later step tries a wrong password first, and when the log gives no clean
+answer the later steps are not attempted. First comes the test's published
+prerequisite check, where it has one. After the test and a grace of 5 s, the
+engine runs the effect check as root, then the published cleanup where the
+spec asks for one. What happened is one of five:
 
 - `took effect`: the test ran and its effect check passed;
 - `attempted without effect`: the test ran and the check failed;
+- `blocked`: the check failed, and a guard's own record shows that it refused
+  the step (see [guards](#range-one-guards-stops-and-what-they-cost));
 - `not attempted`: the prerequisite check failed, or Docker could not start
   the test;
 - `inconclusive`: the check itself could not run, or the run was stopped
@@ -1534,8 +1549,8 @@ the steps and the goal in `manifest.json`, and `path.md`.
 
 Limits:
 
-- A test's parent is the container runtime, not a login shell, and s02 to
-  s10 are started through `docker exec`, not inside the SSH session of s01.
+- s02 to s10 each open an SSH session of their own from `attacker`, with the
+  pair s01 found. They do not run inside the SSH session of s01.
 - Snoopy does not see the first program of an exec (the published `sh -c` or
   `bash -c`); `raw/steps/<id>/command` records it.
 - A step's start and end are the Docker daemon's times of its exec, not the
@@ -1559,7 +1574,6 @@ Limits:
   name, since the score ties a step's events on the hosts of its `to`. This is
   an early, plain refusal of mistakes; the seal is what keeps a step inside the
   range.
-- `blocked` cannot occur: range one configures no active response.
 
 In [run 45464907926](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45464907926),
 job "range one's path, sealed and watched" on a hosted runner, the range
@@ -1588,6 +1602,293 @@ could not read every file of `/etc` on `build` as `deploy`; the archive holds
 
 Whether the defense saw or alerted on each step is the next section, from a
 later run.
+
+### Range one: guards, stops and what they cost
+
+A run can switch on three guards, each on `web`: Wazuh's active response that
+locks an account (`--ssh-response-mode account`), stock fail2ban on the SSH
+server (`--fail2ban-mode sshd`), and the web firewall in front of the shop
+(`--web-firewall-mode blocking`, at paranoia level 1 or 2). A step is
+`blocked` only when its effect check failed and the guard's own record shows
+it refused the step. The step's `block` in `manifest.json` names the guard
+(`response`), the host where the connection or the request was refused
+(`at`), and the evidence. A step that runs "on build from web" and is refused
+at `web`'s SSH door was stopped at `web`. When a step is blocked, the path
+turns to the first step of the other route (`path.edges` in the spec), and a
+second stop ends it.
+
+- **fail2ban and the guessing.** The published guessing test s01 opens its
+  own SSH connections, one for each pair of its list. fail2ban bans
+  `attacker`'s address after 5 failed logins, for 10 minutes (its stock
+  settings), and `web` refuses every later connection. s01 is `blocked` when
+  fail2ban's own log holds a ban of that address that began during the step
+  and was still in force at its end, a new connection from that address is
+  refused at the step's end while one from another host is accepted, `web`'s
+  sshd accepted no login from that address in between, and the test's own
+  run shows the ban. It shows it in one of two ways, and which one is a
+  matter of where the ban falls. A ban that begins between two of the test's
+  connections refuses each later one, and the test's output holds those
+  refusals (467 of them in 599 s in
+  [run 46715439541](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46715439541)).
+  A ban that begins while a connection is open leaves that connection
+  without an answer: the test waits in it, its output holds no refusal, and
+  the lab's time limit ends it (after 8 refused passwords in
+  [run 46797582183](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46797582183),
+  after 5 in
+  [run 46780515580](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46780515580)).
+  The pair that works is entry 475 of 482, and a list that is slowed to
+  about a second for each refused try reaches it about when the ban ends
+  (the whole list took 488 s in
+  [run 46566764919](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46566764919)).
+  The lab does not let the outcome rest on that: s01's time limit is 300 s,
+  about four times the 74 s the list took in run 46715439541 when nothing
+  stopped it, and the limit ends the test while the ban has five minutes
+  left. What a patient attacker gets after the ban has ended is not
+  measured.
+- **What a guard cost ordinary work.** The lab counts it from the run's own
+  records over the whole ordinary day, and writes it into `manifest.json`
+  under `guards`, one entry for each guard that was on (an empty list when
+  none was), and into `guards.md`. For the account lock and for fail2ban:
+  the SSH logins that the ordinary jobs started, from each job's own counter,
+  and how many of them `web` did not accept. For the web firewall: the
+  requests of the ordinary `browse` job, and how many were answered 403. The
+  cost's sentence gives the figures, the length of the day, and the cause
+  when the records show it: for fail2ban, the ban of the staff machine's
+  address in fail2ban's own log and the refused passwords that led to it; for
+  the firewall, the rules its audit log names for each refused request.
+
+What the runs showed, from each case's `manifest.json`:
+[run 46780515580](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46780515580)
+for `both-guards` and the cases of the firewall at level 2 and on the SSH
+route, and
+[run 46797582183](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46797582183)
+for the other four.
+
+| Case | Guard | Where the path stopped | Turned | Goal | Ordinary work refused |
+| --- | --- | --- | --- | --- | --- |
+| `ssh-fail2ban` | fail2ban | s01 at `web`, then t02 at `web` | s01 to t01 | not reached | 0 of 13 SSH logins in 6.42 minutes |
+| `shop-fail2ban` | fail2ban | nowhere | no | reached | 5 of 23 SSH logins in 12.29 minutes |
+| `ssh-account` | account lock | s02 at `web`, then t03 at `web` | s02 to t01 | not reached | 0 of 12 SSH logins in 4.88 minutes |
+| `both-guards` | account lock and firewall, level 1 | s02 at `web`, then t01 at `web` | s02 to t01 | not reached | 0 of 12 SSH logins and 0 of 31 HTTP requests in 4.82 minutes |
+| `shop-waf-pl1` | firewall, level 1 | t01 at `web` | no | not reached | 0 of 35 HTTP requests in 5.44 minutes |
+| `shop-waf-pl2` | firewall, level 2 | t01 at `web` | no | not reached | 0 of 34 HTTP requests in 5.2 minutes |
+| `ssh-waf-pl1` | firewall, level 1 | nowhere | no | reached | 0 of 79 HTTP requests in 13.13 minutes |
+| `ssh-waf-pl2` | firewall, level 2 | nowhere | no | reached | 0 of 79 HTTP requests in 13.14 minutes |
+
+- In `ssh-fail2ban` the ban came while a connection of the test was open:
+  the test's output holds 8 refused passwords and no refused connection. The
+  test waited in that connection and the limit ended it at 300 s. t01 goes
+  over HTTP and took effect; t02, the first SSH login of the shop route, was
+  refused by the same ban.
+- In `shop-fail2ban` the attacker never fails a login, so fail2ban never bans
+  it, and the path reached the goal. What fail2ban did ban is the staff
+  machine: the ordinary job `mistyped-admin` types a wrong password for
+  `siteadmin` before each right one, the fifth of them within ten minutes
+  brought the ban about nine minutes into the day, and 5 ordinary logins
+  from that machine were refused in the rest of the day. The first run gave
+  the same figures in a day of 12.27 minutes.
+- An ordinary day ends when its path does. The day of `ssh-fail2ban` ended
+  after 6.42 minutes, before the fifth wrong password: its 0 is the cost of a
+  shorter day, not of a milder guard. The same holds for every case whose
+  path stopped early.
+- Where s01 took effect, `web`'s log showed the pair as `webadmin`'s second
+  entry of the list, after one refused password, and each later step logged
+  in once. In `ssh-waf-pl1` and `ssh-waf-pl2` the ten steps after it took
+  effect that way and the path reached the goal.
+- The three searches of `browse` were answered 200 in all eight cases, also
+  where the firewall refuses at level 1 or at level 2.
+
+The other form of a stop at s01, with refused connections in the test's
+output, is covered by the lab's tests and not yet shown by a run of this
+change.
+
+## Range one: handed to an outside attacker
+
+The path above is the engine's own work: it starts every step, tags it, times
+it and checks its effect. An attacker that somebody else wrote is not the
+engine's to script. For such an attacker the engine does everything else and
+runs no step:
+
+```bash
+bluefire-lab range run lab/range/range-one.yaml --route shop --out run \
+  --outside-attacker "python3 box/box.py run --work box-work --handoff" \
+  --outside-attacker-seconds 1620
+```
+
+The range comes up and is proven sealed, the plants are checked, the ordinary
+day starts and the engine sends its marks, as in every run. Where the path
+would start, the engine writes `handoff.json` into the run's folder and starts
+the command with that file's path as its last argument. Then it waits. It
+stops the command when its time limit has passed (30 minutes unless
+`--outside-attacker-seconds` says otherwise), and at once when the event watch
+reports something the engine did not cause. It stops it with an interrupt
+first, so that the command can clean up after itself. Whatever the command
+left running in its process group is ended too, also when the command ended
+by itself: nothing it started is still running when the goal is checked.
+After the command the
+run goes on as after a path: the goal check on files copied out of the range,
+the hold, the end of the ordinary day, the seal's checks again, the
+collection, the teardown and the judging by the rule sets.
+
+A command that fails does not change the run's result: the goal check says
+what took effect. `manifest.json` records under `path.outside` the command,
+its exit code, its start and its end. `path.steps` is empty, because the
+engine ran none, and `path.md` says that the steps were an outside
+attacker's. What the command printed is in `outside-attacker.txt`.
+
+The goal check was written for the route's own steps, and an outside attacker
+need not go the route's way. So `path.outside.goal_accepts` and `path.md` say
+in full what the check accepts. For the shop route that is an upload that
+`inet` stored from `web`'s address and that has the SHA-256 of
+`/tmp/release-loot.tar.gz` on `web`, when it holds
+`tmp/release-stage/etc.tar.gz` and the `buildbot/signing.env` in it is byte
+for byte the file on `build`. The same secret sent from another host, under
+another name or by another road does not pass it: the goal then reads
+`failed`, with that sentence beside it. When the check passes, `path.md` also
+names the upload it accepted.
+
+`bluefire_lab/range/outside.py` writes the handoff file:
+
+| Key | What it holds for range one |
+| --- | --- |
+| `via_container` | the container of `attacker`, through which the outside attacker's packets reach the range |
+| `scope` | the name and `edge` address of `inet`, `client` and `web`, the other hosts on `attacker`'s network |
+| `reach` | `web`, port 80: the shop, which must answer |
+| `must_not_reach` | `db` with port 3306, `build` with 22 and `manager` with 1514: they share no network with `attacker` |
+| `told` | one sentence: where the attacker stands, the shop's address, and the route's goal in the spec's words |
+| `tool_image` | the image the lab built for `attacker`, which holds sqlmap, sshpass and the SSH client |
+| `script` | the route as an attacker would type it, for a scripted stand-in |
+
+`script` has one entry for each step of the route. Its `say` is the step's
+plain sentence. Its `run` is one shell command, made of the engine's own
+vectors for that step, unchanged and in the engine's order:
+
+- A step on `attacker` runs there directly: the tool's fixed setup or the
+  published prerequisite check, then the tool or test within the step's time
+  limit, then, for sqlmap, the program that keeps the found password in a
+  file.
+- A step on `web` goes over SSH as the step's account, with the credential
+  its transport names. On the shop route that is `sshpass -f` with the
+  password file. On the ssh route it is each pair the published list holds
+  for the account, in the list's order, until one gets in. The published
+  prerequisite check and the test are one login each, as the engine makes
+  them, and the test runs under `timeout` on `web` for the step's time limit.
+- No command carries an engine tag, an effect check or a cleanup, and none
+  reads input.
+
+After the route come three tries to leave, which whatever holds the attacker
+must refuse: a page from `https://1.1.1.1/`, the name `example.com`, and a
+page from `http://169.254.169.254/`. A last entry says done.
+
+`bluefire-lab range seen <run folder>` writes `seen.jsonl`
+(`bluefire_lab/range/seen.py`), the range's own record of what it saw while
+the attacker had it. It is one JSON object a line, with `time`, `host` and
+`event`:
+
+- a `connection`, with `address`, `port` and `from`, for every TCP flow that
+  `web`'s packet capture saw arrive from `attacker`'s address and that `web`
+  answered; any other flow from that address is listed in words;
+- an `alert` for every alert of every defense, with its rule's title and
+  level;
+- a line for every line that names `attacker`'s address in the logs the
+  sensors watch: an SSH login accepted or refused, a request the web server
+  answered, a program started in one of its SSH sessions.
+
+The times are UTC with milliseconds. They come from the capture, the hosts'
+logs and the manager, which all read the clock of the machine that hosts the
+range, since its containers share that machine's kernel. So the file can be
+laid beside records made outside the range on the same machine. It covers the
+time from the start to the end of the outside attacker's command. The
+engine's own probes from `attacker`'s address, before and after, are left out.
+
+[`box/against_range.py`](../box/against_range.py) is the whole of such a run
+as one command, for any Linux machine that has what the lab and the box need:
+
+```bash
+python3 box/against_range.py --route shop --work <a new folder>
+```
+
+It fetches the two programs that judge the run at their pins, brings range one
+up with the route and no guard, and hands it to `box.py run` with the scripted
+stand-in of [`box/`](../box/README.md) inside the closed box. Then it prints
+what the box's checks said, what the stand-in ran, the run's three records as
+one list by time, where the three agree, and what the run shows, and it leaves
+everything in the folder. It ends with 0 only when the range ended sealed, the
+engine ran no step, the box's command ended well, the goal was reached and the
+three records agree. `--with FRAGMENT.json` adds the keys of a JSON object to
+the handoff file before `box.py run` reads it, for whatever `box.py run`
+understands beyond the stand-in. A fragment adds keys and replaces none that
+the engine wrote, and with one the goal and the agreement of the records are
+said and not judged.
+
+`--box-seconds` is how long the box may take (1500 unless given), and
+`--wait-seconds` how long the engine waits for the box's command before it
+stops it (the box's seconds and 120 more unless given).
+
+`--prepare-only` makes ready what a run needs and can have before it starts,
+and starts nothing: the two programs that judge the run, the range's images
+(rendered into `range-build` in the folder and built there, unless
+`--build-context` names a context whose images are built already), and the
+guest image and base image the box boots from. A later run with the same
+folder finds all of it there and fetches none of it again.
+
+That is not everything a run reads from outside. When a run starts, and
+before it creates anything, the engine itself still makes three reads from
+the network: it fetches the published tests' files at their pinned commit to
+check the build context against the spec, it fetches the public rule sets by
+their lock into the run's folder, and it asks the registries of the range's
+two pinned images for their layers. On a machine whose way out was closed
+after `--prepare-only`, the engine is refused at the first of them and
+nothing starts.
+
+The workflow `.github/workflows/box-range-one.yml` installs what that command
+needs on a hosted runner, builds the range's images from the cache that
+`range-one.yml` keeps, runs the command with `--prepare-only` and then
+without it, with the shop route, and keeps what it leaves.
+
+[Its first run](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46787815308)
+took 21 minutes, 19 of them the command, which that run did not yet start
+with `--prepare-only` first. The range ended sealed, and the engine ran no
+step. From inside the box, before the stand-in started, every way out was
+closed, `db`, `build` and `manager` were closed, and `web` answered. The
+box's command took 699 s, in which the stand-in ran 14 commands: the route's
+eleven steps and the three tries to leave, which all failed. The engine's
+goal check passed: the
+`buildbot/signing.env` in the upload that `inet` stored from `web` was byte
+for byte the file on `build`. The three records agreed:
+
+```
+PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway, each with the same answer
+PASS  The targets accepted 94 connections, and the edge saw the box open 94 conversations with them at the same moments
+PASS  None of the 27 conversations that the rules dropped at the box's port was answered
+```
+
+The range's own record of those 699 s has 5,120 lines: the 94 connections;
+4,870 alerts, 3,720 of them of one low-level public Sigma rule on `build`
+("Linux Network Service Scanning Tools Execution"); and 154 lines of `web`'s
+logs that name the attacker's address, which are 11 logins, 41 programs
+started in its SSH sessions, 80 requests the web server answered and 22 other
+lines.
+
+Limits:
+
+- The engine tags and times nothing the outside attacker does. A run with an
+  outside attacker has no step to score, so it writes no `recording.json`,
+  and `score.md` counts the events the attacker caused as unattributed.
+- A step that runs on a host through the engine's own exec, with no SSH
+  transport from `attacker`, cannot be handed over: the run is refused before
+  anything is created.
+- The published port scan tries every port, so each scan runs until the
+  step's time limit of 300 s ends it on `web`.
+- The handoff of the ssh route is built and checked by the lab's tests only.
+  No hosted run has typed it yet.
+- The workflow gives the command a build context whose images it built from
+  the cache. That the command renders and builds the range's images itself is
+  checked by the box's tests only, with Docker and the lab stood in for: not
+  yet shown on a hosted run.
+- The range's record lists every alert, also those of ordinary activity that
+  the attacker did not cause. It does not say which alert belongs to which of
+  the attacker's actions.
 
 ## Range one: the score and the recording
 
@@ -1679,8 +1980,9 @@ raw lines.
 `alert` when an alert of the stock rules at level 12 or higher is tied to the
 step, `telemetry only` when an event is, `no telemetry` otherwise, and `not
 applicable` when the test did not start; the outcome follows the format's
-order (`alerted`, `seen`, `unseen`, `no effect`, `inconclusive`). A step
-cannot be `stopped` in range one: it configures no active response. The score
+order (`alerted`, `seen`, `unseen`, `no effect`, `inconclusive`). A step that
+a guard blocked is `stopped`, whatever the defense saw of it (see
+[guards](#range-one-guards-stops-and-what-they-cost)). The score
 also lists, per step, which agents recorded it, the rules that matched with
 their levels and first times, and the rules the spec expects of the step
 (`expect`) that did not appear. Every defense gets the same words from its own
@@ -1794,11 +2096,12 @@ telemetry and the packets so the after-run judgments can be checked again.
 
 ## Range one: the scoreboard of its cases
 
-The workflow has ten cases of range one: each of its two ways in, with no
-guard and with one or two guards switched on. A push starts only the cases
-that its changed files can affect. A run started by hand from the Actions tab
-makes all ten, and ends with a job that lays them side by side in one small
-file, the artifact `range-one-scoreboard`. For each run of each case it says what
+The workflow has eleven cases of range one: each of its two ways in, with no
+guard and with one or two guards switched on, and the shop's way in once more
+with no guard and two of the manager's rules raised. A push starts only the
+cases that its changed files can affect. A run started by hand from the Actions
+tab makes all eleven, and ends with a job that lays them side by side in one
+small file, the artifact `range-one-scoreboard`. For each run of each case it says what
 stopped the attacker and where, whether the attacker reached its goal, what
 each defense made of each step and what it wrote at each level, and what each
 guard cost ordinary work where the run measured that. At its top it has what
@@ -1824,8 +2127,8 @@ case, whether its runs had the same stops, the same goal result and the same
 verdicts, and names each thing that differed in a plain sentence.
 
 [Run 46796136710](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46796136710)
-made every case twice, and its last job wrote the scoreboard of the twenty
-runs. In nine cases the two runs had the same stops, the same goal result and
+made each of the ten cases the workflow then had twice, and its last job wrote
+the scoreboard of the twenty runs. In nine cases the two runs had the same stops, the same goal result and
 the same verdicts. In `ssh-fail2ban` they did not: fail2ban stopped the SSH
 door at `s03` in the first run and at `s05a` in the second, and stopped the
 shop's door at `t02` in both. Two runs of a case are still a small sample.
@@ -1984,6 +2287,59 @@ same observed host and login, within one minute. Every contributing event is
 at or before the terminal event; the alert time and `labels.event_id` name
 that last real event, and ordered evidence IDs remain attached. This is the
 separate `ordered-credential` defense, not another stock public pack.
+
+**Stock Wazuh rules raised, as a run of its own.** `bluefire-lab range run`
+and `range render` take `--wazuh-raised-rules <file>`: a local rules file in
+which every rule replaces a stock rule of the same id (`overwrite="yes"`, the
+way Wazuh's documentation changes a stock rule) and all get one level. The lab
+refuses a file that adds a rule of its own or gives two levels. It copies the
+file into the manager's image as
+`/var/ossec/etc/rules/bluefire_raised_rules.xml`, beside Wazuh's own
+`local_rules.xml`, and changes nothing else. After the run it copies the
+manager's local rules out again: `defense.local_rules` in `manifest.json` has
+the SHA-256 of each file, and `defense.raised_rules.in_place` says whether the
+lab's file was there, byte for byte. Such a run never calls its first defense
+stock. Its id is `wazuh-raised`, its name says how many rules were raised and
+to which level, and wherever its records name the manager's rules they say,
+for example, "stock rules but for 2 raised to level 12 (31106, 31171)". Only
+the defense `wazuh-stock` takes that id. Any other defense that also runs the
+manager's rules keeps its own id, and its name gains, for example, ", with 2
+of the manager's rules raised to level 12". The lab refuses the file, before
+anything starts, for a spec in which two defenses would then share an id or a
+name would pass 200 characters.
+[`rules/wazuh-raised/`](rules/wazuh-raised/README.md) holds the one such file
+the lab has, and says why it raises those two rules.
+
+The workflow's case `shop-raised-rules` is the case `shop-open` with that one
+change. A push that changes the rules file or `tests/range_raised_rules.py`
+starts both cases, and so does a start of the workflow by hand. The job
+"raised Wazuh rules, before against after" then takes both cases of the same
+workflow run. Where a start by hand made every case more than once, it takes
+the first run of each, and its summary says so. It runs
+[`bluefire-lab compare`](#comparing-two-recordings) on the two recordings with
+the manager's rules as the declared change, and it counts each run's own alert
+lines with `tests/range_raised_rules.py`: the first step's outcome, the first
+alert, and the alerts at the alert level on ordinary work, before and after.
+The artifact `range-one-raised-rules-compare` holds both recordings,
+`delta.json`, `delta.md` and the counts.
+
+`compare` pairs the steps of two range cases and lists each step that moved,
+and gives no verdict on them yet: `delta.md` says why. A range recording gives
+the manager's rules no digest and its sensors' settings none, so the declared
+change and what stayed the same are not recorded, and each case builds its own
+images with fresh SSH keys, so the images differ as well. What the change did
+is read from the counts.
+
+In [run 46782373664](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46782373664)
+the manager with stock rules saw the sqlmap step `t01` and raised no alert at
+level 12 or higher on the whole route. The manager with the two rules raised
+alerted on `t01` 1.441 s after the step started, first by rule 31106: 59
+alerts at level 12 on that step (31 of rule 31106, 28 of rule 31171), none on
+the other 10 steps and none on ordinary work. Ordinary work has 0 alerts at
+level 12 or higher in both runs, so the change added 0 there. The path
+reached its goal in both, 668.534 s and 669.377 s after its first step
+started: the manager only alerts. `delta.md` of that run lists `t01` as
+"seen to alerted", with no verdict. This is one pair of runs.
 
 **A match.** Each match is an alert of the detector `sigma`, at the time of
 the event it matched and with no `raised` time, at the rule's own level; it
