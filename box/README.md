@@ -243,12 +243,29 @@ script.
 
 ### A brought-in tool
 
-The stand-in is this project's own. An attack tool that somebody else wrote
-is another matter: `box.py` refuses to carry any image into the box except
-the stand-in's and the images this project's lab builds for a range, unless
-the machine is marked as one that is thrown away after the run
-(`BLUEFIRE_THROWAWAY_MACHINE`, with one exact value). Nothing in this
-repository sets that mark, and a check in `test_box.py` shows the refusal.
+To the box the stand-in is one tool among others. What the box starts, once
+every try to get out has failed, is a start script that came with it, with
+the files and the images that script needs. For the stand-in `box.py` writes
+all of that itself. For a tool that somebody else wrote, the operator names
+it in the handoff file: its images, its files, and its start script. The box
+adds two files for the script to read: `box.env`, with the gateway's address,
+the run's throwaway token and the names of the models, and `hosts`, the scope
+as addresses and names. Whatever the tool leaves in the folder `out` comes
+back to the hosting machine on a third disk when the box powers off. That
+archive was written inside the box, so only plain files that stay inside the
+folder are taken from it.
+
+The stand-in is this project's own, and so are the images its lab builds for
+a range. An attack tool that somebody else wrote is another matter: `box.py`
+refuses to carry any other image into the box unless the machine is marked as
+one that is thrown away after the run (`BLUEFIRE_THROWAWAY_MACHINE`, with one
+exact value). Nothing in this repository sets that mark, names such a tool,
+or fetches one, and a check in `test_box.py` shows the refusal.
+
+For such a run the gateway forwards to a real upstream, with the key from its
+own environment. The operator can put fields of their own on every request
+that goes upstream, for example which hosts an aggregator may send it to; the
+box can neither set nor change them.
 
 ## Limits
 
