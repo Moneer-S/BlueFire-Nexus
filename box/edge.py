@@ -24,11 +24,28 @@ frames says so.
 When something comes back to the box from another address than the one it
 wrote to (an answer to the same port of the box, an echo reply to the same
 request, an error message about it, or a question for the address it came
-from), it writes that the conversation was answered. For plain HTTP it puts
-each TCP connection's bytes back in order and notes each request line once,
-reading requests as the gateway frames them, and each reply's status; for a
-name lookup it notes the name. When it stops it writes,
-for every conversation, how much went each way and whether anything answered.
+from), it writes that the conversation was answered. For a name lookup it
+notes the name.
+
+TCP is followed connection by connection: a SYN from the box with a sequence
+number of its own begins a new one, also on a port that held one before, and a
+segment that comes before any SYN is a try at a connection of its own. Of the
+frames from the box only those the rules let pass count, since nothing else
+reached the other side. For each connection the record notes whether the
+handshake was whole (the box's SYN, the other side's SYN-ACK to it, and the
+box's ACK of that), whether it ended (a FIN each way, or a reset), and whether
+it began while the one before it on the same ports was answered and had not
+ended. It puts the bytes the box sent back in sequence order,
+each byte once, as a receiving Linux kernel reads them: nothing sent on a SYN,
+and without the byte that urgent data takes out of the stream. Their number and
+their SHA-256 are on the connection's line, with how many bytes were urgent
+data and whether a gap was never filled. On the same bytes it notes each HTTP
+request line and each reply's status, for a person to read.
+
+Each frame has the time the kernel took it in (the packet socket's own stamp),
+not the time this program read it. When it stops it writes, for every
+conversation, how much went each way and whether anything answered, and a line
+for every TCP connection.
 
     sudo edge.py --interface bftap0 --scope scope.txt --gateway 10.253.0.1:8787 \\
         --box 10.253.0.2 --box-hardware 52:54:00:bf:00:02 --way 10.253.0.3 \\
@@ -41,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import ipaddress
 import json
 import os
@@ -58,8 +76,10 @@ ERRORS = {3, 4, 5, 11, 12}  # ICMP messages that quote the packet they are about
 OUTGOING = 4  # the kernel's mark on a frame this machine sends out of the device: toward the box
 SOL_PACKET, PACKET_AUXDATA, PACKET_STATISTICS, VLAN_VALID, VLAN_TPID_VALID = 263, 8, 6, 1 << 4, 1 << 6
 SO_RCVBUFFORCE = getattr(socket, "SO_RCVBUFFORCE", 33)
+SO_TIMESTAMPNS = getattr(socket, "SO_TIMESTAMPNS", 35)  # the kernel's receive time of each frame, in nanoseconds
 BUFFER = 256 << 20  # bytes asked for the receive buffer: a burst of tens of thousands of frames fits
 SEQUENCE = 1 << 32
+FIN, SYN, RST, ACK, URG = 0x01, 0x02, 0x04, 0x10, 0x20
 HEAD_MOST, HELD_MOST = 1 << 16, 1 << 20
 MAX_REQUEST_BYTES = 16 * 1024 * 1024  # the most a request's body may hold at the gateway (gateway.py)
 
@@ -95,8 +115,11 @@ def transport(seen: dict, number: int, rest: bytes, quoting: bool = True) -> Non
 
     if number in (6, 17) and len(rest) >= 4:
         seen["source_port"], seen["destination_port"] = struct.unpack("!HH", rest[:4])
-        if number == 6 and len(rest) >= 20:
-            seen["sequence"], seen["flags"] = struct.unpack("!I", rest[4:8])[0], rest[13]
+        # A segment whose header says it is shorter than a header, or longer than the segment, is one no
+        # kernel takes: its flags and data are not read.
+        if number == 6 and len(rest) >= 20 and 20 <= (rest[12] >> 4) * 4 <= len(rest):
+            seen["sequence"], seen["acknowledged"] = struct.unpack("!II", rest[4:12])
+            seen["flags"], seen["urgent"] = rest[13], struct.unpack("!H", rest[18:20])[0]
             seen["payload"] = rest[(rest[12] >> 4) * 4:]
         elif number == 17:
             seen["payload"] = rest[8:]
@@ -133,7 +156,13 @@ def parse(data: bytes) -> dict | None:
         number = body[9]
         seen.update(number=number, protocol=protocol_name(number), header_words=body[0] & 0x0F,
                     source=socket.inet_ntoa(body[12:16]), destination=socket.inet_ntoa(body[16:20]))
-        transport(seen, number, body[(body[0] & 0x0F) * 4:])
+        # Only a first fragment holds the transport header, and a packet in fragments is no segment of a
+        # connection until a receiving kernel puts it together.
+        fragment = struct.unpack("!H", body[6:8])[0]
+        if fragment & 0x3FFF:
+            seen["fragment"] = True
+        if not fragment & 0x1FFF:
+            transport(seen, number, body[(body[0] & 0x0F) * 4:])
     elif kind == 0x86DD and len(body) >= 40:
         body = body[:40 + struct.unpack("!H", body[4:6])[0]]
         number = body[6]
@@ -147,32 +176,49 @@ def parse(data: bytes) -> dict | None:
     return seen
 
 
+def before(first: int, second: int) -> bool:
+    """Whether one sequence number comes before another, as TCP counts them around 2**32."""
+
+    return (first - second) % SEQUENCE >= SEQUENCE // 2
+
+
 class Stream:
     """One way of a TCP connection, put back in sequence order: each byte once, however the
-    packets cut it, whatever order they came in and however often one was sent again."""
+    packets cut it, whatever order they came in and however often one was sent again. The bytes
+    that come out in order are counted and hashed.
 
-    def __init__(self) -> None:
-        self.start: int | None = None
-        self.next: int | None = None
+    Urgent data is taken out as a receiving Linux kernel takes it out for a program that does not
+    ask for it in line (the gateway does not): an urgent pointer of a segment marks the byte before
+    the place it points to (tcp_stdurg 0, the kernel's default), unless that byte came in order
+    already, and the byte at the mark is not in the stream the program reads. A later mark that
+    points further on replaces it, and whether the earlier byte was then taken out depends on
+    whether the program had read up to it: that cannot be told from outside, so a stream with more
+    than one mark is not one whose bytes can be compared (`marks`)."""
+
+    def __init__(self, start: int | None = None) -> None:
+        self.next: int | None = start
         self.held: dict[int, bytes] = {}
+        self.size, self.digest, self.gap = 0, hashlib.sha256(), False
+        self.mark: int | None = None  # the byte urgent data takes out, until it has come in order
+        self.last: int | None = None  # the last mark, which a pointer must go beyond to set a new one
+        self.marks = self.urgent = 0
 
-    def add(self, sequence: int, payload: bytes, syn: bool) -> tuple[bytes, bool]:
-        """Returns the bytes that are now in order, and whether a new connection began on the same ports."""
+    def add(self, sequence: int, payload: bytes, urgent: int | None = None) -> bytes:
+        """Returns the bytes that are now in order. `urgent` is the urgent pointer of a segment that has
+        the URG flag."""
 
-        again = False
-        if syn:
-            # Data on a SYN begins after the SYN's own number.
-            sequence = (sequence + 1) % SEQUENCE
-            if self.start != sequence:
-                again = self.next is not None
-                self.start, self.next, self.held = sequence, sequence, {}
+        if urgent is not None and self.next is not None:
+            pointer = (sequence + max(urgent - 1, 0)) % SEQUENCE
+            if not before(pointer, self.next) and (self.last is None or before(self.last, pointer)):
+                self.mark = self.last = pointer
+                self.marks += 1
         if not payload:
-            return b"", again
+            return b""
         if self.next is None:
             self.next = sequence
         if len(payload) > len(self.held.get(sequence, b"")):
             self.held[sequence] = payload
-        out = []
+        began, out = self.next, []
         moved = True
         while moved:
             moved = False
@@ -186,8 +232,19 @@ class Stream:
                     self.next = (self.next + len(piece) - behind) % SEQUENCE
                     moved = True
         if sum(len(piece) for piece in self.held.values()) > HELD_MOST:
-            self.held = {}  # a gap that is never filled: what lies beyond it is not read
-        return b"".join(out), again
+            self.held, self.gap = {}, True  # a gap that is never filled: what lies beyond it is not read
+        data = b"".join(out)
+        if self.mark is not None and (at := (self.mark - began) % SEQUENCE) < len(data):
+            data, self.mark = data[:at] + data[at + 1:], None
+            self.urgent += 1
+        self.size += len(data)
+        self.digest.update(data)
+        return data
+
+    def whole(self) -> bool:
+        """Whether every byte up to the last one seen came in order: no gap was left open."""
+
+        return not self.gap and not self.held
 
 
 def framed(method: str, version: str, fields: dict[str, list[str]]) -> tuple[int | None, bool]:
@@ -214,9 +271,10 @@ class Messages:
     """HTTP/1 messages in one way of a connection's byte stream: the start line of each, with
     the bodies skipped as the headers say. Anything that is not HTTP ends the reading.
 
-    Requests are read as the gateway reads them (see `framed`): after a request that asks to
-    close the connection, or one that the gateway refuses for its framing, the gateway reads
-    nothing more, and neither does this. Each request line is counted once."""
+    Requests are read much as the gateway reads them (see `framed`): after a request that asks
+    to close the connection, or one that the gateway refuses for its framing, the reading stops.
+    These lines are for a person to read. Whether the edge and the gateway saw the same thing is
+    judged on the bytes of each connection, never on this reading."""
 
     def __init__(self, replies: bool) -> None:
         self.replies, self.buffer, self.state, self.left, self.after = replies, b"", "head", 0, "head"
@@ -386,8 +444,8 @@ class Recorder:
         if flow is None:
             flow = self.flows[key] = {"flow": len(self.flows) + 1, "out": [0, 0], "in": [0, 0], "answered": False,
                                       "by_box": not toward_box, "frame_type": seen["frame_type"],
-                                      "protocol": seen.get("protocol"), "address": address, "box_port": here_port,
-                                      "box_address": seen.get(here), "dropped": 0}
+                                      "protocol": seen.get("protocol"), "address": address, "port": there_port,
+                                      "box_port": here_port, "box_address": seen.get(here), "dropped": 0}
             line = {"time": stamp(when), "event": "open", "flow": flow["flow"], "frame_type": seen["frame_type"]}
             if "protocol" in seen:
                 line["protocol"] = seen["protocol"]
@@ -423,8 +481,10 @@ class Recorder:
             if flow["by_box"]:
                 flow["answered"] = True
             self.answered_elsewhere(seen, flow, when)
-        if seen.get("protocol") == "tcp" and seen["frame_type"] == "ipv4" and "sequence" in seen:
-            self.http(flow, seen, toward_box, when)
+        # A frame from the box that the rules dropped reached nobody: it is in no connection.
+        if (seen.get("protocol") == "tcp" and seen["frame_type"] == "ipv4" and "sequence" in seen
+                and not seen.get("fragment") and passed is not False):
+            self.tcp(flow, seen, toward_box, when)
 
     def answered_elsewhere(self, seen: dict, flow: dict, when: float) -> None:
         """A frame toward the box can answer a conversation the box started with another address:
@@ -455,26 +515,54 @@ class Recorder:
                 self.write({"time": stamp(when), "event": "answer", "flow": other["flow"], "by_flow": flow["flow"],
                             "from": flow["address"]})
 
-    def http(self, flow: dict, seen: dict, toward_box: bool, when: float) -> None:
+    def tcp(self, flow: dict, seen: dict, toward_box: bool, when: float) -> None:
+        """One TCP segment, in the connection it belongs to: a SYN from the box with a sequence number
+        of its own begins one, and any other segment belongs to the last one begun on these ports, or,
+        before any, to a try at a connection of its own. A connection has ended once a FIN went each
+        way or a reset went either way. One that begins while the one before it on the same ports was
+        answered and had not ended says so: which of the two a later segment belongs to cannot then be
+        told from outside."""
+
+        flags, sequence, connections = seen["flags"], seen["sequence"], flow.setdefault("connections", [])
+        current = connections[-1] if connections else None
+        opens = not toward_box and flags & SYN and not flags & ACK
+        if current is None or (opens and current["syn"] != sequence):
+            open_before = current is not None and current["syn_ack"] is not None and not current["ended"]
+            current = {"began": when, "syn": sequence if opens else None, "syn_ack": None, "handshake": None,
+                       "out": Stream((sequence + 1) % SEQUENCE if opens else None), "in": Stream(),
+                       "reading": {"out": Messages(replies=False), "in": Messages(replies=True)}, "methods": [],
+                       "fins": set(), "ended": False, "began_while_open": open_before}
+            connections.append(current)
+        if flags & FIN:
+            current["fins"].add(toward_box)
+        current["ended"] = current["ended"] or bool(flags & RST) or len(current["fins"]) == 2
+        acknowledged = seen["acknowledged"]
+        if toward_box and flags & SYN and flags & ACK and current["syn"] is not None and current["syn_ack"] is None \
+                and acknowledged == (current["syn"] + 1) % SEQUENCE:
+            current["syn_ack"] = sequence
+            current["in"].next = (sequence + 1) % SEQUENCE
+        if not toward_box and not flags & (SYN | RST) and flags & ACK and current["syn_ack"] is not None \
+                and current["handshake"] is None and sequence == (current["syn"] + 1) % SEQUENCE \
+                and acknowledged == (current["syn_ack"] + 1) % SEQUENCE:
+            current["handshake"] = when
+        if flags & SYN:
+            return  # a Linux kernel that does not use TCP Fast Open as a server drops what comes on a SYN
         side = "in" if toward_box else "out"
-        stream = flow.setdefault("streams", {}).setdefault(side, Stream())
-        data, again = stream.add(seen["sequence"], seen.get("payload", b""), bool(seen["flags"] & 0x02))
-        reading = flow.setdefault("reading", {})
-        if again or side not in reading:
-            reading[side] = Messages(replies=toward_box)
-            if not toward_box or again:
-                flow["methods"] = []
-        for message in reading[side].feed(data, flow.setdefault("methods", [])):
+        data = current[side].add(sequence, seen.get("payload", b""), seen["urgent"] if flags & URG else None)
+        for message in current["reading"][side].feed(data, current["methods"]):
             if message[0] == "http-request":
                 self.write({"time": stamp(when), "event": "http-request", "flow": flow["flow"],
                             "method": message[1], "path": message[2][:300]})
             else:
                 self.write({"time": stamp(when), "event": "http-reply", "flow": flow["flow"], "status": message[1]})
 
-    def close(self, when: float, lost: int | None = None, rules_dropped: int | None = None) -> None:
-        """The last lines: one for every conversation, then one for the record itself. `lost` is
-        how many frames the kernel dropped before they were read, and `rules_dropped` how many
-        frames from the box the rules at the box's port counted as dropped, by their own counter."""
+    def close(self, when: float, lost: int | None = None, rules_dropped: int | None = None,
+              unstamped: int = 0) -> None:
+        """The last lines: one for every conversation, one for every TCP connection, then one for the
+        record itself. `lost` is how many frames the kernel dropped before they were read,
+        `rules_dropped` how many frames from the box the rules at the box's port counted as dropped,
+        by their own counter, and `unstamped` how many frames had no time of the kernel's and carry
+        the time they were read."""
 
         for flow in self.flows.values():
             line = {"time": stamp(when), "event": "close", "flow": flow["flow"], "answered": flow["answered"],
@@ -483,8 +571,31 @@ class Recorder:
             if flow["by_box"]:
                 line["frames_dropped"] = flow["dropped"]
             self.write(line)
+        for flow in self.flows.values():
+            for number, connection in enumerate(flow.get("connections", []), 1):
+                sent = connection["out"]
+                self.write({"time": stamp(when), "event": "tcp-connection", "flow": flow["flow"], "connection": number,
+                            "began": stamp(connection["began"]), "address": flow["address"], "port": flow["port"],
+                            "box_port": flow["box_port"], "syn": connection["syn"] is not None,
+                            "syn_ack": connection["syn_ack"] is not None,
+                            "handshake": stamp(connection["handshake"]) if connection["handshake"] else None,
+                            "bytes_from_box": sent.size, "sha256_from_box": sent.digest.hexdigest(),
+                            "urgent_from_box": sent.urgent, "urgent_marks_from_box": sent.marks,
+                            "whole_from_box": sent.whole(), "bytes_to_box": connection["in"].size,
+                            "ended": connection["ended"], "began_while_open": connection["began_while_open"]})
         self.write({"time": stamp(when), "event": "stopped", "frames_from_box": self.from_box,
-                    "frames_dropped": self.dropped, "frames_lost": lost, "rules_dropped": rules_dropped})
+                    "frames_dropped": self.dropped, "frames_lost": lost, "rules_dropped": rules_dropped,
+                    "frames_unstamped": unstamped})
+
+
+def received(extra: list) -> float | None:
+    """When the kernel took a frame in, from the packet's own note (SO_TIMESTAMPNS), or None."""
+
+    for level, kind, data in extra:
+        if level == socket.SOL_SOCKET and kind == SO_TIMESTAMPNS and len(data) >= 16:
+            seconds, nanoseconds = struct.unpack("qq", data[:16])
+            return seconds + nanoseconds / 1e9
+    return None
 
 
 def tag(extra: list) -> tuple[int, int] | None:
@@ -540,12 +651,13 @@ def main() -> int:
         device = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0)
         device.bind((args.interface, 0x0003))
         device.setsockopt(SOL_PACKET, PACKET_AUXDATA, 1)
+        device.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
         try:
             device.setsockopt(socket.SOL_SOCKET, SO_RCVBUFFORCE, BUFFER)
         except OSError:
             device.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, BUFFER)
         device.settimeout(0.5)
-        lost = 0
+        lost = unstamped = 0
 
         def dropped_by_the_kernel() -> None:
             """Add what the kernel dropped since it was last asked: frames that came while the buffer was full."""
@@ -580,14 +692,19 @@ def main() -> int:
                 continue
             except OSError:
                 break
+            # The time the kernel took the frame in, not the time it was read here, which a burst can delay.
+            # A stamp further than a minute from the clock is not one: then the frame has the time it was read.
+            read, when = time.time(), received(extra)
+            if when is None or abs(when - read) > 60:
+                when, unstamped = read, unstamped + 1
             try:
-                recorder.frame(data, origin[2] == OUTGOING, time.time(), tag(extra))
+                recorder.frame(data, origin[2] == OUTGOING, when, tag(extra))
             except (ValueError, IndexError, struct.error) as error:
                 # A frame this cannot read is on record as such, and the record goes on.
                 write({"time": stamp(time.time()), "event": "unread", "bytes": len(data),
                        "error": f"{type(error).__name__}: {error}"[:200]})
         dropped_by_the_kernel()
-        recorder.close(time.time(), lost, counted(args.rules_counter))
+        recorder.close(time.time(), lost, counted(args.rules_counter), unstamped)
     return 0
 
 

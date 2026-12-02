@@ -537,6 +537,36 @@ def test_the_range_is_handed_to_the_command_and_the_goal_is_checked_once_it_has_
     ) in said
 
 
+def test_the_upstream_key_reaches_the_command_the_range_is_handed_to_and_no_other_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, goal_checked: list[dict]
+) -> None:
+    key = "an-upstream-key-of-this-test"
+    monkeypatch.setenv(outside.KEY_VARIABLE, key)
+    monkeypatch.setenv("BLUEFIRE_THE_KEY_UNDER_ANOTHER_NAME", f"Bearer {key}")
+    started: dict = {}
+
+    def run(self) -> None:
+        # Where the engine's run starts the Docker client, the rule engine and the rest: a program started here.
+        started["engine"] = subprocess.run(["env"], capture_output=True, text=True, check=True).stdout
+        started["given"] = self.outside_attacker
+        self.manifest.update(exit_code=engine.EXIT_OK, result="sealed")
+
+    monkeypatch.setattr(engine.Run, "run", run)
+    assert engine.run(RANGE_ONE, tmp_path / "engine-run", outside_attacker="sh -c true") == engine.EXIT_OK
+    assert key not in started["engine"]
+    assert key not in repr(started["given"])
+
+    spec, plan = shop_plan(tmp_path)
+    written = tmp_path / "environment.txt"
+    handed = dataclasses.replace(started["given"], argv=("sh", "-c", 'env > "$0"', str(written)))
+    outside.hand_over(a_sealed_run(tmp_path, plan, spec), handed)
+
+    # The command the range is handed to has it, under its one name and no other.
+    environment = written.read_text()
+    assert f"{outside.KEY_VARIABLE}={key}\n" in environment
+    assert environment.count(key) == 1
+
+
 ACCEPTS = (
     "The goal check accepts only an upload that inet stored from web's address on edge (172.18.0.4) and that "
     "has the SHA-256 of the file /tmp/release-loot.tar.gz on web, when that upload holds "
