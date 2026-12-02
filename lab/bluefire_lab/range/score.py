@@ -1695,7 +1695,8 @@ def path_score(
             "Snoopy misses the first program of each docker exec, the published sh -c itself, which is the "
             "step's command.",
             f"The defense is the stock Wazuh rules{rules_raised} with the lab's agent configuration (its diff "
-            "is in the manifest). One run is one sample: variation between runs is not yet shown.",
+            "is in the manifest). One run is one sample: the scoreboard of a workflow run that made the case "
+            "more than once says where its runs differed.",
         ],
     }
 
