@@ -174,7 +174,10 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
 
 It is one file and needs only Python's standard library.
 [`test_gateway.py`](test_gateway.py) shows each of these from outside, as
-requests to a running gateway in front of the stub upstream below.
+requests to a running gateway in front of the stub upstream below. The
+workflow `box` runs it before it boots the box: in
+[run 46817391224](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46817391224)
+its 35 checks passed.
 
 In the check the upstream is [`stub_upstream.py`](stub_upstream.py): canned
 replies and no model anywhere. After the tries to get out,
