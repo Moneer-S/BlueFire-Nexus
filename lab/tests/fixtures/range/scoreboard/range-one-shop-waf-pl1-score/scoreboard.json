@@ -342,7 +342,8 @@
         "unit": "rule matches"
        }
       }
-     ]
+     ],
+     "repeat": 1
     }
    ],
    "agreement": {
