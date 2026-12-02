@@ -270,18 +270,68 @@ export function turnWords(board: Scoreboard, run: BoardRun): string | null {
   return turns.length ? turns.join(" ") : null;
 }
 
-export interface CostView { measured: boolean; plain: string; lines: { what: string; tried: number | null; refused: number | null }[] }
+/** A line about what a guard cost: about every run of the case when `run` is null, else about that run (1 is the first). */
+export interface CostLine { run: number | null; text: string }
+/** What a guard cost ordinary work in the runs of one case: the counts, said once where the runs agree, then the file's own sentences. */
+export interface CostView { measured: boolean; counts: CostLine[]; said: CostLine[] }
 
-/** What a guard did to ordinary work in a run, in the file's own sentence, or that it was not measured. */
-export function costOf(run: BoardRun, guardId: string): CostView {
-  const cost = run.guard_costs.find((item) => item.guard === guardId);
-  if (!cost) return { measured: false, plain: NOT_MEASURED, lines: [] };
-  const lines = (cost.ordinary ?? []).map((line) => ({ what: line.what ?? "Ordinary work", tried: line.tried ?? null, refused: line.refused ?? null }));
-  const counted = lines.filter((line) => line.refused !== null);
-  const refused = counted.reduce((sum, line) => sum + (line.refused ?? 0), 0);
-  const tried = counted.every((line) => line.tried !== null) ? counted.reduce((sum, line) => sum + (line.tried ?? 0), 0) : null;
-  const counts = counted.length ? `${count(refused)}${tried === null ? "" : ` of ${count(tried)}`} refused.` : "Measured, with no count in the file.";
-  return { measured: true, plain: cost.plain ?? counts, lines };
+/** Where the lab's sentence says how long the ordinary day of its run lasted, which every cost is measured over. */
+const DAY = / in the (\d+(?:\.\d+)?) minutes of this run's ordinary day/;
+
+/** The work a count is of, without the hosts it came from, which the file's sentence under the count names: "SSH logins from the staff machine" counts "SSH logins". */
+function work(what: string | undefined): string {
+  if (!what) return "tries";
+  const from = what.indexOf(" from ");
+  return from > 0 ? what.slice(0, from) : what;
+}
+
+/** One run's cost in figures: "5 of 23 ordinary SSH logins refused". A count the file does not hold is said to be missing, never 0. */
+function countWords(cost: GuardCost): string {
+  const parts = (cost.ordinary ?? []).map((line) => {
+    const what = `ordinary ${work(line.what)}`;
+    const tried = typeof line.tried === "number" ? line.tried : null;
+    if (typeof line.refused !== "number") return tried === null ? `${capital(what)}, refusals not counted` : `${count(tried)} ${what}, refusals not counted`;
+    return `${count(line.refused)}${tried === null ? "" : ` of ${count(tried)}`} ${what} refused`;
+  });
+  return parts.length ? parts.join("; ") : "Measured, with no count in the file";
+}
+
+/**
+ * The file's sentences about a guard's cost, under its counts: once when the
+ * runs' sentences differ only in the length of their ordinary days, with each
+ * run's length kept in the sentence, and otherwise one for each run.
+ */
+function costSentences(plains: (string | null)[]): CostLine[] {
+  const [first] = plains;
+  if (plains.length === 1) return first ? [{ run: null, text: first }] : [];
+  const each = plains.flatMap((text, index) => (text ? [{ run: index + 1, text }] : []));
+  if (!first || each.length < plains.length) return each;
+  const days = plains.map((text) => text?.match(DAY)?.[1] ?? "");
+  if (days.every((minutes) => minutes === "")) return plains.every((text) => text === first) ? [{ run: null, text: first }] : each;
+  if (days.includes("") || plains.some((text) => text?.replace(DAY, "") !== first.replace(DAY, ""))) return each;
+  const lengths = days.every((minutes) => minutes === days[0]) ? `${days[0] ?? ""} minutes each` : `${joined(days)} minutes in runs ${joined(days.map((_, index) => String(index + 1)))}`;
+  return [{ run: null, text: first.replace(DAY, ` in each run's ordinary day (${lengths})`) }];
+}
+
+/**
+ * What a guard cost ordinary work in the runs of one case. The counts come
+ * from the file's `ordinary` lines: one line when every run counted the same,
+ * "0 of 12 ordinary SSH logins refused, in each of 3 runs", and one line for
+ * each run when they did not. A run that did not measure the cost is said to
+ * be not measured, never 0. Under the counts, the file's own sentences, which
+ * say how long the ordinary day was that each cost was measured over.
+ */
+export function costView(kase: BoardCase, guardId: string): CostView {
+  const costs = kase.runs.map((run) => run.guard_costs.find((item) => item.guard === guardId) ?? null);
+  const several = costs.length > 1;
+  if (costs.every((cost) => cost === null)) return { measured: false, counts: [{ run: null, text: several ? "Not measured in these runs" : NOT_MEASURED }], said: [] };
+  const words = costs.map((cost) => (cost ? countWords(cost) : null));
+  // The runs agree when each counted the same work, as the file names it, the same number of times, with as many refused.
+  const keys = costs.map((cost) => (cost ? JSON.stringify((cost.ordinary ?? []).map((line) => [line.what ?? null, line.tried ?? null, line.refused ?? null])) : null));
+  const agree = keys.every((key) => key !== null && key === keys[0]);
+  const counts = agree ? [{ run: null, text: several ? `${words[0] ?? ""}, in each of ${count(costs.length)} runs` : words[0] ?? "" }]
+    : words.map((text, index) => ({ run: index + 1, text: text ?? "not measured" }));
+  return { measured: true, counts, said: costSentences(costs.map((cost) => cost?.plain ?? null)) };
 }
 
 export interface RepeatsLine { text: string; minor: boolean }

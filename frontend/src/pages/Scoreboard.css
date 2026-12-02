@@ -92,12 +92,13 @@
 .sb-how-run { display: block; }
 .sb-how-run b { color: var(--sb-text-soft); font-weight: 650; }
 .sb-cost { margin-top: 6px; }
+/* The cost in figures, as large as the outcome and in the same colour; the file's sentences under it in body text. */
 .sb-cost-line { margin: 1px 0 0; font-size: 17px; font-weight: 650; line-height: 1.2; letter-spacing: -0.015em; }
 .sb-cost-line.is-unmeasured { color: var(--sb-muted-strong); }
-.sb-cost-line.is-measured { color: var(--sb-amber-soft); }
 .sb-cost-line.is-none { color: var(--sb-muted); font-size: 12.5px; font-weight: 400; letter-spacing: 0; }
-.sb-cost-line span { color: var(--sb-muted-strong); font-size: 12px; font-weight: 400; letter-spacing: 0; }
-.sb-cost-of { margin: 0 0 4px; color: var(--sb-muted); font-size: 11.5px; }
+.sb-cost-line span { color: var(--sb-muted-strong); }
+.sb-cost-guard + .sb-cost-guard { margin-top: 8px; }
+.sb-cost-of { margin: 2px 0 0; color: var(--sb-text-soft); font-size: 12px; font-weight: 650; }
 /* Under the outcome: whether the runs of the case agreed. Runs that were not stopped at the same step, or did not
    end the same, are said nearly as large as the outcome; a difference that is no verdict is said smallest. */
 .sb-agree { margin: 2px 0 0; color: var(--sb-muted-strong); font-size: 12px; }

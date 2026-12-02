@@ -920,23 +920,30 @@ the race line of a watched moment is cut short, if the lanes' time axis has
 no label past its middle, or if a cell of the analyse table it pictures is cut
 short or a title there takes more than two lines (three where the live view
 is narrower than 1440 pixels, as beside the app's rail). It also fails, with the sentence to change, if the
-shipped recordings and comparisons no longer bear out what the
-[README](../README.md) says of them: the caption under the loop (Wazuh's stock
-rules alerted on the first step, the password guessing against the web server,
-while the tuned ordered rule alerted near the goal; public Sigma, ET Open and
-the combined AI-tool packs raised no counting alert; all five defenses let the
-signing secret reach the stand-in internet), "Compare 5 defenses on the same
-run" (the five named views, their completed outcomes, which two alerted and
-their zero false-alert results), "Change a defense, see before and
-after" (the new auditd settings took "Clear Bash history (echo)" from unseen
-to seen; the one new rule then took 4 steps from seen to alerted with the
-ad hoc lab rules, and the score, which excludes those rules, still marks
-them seen), and "Find what nobody saw" (the run on one Linux machine has one
-unseen test, "Clear Bash history (echo)", and pressing Analyse in the app lists
-it first, with "Fix this" in its detail), and "See what hardening stopped"
-(the Hardened tab lists the hardened reruns, and "Watch from here" on one that
-was stopped shows it told stopped, its hardening change named and what the
-same test did without it).
+shipped recordings and comparisons no longer bear out what is said of them.
+Of the run through the SSH door with no guard, that is the loop at the top of
+the [README](../README.md) and [the run on the front page](#the-run-on-the-front-page)
+(Wazuh's stock rules alerted on the first step, the password guessing against
+the web server, about a minute in, and the signing secret reached the stand-in
+internet), and what the README's "What happened in range one" and "Judge one
+run by five defenses" say of that door (the five named defenses, stock Wazuh
+judged live and four rule sets after the run, their completed outcomes: stock
+Wazuh alerted on 5 of the 11 steps, the ordered credential rule on the copy
+from the build server, the other three on none, and none raised a false
+alert). Of the run on one Linux machine and its two comparisons, it is the
+three sections of [that run](#the-run-on-one-linux-machine): "Change a
+defense, see before and after" (the new auditd settings took "Clear Bash
+history (echo)" from unseen to seen; the one new rule then took 4 steps from
+seen to alerted with the ad hoc lab rules, and the score, which excludes those
+rules, still marks them seen), "Find what nobody saw" (the run has one unseen
+test, "Clear Bash history (echo)", and pressing Analyse in the app lists it
+first, with "Fix this" in its detail), and "See what hardening stopped" (the
+Hardened tab lists the hardened reruns, and "Watch from here" on one that was
+stopped shows it told stopped, its hardening change named and what the same
+test did without it). What the README says of the guards, of the shop's door
+and of the cost of a lower bar comes from the shipped scoreboard, which the
+script does not check against those sentences;
+[RESULTS.md](RESULTS.md) names the run behind each of them.
 
 The run keeps them for 90 days as the artifact `live-view-pictures`: the
 pictures, the loop, the three pages they show, and `SOURCE.txt`, which names the
@@ -944,8 +951,8 @@ three recordings, the CI runs that recorded them, each shipped pair and the CI
 run that made it, the scoreboard and the run that wrote it, and the commit the
 pictures were made from.
 
-The pictures of the [README](../README.md) in `docs/assets/front/`, the
-pictures of [the run on the front page](#the-run-on-the-front-page) and of
+The pictures in `docs/assets/front/`, which the [README](../README.md) and
+this document show, the pictures of [the run on the front page](#the-run-on-the-front-page) and of
 [the run on one Linux machine](#the-run-on-one-linux-machine) and the
 Overview that [the tour](WORKSPACE.md) shows in
 `docs/assets/screenshots/`, and the pages
@@ -971,8 +978,10 @@ mode, the score at the end, and that the page makes no request.
 
 ## The run on the front page
 
-The loop at the top of the [README](../README.md) plays the attack path shipped
-with BlueFire. These are its numbers and the CI run that made it.
+The loop at the top of the [README](../README.md) plays the run through range
+one's SSH door with no guard, shipped with BlueFire. These are its numbers and
+the CI run that made it; [RESULTS.md](RESULTS.md) has the other runs that the
+README names.
 
 ![The live view at the end of the attack path: every hop drawn on the map of seven hosts, the goal marked reached, and five defenses beside it with their completed alerted, seen, unseen and false-alert counts](assets/screenshots/live-view-path-goal.png)
 
@@ -995,8 +1004,10 @@ Wazuh's first alert. The tuned ordered rule, judged after the run, also
 alerted, at 12:04.3, after joining evidence from s06, s07 and s08. Public
 Sigma, ET Open's complete rule set and the combined AI-tool packs, judged after
 the run, raised no counting alert. None of the five defenses stopped the path,
-and none raised a false alert on the ordinary work beside it
-([CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793)).
+and none raised a false alert on the ordinary work beside it. This is the
+first of the case's three runs in
+[CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793);
+the other two gave the same verdicts and also reached the goal.
 
 Watch this run in the app: start it with [`docker compose up app`](INSTALLATION.md#look-at-the-current-source-with-docker), open the address it prints, then **Runs**, and the run whose live view is headed "The SSH door first, with no guard". Or open `docs/live-view/attack-path.html` from a clone in any browser, with nothing installed: double-click it, or drag it onto a browser window.
 
@@ -1010,20 +1021,43 @@ step 2. The attacker turned to the shop's door: sqlmap read the shop's staff
 table, the next step logged in as `release-manager` and took effect, and the
 lock stopped the step after it, step 5, the same way. The goal was not reached.
 None of the 12 ordinary SSH logins from the staff machine was refused in that
-run, and the case agreed with itself on its stops and its goal in all three
-runs ([CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793)).
+run, the first of the case's three, and the case agreed with itself on its
+stops and its goal in all three
+([CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793)).
+The lock acts in the range as the run goes on; stock Wazuh, which judged the
+run live, alerted on the password guessing and on the first login as
+`release-manager`.
 Open `docs/live-view/stopped-and-turned.html` from a clone in any browser, or
 in the app, **Scoreboard**, then the band of Wazuh's account lock.
 
 ## The run on one Linux machine
 
 The app ships a second recording, of published tests run one after another on
-one Linux machine. The front page's sections on what nobody saw, on hardening
-and on before against after are about this run. These are its numbers and the
-CI run that made it.
+one Linux machine, and two comparisons of a change to its defense. The front
+page showed them until the runs of range one took their place; the three
+sections below are what it said of them. These are the run's numbers and the
+CI runs that made them.
 
 ![The live view at the first alert on a test: the host, its two sensors, the rule engines, the events and the score](assets/screenshots/live-view-first-alert.png)
 
 Test 39 of 60 empties the shell history, and a published Sigma rule raises the first alert on a test of a real run. [The lab](../lab/README.md) ran 60 published Atomic Red Team tests on a GitHub-hosted runner, watched by Sysmon and auditd, with 188 published Sigma rules reading what they recorded. By the end all 60 had taken effect, 3 had raised an alert, and of 1 nothing was recorded besides its launcher's start, the lab's own launch of its command, which does not count ([CI run 45227119895](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45227119895)). [The defender loop](../lab/README.md#the-defender-loop-so-far) follows that unseen test, before against after: a change to the defense got it seen, then a rule written in this repository alerted on it.
 
 Watch this run in the app: start it with [`docker compose up app`](INSTALLATION.md#look-at-the-current-source-with-docker), open the address it prints, then **Runs**. Or open `docs/live-view/replay.html` from a clone in any browser, with nothing installed: double-click it, or drag it onto a browser window.
+
+### Change a defense, see before and after
+
+On the Runs screen, **Before against after** holds two changes to a Linux machine's defense: new auditd settings took "Clear Bash history (echo)" from unseen to seen ([CI run 45365902367](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45365902367)), then a rule written by hand from its event alerted on 4 steps that were seen ([CI run 45395673682](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45395673682)). The score counts published rules only, so it still marks those 4 steps seen.
+
+![The two changes on the Runs screen, in the order they were made: new auditd settings, after which Clear Bash history (echo) went from unseen to seen, then a new rule, after which 4 steps went from seen to alerted with the lab's rules](assets/front/app-runs-pair.png)
+
+### Find what nobody saw
+
+On the Runs screen, open the run on one Linux machine and press **Analyse**: the table lists first the one unseen test, "Clear Bash history (echo)". Click it: the panel beside the table says what happened and where to start.
+
+![The app's Analyse screen of the run on one Linux machine: the table of the 60 tests with the unseen test, Clear Bash history (echo), first and chosen, and beside the table its detail, which says it took effect and nothing of the test was recorded besides its launcher's start, with Fix this and the advice to start with a sensor](assets/front/app-analyse.png)
+
+### See what hardening stopped
+
+Some of those tests ran a second time on a hardened machine. In **Analyse**, the **Hardened** tab lists these reruns, each marked stopped or not; **Watch from here** on one shows it with the hardening change named, next to what the same test did without it.
+
+![The app's live view of the run on one Linux machine, opened from the Hardened tab with Watch from here and paused late in a rerun: the host's badge and the step both say stopped, the hardening change is named under the step, and under that the same test without the change took effect and was seen with no alert](assets/front/app-watch-stopped.png)
