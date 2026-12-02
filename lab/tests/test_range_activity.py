@@ -546,8 +546,10 @@ def test_runs_and_archive_events_are_counted_per_job_from_a_runs_trimmed_logs() 
     counted = activity.count(spec, logs, events, record["addresses"], record["go"], record["stop"])
 
     expected_sources = copy.deepcopy(record["sources"])
+    # sshd's login line names ops in its text; its line of the login's end ("Disconnected from user ops
+    # <address> port <port>") names it only as the decoder takes it out.
     expected_sources["admin"] = {
-        "/var/log/auth.log, by address and account": 1,
+        "/var/log/auth.log, by address and account": 2,
         "/var/log/auth.log, by account": 4,
         "snoopy, by address and account": 1,
         "snoopy, by tag": 4,
@@ -918,6 +920,39 @@ def test_shared_jump_address_events_are_attributed_by_their_login_account() -> N
         "staff3-login",
     ]
     assert set(found) == set(range(9))
+
+
+def test_pams_line_of_a_wrong_password_is_the_jobs_as_sshds_line_of_it_is() -> None:
+    # Each wrong password the job types makes one sshd process write two lines: sshd's own, which
+    # names the account in its text, and PAM's, which names it only as "user=siteadmin", taken out by
+    # the decoder. The attacker's same PAM line, from its own address, is not the job's.
+    spec = loaded(selected_jobs("mistyped-admin")).activity
+    stamp = "2026-11-29T10:00:10.243810+00:00"
+
+    def pam(address: str) -> dict:
+        return {
+            "agent": {"name": "web"},
+            "location": activity.AUTH_LOG,
+            "full_log": f"{stamp} web sshd[741]: pam_unix(sshd:auth): authentication failure; logname= "
+            f"uid=0 euid=0 tty=ssh ruser= rhost={address}  user=siteadmin",
+            "predecoder": {"timestamp": stamp},
+            "data": {"srcip": address, "dstuser": "siteadmin", "uid": "0", "euid": "0", "tty": "ssh"},
+        }
+
+    events = [
+        pam("172.18.0.3"),
+        auth_event(stamp, "Failed password", "siteadmin", "172.18.0.3"),
+        pam("172.18.0.1"),
+    ]
+
+    found = activity.attribute(
+        spec, events, {"client": ["172.18.0.3"]}, {"client": 1795946400.0}, {"client": 1795946500.0}
+    )
+
+    assert found == {
+        0: ("mistyped-admin", "/var/log/auth.log, by address and account"),
+        1: ("mistyped-admin", "/var/log/auth.log, by address and account"),
+    }
 
 
 def tagged_run(job: activity.Job, stamp: str, host: str) -> tuple[str, dict]:

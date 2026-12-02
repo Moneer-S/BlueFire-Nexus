@@ -105,6 +105,8 @@ def test_a_run_folder_is_one_run_of_its_case_and_says_what_its_recording_says(tm
     # The case's guards are without what they cost: that is a run's, and is in the run.
     assert case["guards"] == [GUARD]
     [run] = case["runs"]
+    # A run folder given alone, with no place among the runs of its case, is run 1 of its case.
+    assert run["repeat"] == 1
     assert run["run_id"] == FIRST
     assert run["recording_sha256"] == hashlib.sha256(data).hexdigest()
     assert (run["goal_reached"], run["goal_seconds"]) == (True, 17.7)
@@ -136,9 +138,10 @@ def test_a_run_folder_is_one_run_of_its_case_and_says_what_its_recording_says(tm
 def test_the_parts_the_cases_jobs_write_join_into_the_scoreboard_of_their_run_folders(
     tmp_path: Path, capsys
 ) -> None:
-    folders = [run_of(tmp_path / "second", SECOND), run_of(tmp_path / "first")]
-    for name, folder in zip(
-        ("range-one-ssh-fail2ban-score-2", "range-one-ssh-fail2ban-score"), folders, strict=True
+    # The job named run 1 of the case started a minute after the job named run 2.
+    folders = [run_of(tmp_path / "later", SECOND), run_of(tmp_path / "earlier")]
+    for name, folder, repeat in zip(
+        ("range-one-ssh-fail2ban-score", "range-one-ssh-fail2ban-score-2"), folders, ("1", "2"), strict=True
     ):
         assert (
             main(
@@ -148,6 +151,8 @@ def test_the_parts_the_cases_jobs_write_join_into_the_scoreboard_of_their_run_fo
                     str(folder),
                     "--out",
                     str(tmp_path / "parts" / name / "scoreboard.json"),
+                    "--repeat",
+                    repeat,
                 ]
             )
             == 0
@@ -168,9 +173,12 @@ def test_the_parts_the_cases_jobs_write_join_into_the_scoreboard_of_their_run_fo
     assert made["source"]["commit"] == "c" * 40
     assert made["source"]["repeats"] == 2
     [case] = made["cases"]
-    # A case's runs are in the order they started, whatever the order they were found in.
-    assert [run["run_id"] for run in case["runs"]] == [FIRST, SECOND]
-    assert case == scoreboard.build(folders, repeats=2)["cases"][0]
+    # A case's runs are in the order of the places their jobs were given, not the order they started,
+    # and each says its place: run 1 here is the job named run 1, as the compare job takes it.
+    assert [(run["repeat"], run["run_id"]) for run in case["runs"]] == [(1, SECOND), (2, FIRST)]
+    # Two run folders of one case given together have no places of their own: both would be run 1.
+    with pytest.raises(scoreboard.ScoreboardError, match=f"{FIRST} and {SECOND} .* are both run 1"):
+        scoreboard.build(folders, repeats=2)
     assert case["agreement"] == {
         "runs": 2,
         "same_stops": True,
@@ -195,6 +203,7 @@ def test_where_the_runs_of_a_case_differed_is_said_in_plain_sentences(tmp_path: 
     second = copy.deepcopy(first)
     run = second["cases"][0]["runs"][0]
     run.update(
+        repeat=2,
         run_id=SECOND,
         stops=[],
         steps=[
@@ -208,7 +217,7 @@ def test_where_the_runs_of_a_case_differed_is_said_in_plain_sentences(tmp_path: 
     # goal's check failed.
     third = copy.deepcopy(first)
     run = third["cases"][0]["runs"][0]
-    run.update(run_id=THIRD, goal_reached=False, goal_seconds=None)
+    run.update(repeat=3, run_id=THIRD, goal_reached=False, goal_seconds=None)
     run["steps"][2]["verdicts"]["wazuh-stock"] = "alerted"
     run["defenses"][0].update(false_alerts=2)
     run["defenses"][0]["alert_cost"]["steps"]["t02"] = TWELVE
@@ -248,7 +257,7 @@ def test_a_level_or_a_count_of_false_alerts_that_differs_is_said_and_is_no_verdi
     first = scoreboard.from_run(run_of(tmp_path / "run"))
     second = copy.deepcopy(first)
     run = second["cases"][0]["runs"][0]
-    run.update(run_id=SECOND, goal_seconds=19.2)
+    run.update(repeat=2, run_id=SECOND, goal_seconds=19.2)
     run["defenses"][0].update(false_alerts=1)
     run["defenses"][0]["alert_cost"]["steps"]["t02"] = {"scale": "wazuh-level", "level": "5"}
 
@@ -266,6 +275,26 @@ def test_a_level_or_a_count_of_false_alerts_that_differs_is_said_and_is_no_verdi
             "How many false alerts Wazuh with its stock rules raised differed: 0 in run 1; 1 in run 2.",
         ],
     }
+
+
+def test_a_run_keeps_its_place_when_a_run_before_it_is_missing(tmp_path: Path) -> None:
+    # Of three runs that were to be made, the job of run 2 failed and wrote no part.
+    first = scoreboard.from_run(run_of(tmp_path / "first"))
+    third = scoreboard.from_run(run_of(tmp_path / "third", THIRD), repeat=3)
+    third["cases"][0]["runs"][0]["defenses"][0].update(false_alerts=1)
+
+    made = scoreboard.join([third, first], repeats=3)
+    scoreboard.check(made)
+
+    [case] = made["cases"]
+    assert [(run["repeat"], run["run_id"]) for run in case["runs"]] == [(1, FIRST), (3, THIRD)]
+    assert case["agreement"]["differences"] == [
+        "2 runs of the 3 that were to be made are in the scoreboard.",
+        "How many false alerts Wazuh with its stock rules raised differed: 0 in run 1; 1 in run 3.",
+    ]
+    # The same part given twice is one run, listed once.
+    again = scoreboard.join([first, copy.deepcopy(first), third], repeats=3)
+    assert [run["repeat"] for run in again["cases"][0]["runs"]] == [1, 3]
 
 
 def test_a_level_is_said_as_its_scale_says_it_and_an_id_stands_in_only_where_no_name_is_known() -> None:
@@ -341,6 +370,7 @@ def test_a_run_that_did_not_end_sealed_is_left_out_and_a_case_with_no_run_is_sti
     assert made["left_out"] == [
         {
             "case": "ssh-fail2ban",
+            "repeat": 1,
             "run_id": SECOND,
             "plain": f"The run ended invalid (exit code 4): {reason}. It is not a result, and nothing of it "
             "is counted.",
@@ -399,6 +429,9 @@ def test_runs_that_do_not_make_one_scoreboard_are_refused_with_the_reason(tmp_pa
     assert "a run is of a case that was not to be made: ssh-fail2ban" in refusal(
         capsys, one, "--out", out, "--cases", "ssh-open"
     )
+    # A run's place among the runs of its case is given with its own folder, and counts from 1.
+    assert "is given with that run's folder alone" in refusal(capsys, one, two, "--out", out, "--repeat", "2")
+    assert "is counted from 1, not 0" in refusal(capsys, one, "--out", out, "--repeat", "0")
     rewrite(
         one, lambda manifest: manifest.update(run_url="https://github.com/example/bluefire/actions/runs/1")
     )
@@ -436,7 +469,9 @@ def test_a_scoreboard_that_does_not_follow_its_schema_is_refused_and_the_place_i
 
 def test_two_parts_that_a_hosted_run_uploaded_join_into_one_scoreboard(tmp_path: Path, capsys) -> None:
     # The two files are the artifacts range-one-ssh-account-score and range-one-shop-waf-pl1-score of the
-    # hosted run below, as its two case jobs wrote them, in the folders that a download gives them.
+    # hosted run below, as its two case jobs wrote them, in the folders that a download gives them, with
+    # one key added at the end of each run: "repeat": 1, the place that the jobs of that time did not yet
+    # write. That run made each case once, so each job was run 1 of its case.
     out = tmp_path / "scoreboard.json"
     commit = "2a1054e151721a073fe036fc9473b440bdeaa307"  # pragma: allowlist secret
 

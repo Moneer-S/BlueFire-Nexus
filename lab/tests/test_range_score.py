@@ -361,6 +361,31 @@ def test_each_event_is_the_engines_a_cleanups_a_jobs_a_steps_or_unattributed(tmp
         assert (labels["origin"], labels.get("step_id"), labels.get("tied_by")) == expected, name
 
 
+def test_a_file_older_than_the_run_that_a_job_put_in_its_folder_is_the_jobs_when_it_is_scored(
+    tmp_path: Path,
+) -> None:
+    # build's first clone hard-links git's objects from the repository in build's image, so such a file
+    # keeps a time from before the run began, which the run's first Docker event gives (T0 - 120).
+    jobs = range_spec.load(RANGE_ONE).activity.jobs
+    [folder] = next(job for job in jobs if job.name == "build").writes  # ci's home folder
+    folder = folder.removesuffix("*")
+    linked = file_event("build", T0 + 30, folder + "shop/.git/objects/45/34da1b9a", "added", "ci")
+    linked["syscheck"]["mtime_after"] = iso(T0 - 600)
+    # A file of the same folder written after the run began and just before the go (T0 - 60), which the
+    # manager reported after the go, as it can a plant check's.
+    checked = file_event("build", T0 - 59.5, folder + "plant-check", "added", "ci")
+    checked["syscheck"]["mtime_after"] = iso(T0 - 61)
+    archive = [make() for make, _ in LINES.values()]
+    alerts = [alert_on(archive[1], "40112", 12, "Multiple authentication failures followed by a success.")]
+    folder = small_run(tmp_path, [*archive, linked, checked], alerts)
+
+    score_of(folder)
+
+    *_, first, second = ecs_lines(folder, score.EVENTS_FILE)
+    assert (first["labels"]["origin"], first["labels"].get("job")) == ("ordinary", "build")
+    assert (second["labels"]["origin"], second["labels"].get("job")) == ("unattributed", None)
+
+
 def test_a_turned_route_uses_its_executed_account_before_a_shared_source_address(tmp_path: Path) -> None:
     t02_started = T0 + 17.471937
     accepted = T0 + 17.657814
