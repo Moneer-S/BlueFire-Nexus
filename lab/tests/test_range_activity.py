@@ -1185,3 +1185,35 @@ def test_an_ssh_jobs_refused_logins_are_its_own_started_runs_that_the_target_did
         unknown = counted(missing)
         assert unknown["staff1-login"]["launched"] is None and unknown["staff1-login"]["refused"] is None
         assert activity.ordinary_logins(spec.activity, unknown, "web") is None
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+def test_an_ssh_jobs_counter_counts_a_login_that_is_still_running(tmp_path: Path) -> None:
+    spec = loaded(selected_jobs("admin"))
+    script = activity.loop_script(spec.activity, "client")
+    # The same script with its paths moved into a folder of the test, and the job's login made a run
+    # that goes on until the test lets it end.
+    script = script.replace(activity.GO, str(tmp_path / "go")).replace(activity.STATE, str(tmp_path))
+    started, release = tmp_path / "started", tmp_path / "release"
+    lines = [
+        f"  once() {{ touch {started}; until test -e {release}; do sleep 0.05; done; }}"
+        if line.startswith("  once() {")
+        else line
+        for line in script.splitlines()
+    ]
+    path = tmp_path / "activity"
+    path.write_text("\n".join(lines) + "\n")
+    (tmp_path / "job-admin").mkdir()
+    (tmp_path / "go").touch()
+    loop = subprocess.Popen(["bash", str(path), "admin"])
+    try:
+        deadline = time.monotonic() + 10
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert started.exists()
+        counter = tmp_path / "job-admin" / "runs"
+        assert activity.launched(counter.read_text() if counter.exists() else None) == 1
+    finally:
+        release.touch()
+        loop.kill()
+        loop.wait(timeout=10)

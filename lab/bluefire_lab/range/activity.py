@@ -753,8 +753,9 @@ def loop_script(activity: Activity, host: str) -> str | None:
         "n=0",
         "while :; do",
         f"  test -e {GO} || {{ nap 1; continue; }}",
-        '  once "$n" > "$state/output" 2>&1',
+        # Counted when it starts: a run still going when the files are copied out is one of its runs.
         '  printf \'%s\\n\' "$((n + 1))" > "$state/runs"',
+        '  once "$n" > "$state/output" 2>&1',
         '  nap "${waits[n % ${#waits[@]}]}"',
         "  n=$((n + 1))",
         "done",
