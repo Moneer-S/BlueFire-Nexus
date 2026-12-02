@@ -25,6 +25,8 @@ import "./stops.css";
 import { guardsOf, timeUnverified } from "./stops";
 import { GuardsTable } from "./GuardsTable";
 import { ActionRail, SaidOnce } from "./ActionRail";
+import { stepRows } from "./analyse";
+import { MatchedRules, SensorsRecorded, StepEvents } from "./StepDetail";
 import { actionTally, attackerName, countsSaid, isActionRun, reachedCount, reachedSoFar, unreachedSaid } from "./actions";
 
 export type LiveMode = "watch" | "analyse";
@@ -602,6 +604,17 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
   const overOnScreen = mode === "analyse" || frame.ended;
   const unreachedWords = actions && overOnScreen ? unreachedSaid(held) : null;
   const actionDetail = actions && chosen && chosenTally ? `${countsSaid(chosen.defense.name, chosenTally, overOnScreen ? reachedCount(held) : reachedSoFar(recording, chosenTally.steps), overOnScreen, unverified)}${unreachedWords ? ` ${unreachedWords}` : ""}` : undefined;
+  // In analyse mode, what the range recorded of the open action as the chosen defense judged it: the rules that matched,
+  // what each sensor recorded and its events, one click away beside the stages.
+  const actionRows = useMemo(() => (actions && mode === "analyse" ? stepRows(recording, timeline) : null), [actions, mode, recording, timeline]);
+  const proofRow = actionRows?.find((row) => row.step.id === select);
+  const actionProof = proofRow ? (
+    <>
+      <MatchedRules recording={recording} row={proofRow} />
+      <SensorsRecorded recording={recording} row={proofRow} colours={colours} />
+      <StepEvents recording={recording} row={proofRow} colours={colours} />
+    </>
+  ) : undefined;
   const goToAction = (id: string) => {
     if (mode === "analyse") {
       setSelect(id);
@@ -828,7 +841,7 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
               Counted over the {plural(reachedCount(held), "action")} that reached the range. {unreachedSaid(held) ?? ""}
             </p>
           </div>
-          <ActionRail wide recording={recording} tallies={tallies} chosen={chosen?.defense.id} open={recording.steps.findIndex((step) => step.id === select)} start={facts.start} unverified={unverified} onStep={goToAction} onChoose={chooseDefense} onWatch={watchStep} />
+          <ActionRail wide recording={recording} tallies={tallies} chosen={chosen?.defense.id} open={recording.steps.findIndex((step) => step.id === select)} start={facts.start} unverified={unverified} onStep={goToAction} onChoose={chooseDefense} onWatch={watchStep} evidence={actionProof} />
         </section>
       ) : (
         <AnalyseView

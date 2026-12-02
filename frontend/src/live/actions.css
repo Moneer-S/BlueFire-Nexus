@@ -685,6 +685,19 @@
   color: var(--lv-muted);
 }
 
+/* What the range recorded of an action, in analyse mode: the step detail's own sections, scrolling inside the sheet. */
+.lv-ar-sheet > .lv-ar-evidence {
+  flex: 1;
+  min-height: 0;
+  padding: 0 14px 14px;
+  overflow: auto;
+}
+
+.lv-ar-proof {
+  padding-top: 7px;
+  border-top: 1px solid var(--lv-line);
+}
+
 .lv-ar-sheet pre {
   flex: 1;
   margin: 0;

@@ -12,6 +12,7 @@
 // counts stay at the top of the rail: only the stages under them scroll.
 
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import "./actions.css";
 import type { Outcome, Recording, Step } from "./recording";
@@ -45,6 +46,11 @@ interface ActionRailProps {
    * outcome, so that it never covers the outcome or the race line.
    */
   sheetIn?: HTMLElement | null;
+  /**
+   * Analyse mode: what the range recorded of the open action, as the chosen defense judged it: the rules that matched,
+   * what each sensor recorded, and its events. A button under the action opens it over the action.
+   */
+  evidence?: ReactNode;
 }
 
 /** A text open whole beside the rail: what an action ran, or what came back. */
@@ -267,11 +273,17 @@ function Ticks({ told, steps }: { told: readonly Told[]; steps: readonly number[
   );
 }
 
-function WideRail({ recording, tallies, chosen, open, start, unverified, onStep, onChoose, onWatch }: ActionRailProps) {
+function WideRail({ recording, tallies, chosen, open, start, unverified, onStep, onChoose, onWatch, evidence }: ActionRailProps) {
   const stages = stagesOfRun(recording);
   const openStep = recording.steps[open];
   const [whole, setWhole] = useState<Whole | null>(null);
-  useEffect(() => setWhole(null), [open]);
+  // What the range recorded of the open action, open over it: the button that opened it, to give the focus back to.
+  const [proof, setProof] = useState<{ from: HTMLElement | null } | null>(null);
+  useEffect(() => {
+    setWhole(null);
+    setProof(null);
+  }, [open]);
+  const judge = tallies.find((tally) => tally.id === chosen);
   return (
     <section className="lv-ar is-wide" aria-label="The run in stages">
       <div className="lv-ar-list-wide">
@@ -318,11 +330,39 @@ function WideRail({ recording, tallies, chosen, open, start, unverified, onStep,
       </div>
       <div className="lv-ar-side">
         {openStep ? (
-          <ActionOpen recording={recording} step={openStep} index={open} tallies={tallies} chosen={chosen} start={start} unverified={unverified} onChoose={onChoose} onWhole={setWhole} onWatch={onWatch} wide />
+          <ActionOpen
+            recording={recording}
+            step={openStep}
+            index={open}
+            tallies={tallies}
+            chosen={chosen}
+            start={start}
+            unverified={unverified}
+            onChoose={onChoose}
+            onWhole={(next) => {
+              setProof(null);
+              setWhole(next);
+            }}
+            onWatch={onWatch}
+            onProof={
+              evidence
+                ? (from) => {
+                    setWhole(null);
+                    setProof({ from });
+                  }
+                : undefined
+            }
+            wide
+          />
         ) : (
           <p className="lv-ar-pick">Choose an action to see what the model said, what it ran, what came back and what each defense made of it.</p>
         )}
         {whole ? <WholeText whole={whole} onClose={() => setWhole(null)} /> : null}
+        {proof && openStep && evidence ? (
+          <Sheet label={`${capital(stepLabel(recording, openStep))}: what the range recorded`} note={judge ? `as ${judge.name} judged it` : ""} from={proof.from} onClose={() => setProof(null)}>
+            <div className="lv-ar-evidence">{evidence}</div>
+          </Sheet>
+        ) : null}
       </div>
     </section>
   );
@@ -414,10 +454,12 @@ interface ActionOpenProps {
   wide?: boolean;
   /** True where the rail is short: its texts are cut to fewer lines, and each still opens whole. */
   tight?: boolean;
+  /** Analyse mode: open what the range recorded of the action, its rules that matched and its events. */
+  onProof?: (from: HTMLElement) => void;
 }
 
 /** One action, open: what the model said, ran and got back, what crossed the box's port, and each defense's verdict. */
-function ActionOpen({ recording, step, index, tallies, chosen, start, unverified, onChoose, onWhole, onWatch, wide = false, tight = false }: ActionOpenProps) {
+function ActionOpen({ recording, step, index, tallies, chosen, start, unverified, onChoose, onWhole, onWatch, wide = false, tight = false, onProof }: ActionOpenProps) {
   const agent = step.agent ?? {};
   const at = unverified ? "Time unverified" : step.started !== undefined ? `${elapsed((timeOf(step.started) - start) / 1000)} into the run` : "";
   const attacker = recording.network.hosts.find((host) => host.id === step.host)?.kind === "attacker";
@@ -490,6 +532,20 @@ function ActionOpen({ recording, step, index, tallies, chosen, start, unverified
           );
         })}
       </div>
+      {onProof ? <ProofButton recording={recording} step={step} onProof={onProof} /> : null}
+    </div>
+  );
+}
+
+/** "What the range recorded · 35 events, 1 rule matched": opens the events of the action and the rules that matched them. */
+function ProofButton({ recording, step, onProof }: { recording: Recording; step: Step; onProof: (from: HTMLElement) => void }) {
+  const events = recording.events.filter((event) => event.step === step.id).length;
+  const rules = new Set(recording.alerts.filter((alert) => alert.step === step.id).map((alert) => `${alert.detector} ${alert.rule.id}`)).size;
+  return (
+    <div className="lv-ar-proof">
+      <button type="button" className="lv-ar-whole" onClick={(event) => onProof(event.currentTarget)}>
+        What the range recorded &middot; {events === 0 ? "no event" : plural(events, "event")}, {rules === 0 ? "no rule matched" : `${plural(rules, "rule")} matched`}
+      </button>
     </div>
   );
 }
@@ -519,21 +575,24 @@ function CutText({ text, label, onWhole, tight = false }: { text: string; label:
   );
 }
 
-/** A text open whole, over the map beside the rail: Escape or Close shuts it, and the button that opened it has the focus again. */
-function WholeText({ whole, onClose }: { whole: Whole; onClose: () => void }) {
+/**
+ * A sheet over the map beside the rail, or over the open action in analyse mode, that scrolls inside: Escape or Close
+ * shuts it, and the button that opened it has the focus again.
+ */
+function Sheet({ label, note, from, onClose, children }: { label: string; note: string; from: HTMLElement | null; onClose: () => void; children: ReactNode }) {
   const closeButton = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     closeButton.current?.focus();
-  }, [whole]);
+  }, [label, from]);
   const shut = () => {
     onClose();
-    whole.from?.focus();
+    from?.focus();
   };
   return (
     <div
       className="lv-ar-sheet"
       role="dialog"
-      aria-label={whole.label}
+      aria-label={label}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         event.stopPropagation();
@@ -541,18 +600,24 @@ function WholeText({ whole, onClose }: { whole: Whole; onClose: () => void }) {
       }}
     >
       <div className="lv-ar-sheet-head">
-        <b>{whole.label}</b>
-        <span>
-          {whole.length}
-          {whole.kept ? ", the most the recording keeps of it: the rest may have been cut" : ""}
-        </span>
+        <b>{label}</b>
+        <span>{note}</span>
         <button type="button" className="lv-button" ref={closeButton} onClick={shut}>
           Close
         </button>
       </div>
+      {children}
+    </div>
+  );
+}
+
+/** A text open whole, with its length. */
+function WholeText({ whole, onClose }: { whole: Whole; onClose: () => void }) {
+  return (
+    <Sheet label={whole.label} note={`${whole.length}${whole.kept ? ", the most the recording keeps of it: the rest may have been cut" : ""}`} from={whole.from} onClose={onClose}>
       <pre>
         <FreeText text={whole.text} />
       </pre>
-    </div>
+    </Sheet>
   );
 }

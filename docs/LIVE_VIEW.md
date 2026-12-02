@@ -330,7 +330,10 @@ The view plays it in the same frame, with these differences.
   counts over the actions that reached the range, each with how it judged
   ("Judged live", "Judged after the run"), then lists every stage with
   one row per action and each defense's mark. A row opens the action beside the
-  list, with "Watch from here". The Runs screen's row counts the same way:
+  list, with "Watch from here", and under it "What the range recorded · 80
+  events, 2 rules matched", which opens, as the chosen defense judged it, the
+  rules that matched the action, what each sensor recorded of it and its
+  events, as a scripted step's detail shows them. The Runs screen's row counts the same way:
   "Alerted on 0 of 11 actions that reached the range, 11 seen, 0 unseen (3
   reached nothing)".
 

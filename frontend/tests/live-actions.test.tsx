@@ -413,6 +413,21 @@ describe("Analyse of a run nobody scripted", () => {
     unmount();
   });
 
+  it("opens what the range recorded of the open action: the rules that matched, each sensor's count and its events, as the chosen defense judged it", () => {
+    // Arrived from watch mode's "in Analyse", on the first action, which Sigma alerted on.
+    const { container, unmount } = open(standIn(), { mode: "analyse", select: "a01", defense: "sigma-public" });
+    const stages = within(container).getByRole("region", { name: "The run in stages" });
+    fireEvent.click(within(stages).getByRole("button", { name: "What the range recorded · 1 event, 1 rule matched" }));
+    const proof = within(stages).getByRole("dialog", { name: "Action 1: what the range recorded" });
+    expect(proof.textContent).toContain("as Public Sigma rules on host logs judged it");
+    expect(texts(proof, ".lv-dt-sec h4").map((head) => head.split(/(?<=matched|recorded|Events)/)[0])).toEqual(["Rules that matched", "What the sensors recorded", "Events"]);
+    expect(text(proof, ".lv-dt-rule")).toBe("SQL Injection Strings In URI");
+    expect(text(proof, ".lv-dt-text")).toBe("line of a01");
+    fireEvent.keyDown(proof, { key: "Escape" });
+    expect(within(stages).queryByRole("dialog")).toBeNull();
+    unmount();
+  });
+
   it("opens an action from its row, and watches the run from there", () => {
     const { container, unmount } = open(standIn(), { mode: "analyse" });
     const stages = within(container).getByRole("region", { name: "The run in stages" });

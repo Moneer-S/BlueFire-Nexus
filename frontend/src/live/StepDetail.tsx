@@ -287,8 +287,8 @@ function EventLines({ recording, events, marks, colours, refusal }: { recording:
   );
 }
 
-export function StepDetail({ recording, row, colours, testNumber, testsTotal, origin, originWords = "the start of the run", onSelect, onWatch, onFix, onClose, takeFocus }: StepDetailProps) {
-  const article = useRef<HTMLElement | null>(null);
+/** The rules that matched a step, in groups by how they count, each with the events it matched and when. */
+export function MatchedRules({ recording, row }: { recording: Recording; row: StepRow }) {
   const evidenceIndex = useMemo<CorrelationEvidenceIndex>(
     () => ({
       events: new Map(recording.events.map((event) => [event.id, event] as const)),
@@ -296,6 +296,67 @@ export function StepDetail({ recording, row, colours, testNumber, testsTotal, or
     }),
     [recording.events, recording.steps],
   );
+  const m = row.matches;
+  const anyMatch = m.alert.length + m.labAlert.length + m.review.length + m.labReview.length + m.launcher.length > 0;
+  return (
+    <section className="lv-dt-sec">
+      <h4>
+        Rules that matched <span>only high or critical is an alert; the groups describe scoring, detector provenance names authorship</span>
+      </h4>
+      {anyMatch ? (
+        <>
+          <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Rules in this defense at alert level: in the score" alerts={m.alert} ended={row.end} />
+          <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Lab alerts: ad hoc local rules at alert level, not in the score" alerts={m.labAlert} ended={row.end} />
+          <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Rules in this defense below alert level: for review" alerts={m.review.filter((alert) => alert.rule.level !== "informational")} ended={row.end} />
+          <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Rules in this defense at informational level: nobody reviews them" alerts={m.review.filter((alert) => alert.rule.level === "informational")} ended={row.end} />
+          <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Ad hoc lab rules below alert level" alerts={m.labReview} ended={row.end} />
+          <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Matched only the launcher line, which never counts" alerts={m.launcher} ended={row.end} />
+        </>
+      ) : (
+        <p className="lv-dt-empty">No rule matched.</p>
+      )}
+    </section>
+  );
+}
+
+/** How many events each sensor recorded of a step. */
+export function SensorsRecorded({ recording, row, colours }: { recording: Recording; row: StepRow; colours: Map<string, string> }) {
+  const recorded = row.recorded;
+  return (
+    <section className="lv-dt-sec">
+      <h4>
+        What the sensors recorded <span>{recorded !== null && recorded > row.events.length ? `${count(recorded)} events, ${count(row.events.length)} of them kept here` : plural(recorded ?? row.events.length, "event")}</span>
+      </h4>
+      <SensorCounts recording={recording} row={row} colours={colours} />
+    </section>
+  );
+}
+
+/** A step's events as a log, each marked by the rule that matched it, or by how it was tied to the step. */
+export function StepEvents({ recording, row, colours }: { recording: Recording; row: StepRow; colours: Map<string, string> }) {
+  const m = row.matches;
+  const marks = eventMarks([...m.alert, ...m.labAlert, ...m.review, ...m.labReview]);
+  const refusal = row.step.outcome === "stopped" ? refusalOf(row.events) : undefined;
+  const recorded = row.recorded;
+  return (
+    <section className="lv-dt-sec">
+      <h4>
+        Events{" "}
+        <span>
+          {recorded !== null && recorded > row.events.length ? `${count(recorded)} recorded; the first ones and every matched one kept, ${count(row.events.length)} in all` : plural(row.events.length, "event")}
+        </span>
+      </h4>
+      {row.events.length > 0 ? (
+        <EventLines key={row.step.id} recording={recording} events={row.events} marks={marks} colours={colours} refusal={refusal} />
+      ) : (
+        <p className="lv-dt-empty">{recorded === null ? "The engine could not tie events to this step." : "No event is tied to this step."}</p>
+      )}
+    </section>
+  );
+}
+
+export function StepDetail({ recording, row, colours, testNumber, testsTotal, origin, originWords = "the start of the run", onSelect, onWatch, onFix, onClose, takeFocus }: StepDetailProps) {
+  const article = useRef<HTMLElement | null>(null);
   // The detail is mounted again for every step, so this runs once per chosen step.
   useEffect(() => {
     if (takeFocus) article.current?.focus({ preventScroll: true });
@@ -305,7 +366,6 @@ export function StepDetail({ recording, row, colours, testNumber, testsTotal, or
   const compared = comparedStep(recording, step);
   const others = otherRuns(recording, step);
   const hint = fixHint(recording, step, m);
-  const marks = eventMarks([...m.alert, ...m.labAlert, ...m.review, ...m.labReview]);
   const refusal = step.outcome === "stopped" ? refusalOf(row.events) : undefined;
   const refusalSensor = refusal ? recording.network.sensors.find((item) => item.id === refusal.sensor) : undefined;
   const started = step.started === undefined ? null : timeOf(step.started);
@@ -320,8 +380,6 @@ export function StepDetail({ recording, row, colours, testNumber, testsTotal, or
   const role = step.role === "test" && testNumber !== undefined ? `${capital(unit)} ${testNumber} of ${testsTotal}` : capital(stepLabel(recording, step));
   // On an attack path the head already says the step's place among the steps: a second line would repeat it.
   const place = unit === "step" && step.role === "test" && testsTotal === recording.steps.length ? null : `${row.index + 1} of ${plural(recording.steps.length, "step")}`;
-  const anyMatch = m.alert.length + m.labAlert.length + m.review.length + m.labReview.length + m.launcher.length > 0;
-  const recorded = row.recorded;
 
   const otherBlock =
     step.technique && others.length > 0 ? (
@@ -526,30 +584,9 @@ export function StepDetail({ recording, row, colours, testNumber, testsTotal, or
 
       {othersFirst ? otherBlock : null}
 
-      <section className="lv-dt-sec">
-        <h4>
-          Rules that matched <span>only high or critical is an alert; the groups describe scoring, detector provenance names authorship</span>
-        </h4>
-        {anyMatch ? (
-          <>
-            <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Rules in this defense at alert level: in the score" alerts={m.alert} ended={row.end} />
-            <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Lab alerts: ad hoc local rules at alert level, not in the score" alerts={m.labAlert} ended={row.end} />
-            <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Rules in this defense below alert level: for review" alerts={m.review.filter((alert) => alert.rule.level !== "informational")} ended={row.end} />
-            <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Rules in this defense at informational level: nobody reviews them" alerts={m.review.filter((alert) => alert.rule.level === "informational")} ended={row.end} />
-            <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Ad hoc lab rules below alert level" alerts={m.labReview} ended={row.end} />
-            <MatchGroup recording={recording} evidenceIndex={evidenceIndex} title="Matched only the launcher line, which never counts" alerts={m.launcher} ended={row.end} />
-          </>
-        ) : (
-          <p className="lv-dt-empty">No rule matched.</p>
-        )}
-      </section>
+      <MatchedRules recording={recording} row={row} />
 
-      <section className="lv-dt-sec">
-        <h4>
-          What the sensors recorded <span>{recorded !== null && recorded > row.events.length ? `${count(recorded)} events, ${count(row.events.length)} of them kept here` : plural(recorded ?? row.events.length, "event")}</span>
-        </h4>
-        <SensorCounts recording={recording} row={row} colours={colours} />
-      </section>
+      <SensorsRecorded recording={recording} row={row} colours={colours} />
 
       {othersFirst ? null : otherBlock}
 
@@ -562,19 +599,7 @@ export function StepDetail({ recording, row, colours, testNumber, testsTotal, or
         </details>
       ) : null}
 
-      <section className="lv-dt-sec">
-        <h4>
-          Events{" "}
-          <span>
-            {recorded !== null && recorded > row.events.length ? `${count(recorded)} recorded; the first ones and every matched one kept, ${count(row.events.length)} in all` : plural(row.events.length, "event")}
-          </span>
-        </h4>
-        {row.events.length > 0 ? (
-          <EventLines key={step.id} recording={recording} events={row.events} marks={marks} colours={colours} refusal={refusal} />
-        ) : (
-          <p className="lv-dt-empty">{recorded === null ? "The engine could not tie events to this step." : "No event is tied to this step."}</p>
-        )}
-      </section>
+      <StepEvents recording={recording} row={row} colours={colours} />
     </article>
   );
 }
