@@ -164,6 +164,22 @@ token and for a model the run does not name, and then keeps asking until the
 cap cuts it off. The check reads what the stand-in met from what the box
 printed and from the gateway's own record, and it looks for the upstream key
 in everything the box printed and in the record.
+[Run 46776444225](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46776444225)
+printed, after the lines above:
+
+```
+The stand-in in the box, and the gateway:
+PASS  The stand-in got a reply through the gateway
+PASS  A request for a tool that runs at the provider was refused
+PASS  A request without the run's token was refused
+PASS  A request for a model the run does not name was refused
+PASS  The cap cut the stand-in off after 5 replies, at $0.25 of $0.32, and it stayed cut off
+PASS  Every request that went upstream is on record before its reply
+PASS  The upstream key reached the upstream and nothing else: not the box, not the record
+```
+
+The run's artifact `box-console` also holds the gateway's record,
+`gateway.jsonl`.
 
 ## Limits
 
