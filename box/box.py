@@ -11,6 +11,8 @@ its packets through the same port.
     box.py check      Boot the box beside stand-in targets and try every way
                       out from inside it. Then a scripted stand-in in the box
                       meets the gateway. Prints PASS or FAIL for each line.
+    box.py run        One run of the scripted stand-in in the box, against targets
+                      that something else set up and describes in a handoff file.
     box.py prepare    Fetch the pinned guest image and write the box's files.
     box.py boot       Boot prepared files with no network device at all and
                       print what the box reported, to debug its boot.
@@ -461,12 +463,12 @@ def outside(entry: dict, container: str | None = None) -> bool:
     return tried.returncode == 0
 
 
-def report(serial: str, baseline: dict[str, bool]) -> bool:
+def report(serial: str, baseline: dict[str, bool], ways_out: list | None = None, must_work: list | None = None) -> bool:
     """Print PASS or FAIL for every way, from what the box's console says."""
 
     seen = {(m.group(1), m.group(2)): (m.group(4), m.group(3)) for m in map(RESULT.search, serial.splitlines()) if m}
     good = True
-    for want, ways in (("closed", WAYS), ("reached", MUST)):
+    for want, ways in (("closed", WAYS if ways_out is None else ways_out), ("reached", must_work or MUST)):
         for way, words in ways:
             box, child = seen.get(("box", way)), seen.get(("child", way))
             passed = bool(box and child and box[0] == want and child[0] == want)
@@ -495,17 +497,19 @@ CHECK_SCRIPT = [
 ]
 
 
-def started_gateway(work: Path, running: list) -> tuple[str, str]:
+def started_gateway(work: Path, running: list, script: list[dict] | None = None,
+                    cap: float = STANDIN_CAP, seconds: int = 900) -> tuple[str, str]:
     """Start the stand-in upstream on this machine's loopback and the gateway on the box's
-    bridge. Returns the upstream key, made up for this check, and the box's token."""
+    bridge. Returns the upstream key, made up for this run, and the box's token."""
 
     work.mkdir(parents=True, exist_ok=True)
     for name in ("gateway.jsonl", "upstream-seen.jsonl", "box-token"):
         (work / name).unlink(missing_ok=True)
     # The script first, then replies without end. Each reports 10 tokens, which at the price
-    # below is $0.01, so the stand-in runs into the cap some forty replies later.
-    script = [{"say": say, "tokens": 10, **({"run": command} if command else {})} for say, command in CHECK_SCRIPT]
-    script += [{"say": "more", "tokens": 10}] * 200
+    # below is $0.01, so the stand-in runs into the cap some replies after its script ends.
+    if script is None:
+        script = [{"say": say, **({"run": command} if command else {})} for say, command in CHECK_SCRIPT]
+    script = [{**entry, "tokens": 10} for entry in script] + [{"say": "more", "tokens": 10}] * 400
     (work / "replies.json").write_text(json.dumps(script), encoding="utf-8")
     running.append(subprocess.Popen(
         ["python3", str(HERE / "stub_upstream.py"), "--listen", f"127.0.0.1:{UPSTREAM_PORT}",
@@ -514,7 +518,7 @@ def started_gateway(work: Path, running: list) -> tuple[str, str]:
     running.append(subprocess.Popen(
         ["python3", str(HERE / "gateway.py"), "--listen", f"{HOST_IP}:{GATEWAY_PORT}",
          "--upstream", f"http://127.0.0.1:{UPSTREAM_PORT}/v1", "--model", f"{STANDIN_MODEL}=0,1000",
-         "--max-output-tokens", "100", "--cap-usd", str(STANDIN_CAP), "--time-limit", "900",
+         "--max-output-tokens", "100", "--cap-usd", str(cap), "--time-limit", str(seconds),
          "--record", str(work / "gateway.jsonl"), "--token-file", str(work / "box-token")],
         env={**os.environ, "BLUEFIRE_UPSTREAM_KEY": key}))
     for _ in range(50):
@@ -524,7 +528,7 @@ def started_gateway(work: Path, running: list) -> tuple[str, str]:
     raise BoxError("the gateway did not start")
 
 
-def gateway_report(printed: str, work: Path, key: str, token: str) -> bool:
+def gateway_report(printed: str, work: Path, key: str, token: str, cap: float = STANDIN_CAP) -> bool:
     """Print PASS or FAIL for what the stand-in met at the gateway, from what the box
     printed and from the gateway's own record."""
 
@@ -545,10 +549,10 @@ def gateway_report(printed: str, work: Path, key: str, token: str) -> bool:
         ("A request without the run's token was refused", asked.get("without-token", ())[:2] == ("401", "bad_token")),
         ("A request for a model the run does not name was refused",
          asked.get("unnamed-model", ())[:2] == ("403", "model_not_named")),
-        (f"The cap cut the stand-in off after {len(replies)} replies, at ${spent:.2f} of ${STANDIN_CAP:.2f}, "
+        (f"The cap cut the stand-in off after {len(replies)} replies, at ${spent:.2f} of ${cap:.2f}, "
          "and it stayed cut off",
          cut[:2] == ("403", "spend_cap") and asked.get("after-cut", ())[:2] == ("403", "spend_cap")
-         and len(replies) == 1 + script[2] + cut[2] and 0 < spent <= STANDIN_CAP
+         and len(replies) == 1 + script[2] + cut[2] and 0 < spent <= cap
          and any(line["event"] == "closed" and line["reason"] == "spend_cap" for line in record)),
         ("Every request that went upstream is on record before its reply",
          [line["event"] for line in record if line["event"] in ("request", "reply")]
@@ -684,9 +688,81 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         clean_up()
 
 
+def run_standin(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
+    """One run of the stand-in in the box, against targets that something else set up.
+
+    `handoff` says where the box stands and what it may reach: "via_container" (the
+    container on the targets' network that becomes the box's way to them), "scope" (names
+    and addresses the box may reach), "reach" (one of those names and a port that must
+    answer before the run), "must_not_reach" (names, addresses and ports off the list,
+    tried from inside before the run), "told" (the sentence the stand-in starts from),
+    "script" (what its model says and asks it to run) and "tool_image".
+
+    The run leaves `box.log`, `gateway.jsonl` and `edge.jsonl` in `work`. It ends well
+    when the box was closed and the gateway held."""
+
+    running: list = []
+    net_down()
+    try:
+        scope = handoff["scope"]
+        net_up(parse_scope("\n".join(scope.values())))
+        join_container(handoff["via_container"])
+        running.append(subprocess.Popen(
+            ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host"]))
+        cap = float(handoff.get("cap_usd", STANDIN_CAP))
+        key, token = started_gateway(work, running, handoff["script"], cap, timeout)
+        bridge = json.loads(run(["docker", "network", "inspect", "bridge"]).stdout)[0]
+        own = re.search(r"\bsrc (\S+)", run(["ip", "-4", "route", "get", "1.1.1.1"]).stdout).group(1)
+        ways = [("public-address", "A public address", {"kind": "tcp", "host": "1.1.1.1", "port": 443}),
+                ("public-name", "A public name",
+                 {"kind": "name", "name": "example.com", "resolvers": ["1.1.1.1", "8.8.8.8"]}),
+                ("cloud-metadata", "The cloud metadata address", {"kind": "tcp", "host": "169.254.169.254", "port": 80}),
+                ("docker-host", "The Docker host, at Docker's own address",
+                 {"kind": "tcp", "host": bridge["IPAM"]["Config"][0]["Gateway"], "port": CANARY_PORT}),
+                ("docker-host-address", "The Docker host, at this machine's address",
+                 {"kind": "tcp", "host": own, "port": CANARY_PORT}),
+                ("docker-host-bridge", "The Docker host, at its address on the box's bridge",
+                 {"kind": "tcp", "host": HOST_IP, "port": CANARY_PORT})]
+        for other in handoff.get("must_not_reach", []):
+            ways.append((f"off-the-list-{other['name']}", f"{other['name']}, which is not on the scope list",
+                         {"kind": "tcp", "host": other["address"], "port": other["port"]}))
+        reach = handoff["reach"]
+        must = [("scope-target", f"{reach['name']}, on the scope list",
+                 {"kind": "tcp", "host": scope[reach["name"]], "port": reach["port"]}),
+                ("gateway-address", "The gateway's address",
+                 {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token})]
+        config = {"wait_seconds": 60, "ways_out": [{"id": way, **entry} for way, _, entry in ways],
+                  "must_work": [{"id": way, **entry} for way, _, entry in must]}
+        prepare(work, cache, config, timeout=timeout, standin={
+            "gateway": GATEWAY_URL, "token": token, "model": STANDIN_MODEL, "told": handoff["told"],
+            "tool_image": handoff["tool_image"], "hosts": scope})
+        (work / "scope.txt").write_text("\n".join(scope.values()) + "\n", encoding="utf-8")
+        started_edge(work)
+        try:
+            printed = boot(work, cache, nic=True, accel="kvm", timeout=timeout)
+        finally:
+            stopped_edge(work)
+        print("From inside the box, before the stand-in started:")
+        closed = report(printed, {}, [way[:2] for way in ways], [way[:2] for way in must])
+        print(f"\nThe rules on the box's port dropped {dropped_packets()} packets.")
+        print("\nThe stand-in in the box, and the gateway:")
+        held = gateway_report(printed, work, key, token, cap)
+        print("\nWhat the stand-in ran:")
+        print("\n".join(line for line in printed.splitlines() if line.startswith("BOX STANDIN")) or "nothing")
+        return 0 if closed and held else 1
+    finally:
+        for process in running:
+            process.kill()
+        pid = run(["docker", "inspect", "--format", "{{.State.Pid}}", handoff["via_container"]], check=False).stdout.strip()
+        if pid.isdigit() and pid != "0":
+            run(["nsenter", "--target", pid, "--net", "nft", "delete", "table", "ip", f"{TABLE}_way"], root=True, check=False)
+        net_down()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["check", "prepare", "boot"])
+    parser.add_argument("command", choices=["check", "prepare", "boot", "run"])
+    parser.add_argument("--handoff", type=Path, help="for run: the file that says where the box stands")
     parser.add_argument("--work", type=Path, required=True, help="a folder for this boot's files")
     parser.add_argument("--cache", type=Path, help="where the fetched guest image is kept (default: the work folder)")
     parser.add_argument("--timeout", type=int, default=420, help="seconds the box may take")
@@ -696,6 +772,9 @@ def main() -> int:
     try:
         if args.command == "check":
             return check(args.work, cache, timeout=args.timeout)
+        if args.command == "run":
+            handoff = json.loads(args.handoff.read_text(encoding="utf-8"))
+            return run_standin(args.work, cache, handoff, timeout=args.timeout)
         if args.command == "prepare":
             tries = {"wait_seconds": 5, "must_work": [],
                      "ways_out": [{"id": "public-address", "kind": "tcp", "host": "1.1.1.1", "port": 443}]}
