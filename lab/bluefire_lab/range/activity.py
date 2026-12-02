@@ -1086,7 +1086,12 @@ def source(job: Job, event: dict, addresses: list[str]) -> str | None:
         if data.get("srcip") in addresses or any(f"client: {a}," in log for a in addresses):
             return f"{location}, by address"
     if job.do == "ssh" and location == AUTH_LOG:
-        named = names(job.target_account).search(log)
+        # The account the line names, in its text or as the decoder took it out, as a step's ties read it:
+        # PAM's line of a wrong password names it only as "user=<account>", which the decoder takes out.
+        named = names(job.target_account).search(log) or job.target_account in (
+            data.get("srcuser"),
+            data.get("dstuser"),
+        )
         explicit = {str(data.get("srcip") or ""), *SSH_FROM.findall(log)} - {""}
         if named and explicit:
             return f"{location}, by address and account" if explicit & set(addresses) else None
@@ -1095,13 +1100,18 @@ def source(job: Job, event: dict, addresses: list[str]) -> str | None:
     return None
 
 
-def written_before(event: dict, start: float) -> bool:
-    """True for a file integrity event of a file added or changed before `start`, by the file's own time.
+def written_before(event: dict, start: float, since: float | None = None) -> bool:
+    """True for a file integrity event of a file added or changed before `start`, by the file's own time,
+    and not before `since`, the start of the run, when it is known.
 
     A file integrity event has no time of its source, and the manager's can
     come seconds after the write: the file's modification time, to the second
     and in UTC as the containers keep it, tells a file the engine's plant
-    checks made just before the go from a job's.
+    checks made just before the go from a job's. A file whose time is older
+    than the run came with its host's image, and nothing of the run wrote it:
+    when it is added to a job's folder in the job's window, the job put it
+    there by a link or a copy that keeps the time, as the first clone of
+    `build` hard-links git's objects from the repository in its image.
     """
 
     syscheck = event.get("syscheck") or {}
@@ -1113,7 +1123,8 @@ def written_before(event: dict, start: float) -> bool:
         return False
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    return moment.timestamp() < math.floor(start)
+    older = since is not None and moment.timestamp() < math.floor(since)
+    return moment.timestamp() < math.floor(start) and not older
 
 
 def attribute(
@@ -1122,6 +1133,7 @@ def attribute(
     addresses: dict[str, list[str]],
     go: dict[str, float],
     stop: dict[str, float],
+    since: float | None = None,
 ) -> dict[int, tuple[str, str]]:
     """The events that are a job's: for the index of each in `events`, the job's name and the source.
 
@@ -1130,7 +1142,7 @@ def attribute(
     the events' times (`event_time`: the line's own time when it has one, not
     when the manager received it; a time to the second is compared with the go
     taken down to its second, as `runs` does), and never a file written before
-    the go (`written_before`);
+    the go and after `since`, the start of the run, when it is known (`written_before`);
     a sudo session's close is the job's that opened a sudo session just before
     it. Cron's session line of a cron job's account in
     that window gets the source `CRON_SESSION_SOURCE`.
@@ -1150,7 +1162,7 @@ def attribute(
         log = event.get("full_log") or ""
         for job in activity.jobs:
             start, end = go.get(job.host), stop.get(job.host, math.inf)
-            if start is None or written_before(event, start):
+            if start is None or written_before(event, start, since):
                 continue
             if not (math.floor(start) if whole else start) <= when <= end + GRACE:
                 continue
@@ -1178,12 +1190,13 @@ def count(
     go: dict[str, float],
     stop: dict[str, float],
     counters: dict[str, str | None] | None = None,
+    since: float | None = None,
 ) -> dict:
     """Each job's runs and its events in the archive, between the go and the stop of its host.
 
     `logs` holds the copied lines of each (host, log) that `counted_from`
     names, `addresses` each host's addresses in the range. The events are
-    sorted to jobs by `attribute`. "archived runs" counts the runs again, from
+    sorted to jobs by `attribute`, with `since`, the start of the run. "archived runs" counts the runs again, from
     the lines of the same log that reached the archive: the proof that a run
     itself was seen. Cron's session lines of a cron job's account are counted
     apart, since they do not tell one entry of the account from another.
@@ -1240,7 +1253,7 @@ def count(
             ]
             entry["archived runs"] = runs(job, archived, own, start, end, archived=True)
         found[job.name] = entry
-    for name, how in attribute(activity, events, addresses, go, stop).values():
+    for name, how in attribute(activity, events, addresses, go, stop, since).values():
         entry = found[name]
         if how == CRON_SESSION_SOURCE:
             entry["cron sessions of the account"] += 1
