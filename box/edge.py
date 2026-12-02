@@ -93,7 +93,7 @@ class Recorder:
             line = {"time": stamp(when), "event": "open", "flow": flow["flow"], "protocol": protocol,
                     "started_by": "the other side" if toward_box else "the box", "address": there}
             if there_port is not None:
-                line["port"] = there_port
+                line["port"], line["box_port"] = there_port, here_port
             if not toward_box:
                 line["passed"] = self.passes(protocol, there, there_port)
             if protocol == "udp" and there_port == 53 and looked_up(payload):

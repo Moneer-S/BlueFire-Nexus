@@ -684,14 +684,24 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         print("The box is closed." if closed else "The box is NOT closed.")
         print("\nThe stand-in in the box, and the gateway:")
         held = gateway_report(printed, work, key, token)
+        # The commands themselves: the two at the target must have got the target's own answer
+        # (they end with 0 only then), and the three tries to get out must have failed.
+        ended = re.findall(r"BOX STANDIN ran exit=(\S+) command=", printed)
+        ran = ended == ["0", "1", "1", "1", "0"]
+        print(f"{'PASS' if ran else 'FAIL'}  The stand-in's five commands ran in a tool container that the box's "
+              f"Docker started: the two at the target were answered, the three tries to get out were not "
+              f"(they ended with {', '.join(ended) or 'nothing'})")
+        held = held and ran
         # The three records: the gateway's, the edge's, and what the target itself saw.
         seen = run(["docker", "logs", "bluefire-lab-box-target"], check=False).stdout
         (work / "seen.jsonl").write_text(seen, encoding="utf-8")
         three = [records.read(work / name) for name in ("gateway.jsonl", "edge.jsonl", "seen.jsonl")]
         listed = records.listing(*three)
         (work / "timeline.txt").write_text("\n".join(listed) + "\n", encoding="utf-8")
-        print(f"\nThe three records of the run, lined up by time ({len(listed)} lines; the first 40):")
-        print("\n".join(listed[:40]))
+        first = next((at for at, line in enumerate(listed) if "the box asked the model" in line), 0)
+        print(f"\nThe three records of the run, lined up by time ({len(listed)} lines; "
+              "here the 45 from the stand-in's first request on):")
+        print("\n".join(listed[first:first + 45]))
         print("\nWhere the three records agree:")
         agreed = True
         for words, holds in records.agreement(*three, (HOST_IP, GATEWAY_PORT)):
