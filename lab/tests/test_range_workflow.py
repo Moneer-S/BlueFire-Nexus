@@ -437,7 +437,9 @@ def test_every_run_but_a_manual_one_makes_each_selected_case_once(tmp_path: Path
     assert repeated(tmp_path, ALL_CASES, "1").returncode == 0
     found = outputs(tmp_path)
     assert json.loads(found["matrix"]) == {
-        "include": [{**case, "repeat": 1, "run_suffix": "", "run_label": ""} for case in ALL_CASES]
+        "include": [
+            {**case, "repeat": 1, "run_suffix": "", "run_label": "", "against": ""} for case in ALL_CASES
+        ]
     }
     assert found["cases"] == ",".join(case["case"] for case in ALL_CASES)
     assert found["repeats"] == "1"
@@ -539,6 +541,27 @@ def test_only_a_run_that_selected_every_case_is_said_to_be_full(
 
     assert result.returncode == 0, result.stderr
     assert outputs(tmp_path)["full"] == full
+
+
+def test_a_case_with_one_change_is_given_the_case_it_is_compared_with(tmp_path: Path) -> None:
+    job = workflow()["jobs"]["range-one"]
+    changed = {**ALL_CASES[1], "case": "shop-raised-rules"}
+
+    assert repeated(tmp_path, [ALL_CASES[1], changed], "2").returncode == 0
+    include = json.loads(outputs(tmp_path)["matrix"])["include"]
+
+    # The case with the raised Wazuh rules is shop-open with that one change, in each of its runs.
+    assert [(entry["case"], entry["repeat"], entry["against"]) for entry in include] == [
+        ("shop-open", 1, ""),
+        ("shop-open", 2, ""),
+        ("shop-raised-rules", 1, "shop-open"),
+        ("shop-raised-rules", 2, "shop-open"),
+    ]
+    # Its job hands that case to the scoreboard command, and every other job hands it nothing.
+    part = named_step(job, "Write this run's part of the scoreboard")
+    assert part["env"] == {"AGAINST": "${{ matrix.against }}"}
+    assert 'if [ -n "$AGAINST" ]; then against=(--against "$AGAINST"); fi' in part["run"]
+    assert '--out "$RUNNER_TEMP/scoreboard/scoreboard.json" "${against[@]}"' in part["run"]
 
 
 def test_a_run_that_selected_no_case_repeats_none(tmp_path: Path) -> None:

@@ -528,7 +528,9 @@ jobs:
 
       # Each selected case as many times as a manually started run asked for, once otherwise.
       # A later run of a case gets a suffix for the names of its artifacts and a few words for
-      # the name of its job; with one run of each case both are empty.
+      # the name of its job; with one run of each case both are empty. A case that is another
+      # case with one change to a defense also gets the name of that other case, which its part
+      # of the scoreboard then names as the case it is compared with.
       - name: Repeat the selected cases
         id: repeat
         env:
@@ -545,12 +547,15 @@ jobs:
           if repeats not in ("1", "2", "3"):
               raise SystemExit("repeats must be 1, 2 or 3")
           repeats = int(repeats)
+          # The case with the raised Wazuh rules is shop-open with that one change.
+          compared_with = {"shop-raised-rules": "shop-open"}
           include = [
               {
                   **case,
                   "repeat": number,
                   "run_suffix": "" if number == 1 else f"-{number}",
                   "run_label": "" if repeats == 1 else f", run {number} of {repeats}",
+                  "against": compared_with.get(case["case"], ""),
               }
               for case in cases
               for number in range(1, repeats + 1)
@@ -1161,8 +1166,13 @@ jobs:
       # that the last job downloads no run folder. It is written and uploaded only once every
       # gate above has passed: the scoreboard holds no run that failed one.
       - name: Write this run's part of the scoreboard
+        env:
+          # Empty in every case but one that is another case with one change to a defense.
+          AGAINST: ${{ matrix.against }}
         run: |
-          "$LAB" range scoreboard "$OUT/run" --out "$RUNNER_TEMP/scoreboard/scoreboard.json"
+          against=()
+          if [ -n "$AGAINST" ]; then against=(--against "$AGAINST"); fi
+          "$LAB" range scoreboard "$OUT/run" --out "$RUNNER_TEMP/scoreboard/scoreboard.json" "${against[@]}"
 
       - name: Upload this run's part of the scoreboard
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
