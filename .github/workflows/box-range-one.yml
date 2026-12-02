@@ -138,6 +138,13 @@ jobs:
           load: true
           set: ${{ steps.render.outputs.cache }}
 
+      # What a machine does while it may still fetch: the two programs that judge the run and
+      # what the box boots from. It starts no range and no box.
+      - name: Get everything ready and start nothing
+        run: |
+          python3 box/against_range.py --prepare-only --work "$WORK" --lab "$LAB" \
+            --build-context range-build
+
       # The whole run. It ends with 0 only when the range ended sealed, the engine ran no
       # step, the box was closed and its gateway held, the goal was reached by the engine's
       # own check, and the three records agree.

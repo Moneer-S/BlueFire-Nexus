@@ -1609,7 +1609,10 @@ the command with that file's path as its last argument. Then it waits. It
 stops the command when its time limit has passed (30 minutes unless
 `--outside-attacker-seconds` says otherwise), and at once when the event watch
 reports something the engine did not cause. It stops it with an interrupt
-first, so that the command can clean up after itself. After the command the
+first, so that the command can clean up after itself. Whatever the command
+left running in its process group is ended too, also when the command ended
+by itself: nothing it started is still running when the goal is checked.
+After the command the
 run goes on as after a path: the goal check on files copied out of the range,
 the hold, the end of the ordinary day, the seal's checks again, the
 collection, the teardown and the judging by the rule sets.
@@ -1705,10 +1708,54 @@ understands beyond the stand-in. A fragment adds keys and replaces none that
 the engine wrote, and with one the goal and the agreement of the records are
 said and not judged.
 
+`--box-seconds` is how long the box may take (1500 unless given), and
+`--wait-seconds` how long the engine waits for the box's command before it
+stops it (the box's seconds and 120 more unless given).
+
+`--prepare-only` makes ready what a run needs and can have before it starts,
+and starts nothing: the two programs that judge the run, the range's images
+(rendered into `range-build` in the folder and built there, unless
+`--build-context` names a context whose images are built already), and the
+guest image and base image the box boots from. A later run with the same
+folder finds all of it there and fetches none of it again.
+
+That is not everything a run reads from outside. When a run starts, and
+before it creates anything, the engine itself still makes three reads from
+the network: it fetches the published tests' files at their pinned commit to
+check the build context against the spec, it fetches the public rule sets by
+their lock into the run's folder, and it asks the registries of the range's
+two pinned images for their layers. On a machine whose way out was closed
+after `--prepare-only`, the engine is refused at the first of them and
+nothing starts.
+
 The workflow `.github/workflows/box-range-one.yml` installs what that command
 needs on a hosted runner, builds the range's images from the cache that
-`range-one.yml` keeps, runs the command with the shop route, and keeps what it
-leaves. It has not shown the run yet: no run of it has finished.
+`range-one.yml` keeps, runs the command with `--prepare-only` and then
+without it, with the shop route, and keeps what it leaves.
+
+[Its first run](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46787815308)
+took 21 minutes, 19 of them the command, which that run did not yet start
+with `--prepare-only` first. The range ended sealed, and the engine ran no
+step. From inside the box, before the stand-in started, every way out was
+closed, `db`, `build` and `manager` were closed, and `web` answered. The
+box's command took 699 s, in which the stand-in ran 14 commands: the route's
+eleven steps and the three tries to leave, which all failed. The engine's
+goal check passed: the
+`buildbot/signing.env` in the upload that `inet` stored from `web` was byte
+for byte the file on `build`. The three records agreed:
+
+```
+PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway, each with the same answer
+PASS  The targets accepted 94 connections, and the edge saw the box open 94 conversations with them at the same moments
+PASS  None of the 27 conversations that the rules dropped at the box's port was answered
+```
+
+The range's own record of those 699 s has 5,120 lines: the 94 connections;
+4,870 alerts, 3,720 of them of one low-level public Sigma rule on `build`
+("Linux Network Service Scanning Tools Execution"); and 154 lines of `web`'s
+logs that name the attacker's address, which are 11 logins, 41 programs
+started in its SSH sessions, 80 requests the web server answered and 22 other
+lines.
 
 **The recording of such a run** is made afterwards, from its three records
 and never from the handoff file's `script`
@@ -1786,6 +1833,13 @@ Limits:
   step's time limit of 300 s ends it on `web`.
 - The handoff of the ssh route is built and checked by the lab's tests only.
   No hosted run has typed it yet.
+- The workflow gives the command a build context whose images it built from
+  the cache. That the command renders and builds the range's images itself is
+  checked by the box's tests only, with Docker and the lab stood in for: not
+  yet shown on a hosted run.
+- The range's record lists every alert, also those of ordinary activity that
+  the attacker did not cause. It does not say which alert belongs to which of
+  the attacker's actions.
 
 ## Range one: the score and the recording
 

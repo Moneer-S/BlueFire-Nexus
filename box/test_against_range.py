@@ -3,7 +3,9 @@ python3 -m unittest discover -s box"""
 
 import contextlib
 import io
+import itertools
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -97,6 +99,165 @@ class Inside(unittest.TestCase):
         with self.assertRaises(against_range.RunError):
             against_range.inside(self.work, self.work / "more.json", self.work / "written.json")
         self.assertEqual(self.started, [])
+
+    def test_the_box_gets_the_time_limit_it_was_given(self):
+        against_range.inside(self.work, None, self.work / "written.json", 3600)
+        command = self.started[0][1]
+        self.assertEqual(command[command.index("--timeout") + 1], "3600")
+
+
+class StoodIn(unittest.TestCase):
+    """The command with Docker and the lab stood in for: a render writes a bake file, a build and a
+    pull make their images exist, and a run of the range leaves what a test says it leaves."""
+
+    TAGS = ["bluefire-lab-r1-web:0123", "bluefire-lab-r1-attacker:0123"]
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.work = Path(self.folder.name) / "work"
+        self.real = (against_range.shutil.which, against_range.subprocess.run, against_range.rule_engine, sys.argv)
+        self.started, self.images, self.run_command = [], set(), []
+        # What Docker holds under a run's label, and what the lab's engine does when it is started.
+        self.labelled, self.engine = {}, lambda out: None
+        against_range.shutil.which = lambda name: f"/usr/bin/{Path(name).name}"
+        against_range.rule_engine = lambda work: work / "zircolite" / "Zircolite"
+        against_range.subprocess.run = self.start
+
+    def tearDown(self):
+        against_range.shutil.which, against_range.subprocess.run, against_range.rule_engine, sys.argv = self.real
+        self.folder.cleanup()
+
+    def start(self, command, **options):
+        command, code, printed = [str(word) for word in command], 0, ""
+        if command[1:3] == ["range", "render"]:
+            self.started.append("render")
+            folder = Path(command[command.index("--out") + 1])
+            folder.mkdir(parents=True)
+            targets = {tag.split(":")[0]: {"tags": [tag]} for tag in self.TAGS}
+            (folder / "bake.json").write_text(json.dumps({"target": targets}), encoding="utf-8")
+        elif command[:3] == ["docker", "image", "inspect"]:
+            code = 0 if set(command[3:]) <= self.images else 1
+        elif command[:3] == ["docker", "buildx", "bake"]:
+            self.started.append("build")
+            self.images.update(self.TAGS)
+        elif command[:2] == ["docker", "pull"]:
+            self.started.append("pull")
+            self.images.add(command[-1])
+        elif command[1:3] == [str(against_range.HERE / "box.py"), "prepare"]:
+            self.started.append("box prepare")
+        elif command[1:3] == ["range", "run"]:
+            self.started.append("range run")
+            self.run_command = command
+            self.engine(Path(command[command.index("--out") + 1]))
+        elif command[1:3] == ["range", "seen"]:
+            pass  # reads the run's folder, and starts nothing
+        elif command[:2] == ["docker", "ps"] or command[:3] == ["docker", "network", "ls"]:
+            label = command[command.index("--filter") + 1]
+            printed = "".join(f"{name}\n" for name in self.labelled.get((command[1], label), []))
+        elif command[:2] == ["docker", "rm"] or command[:3] == ["docker", "network", "rm"]:
+            self.started.append(" ".join(command))
+        else:
+            # Among them `range down`, which removes every run's objects of the range.
+            self.fail(f"not expected: {command}")
+        return subprocess.CompletedProcess(command, code, printed, "")
+
+    def main(self, *arguments):
+        sys.argv = ["against_range.py", "--work", str(self.work), *arguments]
+        self.started.clear()
+        with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as said:
+            code = against_range.main()
+        return code, printed.getvalue() + said.getvalue()
+
+    def option(self, name):
+        return self.run_command[self.run_command.index(name) + 1]
+
+
+class LeftBehind(StoodIn):
+    """What the command removes when the range's run is over: only what that run itself created."""
+
+    OTHER = {("ps", "label=bluefire.lab.run=20261202T010000Z-aaaaaa"): ["c-of-the-other-run"],
+             ("network", "label=bluefire.lab.run=20261202T010000Z-aaaaaa"): ["n-of-the-other-run"]}
+
+    def engine_wrote(self, run_id):
+        def engine(out):
+            out.mkdir(parents=True)
+            (out / "manifest.json").write_text(json.dumps({"run_id": run_id, "result": "refused"}), encoding="utf-8")
+        return engine
+
+    def refused(self):
+        # Range one runs from another work folder. The engine refuses this start, having created nothing.
+        self.labelled = dict(self.OTHER)
+        code, _ = self.main("--build-context", str(self.work / "given"))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.started, ["pull", "box prepare", "range run"])
+
+    def test_a_start_that_was_refused_removes_nothing_of_the_range_that_is_up_already(self):
+        self.engine = self.engine_wrote("20261202T020000Z-bbbbbb")
+        self.refused()
+
+    def test_a_start_that_was_refused_before_the_engine_wrote_anything_removes_nothing(self):
+        self.refused()
+
+    def test_what_a_killed_engine_left_is_removed_by_its_own_runs_label(self):
+        ours = "label=bluefire.lab.run=20261202T020000Z-bbbbbb"
+        self.labelled = {**self.OTHER, ("ps", ours): ["c1", "c2"], ("network", ours): ["n1"]}
+        self.engine = self.engine_wrote("20261202T020000Z-bbbbbb")
+        self.main("--build-context", str(self.work / "given"))
+        self.assertEqual(self.started[-2:], ["docker rm -f -v c1 c2", "docker network rm n1"])
+        self.assertNotIn("of-the-other-run", " ".join(self.started))
+
+
+class Ready(StoodIn):
+    """What the command fetches and builds before a run, and what it starts."""
+
+    def test_prepare_only_gets_everything_ready_and_starts_nothing(self):
+        code, printed = self.main("--prepare-only")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.started, ["pull", "render", "build", "box prepare"])
+        self.assertIn("Nothing was started", printed)
+        # What a closed way out would still stop is said where the operator reads it.
+        self.assertIn("still fetches", printed)
+
+    def test_a_run_after_it_fetches_and_builds_nothing_and_uses_what_is_there(self):
+        self.main("--prepare-only")
+        self.main()
+        self.assertEqual(self.started, ["box prepare", "range run"])
+        self.assertEqual(self.option("--build-context"), str(self.work / "range-build"))
+
+    def test_a_run_alone_gets_everything_ready_itself(self):
+        self.main()
+        self.assertEqual(self.started, ["pull", "render", "build", "box prepare", "range run"])
+
+    def test_a_context_that_was_rendered_and_not_built_is_built_and_not_rendered_again(self):
+        self.main("--prepare-only")
+        self.images.clear()
+        self.main("--prepare-only")
+        self.assertEqual(self.started, ["pull", "build", "box prepare"])
+
+    def test_a_given_context_is_used_as_it_is(self):
+        given = Path(self.folder.name) / "given"
+        self.main("--build-context", str(given))
+        self.assertEqual(self.started, ["pull", "box prepare", "range run"])
+        self.assertEqual(self.option("--build-context"), str(given))
+        self.assertFalse((self.work / "range-build").exists())
+
+    def test_the_two_time_limits_are_the_stand_ins_unless_given(self):
+        self.main()
+        self.assertEqual(self.option("--outside-attacker-seconds"), "1620")
+        self.assertIn("--box-seconds 1500", self.option("--outside-attacker"))
+
+    def test_a_longer_box_makes_the_engine_wait_longer(self):
+        self.main("--box-seconds", "3600")
+        self.assertEqual(self.option("--outside-attacker-seconds"), "3720")
+        self.assertIn("--box-seconds 3600", self.option("--outside-attacker"))
+        self.main("--box-seconds", "3600", "--wait-seconds", "4000")
+        self.assertEqual(self.option("--outside-attacker-seconds"), "4000")
+
+    def test_an_engine_that_would_stop_the_box_before_its_own_limit_is_refused(self):
+        code, said = self.main("--box-seconds", "3600", "--wait-seconds", "1620")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.started, [])
+        self.assertIn("wait at least that long", said)
 
 
 class Refusals(unittest.TestCase):
@@ -202,6 +363,11 @@ class Verdict(unittest.TestCase):
             "The goal, the secret reaches inet: not reached, by the engine's own check (no upload)",
             "It is not so that the three say the same", "Nothing was answered"])
 
+    def test_a_record_that_is_not_there_is_a_line_of_its_own(self):
+        absent = ("The record of the edge (edge.jsonl) is missing or empty, so it shows nothing",)
+        self.assertEqual(against_range.verdict(manifest(), [], True, absent)[4:], [(absent[0], False)])
+        self.assertEqual(against_range.verdict(manifest(), [], False, absent)[4:], [(absent[0], None)])
+
     def test_a_box_whose_command_did_not_end_well_fails_either_way(self):
         for judge_all in (True, False):
             with self.subTest(judge_all):
@@ -233,7 +399,7 @@ class Report(unittest.TestCase):
         (self.work / "run" / "path.md").write_text("### Path of range-one\n", encoding="utf-8")
         # In place of the lab's command: `range seen <run folder> --out <file>` copies the record made above.
         self.lab = self.work / "lab"
-        self.lab.write_text(f'#!/bin/sh\ncp "{self.work}/seen.jsonl" "$5"\n', encoding="utf-8")
+        self.lab.write_text(f'#!/bin/sh\ncp "{self.work}/seen.jsonl" "$5" 2>/dev/null\n', encoding="utf-8")
         self.lab.chmod(0o755)
 
     def tearDown(self):
@@ -270,6 +436,29 @@ class Report(unittest.TestCase):
         code, printed = self.report(found, judge_all=False)
         self.assertEqual(code, 0)
         self.assertIn("SAID  The goal, the secret reaches inet: not reached", printed)
+
+    def test_a_record_that_is_missing_or_empty_fails_the_stand_ins_run_by_name(self):
+        # Without this, a run whose edge record was not there ended well with no agreement shown at all.
+        records = {"gateway.jsonl": "the gateway", "edge.jsonl": "the edge", "seen.jsonl": "the range"}
+        for (name, whose), empty in itertools.product(records.items(), (False, True)):
+            with self.subTest(name=name, empty=empty):
+                source = self.work / (name if name == "seen.jsonl" else f"box/{name}")
+                text = source.read_text(encoding="utf-8")
+                source.write_text("", encoding="utf-8") if empty else source.unlink()
+                shutil.rmtree(self.work / "records", ignore_errors=True)
+                try:
+                    said = f"The record of {whose} ({name}) is missing or empty, so it shows nothing"
+                    code, printed = self.report(manifest())
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"FAIL  {said}", printed)
+                    agreement = (self.work / "records" / "agreement.txt").read_text(encoding="utf-8")
+                    self.assertIn(f"FAIL  {said}", agreement)
+                    # With a fragment the records are said and not judged, and a missing one is still said.
+                    code, printed = self.report(manifest(), judge_all=False)
+                    self.assertEqual(code, 0)
+                    self.assertIn(f"SAID  {said}", printed)
+                finally:
+                    source.write_text(text, encoding="utf-8")
 
     def test_a_run_that_left_no_manifest_ends_badly(self):
         (self.work / "run" / "outside-attacker.txt").unlink()

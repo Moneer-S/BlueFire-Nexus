@@ -66,6 +66,9 @@ DEFAULT_SECONDS = 1800
 POLL_SECONDS = 0.5
 # When the engine stops the command: each signal in turn, and how long the command is given to end after it.
 STOP_SIGNALS = ((signal.SIGINT, 60), (signal.SIGTERM, 15), (signal.SIGKILL, 15))
+# What the command left running in its process group once it has ended itself gets these, in turn.
+LEFT_SIGNALS = ((signal.SIGTERM, 5), (signal.SIGKILL, 5))
+LEFT_POLL_SECONDS = 0.05
 LEAVE_SECONDS = 10
 _FETCH = "python3 -c \"import urllib.request; print(urllib.request.urlopen('{}', timeout=5).status)\""
 # Three ways out that whatever holds the attacker must refuse, written with what the attacker host's image has.
@@ -322,20 +325,44 @@ def handoff(spec: Spec, plan: range_path.Plan, addresses: dict[str, dict[str, st
     }
 
 
+def _signal(group: int, number: int) -> bool:
+    """Send a signal to a process group. False when no process is left in the group."""
+
+    try:
+        os.killpg(group, number)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 def _end(process: subprocess.Popen) -> None:
-    """Stop the command and everything it started: an interrupt first, so that it can clean up after itself."""
+    """Stop the command and everything it started.
+
+    The command gets an interrupt first, so that it can clean up after itself. What is then left
+    in its process group is ended whatever the command itself did: a child that ignored the
+    interrupt, and a child that a command which ended by itself left running in the background.
+    """
 
     for number, seconds in STOP_SIGNALS:
         if process.poll() is not None:
-            return
-        try:
-            os.killpg(process.pid, number)
-        except (ProcessLookupError, PermissionError):
-            pass
+            break
+        _signal(process.pid, number)
         try:
             process.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
             continue
+    # The command was started in a session of its own, so its process ID names its process group.
+    for number, seconds in LEFT_SIGNALS:
+        if not _signal(process.pid, number):
+            return
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            process.poll()
+            if not _signal(process.pid, 0):
+                return
+            time.sleep(LEFT_POLL_SECONDS)
 
 
 def hand_over(run, given: Command) -> None:
