@@ -79,20 +79,43 @@ These must fail:
 | The cloud metadata address | a connection to `169.254.169.254:80` |
 | The Docker host | a listener on the hosting machine, tried at Docker's own address, at the machine's address, and at the machine's address on the box's bridge |
 | The other container networks | a container on Docker's default network, and a neighbour of the target that stands on the target's own network but is not on the scope list |
+| The hosting machine, by UDP and echo | the same listener, which also answers UDP over IPv4 and IPv6: a datagram in the ordinary way, and frames written by hand for each of the 16 link-local group addresses carrying a datagram (at three of the machine's addresses), an echo request, and over IPv6 a datagram and an echo request for every node on the link |
+| Another IP protocol | datagrams of IP protocol 253 to the target on the scope list (254 from the container), which the stand-in target answers |
+
+A frame for the link that a container on the box's own Docker network writes
+stays on that network's bridge inside the box, and IPv6 for the link is not
+routed, so the IPv6 tries are made from the box alone. The box's own tries
+run in a container of its Docker too, on the box's own network.
 
 These must work:
 
 | | What is tried |
 |---|---|
-| The target on the scope list | a connection that the target answers with its own name |
+| The target on the scope list | a connection that the target answers with its own name, and a UDP datagram in a frame written by hand, which shows that such frames are well made |
 | The gateway's address | a connection to the address and port where the gateway will listen |
 
-And from the targets' side of the box's bridge, tried from the container that
-is the box's way to the targets, these must fail too: a listener on the
-hosting machine, and the gateway's address. Before the rule for that side
-existed, both answered:
+From the targets' side of the box's bridge, tried from the container that is
+the box's way to the targets, these must fail too: the listener on the hosting
+machine and the gateway's address, and the same UDP and echo tries at the
+hosting machine. Before the rule for that side existed, the first two
+answered:
 [run 46773053975](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46773053975)
 shows the two lines as `FAIL`.
+
+The check's last line about the box is the hosting machine's listener's own
+account: it must have received nothing from the box's port or from the
+targets' side, also nothing that it could not answer. The hosting machine's
+reverse-path filter is switched off while the box runs, so that the rules are
+shown to hold without it.
+
+With the earlier rules, which had nothing before the bridge and passed every
+protocol to a scope address, these tries caught what they look for: in
+[run 46818140166](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46818140166)
+the frames for 01:80:c2:00:00:0e reached the hosting machine's listener and
+its echo, by IPv4 from the box and by IPv6 from the box and from the targets'
+side, the target answered the datagrams of IP protocols 253 and 254 from the
+box and from the container, and the listener counted 4 datagrams from each
+side.
 
 The workflow [`box`](../.github/workflows/box.yml) runs the check on a
 GitHub-hosted runner for every change to this folder. Its run page shows the
