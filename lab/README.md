@@ -1606,7 +1606,10 @@ the command with that file's path as its last argument. Then it waits. It
 stops the command when its time limit has passed (30 minutes unless
 `--outside-attacker-seconds` says otherwise), and at once when the event watch
 reports something the engine did not cause. It stops it with an interrupt
-first, so that the command can clean up after itself. After the command the
+first, so that the command can clean up after itself. Whatever the command
+left running in its process group is ended too, also when the command ended
+by itself: nothing it started is still running when the goal is checked.
+After the command the
 run goes on as after a path: the goal check on files copied out of the range,
 the hold, the end of the ordinary day, the seal's checks again, the
 collection, the teardown and the judging by the rule sets.

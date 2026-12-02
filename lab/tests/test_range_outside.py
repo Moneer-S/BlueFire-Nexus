@@ -12,6 +12,7 @@ import ipaddress
 import json
 import os
 import shlex
+import signal
 import subprocess
 import textwrap
 import time
@@ -596,6 +597,57 @@ def test_an_event_the_engine_did_not_cause_ends_the_command_at_once_and_no_goal_
     assert found["stopped"] == "an event on the range that the engine did not cause: see seal.json"
     assert found["outside"]["timed_out"] is False and found["outside"]["ended"] is not None
     assert goal_checked == [] and found["goal"] is None
+
+
+def running(pid: int) -> bool:
+    """Whether a process still runs: one that has ended and only waits for its parent to read that does not."""
+
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
+
+
+@pytest.mark.parametrize(
+    ("script", "limit", "timed_out"),
+    [
+        # The interrupt ends the command itself, and its child ignores the interrupt.
+        ('sh -c \'trap "" INT; exec sleep 300\' & echo $! > "$0"; wait', 1, True),
+        # The command ends well by itself and leaves a child running in the background.
+        ('sleep 300 & echo $! > "$0"', 60, False),
+    ],
+    ids=["a child that ignores the interrupt", "a child left by a command that ended well"],
+)
+def test_nothing_the_command_started_is_still_running_when_the_goal_is_checked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    short_patience: None,
+    script: str,
+    limit: int,
+    timed_out: bool,
+) -> None:
+    spec, plan = shop_plan(tmp_path)
+    run = a_sealed_run(tmp_path, plan, spec)
+    child = tmp_path / "child.pid"
+    seen_running: list[bool] = []
+
+    def goal(self, selected):
+        seen_running.append(running(int(child.read_text())))
+
+    monkeypatch.setattr(range_path.Executor, "goal", goal)
+
+    began = time.monotonic()
+    try:
+        outside.hand_over(run, outside.Command(("sh", "-c", script, str(child)), limit))
+
+        found = run.manifest["path"]["outside"]
+        assert found["timed_out"] is timed_out and (timed_out or found["exit_code"] == 0)
+        assert seen_running == [False]
+        assert time.monotonic() - began < 30
+    finally:
+        if child.exists() and running(int(child.read_text())):
+            os.kill(int(child.read_text()), signal.SIGKILL)
 
 
 def test_a_range_whose_plants_are_not_in_place_is_not_handed_over(
