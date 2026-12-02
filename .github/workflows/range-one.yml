@@ -12,6 +12,12 @@ name: range one
 # builds nothing and needs no package server. GitHub drops a cache that no run has used for
 # seven days, or when the repository's caches pass their limit; the build then fetches its
 # packages again.
+#
+# A start runs only the cases that its changed files can affect: the job select-cases holds
+# the table. A push to main and a push to a pull request select alike, and a change to
+# documents or tests alone starts no case. All ten cases run only when the workflow is
+# started by hand, or when the changed files cannot be read. Marking a pull request ready
+# for review starts nothing.
 
 on:
   pull_request:
@@ -19,7 +25,6 @@ on:
       - opened
       - synchronize
       - reopened
-      - ready_for_review
     paths:
       - lab/**
       - .github/workflows/range-one.yml
@@ -321,15 +326,19 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  # A pull request that changes shared integration runs the whole comparison on every
-  # push. An isolated fail2ban provider/evidence change or WAF comparison-gate change
-  # runs its semantic group. Main and a manually started run always use all cases.
+  # Which cases this start runs. A push, to a pull request or to main, is judged by its own
+  # commits, and both select alike. A pull request that was opened or reopened, and a push
+  # to one that replaced history or changed no file, is judged by the whole pull request.
+  # Every case runs only when the workflow is started by hand, or when the changed files
+  # cannot be read. With no case selected the job range-one is skipped, and the run passes
+  # without it.
   select-cases:
     name: select affected hosted cases
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
+      any: ${{ steps.select.outputs.any }}
     steps:
       - name: Checkout the full comparison history
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -348,6 +357,7 @@ jobs:
           import re
           import subprocess
           import sys
+          from fnmatch import fnmatchcase
           from pathlib import Path
 
           all_cases = [
@@ -362,121 +372,141 @@ jobs:
               {"case": "ssh-waf-pl2", "route": "ssh", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 2, "fail2ban": "off", "waf_comparison": True},
               {"case": "shop-waf-pl2", "route": "shop", "ssh_response": "off", "web_firewall": "blocking", "web_firewall_pl": 2, "fail2ban": "off", "waf_comparison": True},
           ]
-          fail2ban_names = {"ssh-fail2ban", "shop-fail2ban"}
-          waf_names = {"ssh-waf-pl1", "shop-waf-pl1", "ssh-waf-pl2", "shop-waf-pl2"}
-          fail2ban_cases = [item for item in all_cases if item["case"] in fail2ban_names]
-          waf_cases = [item for item in all_cases if item["case"] in waf_names]
-          if len(fail2ban_cases) != 2 or len(waf_cases) != 4:
-              raise SystemExit("the semantic hosted case groups are incomplete")
-          # A synchronize payload identifies exactly the commits in that push. The
-          # per-head concurrency key above keeps its proof independent from earlier
-          # pushes, so this run can narrow to the cases its own delta affects.
-          provider_only = {
-              "lab/bluefire_lab/range/fail2ban.py",
-              "lab/tests/range_fail2ban.py",
-              "lab/tests/test_range_fail2ban_gate.py",
-              "lab/tests/test_range_fail2ban.py",
-              "lab/tests/test_range_fail2ban_engine.py",
-          }
-          waf_only = {
-              "lab/tests/range_waf_levels.py",
-              "lab/tests/test_range_waf_levels_gate.py",
-          }
+          none = ()
+          # What a changed file starts, in a push to a pull request and in a push to main
+          # alike. A row gives a kind of file, its paths and the cases that a change to it
+          # starts. A star in a path stands for any run of characters, slashes included. The
+          # first row that has a file decides for it, a file in no row starts nothing, and the
+          # cases of all the changed files add up. No row starts every case: all ten run only
+          # when the workflow is started by hand, or when the changed files cannot be read.
+          table = (
+              ("documents", ("lab/*.md",), none),
+              ("pytest files and their fixtures",
+               ("lab/tests/test_*", "lab/tests/conftest.py", "lab/tests/fixtures/*"), none),
+              # The command line imports the retain modules, and no case calls them.
+              ("the retained run and its tools",
+               ("lab/retained/*", "lab/range/retained-packet.*", "lab/bluefire_lab/range/retain*"), none),
+              ("the single-host lab's tests, sensors and rules",
+               ("lab/pinned-tests.yaml", "lab/sensors/*", "lab/rules/linux/*", "lab/rules/rejected/*"), none),
+              ("what only the jobs atomic-parity and seal read",
+               ("lab/range/atomic_parity.py", "lab/range/argv_stub.py", "lab/range/seal-check.yaml"), none),
+              ("stock fail2ban",
+               ("lab/bluefire_lab/range/fail2ban.py", "lab/tests/range_fail2ban.py"),
+               ("ssh-fail2ban", "shop-fail2ban")),
+              # The four cases that a response ends early, so their jobs are the short ones.
+              ("the web firewall",
+               ("lab/bluefire_lab/range/modsecurity.py", "lab/tests/range_web_firewall.py",
+                "lab/tests/range_waf_levels.py"),
+               ("ssh-account", "both-guards", "shop-waf-pl1", "shop-waf-pl2")),
+              ("the SSH account response",
+               ("lab/bluefire_lab/range/active_response.py",
+                "lab/bluefire_lab/range/end_account_sessions.py"),
+               ("ssh-account", "both-guards")),
+              # Everything else under lab/, and this workflow: two of the short cases, which
+              # between them take both routes, the account response, the firewall's block and
+              # both firewall gates.
+              ("what every case runs through", ("lab/*", ".github/workflows/range-one.yml"),
+               ("ssh-account", "shop-waf-pl1")),
+          )
+          if not {case for row in table for case in row[2]} <= {item["case"] for item in all_cases}:
+              raise SystemExit("the table names a case that the matrix does not have")
+
+
+          def git(*arguments):
+              try:
+                  return subprocess.run(
+                      ["git", *arguments], check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+                  )
+              except OSError:
+                  return None
+
+
+          def is_commit_name(value):
+              return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+
+          def have(value):
+              found = git("cat-file", "-e", f"{value}^{{commit}}") if is_commit_name(value) else None
+              return found is not None and found.returncode == 0
+
+
+          def is_ancestor(old, new):
+              found = git("merge-base", "--is-ancestor", old, new)
+              return found is not None and found.returncode == 0
+
+
+          def changed_between(old, new):
+              # Without rename detection a moved file is listed under both of its names.
+              found = git("diff", "--name-only", "--no-renames", "-z", f"{old}..{new}")
+              if found is None or found.returncode != 0:
+                  return None
+              try:
+                  return [item.decode("utf-8") for item in found.stdout.split(b"\0") if item]
+              except UnicodeDecodeError:
+                  return None
+
+
+          def row_of(path):
+              return next((row for row in table if any(fnmatchcase(path, name) for name in row[1])), None)
+
+
+          def cases_for(changed):
+              found = {row_of(path) for path in changed}
+              rows = [row for row in table if row in found]
+              wanted = {case for row in rows for case in row[2]}
+              return [item for item in all_cases if item["case"] in wanted], [row[0] for row in rows]
+
+
+          def sha_of(side):
+              pull = event.get("pull_request")
+              side = pull.get(side) if isinstance(pull, dict) else None
+              return side.get("sha") if isinstance(side, dict) else None
+
 
           event_path, output_path, summary_path = map(Path, sys.argv[1:])
           try:
               event = json.loads(event_path.read_text(encoding="utf-8"))
           except (OSError, UnicodeError, json.JSONDecodeError):
               event = None
-          selected = all_cases
-          reason = "main or manual run"
-          if os.environ.get("EVENT_NAME") == "pull_request":
-              if not isinstance(event, dict):
-                  reason = "pull request payload could not be read; selected every case"
-              elif event.get("action") != "synchronize":
-                  reason = "pull request lifecycle run"
+          if not isinstance(event, dict):
+              event = {}
+          event_name = os.environ.get("EVENT_NAME")
+          before, after = event.get("before"), event.get("after")
+          selected, reason = all_cases, "started by hand"
+          if event_name in ("push", "pull_request"):
+              reason = "no changed file could be read, so every case runs"
+              changed, where = None, ""
+              if event_name == "push":
+                  if have(before) and have(after) and is_ancestor(before, after):
+                      changed, where = changed_between(before, after), "this push to main"
               else:
-                  reason = "synchronize push could not be narrowed safely; selected every case"
-                  pull = event.get("pull_request")
-                  head_object = pull.get("head") if isinstance(pull, dict) else None
-                  before = event.get("before")
-                  after = event.get("after")
-                  head = head_object.get("sha") if isinstance(head_object, dict) else None
-                  shas = (before, after, head)
-                  valid_shas = all(
-                      isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value)
-                      for value in shas
-                  )
-
-                  def git_status(*arguments: str) -> int | None:
-                      try:
-                          result = subprocess.run(
-                              ["git", *arguments],
-                              check=False,
-                              stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL,
-                          )
-                      except OSError:
-                          return None
-                      return result.returncode
-
-                  if not valid_shas:
-                      reason = "synchronize comparison SHAs were missing or malformed; selected every case"
-                  elif after != head:
-                      reason = "synchronize after SHA did not match the PR head; selected every case"
-                  elif any(
-                      git_status("cat-file", "-e", f"{value}^{{commit}}") != 0
-                      for value in (before, after)
-                  ):
-                      reason = "synchronize comparison commits were unavailable; selected every case"
-                  else:
-                      ancestry = git_status("merge-base", "--is-ancestor", before, after)
-                      if ancestry != 0:
-                          reason = "synchronize push was not a verified fast-forward; selected every case"
-                      else:
-                          try:
-                              result = subprocess.run(
-                                  [
-                                      "git",
-                                      "diff",
-                                      "--name-only",
-                                      "--diff-filter=ACDMRTUXB",
-                                      "-z",
-                                      f"{before}..{after}",
-                                  ],
-                                  check=False,
-                                  stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL,
-                              )
-                          except OSError:
-                              result = None
-                          if result is None or result.returncode != 0:
-                              reason = "synchronize diff failed; selected every case"
-                          else:
-                              try:
-                                  changed = [
-                                      item.decode("utf-8")
-                                      for item in result.stdout.split(b"\0")
-                                      if item
-                                  ]
-                              except UnicodeDecodeError:
-                                  changed = []
-                              if not changed:
-                                  reason = "synchronize diff was empty or malformed; selected every case"
-                              elif all(path in provider_only for path in changed):
-                                  selected = fail2ban_cases
-                                  reason = "only stock fail2ban provider files changed in this push"
-                              elif all(path in waf_only for path in changed):
-                                  selected = waf_cases
-                                  reason = "only stock web firewall comparison evidence files changed in this push"
-                              else:
-                                  reason = "shared range or workflow files changed in this push"
+                  base, head = sha_of("base"), sha_of("head")
+                  sound = have(base) and have(head)
+                  if event.get("action") == "synchronize":
+                      # The payload names exactly the commits of this push, and the concurrency
+                      # group above keeps a run for every head, so this run can answer for its
+                      # own push alone.
+                      sound = sound and is_commit_name(before) and after == head
+                      if sound and have(before) and is_ancestor(before, after):
+                          changed, where = changed_between(before, after), "this push"
+                  if sound and not changed:
+                      # Opened or reopened, a push that replaced history, or a push that
+                      # changed no file of its own: the whole pull request, from where it
+                      # left its base.
+                      found = git("merge-base", base, head)
+                      fork = found.stdout.decode("ascii", "replace").strip() if found is not None else ""
+                      if is_commit_name(fork):
+                          changed, where = changed_between(fork, head), "the whole pull request"
+              if changed:
+                  selected, kinds = cases_for(changed)
+                  reason = f"{where} changed " + ("; ".join(kinds) or "no file of the lab or of this workflow")
 
           matrix = json.dumps({"include": selected}, separators=(",", ":"))
           with output_path.open("a", encoding="utf-8") as output:
               output.write(f"matrix={matrix}\n")
+              output.write(f"any={'true' if selected else 'false'}\n")
           with summary_path.open("a", encoding="utf-8") as summary:
-              names = ", ".join(item["case"] for item in selected)
+              names = ", ".join(item["case"] for item in selected) or "none"
               summary.write(f"Selected hosted cases: {names}. Reason: {reason}.\n")
           PY
 
@@ -498,6 +528,7 @@ jobs:
   range-one:
     name: range one's ${{ matrix.case }} path, sealed and watched
     needs: select-cases
+    if: needs.select-cases.outputs.any == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
