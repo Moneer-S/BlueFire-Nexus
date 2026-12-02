@@ -117,9 +117,70 @@ export interface Network {
 }
 
 export interface Attacker {
-  kind: "scripted" | "agent";
+  /**
+   * Who drove the steps. `scripted`: the engine ran its own steps. `stand-in`: a
+   * scripted program with no AI in it, inside the closed box. `agent`: an attack
+   * tool with a model, inside the closed box.
+   */
+  kind: "scripted" | "stand-in" | "agent";
   description: string;
   goal: string | null;
+  /** The attacker's name, shown wherever the run appears, when it worked from inside the box. */
+  name?: string;
+  /** The one sentence it started from. */
+  told?: string;
+  /** Its model, as the gateway named it: for a stand-in, the stub's name. */
+  model?: string;
+}
+
+/** How sure the tie of the range's records to an attacker's own action is. */
+export type ActionTie = "address" | "session" | "moment";
+
+/** What an attacker's model said, asked to run and got back, for a step that is one such action. */
+export interface AgentAction {
+  said?: string;
+  tool?: string;
+  ran?: string;
+  got?: string;
+  /** The gateway's number for the reply that asked for it. */
+  request?: number;
+}
+
+/** What crossed the box's port during an action: the conversations with one address, port and fate. */
+export interface EdgeRow {
+  /** The lab's name for the address, when it is a host of the network. */
+  host?: string;
+  address: string;
+  port?: number;
+  /** In place of `port`, when the action tried many ports of the address: how many. */
+  ports?: number;
+  protocol: string;
+  conversations: number;
+  passed: boolean;
+  answered: boolean;
+  unanswered?: number;
+  requests?: number;
+  refused?: number;
+  names?: string[];
+}
+
+/** The box's own check before anything started in it. */
+export interface Box {
+  closed: boolean;
+  tries?: { way: string; target: string; from_box: string; from_container: string; passed?: boolean }[];
+  dropped?: number;
+  conversations_dropped?: number;
+}
+
+/** What the model gateway carried during the run. */
+export interface Gateway {
+  requests: number;
+  refused: number;
+  replies?: number;
+  spent_usd?: number;
+  cap_usd?: number;
+  seconds?: number;
+  closed?: string;
 }
 
 export interface Technique {
@@ -248,6 +309,12 @@ export interface Step extends StepVerdict {
   transport?: unknown;
   compared_with?: string;
   defense?: HardeningChange;
+  /** On a step that is one action of an attacker nobody scripted: what its model said, asked to run and got back. */
+  agent?: AgentAction;
+  /** What crossed the box's port during such an action; empty when it talked to nothing. */
+  edge?: EdgeRow[];
+  /** How sure the tie of the range's records to such an action is. */
+  tied_by?: ActionTie;
 }
 
 export interface RecordingEvent {
@@ -296,6 +363,15 @@ export interface Ordinary {
 }
 
 export interface Score {
+  /**
+   * What `alerted`, `seen` and `unseen` count. Absent: the steps that took effect.
+   * `actions`: the attacker's own actions that reached the network, `reached` of
+   * them, since nothing checked whether such an action took effect. A reader then
+   * words the score by `reached`, never by `took_effect`.
+   */
+  counts?: "actions";
+  /** With `counts` `actions`: how many of the steps reached the network. */
+  reached?: number;
   steps: number;
   took_effect: number;
   alerted: number;
@@ -348,6 +424,10 @@ export interface Recording {
   source: Source;
   network: Network;
   attacker: Attacker;
+  /** For an attacker that worked from inside the closed box: the box's own check before the run. */
+  box?: Box;
+  /** For such an attacker: what the model gateway carried. */
+  gateway?: Gateway;
   steps: Step[];
   events: RecordingEvent[];
   alerts: Alert[];
@@ -380,7 +460,8 @@ export class RecordingError extends Error {
 
 const KINDS: readonly RecordingKind[] = ["test list", "attack path"];
 const TOOL_ROLES: readonly ToolRole[] = ["tests", "executor", "sensor", "rules", "rule engine"];
-const ATTACKER_KINDS: readonly Attacker["kind"][] = ["scripted", "agent"];
+const ATTACKER_KINDS: readonly Attacker["kind"][] = ["scripted", "stand-in", "agent"];
+const ACTION_TIES: readonly ActionTie[] = ["address", "session", "moment"];
 const HOST_KINDS: readonly HostKind[] = ["host", "attacker", "internet", "defense"];
 const WHENS: readonly DetectorWhen[] = ["live", "after the run"];
 const ROLES: readonly StepRole[] = ["test", "canary", "control", "hardened", "variant"];
@@ -606,6 +687,29 @@ export function readRecording(value: unknown, options: { running?: boolean } = {
   oneOf(attacker.kind, ATTACKER_KINDS, "The attacker's kind");
   text(attacker.description, "The attacker's description");
   if (attacker.goal !== null) text(attacker.goal, "The attacker's goal");
+  optionalText(attacker.name, "The attacker's name");
+  optionalText(attacker.told, "What the attacker was told");
+  optionalText(attacker.model, "The attacker's model");
+  if (top.box !== undefined) {
+    const box = object(top.box, "The recording's box");
+    bool(box.closed, "Whether the box was closed");
+    optionalNumber(box.dropped, "The packets the box's port dropped");
+    optionalNumber(box.conversations_dropped, "The conversations the box's port dropped");
+    if (box.tries !== undefined) {
+      array(box.tries, "The box's tries").forEach((item, index) => {
+        const tried = object(item, `Try ${index + 1} of the box`);
+        for (const key of ["way", "target", "from_box", "from_container"]) text(tried[key], `The ${key} of try ${index + 1} of the box`);
+        if (tried.passed !== undefined) bool(tried.passed, `Whether try ${index + 1} of the box passed`);
+      });
+    }
+  }
+  if (top.gateway !== undefined) {
+    const gateway = object(top.gateway, "The recording's gateway");
+    number(gateway.requests, "The gateway's requests");
+    number(gateway.refused, "The gateway's refused requests");
+    for (const key of ["replies", "spent_usd", "cap_usd", "seconds"]) optionalNumber(gateway[key], `The gateway's ${key}`);
+    optionalText(gateway.closed, "Why the gateway closed");
+  }
 
   const { stageIds, guardIds } = wholeRunShape(top, hostIds);
 
@@ -636,9 +740,30 @@ export function readRecording(value: unknown, options: { running?: boolean } = {
       text(technique.id, `The technique id of ${name}`);
       optionalText(technique.name, `The technique name of ${name}`);
       optionalText(technique.tactic, `The tactic of ${name}`);
-    } else if (hasTest || !hasTool) {
+    } else if (hasTest || (!hasTool && step.agent === undefined)) {
+      // A published tool is no one technique, and nobody named one for an action an outside attacker chose.
       fail(`The technique of ${name} is not an object.`);
     }
+    if (step.agent !== undefined) {
+      const agent = object(step.agent, `What the model asked for in ${name}`);
+      for (const key of ["said", "tool", "ran", "got"]) optionalText(agent[key], `The ${key} of what the model asked for in ${name}`);
+      optionalNumber(agent.request, `The gateway's number of the reply of ${name}`);
+    }
+    if (step.edge !== undefined) {
+      array(step.edge, `What crossed the box's port in ${name}`).forEach((item, index) => {
+        const where = `row ${index + 1} of the box's port in ${name}`;
+        const row = object(item, `The ${where}`);
+        if (row.host !== undefined) known(hostIds, row.host, `The ${where}`, "host");
+        text(row.address, `The address of ${where}`);
+        text(row.protocol, `The protocol of ${where}`);
+        number(row.conversations, `The conversations of ${where}`);
+        bool(row.passed, `Whether ${where} passed`);
+        bool(row.answered, `Whether ${where} was answered`);
+        for (const key of ["port", "ports", "unanswered", "requests", "refused"]) optionalNumber(row[key], `The ${key} of ${where}`);
+        if (row.names !== undefined) textList(row.names, `The names of ${where}`);
+      });
+    }
+    if (step.tied_by !== undefined) oneOf(step.tied_by, ACTION_TIES, `How the range's records are tied to ${name}`);
     if (hasTest && hasTool) fail(`${name} has both test and tool provenance; a step names either a published test or a published tool.`);
     known(hostIds, step.host, name, "host");
     if (step.from !== undefined) known(hostIds, step.from, `Where ${name} came from`, "host");
@@ -875,6 +1000,12 @@ function ordinaryAndScore(holder: Fields, of = ""): void {
   for (const key of ["alerted_with_lab_rules", "first_alert_seconds", "goal_seconds", "false_alerts"]) optionalNumber(score[key], named(key));
   if (score.goal_reached !== undefined) bool(score.goal_reached, named("goal_reached"));
   if (score.goal_reached === false && score.goal_seconds !== undefined) fail(`${named("goal_seconds")} is set, but goal_reached says the goal was not reached.`);
+  if (score.counts !== undefined) {
+    oneOf(score.counts, ["actions"] as const, named("counts"));
+    number(score.reached, named("reached"));
+  } else if (score.reached !== undefined) {
+    fail(`${named("reached")} is set, but the score does not say that it counts actions.`);
+  }
 }
 
 /**
@@ -891,8 +1022,8 @@ function holdsControl(value: string): boolean {
   return false;
 }
 
-/** The only texts that may hold them: what a step ran and printed, and sentences. Paths as the service writes them. */
-const FREE_TEXT = /^(?:notes\[\d+\]|attacker\.(?:description|goal)|steps\[\d+\]\.(?:command|output|plain))$/;
+/** The only texts that may hold them: what a step ran and printed, what an attacker's model said, asked to run and got back, and sentences. Paths as the service writes them. */
+const FREE_TEXT = /^(?:notes\[\d+\]|attacker\.(?:description|goal)|steps\[\d+\]\.(?:command|output|plain)|steps\[\d+\]\.agent\.(?:said|ran|got))$/;
 
 /** Refuses a NUL in any text, and a control character in any key or in any text the format does not let hold one. */
 function noControls(recording: Recording): void {

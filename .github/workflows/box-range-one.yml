@@ -12,6 +12,14 @@ name: box against range one
 # not GitHub's. It prints what the box's checks said, what the stand-in ran, the run's
 # three records as one list by time, where the three agree, and whether the goal was
 # reached. The steps here only install what that command needs and keep what it leaves.
+#
+# Then the run's recording is written from those three records and never from the
+# stand-in's script: each reply of the gateway's record that asked for something to be run
+# is a step, and each defense judges those steps. The app's own validator checks the
+# recording and the lab makes its single page. Last, the verdicts on the stand-in's actions
+# are laid beside those of the same route's steps in a run where the engine ran them
+# itself, and the table is in the job's summary as it came out.
+#
 # Nothing here is an attack tool that somebody else wrote, and nothing is a model. The job
 # holds no secrets and a read-only token.
 #
@@ -24,6 +32,7 @@ on:
     paths:
       - box/**
       - lab/bluefire_lab/range/outside.py
+      - lab/bluefire_lab/range/outside_recording.py
       - lab/bluefire_lab/range/prepared.py
       - lab/bluefire_lab/range/seen.py
       - .github/workflows/box-range-one.yml
@@ -35,8 +44,11 @@ on:
         options: [shop, ssh]
         default: shop
 
+# actions: read lets the last step find and fetch the scripted case's recording, an artifact
+# of this repository's own range one workflow.
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -50,7 +62,9 @@ jobs:
   handed-over:
     name: range one, handed to the stand-in in the box
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # Building the range's images with no cached layers took 13 minutes, the run 20 and writing
+    # its recording 5 more: 40 minutes did not cover the three.
+    timeout-minutes: 55
     env:
       SPEC: lab/range/range-one.yaml
       ROUTE: ${{ inputs.route || 'shop' }}
@@ -96,6 +110,12 @@ jobs:
           echo "LAB=$RUNNER_TEMP/venv/bin/bluefire-lab" >> "$GITHUB_ENV"
           echo "WORK=$RUNNER_TEMP/box-range-one" >> "$GITHUB_ENV"
           docker version
+
+      # Keep the range program's dependencies separate from the app contract it must satisfy.
+      - name: Install the recording validator
+        run: |
+          python3 -m venv "$RUNNER_TEMP/app-venv"
+          "$RUNNER_TEMP/app-venv/bin/pip" install --quiet -e .
 
       # The command below builds the range's images itself when Docker does not hold them.
       # Here they are built first, from the layer cache that range-one.yml keeps, which only
@@ -233,19 +253,94 @@ jobs:
         if: always() && steps.offline.outcome == 'success'
         run: sudo chown -R "$(id -u):$(id -g)" "$WORK"
 
+      # The recording of the run, from its three records: the gateway's record gives the steps,
+      # the record of the box's port what crossed it for each, and the run's folder what the
+      # range's sensors recorded. The handoff file's script is not read. The defenses judge the
+      # steps with the rule engines the run itself used, which the command above left here.
+      - name: Write the recording from the three records
+        run: |
+          engine=$(find "$WORK/zircolite" -maxdepth 2 -type f -name Zircolite)
+          image=$(jq -r '.ecs.network.engine.image // empty' "$WORK/run/manifest.json")
+          "$LAB" range outside "$WORK/run" --gateway "$WORK/records/gateway.jsonl" \
+            --edge "$WORK/records/edge.jsonl" --attacker stand-in --engine "$engine" \
+            ${image:+--suricata-image "$image"} | tee "$WORK/recording.txt"
+
+      # The app refuses a recording that does not follow its format or does not agree with
+      # itself. The page is the app's own live view with this one recording in it.
+      - name: The app accepts the recording, and the lab makes its page
+        run: |
+          "$RUNNER_TEMP/app-venv/bin/python" -c \
+            'import json, sys; from pathlib import Path; from bluefire.recordings import validate_recording; validate_recording(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")))' \
+            "$WORK/run/recording.json"
+          jq -e '
+            .attacker.kind == "stand-in" and .box.closed == true and .gateway.requests > 0
+            and (.steps | length) > 0 and .score.counts == "actions" and .score.reached > 0
+            and all(.steps[]; (.agent.ran | length) > 0 and (.edge | type) == "array"
+                              and .happened.answer == "inconclusive" and (.technique | not))
+          ' "$WORK/run/recording.json" > /dev/null
+          "$LAB" replay "$WORK/run/recording.json" --template bluefire/ui/replay.html \
+            --out "$WORK/run/replay.html"
+
+      # A check that keeps the tying honest. The stand-in types the steps of the scripted route,
+      # so the verdicts on its actions are laid beside those of the same route's case without a
+      # guard in the range one workflow, where the engine runs and tags the steps itself: the
+      # newest run of that workflow on main that still holds the case. That run is of main, so a
+      # pull request that changes how steps are judged is laid beside its base. The table says
+      # which two runs it is of, and a difference does not fail the job: it is reported.
+      - name: Lay the verdicts beside those of the scripted case
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CASE_ARTIFACT: range-one-${{ inputs.route || 'shop' }}-open-run
+        run: |
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow range-one.yml --branch main \
+            --status success --limit 20 --json databaseId --jq '.[].databaseId')
+          found=""
+          for run in $runs; do
+            names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" \
+              --jq '.artifacts[] | select(.expired | not) | .name')
+            if grep -qx "$CASE_ARTIFACT" <<< "$names"; then
+              found=$run
+              break
+            fi
+          done
+          if [ -z "$found" ]; then
+            echo "No green run of range one on main still holds $CASE_ARTIFACT: nothing to lay beside." \
+              | tee "$WORK/beside.md"
+            exit 0
+          fi
+          gh run download "$found" --repo "$GITHUB_REPOSITORY" -n "$CASE_ARTIFACT" -D "$RUNNER_TEMP/scripted"
+          "$LAB" range outside-beside "$WORK/run/recording.json" "$RUNNER_TEMP/scripted/run/recording.json" \
+            --out "$WORK/beside.md"
+
       - name: Summary
         if: always()
         run: |
           echo "Route: $ROUTE, typed by the stand-in in the box. No guard." >> "$GITHUB_STEP_SUMMARY"
           if [ -f "$WORK/summary.md" ]; then cat "$WORK/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f "$WORK/recording.txt" ]; then
+            {
+              echo "### The recording from the three records"
+              echo
+              echo '```'
+              cat "$WORK/recording.txt"
+              echo '```'
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$WORK/beside.md" ]; then cat "$WORK/beside.md" >> "$GITHUB_STEP_SUMMARY"; fi
 
-      - name: Upload the three records, the list and the run's summaries
+      - name: Upload the three records, the list, the recording and the run's summaries
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: box-range-one-records
           path: |
             ${{ runner.temp }}/box-range-one/summary.md
+            ${{ runner.temp }}/box-range-one/recording.txt
+            ${{ runner.temp }}/box-range-one/beside.md
+            ${{ runner.temp }}/box-range-one/run/recording.json
+            ${{ runner.temp }}/box-range-one/run/replay.html
+            ${{ runner.temp }}/box-range-one/run/outside-actions.json
             ${{ runner.temp }}/box-range-one/records
             ${{ runner.temp }}/box-range-one/box/box.log
             ${{ runner.temp }}/box-range-one/box/console.log
