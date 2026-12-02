@@ -287,6 +287,11 @@ test("the service serves the interface, and its main screens open on a fresh wor
   await page.getByRole("link", { name: "Detection Lab", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Detection Lab", exact: true })).toBeVisible();
 
+  // The service's own answer: no scoreboard ships yet, and the page says so.
+  await page.getByRole("link", { name: "Scoreboard", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Scoreboard", exact: true })).toBeVisible();
+  await expect(page.getByText("No scoreboard has been recorded yet.")).toBeVisible();
+
   await page.getByRole("link", { name: "Compare", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Compare runs", exact: true })).toBeVisible();
 

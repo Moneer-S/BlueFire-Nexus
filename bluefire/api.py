@@ -448,6 +448,10 @@ class BlueFireRequestHandler(BaseHTTPRequestHandler):
         if path == f"{API_PREFIX}/scenarios":
             self._dispatch(lambda: self.platform_server.service.scenarios())
             return
+        if path == f"{API_PREFIX}/scoreboard":
+            if self._routes._management_query_free():
+                self._dispatch(lambda: self.platform_server.service.scoreboard())
+            return
         delta_request = self._routes._recording_delta_request(path)
         if delta_request is not None:
             valid, delta_id = delta_request
@@ -1403,6 +1407,7 @@ class BlueFireRequestHandler(BaseHTTPRequestHandler):
             f"{API_PREFIX}/catalog",
             f"{API_PREFIX}/build-info",
             f"{API_PREFIX}/scenarios",
+            f"{API_PREFIX}/scoreboard",
         }:
             self._method_not_allowed("GET")
             return

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -332,9 +333,9 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     ]
     defense_gate = named_step(job, "Every defense has a complete or measured incomplete result")["run"]
     recording_gate = named_step(job, "Every step is scored, and the recording plays")["run"]
-    fail2ban_gate = named_step(job, "The stock fail2ban result and ordinary cost were observed")
-    legacy_waf_gate = named_step(job, "The web firewall and its audit evidence were observed")
-    waf_gate = named_step(job, "The WAF level result and ordinary cost were observed")
+    transport_gate = named_step(job, "Later tests reached web through their opened SSH door")["run"]
+    guards_gate = named_step(job, "Each guard is in the manifest with its cost to ordinary work")["run"]
+    summary = named_step(job, "Summary")["run"]
     upload = named_step(job, "Upload the run")["with"]
 
     assert 'echo "OUT=$RUNNER_TEMP/range-one-$CASE"' in install
@@ -347,15 +348,15 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert '--web-firewall-mode "$WEB_FIREWALL"' in run
     assert '--web-firewall-paranoia-level "$WEB_FIREWALL_PL"' in run
     assert '--fail2ban-mode "$FAIL2BAN"' in run
-    assert fail2ban_gate["if"] == "matrix.fail2ban == 'sshd'"
-    assert "range_fail2ban.py \\" in fail2ban_gate["run"]
-    assert '"$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/fail2ban-cost.json"' in fail2ban_gate["run"]
-    assert legacy_waf_gate["if"] == "matrix.waf_comparison == false"
-    assert waf_gate["if"] == "matrix.waf_comparison == true"
-    assert "range_waf_levels.py \\" in waf_gate["run"]
-    assert '"$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/waf-level-cost.json"' in waf_gate["run"]
     assert "--build-context range-build" in run
     assert 'range_path_case.py "$CASE" "$OUT/run/manifest.json"' in path_gate
+    assert '"$CASE" "$OUT/run/manifest.json" --transport' in transport_gate
+    assert '"$OUT/run/raw/hosts/web/var/log/auth.log"' in transport_gate
+    assert '"$CASE" "$OUT/run/manifest.json" --guards' in guards_gate
+    # What a guard cost ordinary work is the lab's own measurement, in the manifest and guards.md:
+    # no step of the workflow computes it or writes a cost file.
+    assert "for part in path guards plants activity score defense packets seal; do" in summary
+    assert not [step["name"] for step in job["steps"] if "cost.json" in step.get("run", "")]
     assert '.result == "sealed"' in delivery_gate
     assert ".plants.passed == true" in delivery_gate
     assert ".judged == false" in defense_gate
@@ -378,11 +379,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "The defense saw every mark and every line, and every plant is in place",
         "Every packet capture is reconciled and bounded",
         "Every job of the ordinary activity ran and reached the archive",
-        "The SSH response and ordinary cost were observed",
-        "The stock fail2ban result and ordinary cost were observed",
-        "The web firewall and its audit evidence were observed",
-        "The WAF level result and ordinary cost were observed",
-        "Ordinary browsing responses and refusals were measured",
+        "Each guard is in the manifest with its cost to ordinary work",
         "Every archived event and alert is an ECS line, and the ordinary day is scored",
         "Every step is scored, and the recording plays",
         "Every defense has a complete or measured incomplete result",
@@ -740,7 +737,7 @@ def test_opened_and_reopened_pull_requests_select_by_the_whole_pull_request(
         "lab/tests/test_range_path_case_gate.py",
         [
             "lab/tests/test_range_fail2ban.py",
-            "lab/tests/test_range_waf_levels_gate.py",
+            "lab/tests/test_range_modsecurity.py",
             "lab/tests/conftest.py",
         ],
         "lab/tests/fixtures/range/ecs/run.json",
@@ -786,17 +783,10 @@ def test_push_outside_the_lab_starts_no_case_in_a_pull_request_that_changed_the_
     assert selected_matrix(tmp_path) == {"include": []}
 
 
-@pytest.mark.parametrize(
-    "changed_path",
-    [
-        "lab/bluefire_lab/range/fail2ban.py",
-        "lab/tests/range_fail2ban.py",
-    ],
-)
-def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, changed_path: str) -> None:
+def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
-        changed_path,
+        "lab/bluefire_lab/range/fail2ban.py",
         message="[skip ci] does not skip changed-file selection",
     )
 
@@ -804,19 +794,20 @@ def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, 
     assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
 
 
-@pytest.mark.parametrize(
-    "changed_path",
-    [
-        "lab/bluefire_lab/range/modsecurity.py",
-        "lab/tests/range_web_firewall.py",
-        "lab/tests/range_waf_levels.py",
-    ],
-)
-def test_web_firewall_only_push_selects_only_the_four_short_cases(tmp_path: Path, changed_path: str) -> None:
-    result = run_case_selector(tmp_path, changed_path)
+def test_web_firewall_only_push_selects_only_the_four_short_cases(tmp_path: Path) -> None:
+    result = run_case_selector(tmp_path, "lab/bluefire_lab/range/modsecurity.py")
 
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {"include": SHORT_CASES}
+
+
+def test_every_single_file_that_the_table_names_exists() -> None:
+    # A row that still names a removed file is the next contributor's wrong example.
+    table = case_selector_source().split("table = (", 1)[1].split("if not {case for row in table", 1)[0]
+    named = re.findall(r'"((?:lab|\.github)/[^"*]+)"', table)
+
+    assert "lab/bluefire_lab/range/fail2ban.py" in named and "lab/range/seal-check.yaml" in named
+    assert [name for name in named if not (ROOT / name).is_file()] == []
 
 
 @pytest.mark.parametrize(
@@ -867,7 +858,7 @@ def test_moved_file_counts_under_both_of_its_names(tmp_path: Path) -> None:
 def test_provider_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
-        "lab/tests/range_fail2ban.py",
+        "lab/bluefire_lab/range/fail2ban.py",
         prior_changed_path="lab/bluefire_lab/range/build.py",
     )
 
@@ -893,7 +884,7 @@ def test_push_with_shared_and_provider_changes_adds_the_cases_of_both(tmp_path: 
 def test_waf_gate_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
-        "lab/tests/range_waf_levels.py",
+        "lab/bluefire_lab/range/modsecurity.py",
         prior_changed_path="lab/bluefire_lab/range/engine.py",
     )
 
@@ -905,7 +896,7 @@ def test_mixed_provider_groups_add_the_cases_of_both(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
         [
-            "lab/tests/range_waf_levels.py",
+            "lab/bluefire_lab/range/modsecurity.py",
             "lab/bluefire_lab/range/fail2ban.py",
         ],
     )
