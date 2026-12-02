@@ -1422,8 +1422,9 @@ The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 | `agreement` | object | Where the runs agreed. See below. |
 
 A guard is listed with its case, not once for the whole scoreboard, because
-two cases can word one guard differently: the web firewall has one id, and its
-name gives the paranoia level, which is 1 in some cases and 2 in others.
+two cases can set one guard differently: the web firewall has one id and one
+name in every case, and its `plain` gives the paranoia level, which is 1 in
+some cases and 2 in others, with `stock` true at level 1 and false at level 2.
 
 A case's runs are in the order of their `repeat`, the repeat index of the job
 that made each. A sentence of `agreement` that says "run 2" means the run

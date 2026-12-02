@@ -78,6 +78,7 @@
 .sb-band { display: grid; grid-template-columns: 216px repeat(2, minmax(0, 1fr)); gap: 0 26px; padding: 9px 0 10px; border-top: 1px solid var(--sb-line); }
 .sb-band-guard h3 { margin: 3px 0 5px; font-size: 15.5px; font-weight: 650; line-height: 1.25; letter-spacing: -0.01em; text-wrap: balance; }
 .sb-band.is-open .sb-band-guard h3 { color: var(--sb-muted-strong); }
+.sb-band-tag { color: var(--sb-muted-strong); font-weight: 500; }
 .sb-guard-plain { margin: 0 0 4px; color: var(--sb-muted); font-size: 12px; line-height: 1.35; }
 .sb-case { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 0 16px; min-width: 0; }
 .sb-case.is-absent { display: block; }
@@ -98,7 +99,11 @@
 .sb-cost-line.is-none { color: var(--sb-muted); font-size: 12.5px; font-weight: 400; letter-spacing: 0; }
 .sb-cost-line span { color: var(--sb-muted-strong); }
 .sb-cost-guard + .sb-cost-guard { margin-top: 8px; }
+/* Two guards: each one's costs hang from its name on a rule of their own, so a name heads its own costs and never reads as the end of the other's. */
+.sb-cost-guard.is-named { margin-top: 4px; padding: 1px 0 2px 9px; border-left: 2px solid var(--sb-line-strong); }
+.sb-cost-guard.is-named + .sb-cost-guard.is-named { margin-top: 10px; }
 .sb-cost-of { margin: 2px 0 0; color: var(--sb-text-soft); font-size: 12px; font-weight: 650; }
+.sb-cost-guard.is-named .sb-cost-of { margin: 0 0 1px; color: var(--sb-text); font-size: 9.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
 /* Under the outcome: whether the runs of the case agreed. Runs that were not stopped at the same step, or did not
    end the same, are said nearly as large as the outcome; a difference that is no verdict is said smallest. */
 .sb-agree { margin: 2px 0 0; color: var(--sb-muted-strong); font-size: 12px; }
@@ -191,6 +196,9 @@
 .sb-change-run b { color: var(--sb-text); font-weight: 650; }
 .sb-change-cost { color: var(--sb-amber-soft); font-weight: 700; }
 .sb-change-cost.is-zero { color: var(--sb-muted-strong); font-weight: 400; }
+/* Where the runs with the change differed, as a door's head says it of the runs without. */
+.sb-change-note { margin: 5px 0 0; color: var(--sb-text-soft); font-size: 12.5px; overflow-wrap: anywhere; }
+.sb-change-note.is-minor { color: var(--sb-muted); font-size: 11.5px; }
 .sb-left-out { margin: 0; padding-left: 18px; color: var(--sb-muted-strong); font-size: 13px; }
 
 /* A laptop's width: the second run of a band goes under the first. */
