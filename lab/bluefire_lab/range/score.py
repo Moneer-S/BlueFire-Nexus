@@ -1498,8 +1498,11 @@ def path_score(
     picked: list[tuple],
     alert_level: int,
     out: Path,
+    rules_raised: str = "",
 ) -> dict:
-    """What the defense made of each step of the path, the race, and how the run's clocks agree."""
+    """What the defense made of each step of the path, the race, and how the run's clocks agree.
+
+    `rules_raised` says which of the manager's stock rules the run raised, when it raised any."""
 
     scored = []
     started = {stretch.step for stretch in steps}
@@ -1606,8 +1609,8 @@ def path_score(
             "only through what they leave in the logs and files the agents watch.",
             "Snoopy misses the first program of each docker exec, the published sh -c itself, which is the "
             "step's command.",
-            "The defense is the stock Wazuh rules with the lab's agent configuration (its diff is in the "
-            "manifest). One run is one sample: variation between runs is not yet shown.",
+            f"The defense is the stock Wazuh rules{rules_raised} with the lab's agent configuration (its diff "
+            "is in the manifest). One run is one sample: variation between runs is not yet shown.",
         ],
     }
 
@@ -2372,6 +2375,7 @@ def record(
     locks: dict[str, dict[str, str]] | None = None,
     packet_capture: dict | None = None,
     suricata_image: str | None = None,
+    rules_raised: str = "",
 ) -> tuple[dict, dict | None]:
     """Write events.ecs.ndjson and alerts.ecs.ndjson from the manager's copied logs, and score the run.
 
@@ -2391,6 +2395,8 @@ def record(
     set is evaluated only from files of the run's folder that have them.
     `packet_capture` is the retained manifest section and `suricata_image` the
     already-present pinned image used for its rule-independent and per-set passes.
+    `rules_raised` says which of the manager's stock rules the run raised, for the
+    note that names the defense; a run that raised none leaves it empty.
     """
 
     section: dict = {
@@ -2472,7 +2478,9 @@ def record(
         result = ordinary_day(alerts, [p[:2] for p in picked], counts, alert_level, jobs, activity_record)
         result["unattributed events by host and source"] = dict(sorted(unattributed.items()))
         if path and path.get("steps"):
-            result["path"] = path_score(path, steps, events, found, alerts, picked, alert_level, out)
+            result["path"] = path_score(
+                path, steps, events, found, alerts, picked, alert_level, out, rules_raised
+            )
             written = []
             for step_record in path["steps"]:
                 scored = next(s for s in result["path"]["steps"] if s["id"] == step_record["id"])
@@ -2719,7 +2727,8 @@ def summary(manifest: dict) -> str:
             f"{name} {n['runs']} {'run' if n['runs'] == 1 else 'runs'} ({n['archived runs']} in the archive)"
             for name, n in runs.items()
         )
-        + ", the stock rules raised these alerts on the shop's own work. False alerts are the distinct "
+        + f", the stock rules{wazuh.but_for_raised(manifest.get('defense'))} raised these alerts on the "
+        "shop's own work. False alerts are the distinct "
         f"rules at level {level} or higher among alerts on ordinary events; rules from level "
         f"{score['for_review_from']} to {level - 1} are for review, and never added to them.",
         "",
@@ -2802,7 +2811,8 @@ def _rule_words(manifest: dict, defense: dict) -> str:
     for rules in defense["rules"]:
         if rules == WAZUH_RULES:
             version = (manifest.get("defense") or {}).get("wazuh_version")
-            said.append(f"Wazuh{' ' + version if version else ''} stock rules, {LIVE}")
+            raised = wazuh.but_for_raised(manifest.get("defense"))
+            said.append(f"Wazuh{' ' + version if version else ''} stock rules{raised}, {LIVE}")
             continue
         entry = sets.get(rules) or {}
         repo, _, commit = str(entry.get("source") or rules).partition("@")

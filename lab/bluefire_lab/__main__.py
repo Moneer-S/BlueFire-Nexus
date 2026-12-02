@@ -16,6 +16,7 @@ from .range import outside as range_outside
 from .range import outside_recording as range_outside_recording
 from .range import retain as range_retain
 from .range import retained as range_retained
+from .range import scoreboard as range_scoreboard
 from .range import seen as range_seen
 
 
@@ -176,6 +177,14 @@ def main(arguments: list[str] | None = None) -> int:
         help="an exact context previously written by range render and baked for these guard modes",
     )
     bringing.add_argument(
+        "--wazuh-raised-rules",
+        type=Path,
+        metavar="FILE",
+        help='a local rules file that raises stock Wazuh rules with overwrite="yes" and adds none, such as '
+        "lab/rules/wazuh-raised/raised_rules.xml: the manager loads it, and the run's records name the "
+        "defense for what it then is; without it the manager runs its stock rules",
+    )
+    bringing.add_argument(
         "--plant",
         choices=range_engine.PLANTS,
         help="plant one break, to show that the seal catches it; the run then fails",
@@ -292,6 +301,13 @@ def main(arguments: list[str] | None = None) -> int:
         default=range_modsecurity.DETECTION,
         help="bind this context to detection or blocking mode (default: detection)",
     )
+    rendering.add_argument(
+        "--wazuh-raised-rules",
+        type=Path,
+        metavar="FILE",
+        help="render this local rules file, which raises stock Wazuh rules and adds none, into the manager's "
+        "image; default: none, the stock rules",
+    )
     locking = actions.add_parser(
         "lock",
         help="fetch the published files the spec's hosts carry and the files of its public rule sets, each at "
@@ -333,6 +349,32 @@ def main(arguments: list[str] | None = None) -> int:
         "--case",
         metavar="NAME",
         help="the name of the run's case, for a folder whose run was given none",
+    )
+    boarding = actions.add_parser(
+        "scoreboard",
+        help="write the scoreboard of the cases of one workflow run: what stopped the attacker in each run "
+        "of each case, what each defense made of each step, and where repeated runs agreed; starts nothing",
+    )
+    boarding.add_argument(
+        "paths",
+        type=Path,
+        nargs="+",
+        help="run folders, scoreboards written earlier, or folders that hold either up to two folders deep",
+    )
+    boarding.add_argument("--out", type=Path, required=True, help="the scoreboard file to write")
+    boarding.add_argument(
+        "--cases",
+        metavar="NAMES",
+        help="the cases the workflow run was to have, in order and joined by commas: a case with no run is "
+        "then listed with none, and a run of any other case is refused",
+    )
+    boarding.add_argument(
+        "--repeats", type=int, choices=(1, 2, 3), help="how many runs of each case were to be made"
+    )
+    boarding.add_argument("--repository", help="the repository of the workflow run, as owner/name")
+    boarding.add_argument("--commit", help="the commit the workflow run tested")
+    boarding.add_argument(
+        "--summary", type=Path, help="a file to add the scoreboard's summary to, as Markdown"
     )
     retaining = actions.add_parser(
         "retain",
@@ -403,6 +445,16 @@ def main(arguments: list[str] | None = None) -> int:
                 suricata_image=options.suricata_image,
                 **({"case": options.case} if options.case is not None else {}),
             )
+        if options.action == "scoreboard":
+            return range_scoreboard.main(
+                options.paths,
+                options.out,
+                cases=options.cases,
+                repeats=options.repeats,
+                repository=options.repository,
+                commit=options.commit,
+                summary=options.summary,
+            )
         if options.action == "retain":
             return range_retain.main(options.run, options.spec, options.out)
         if options.action == "rejudge":
@@ -415,12 +467,14 @@ def main(arguments: list[str] | None = None) -> int:
                 suricata_image=options.suricata_image,
             )
         if options.action == "render":
+            raised = {"wazuh_raised_rules": options.wazuh_raised_rules} if options.wazuh_raised_rules else {}
             return range_engine.render(
                 options.spec,
                 options.out,
                 ssh_response_mode=options.ssh_response_mode,
                 fail2ban_mode=options.fail2ban_mode,
                 web_firewall_mode=options.web_firewall_mode,
+                **raised,
             )
         if options.action == "lock":
             return range_engine.lock(options.spec)
@@ -433,11 +487,13 @@ def main(arguments: list[str] | None = None) -> int:
             response_options["fail2ban_mode"] = options.fail2ban_mode
         if options.build_context is not None:
             response_options["build_context"] = options.build_context
-        if options.case is not None:
-            response_options["case"] = options.case
         if options.outside_attacker is not None:
             response_options["outside_attacker"] = options.outside_attacker
             response_options["outside_attacker_seconds"] = options.outside_attacker_seconds
+        if options.wazuh_raised_rules is not None:
+            response_options["wazuh_raised_rules"] = options.wazuh_raised_rules
+        if options.case is not None:
+            response_options["case"] = options.case
         return range_engine.run(
             options.spec,
             options.out,
