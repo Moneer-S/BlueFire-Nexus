@@ -7,8 +7,8 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type RecordingSummary } from "../src/lib/api";
 import {
-  changesAgainst, costOf, guardRows, NOT_MEASURED, priceOf, readScoreboard, repeatsWords, stepsWords, stopLines, stopWords, turnWords,
-  type BoardCase, type BoardRun, type RunDefense, type Scoreboard,
+  changesAgainst, costView, guardRows, NOT_MEASURED, priceOf, readScoreboard, repeatsWords, stepsWords, stopLines, stopWords, turnWords,
+  type BoardCase, type BoardRun, type GuardCost, type RunDefense, type Scoreboard,
 } from "../src/lib/scoreboard";
 import { RecordedRunPage } from "../src/pages/RecordedRun";
 import { ScoreboardPage } from "../src/pages/Scoreboard";
@@ -68,7 +68,13 @@ const openRun: BoardRun = {
   ],
 };
 
-function lockRun(id: string, measured: boolean): BoardRun {
+/** A lock's cost in one run, in the words the lab writes one: the count, and how long the run's ordinary day lasted. */
+function lockCost(refused: number, tried: number, minutes: string): GuardCost {
+  const counted = refused ? `${refused} of the ${tried} ordinary visitors from the street were refused` : `None of the ${tried} ordinary visitors from the street was refused`;
+  return { guard: "lock", plain: `${counted} in the ${minutes} minutes of this run's ordinary day.`, ordinary: [{ what: "visitors from the street", tried, refused }] };
+}
+
+function lockRun(id: string, measured: boolean, cost: GuardCost = lockCost(5, 23, "4.5")): BoardRun {
   return {
     run_id: id,
     recording_sha256: "b".repeat(64),
@@ -82,7 +88,7 @@ function lockRun(id: string, measured: boolean): BoardRun {
       { id: "y2", stage: "yard", happened: "blocked", verdicts: stopped },
     ],
     not_reached: ["d3", "y3"],
-    guard_costs: measured ? [{ guard: "lock", plain: "5 of 23 ordinary visitors were refused.", ordinary: [{ what: "Visitors at the front door", tried: 23, refused: 5 }] }] : [],
+    guard_costs: measured ? [cost] : [],
     defenses: [live({ seen: 2 }), later({ seen: 2 })],
   };
 }
@@ -199,11 +205,25 @@ describe("what the scoreboard's words say", () => {
     ]);
   });
 
-  it("reads a cost that was not measured as not measured, never as none", () => {
-    const board = house(), runs = caseOf(board, "door-lock").runs;
-    expect(costOf(runs[0] as BoardRun, "lock")).toMatchObject({ measured: true, plain: "5 of 23 ordinary visitors were refused." });
-    expect(costOf(runs[1] as BoardRun, "lock")).toEqual({ measured: false, plain: NOT_MEASURED, lines: [] });
+  it("reads a cost that was not measured as not measured, never as none, and a count the file lacks as not counted", () => {
+    const kase = caseOf(house(), "door-lock");
+    expect(costView({ ...kase, runs: [lockRun("one", false)] }, "lock")).toEqual({ measured: false, counts: [{ run: null, text: NOT_MEASURED }], said: [] });
     expect(NOT_MEASURED).toBe("Not measured in this run");
+    const uncounted = lockRun("two", true, { guard: "lock", ordinary: [{ what: "visitors from the street", tried: 23 }] });
+    expect(costView({ ...kase, runs: [uncounted] }, "lock")).toEqual({ measured: true, counts: [{ run: null, text: "23 ordinary visitors, refusals not counted" }], said: [] });
+  });
+
+  it("says the file's cost sentences once only where they differ in nothing but the length of the day, and keeps that length", () => {
+    const kase = caseOf(house(), "door-lock");
+    const same = [lockRun("a", true, lockCost(0, 12, "5.0")), lockRun("b", true, lockCost(0, 12, "5.0"))];
+    expect(costView({ ...kase, runs: same }, "lock").said).toEqual([{ run: null, text: "None of the 12 ordinary visitors from the street was refused in each run's ordinary day (5.0 minutes each)." }]);
+    // The same counts, told with a different reason: each run's sentence by itself.
+    const reasons = same.map((run, index) => ({ ...run, guard_costs: [{ ...lockCost(0, 12, "5.0"), plain: `None of the 12 ordinary visitors was refused: the lock was oiled ${index ? "twice" : "once"}.` }] }));
+    expect(costView({ ...kase, runs: reasons }, "lock")).toEqual({
+      measured: true,
+      counts: [{ run: null, text: "0 of 12 ordinary visitors refused, in each of 2 runs" }],
+      said: [{ run: 1, text: "None of the 12 ordinary visitors was refused: the lock was oiled once." }, { run: 2, text: "None of the 12 ordinary visitors was refused: the lock was oiled twice." }],
+    });
   });
 
   it("says whether the runs of a case agreed, and says a difference that is only a level smaller than any other", () => {
@@ -364,6 +384,18 @@ async function band(name: string): Promise<HTMLElement> {
   return article;
 }
 
+/** What one case of a band says it cost ordinary work, line by line as a reader reads it: the case whose way in was tried first. */
+function costLines(article: HTMLElement, stage: string): string[] {
+  const words = within(article).getByText(`${stage} tried first`).parentElement as HTMLElement;
+  const cost = within(words).getByText("What it cost ordinary work").parentElement as HTMLElement;
+  return Array.from(cost.querySelectorAll("p"), (line) => line.textContent ?? "");
+}
+
+/** A fence's cost in one run, in the words the lab writes one. */
+function fenceCost(tried: number, minutes: string): GuardCost {
+  return { guard: "fence", plain: `None of the ${tried} ordinary deliveries to the gate from the street was refused in the ${minutes} minutes of this run's ordinary day.`, ordinary: [{ what: "deliveries to the gate from the street", tried, refused: 0 }] };
+}
+
 describe("the scoreboard page", () => {
   it("says that no scoreboard has been recorded when none ships", async () => {
     mount(null);
@@ -390,12 +422,13 @@ describe("the scoreboard page", () => {
     expect(within(locked).getByText("The attacker did not reach its goal")).toBeInTheDocument();
     expect(within(locked).getByText("A lock on the front door stopped step 2 at the front door and step 2 at the back yard.")).toBeInTheDocument();
     expect(within(locked).getByText("After the stop at the front door the attacker turned to the back yard.")).toBeInTheDocument();
-    expect(within(locked).getAllByText("5 of 23 ordinary visitors were refused.")).toHaveLength(2);
+    expect(within(locked).getAllByText("5 of 23 ordinary visitors refused")).toHaveLength(2);
+    expect(within(locked).getByText("not measured")).toBeInTheDocument();
     expect(within(locked).getByText("3 runs: the same stops and the same outcome in each")).toBeInTheDocument();
     // The back yard first: one run, the goal reached, the cost not measured.
     expect(within(locked).getByText("The attacker reached its goal")).toBeInTheDocument();
     expect(within(locked).getByText("01:30.0 into the run")).toBeInTheDocument();
-    expect(within(locked).getAllByText("Not measured in this run")).toHaveLength(2);
+    expect(within(locked).getByText("Not measured in this run")).toBeInTheDocument();
     expect(within(locked).getByText("Run once")).toBeInTheDocument();
     // A run opens in the live view at its stop only where its recording is kept.
     expect(within(locked).getByRole("link", { name: "Open run 1 at the stop" })).toHaveAttribute("href", `/runs/recorded/lock-run-1/${"b".repeat(64)}?step=y2&at=0.97&paused=1`);
@@ -414,6 +447,62 @@ describe("the scoreboard page", () => {
     expect(within(fenced).getByText(LEVEL)).toBeInTheDocument();
     expect(within(fenced).getByText("Not measured in these runs")).toBeInTheDocument();
     expect(within(fenced).getByText("Not run with this guard in this range.")).toBeInTheDocument();
+  });
+
+  it("says a cost that every run counted alike once, in figures, and the file's sentence once with each run's ordinary day", async () => {
+    const board = house();
+    caseOf(board, "door-lock").runs = [lockRun("lock-run-1", true, lockCost(5, 23, "4.5")), lockRun("lock-run-2", true, lockCost(5, 23, "5.0")), lockRun("lock-run-3", true, lockCost(5, 23, "4.84"))];
+    mount(board);
+    expect(costLines(await band("A lock on the front door"), "The front door")).toEqual([
+      "What it cost ordinary work",
+      "5 of 23 ordinary visitors refused, in each of 3 runs",
+      "5 of the 23 ordinary visitors from the street were refused in each run's ordinary day (4.5, 5.0 and 4.84 minutes in runs 1, 2 and 3).",
+    ]);
+  });
+
+  it("says each run's cost by itself where the runs counted differently, each with its own sentence", async () => {
+    const board = house();
+    caseOf(board, "door-lock").runs = [lockRun("lock-run-1", true, lockCost(5, 23, "12.27")), lockRun("lock-run-2", true, lockCost(0, 12, "5.0")), lockRun("lock-run-3", false)];
+    mount(board);
+    expect(costLines(await band("A lock on the front door"), "The front door")).toEqual([
+      "What it cost ordinary work",
+      "Run 1: 5 of 23 ordinary visitors refused",
+      "Run 2: 0 of 12 ordinary visitors refused",
+      "Run 3: not measured",
+      "Run 1. 5 of the 23 ordinary visitors from the street were refused in the 12.27 minutes of this run's ordinary day.",
+      "Run 2. None of the 12 ordinary visitors from the street was refused in the 5.0 minutes of this run's ordinary day.",
+    ]);
+  });
+
+  it("names each of two guards over its own cost", async () => {
+    const board = house();
+    const both = caseOf(board, "door-both");
+    const one = fenceRun("both-run-1", "d2"), two = fenceRun("both-run-2", "d2");
+    one.guard_costs = [lockCost(0, 12, "2.5"), fenceCost(30, "2.5")];
+    two.guard_costs = [lockCost(0, 12, "2.75"), fenceCost(33, "2.75")];
+    both.runs = [one, two];
+    both.agreement = { runs: 2, same_stops: true, same_goal: true, same_verdicts: true, differences: [] };
+    mount(board);
+    expect(costLines(await band("A lock on the front door and A fence round the house"), "The front door")).toEqual([
+      "What it cost ordinary work",
+      "A lock on the front door",
+      "0 of 12 ordinary visitors refused, in each of 2 runs",
+      "None of the 12 ordinary visitors from the street was refused in each run's ordinary day (2.5 and 2.75 minutes in runs 1 and 2).",
+      "A fence round the house",
+      "Run 1: 0 of 30 ordinary deliveries to the gate refused",
+      "Run 2: 0 of 33 ordinary deliveries to the gate refused",
+      "Run 1. None of the 30 ordinary deliveries to the gate from the street was refused in the 2.5 minutes of this run's ordinary day.",
+      "Run 2. None of the 33 ordinary deliveries to the gate from the street was refused in the 2.75 minutes of this run's ordinary day.",
+    ]);
+  });
+
+  it("says a cost that no run measured as not measured, never as 0", async () => {
+    mount(house());
+    expect(costLines(await band("A lock on the front door"), "The back yard")).toEqual(["What it cost ordinary work", "Not measured in this run"]);
+    expect(costLines(await band("A fence round the house"), "The front door")).toEqual(["What it cost ordinary work", "Not measured in these runs"]);
+    expect(costLines(await band("A lock on the front door and A fence round the house"), "The front door")).toEqual([
+      "What it cost ordinary work", "A lock on the front door", "Not measured in this run", "A fence round the house", "Not measured in this run",
+    ]);
   });
 
   it("says once, at the top, when the app keeps none of the board's recordings, and says no guard once for a run with none", async () => {
