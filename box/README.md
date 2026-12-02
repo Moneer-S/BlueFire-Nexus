@@ -326,13 +326,17 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   connection, and cuts off every reply still coming from the upstream. Each
   request then gets its lines as on any other way out: one whose bytes stopped
   short is refused (503, `stopped`) with the bytes that came, one still
-  waiting to go out is refused, and a reply cut off, streaming or not, is
-  written with what arrived and costs what was held for it. So are requests on
-  connections the kernel had taken and the gateway not yet. A handler still
-  writing to a box that does not read after 5 seconds is cut off from the box
-  too. The last line, `stopped`, says what was spent, what is still held
-  (nothing, when every handler finished) and how many handlers had not
-  finished.
+  waiting to go out is refused, one whose connection to the upstream is still
+  being set up, its TLS handshake included, is cut off there and costs
+  nothing, and a reply cut off, streaming or not, is written with what
+  arrived and costs what was held for it. So are requests on connections the
+  kernel had taken and the gateway not yet. A handler still writing to a box
+  that does not read after 5 seconds is cut off from the box too. The last
+  line, `stopped`, says what was spent, what is still held (nothing, when
+  every handler finished) and how many handlers had not finished: a handler
+  still in a wait that a stop cannot cut short, such as a lookup of the
+  upstream's name, 10 seconds after the stop, is counted there, with what it
+  holds.
 - **The operator's fields cannot undo a limit.** The fields the operator puts
   on every request (`--add`) may not be fields that a request carries or that
   the gateway refuses, nor have anywhere in them a field whose name says how

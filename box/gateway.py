@@ -47,6 +47,7 @@ import re
 import secrets
 import signal
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -600,15 +601,42 @@ class Gateway:
             self.state.wake.notify_all()
         return hold.cost, hold.cost > hold.most
 
-    def connected(self) -> http.client.HTTPConnection:
-        """A connection to the upstream. No wait on it is longer than the time the run has left."""
+    def connected(self, handler) -> http.client.HTTPConnection:
+        """A connection to the upstream for `handler`. No wait on it is longer than the time the run has
+        left. Its socket is known to the handler before it connects, and again before its TLS
+        handshake, so that a stop can cut off either; when the gateway is stopping, it raises."""
 
         target = urllib.parse.urlsplit(self.settings.upstream)
         secure = target.scheme == "https"
+        host, port = target.hostname, target.port or (443 if secure else 80)
         wait = max(0.01, min(self.settings.upstream_timeout, self.left()))
-        connection = (http.client.HTTPSConnection if secure else http.client.HTTPConnection)(
-            target.hostname, target.port or (443 if secure else 80), timeout=wait)
-        connection.connect()
+        failed: OSError = OSError(f"no address for {host}")
+        for family, kind, proto, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+            plain = socket.socket(family, kind, proto)
+            try:
+                plain.settimeout(wait)
+                self.reaching(handler, plain)
+                plain.connect(address)
+                break
+            except OSError as error:
+                plain.close()
+                if handler.cut_off:
+                    raise
+                failed = error
+        else:
+            raise failed
+        try:
+            if secure:
+                context = ssl.create_default_context()
+                context.set_alpn_protocols(["http/1.1"])
+                plain = context.wrap_socket(plain, server_hostname=host, do_handshake_on_connect=False)
+                self.reaching(handler, plain)
+                plain.do_handshake()
+        except BaseException:
+            plain.close()
+            raise
+        connection = (http.client.HTTPSConnection if secure else http.client.HTTPConnection)(host, port, timeout=wait)
+        connection.sock = plain
         return connection
 
     def ask(self, connection: http.client.HTTPConnection, body: bytes) -> None:
@@ -892,8 +920,7 @@ def handler_for(gateway: Gateway):
             connection = response = timer = None
             expired = threading.Event()
             try:
-                connection = gateway.connected()
-                gateway.reaching(self, connection.sock)
+                connection = gateway.connected(self)
                 timer = threading.Timer(gateway.left(), gateway.cut_at_time_limit, (connection.sock, expired))
                 timer.daemon = True
                 timer.start()

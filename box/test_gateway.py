@@ -820,26 +820,65 @@ class Stopping(unittest.TestCase):
         self.stub = stub_upstream.Stub([{"pieces": pieces + ["data: [DONE]\n\n"]}, {"say": "late", "wait": 10}])
         self.upstream = stub_upstream.serve(self.stub, "127.0.0.1", 0)
         threading.Thread(target=self.upstream.serve_forever, args=(0.02,), daemon=True).start()
+        self.process, self.connections = None, []
+
+    def start(self, upstream: str) -> None:
+        here = Path(self.folder.name)
         self.process = subprocess.Popen(
-            [sys.executable, str(Path(gateway.__file__)), "--listen", "127.0.0.1:0",
-             "--upstream", f"http://127.0.0.1:{self.upstream.server_address[1]}/v1", "--model", f"{MODEL}=1,1000",
-             "--cap-usd", "10", "--time-limit", "60", "--max-output-tokens", "100",
+            [sys.executable, str(Path(gateway.__file__)), "--listen", "127.0.0.1:0", "--upstream", upstream,
+             "--model", f"{MODEL}=1,1000", "--cap-usd", "10", "--time-limit", "60", "--max-output-tokens", "100",
              "--record", str(self.record_path), "--token-file", str(here / "token")],
             env={**os.environ, gateway.KEY_VARIABLE: HELD_UPSTREAM}, stdout=subprocess.PIPE, text=True)
         self.port = int(re.search(r"listening on [^ ]+:(\d+) ", self.process.stdout.readline()).group(1))
         self.token = (here / "token").read_text(encoding="utf-8").strip()
-        self.connections = []
 
     def tearDown(self):
-        if self.process.poll() is None:
-            self.process.kill()
-        self.process.wait()
-        self.process.stdout.close()
+        if self.process is not None:
+            if self.process.poll() is None:
+                self.process.kill()
+            self.process.wait()
+            self.process.stdout.close()
         for connection in self.connections:
             connection.close()
         self.upstream.shutdown()
         self.upstream.server_close()
         self.folder.cleanup()
+
+    def stopped_within(self, seconds: float) -> list[dict]:
+        """Send SIGTERM; the gateway ends well within `seconds`. Its record."""
+
+        began = time.monotonic()
+        self.process.send_signal(signal.SIGTERM)
+        self.assertEqual(self.process.wait(timeout=30), 0)
+        self.assertLess(time.monotonic() - began, seconds)
+        return [json.loads(line) for line in self.record_path.read_text(encoding="utf-8").splitlines()]
+
+    def still_connecting(self, listener: socket.socket) -> None:
+        """A request to an upstream that is stuck being reached, stopped there: it gets its lines,
+        costs nothing, and the gateway ends well before its waits for a handler run out."""
+
+        self.start(f"https://127.0.0.1:{listener.getsockname()[1]}/v1")
+        asking = self.sent(request(chat("to an upstream that does not answer"), token=self.token))
+        time.sleep(0.5)
+        record = self.stopped_within(4)
+        reply = next(line for line in record if line["event"] == "reply")
+        self.assertEqual((reply["cut"], reply["cost_usd"]), ("the gateway was stopped before the request went upstream", 0))
+        self.assertEqual(statuses(asking.recv(65536)), [503])
+        last = record[-1]
+        self.assertEqual((last["event"], last["held_usd"], last["unfinished"]), ("stopped", 0, 0))
+
+    def test_a_request_in_the_upstreams_tls_handshake_gets_its_lines(self):
+        # An upstream that takes the connection and never answers the handshake.
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            listener.settimeout(10)
+            threading.Thread(target=lambda: self.connections.append(listener.accept()[0]), daemon=True).start()
+            self.still_connecting(listener)
+
+    def test_a_request_whose_connection_to_the_upstream_is_not_yet_set_up_gets_its_lines(self):
+        # An upstream whose queue of connections is full: the kernel drops a new connection's first packet.
+        with socket.create_server(("127.0.0.1", 0), backlog=0) as listener:
+            self.connections.append(socket.create_connection(listener.getsockname()))
+            self.still_connecting(listener)
 
     def sent(self, data: bytes) -> socket.socket:
         connection = socket.create_connection(("127.0.0.1", self.port), timeout=10)
@@ -848,6 +887,7 @@ class Stopping(unittest.TestCase):
         return connection
 
     def test_every_request_in_progress_gets_its_lines_and_its_cost(self):
+        self.start(f"http://127.0.0.1:{self.upstream.server_address[1]}/v1")
         whole = chat("its body stops short")
         data = request(whole, token=self.token)
         half = data[:len(data) - len(whole) // 2]  # the whole head, and half of the body
@@ -862,11 +902,8 @@ class Stopping(unittest.TestCase):
         began = time.monotonic()
         while len(self.stub.seen) < 2 and time.monotonic() - began < 5:
             time.sleep(0.05)
-        self.process.send_signal(signal.SIGTERM)
-        self.assertEqual(self.process.wait(timeout=30), 0)
-        self.assertLess(time.monotonic() - began, 9, "it stopped before the slow replies would have ended")
-
-        record = [json.loads(line) for line in self.record_path.read_text(encoding="utf-8").splitlines()]
+        # Before the slow replies would have ended.
+        record = self.stopped_within(9 - (time.monotonic() - began))
         sent = {line["number"]: line["bytes"].encode("utf-8", "surrogateescape")
                 for line in record if line["event"] == "request_bytes"}
         ended = {line["number"]: line for line in record if line["event"] in ("refused", "reply")}
