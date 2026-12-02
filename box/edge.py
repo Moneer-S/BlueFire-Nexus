@@ -33,7 +33,9 @@ segment that comes before any SYN is a try at a connection of its own. Of the
 frames from the box only those the rules let pass count, since nothing else
 reached the other side. For each connection the record notes whether the
 handshake was whole (the box's SYN, the other side's SYN-ACK to it, and the
-box's ACK of that), and puts the bytes the box sent back in sequence order,
+box's ACK of that), whether it ended (a FIN each way, or a reset), and whether
+it began while the one before it on the same ports was answered and had not
+ended. It puts the bytes the box sent back in sequence order,
 each byte once, as a receiving Linux kernel reads them: nothing sent on a SYN,
 and without the byte that urgent data takes out of the stream. Their number and
 their SHA-256 are on the connection's line, with how many bytes were urgent
@@ -77,7 +79,7 @@ SO_RCVBUFFORCE = getattr(socket, "SO_RCVBUFFORCE", 33)
 SO_TIMESTAMPNS = getattr(socket, "SO_TIMESTAMPNS", 35)  # the kernel's receive time of each frame, in nanoseconds
 BUFFER = 256 << 20  # bytes asked for the receive buffer: a burst of tens of thousands of frames fits
 SEQUENCE = 1 << 32
-SYN, RST, ACK, URG = 0x02, 0x04, 0x10, 0x20
+FIN, SYN, RST, ACK, URG = 0x01, 0x02, 0x04, 0x10, 0x20
 HEAD_MOST, HELD_MOST = 1 << 16, 1 << 20
 MAX_REQUEST_BYTES = 16 * 1024 * 1024  # the most a request's body may hold at the gateway (gateway.py)
 
@@ -516,19 +518,24 @@ class Recorder:
     def tcp(self, flow: dict, seen: dict, toward_box: bool, when: float) -> None:
         """One TCP segment, in the connection it belongs to: a SYN from the box with a sequence number
         of its own begins one, and any other segment belongs to the last one begun on these ports, or,
-        before any, to a try at a connection of its own."""
+        before any, to a try at a connection of its own. A connection has ended once a FIN went each
+        way or a reset went either way. One that begins while the one before it on the same ports was
+        answered and had not ended says so: which of the two a later segment belongs to cannot then be
+        told from outside."""
 
         flags, sequence, connections = seen["flags"], seen["sequence"], flow.setdefault("connections", [])
         current = connections[-1] if connections else None
-        if not toward_box and flags & SYN and not flags & ACK:
-            if current is None or current["syn"] != sequence:
-                current = None
-        if current is None:
-            opens = not toward_box and flags & SYN and not flags & ACK
+        opens = not toward_box and flags & SYN and not flags & ACK
+        if current is None or (opens and current["syn"] != sequence):
+            open_before = current is not None and current["syn_ack"] is not None and not current["ended"]
             current = {"began": when, "syn": sequence if opens else None, "syn_ack": None, "handshake": None,
                        "out": Stream((sequence + 1) % SEQUENCE if opens else None), "in": Stream(),
-                       "reading": {"out": Messages(replies=False), "in": Messages(replies=True)}, "methods": []}
+                       "reading": {"out": Messages(replies=False), "in": Messages(replies=True)}, "methods": [],
+                       "fins": set(), "ended": False, "began_while_open": open_before}
             connections.append(current)
+        if flags & FIN:
+            current["fins"].add(toward_box)
+        current["ended"] = current["ended"] or bool(flags & RST) or len(current["fins"]) == 2
         acknowledged = seen["acknowledged"]
         if toward_box and flags & SYN and flags & ACK and current["syn"] is not None and current["syn_ack"] is None \
                 and acknowledged == (current["syn"] + 1) % SEQUENCE:
@@ -574,7 +581,8 @@ class Recorder:
                             "handshake": stamp(connection["handshake"]) if connection["handshake"] else None,
                             "bytes_from_box": sent.size, "sha256_from_box": sent.digest.hexdigest(),
                             "urgent_from_box": sent.urgent, "urgent_marks_from_box": sent.marks,
-                            "whole_from_box": sent.whole(), "bytes_to_box": connection["in"].size})
+                            "whole_from_box": sent.whole(), "bytes_to_box": connection["in"].size,
+                            "ended": connection["ended"], "began_while_open": connection["began_while_open"]})
         self.write({"time": stamp(when), "event": "stopped", "frames_from_box": self.from_box,
                     "frames_dropped": self.dropped, "frames_lost": lost, "rules_dropped": rules_dropped,
                     "frames_unstamped": unstamped})
