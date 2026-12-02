@@ -1818,8 +1818,14 @@ failed has no run in the scoreboard, and the scoreboard says so.
 One run of a case is one sample. A run started by hand takes `repeats` (1, 2
 or 3) and makes every case that many times. The scoreboard then says, for each
 case, whether its runs had the same stops, the same goal result and the same
-verdicts, and names each thing that differed in a plain sentence. Not yet
-shown: a scoreboard made by a hosted run, with one run of each case or more.
+verdicts, and names each thing that differed in a plain sentence.
+
+[Run 46796136710](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46796136710)
+made every case twice, and its last job wrote the scoreboard of the twenty
+runs. In nine cases the two runs had the same stops, the same goal result and
+the same verdicts. In `ssh-fail2ban` they did not: fail2ban stopped the SSH
+door at `s03` in the first run and at `s05a` in the second, and stopped the
+shop's door at `t02` in both. Two runs of a case are still a small sample.
 
 ## Range one: its defenses
 
