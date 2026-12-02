@@ -417,7 +417,7 @@ describe("the page for fixing a step", () => {
 
   it("keeps the repository-authored ordered correlation alert scoring and visible without calling it published", async () => {
     const title = "Credential Search Followed By Remote Archive Collection";
-    const ordered = judgedBy(shipped("lab-range-one-path"), "ordered-credential");
+    const ordered = judgedBy(shipped("range-one-ssh-open"), "ordered-credential");
     const scored = ordered.alerts.find((item) => item.rule.title === title && item.counts);
     if (!scored) throw new Error("The shipped ordered defense should carry its scoring correlation alert.");
     expect(countsForScore(scored)).toBe(true);
@@ -472,7 +472,7 @@ describe("the page for fixing a step", () => {
   });
 
   it("for step 1 of the attack path, which a published rule alerted on, lists all nine rules that matched it, each in its group", async () => {
-    mount("s01", { recording: shipped("lab-range-one-path"), pairs: [] });
+    mount("s01", { recording: shipped("range-one-ssh-open"), pairs: [] });
     const start = await screen.findByRole("region", { name: "Where to start" });
     expect(start).toHaveTextContent("A rule in this defense raised an alert on it. There is nothing to fix here.");
     expect(groupsOf(screen.getByRole("region", { name: "Rules that matched it" }))).toEqual([

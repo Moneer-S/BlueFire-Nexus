@@ -6,21 +6,26 @@ import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import { stepShortName } from "../../src/live/format";
-import { defensesOf, firstView, judgedBy, readRecording } from "../../src/live/recording";
+import { defensesOf, firstView, goalWasReached, judgedBy, readRecording } from "../../src/live/recording";
+import type { Recording } from "../../src/live/recording";
 import { loopFrames, placeAfterFirstAlert, takeFrames, writeLoop } from "./loop";
 import type { LoopPlan, Place } from "./loop";
 
-// Takes the pictures that the README and the documents show, from the two
-// recordings shipped with the app and the real service, and keeps the single
-// replay page of each recording they were taken of. CI runs it and keeps the
-// folder as an artifact:
+// Takes the pictures that the README and the documents show, from recordings
+// shipped with the app and the real service, and keeps the single replay page
+// of each recording they were taken of. CI runs it and keeps the folder as an
+// artifact:
 //
 //   BLUEFIRE_PICTURES=<new folder> pnpm pictures
 //
 // The run on one Linux machine gives the pictures of the live view on one host
-// and its page, replay.html; the attack path through a network gives the loop
-// at the top of the README (see loop.ts), the pictures of the path and its
-// page, attack-path.html; the app gives its own screens.
+// and its page, replay.html; the attack path through range one's SSH door with
+// no guard gives the loop at the top of the README (see loop.ts), the pictures
+// of the path and its page, attack-path.html; the run that a guard stopped at
+// the SSH door, which turned to the shop's door and was stopped there too,
+// gives the pictures of the stop, the turn and the end, and its page,
+// stopped-and-turned.html; the app gives its own screens, the scoreboard among
+// them.
 //
 // The moments are found by what the steps are in the recording (their outcomes,
 // their hosts, the first alert, the goal), so another recording of the same
@@ -42,10 +47,13 @@ interface Step {
   host?: string;
   from?: string | null;
   technique?: { id: string };
+  ended?: string;
 }
 
 interface ShippedAlert {
   step: string;
+  time: string;
+  raised?: string;
   detector: string;
   rule: { title: string; level?: string; origin?: string };
   launcher_only?: boolean;
@@ -62,12 +70,22 @@ interface Shipped {
 const repository = resolve(process.cwd(), "..");
 const RECORDING = "bluefire/data/recordings/lab-linux-host.json";
 const shipped: Shipped = JSON.parse(readFileSync(join(repository, RECORDING), "utf-8"));
-const PATH_RECORDING = "bluefire/data/recordings/lab-range-one-path.json";
+const PATH_RECORDING = "bluefire/data/recordings/range-one-ssh-open.json";
 // A recording judged by several defenses holds their events and alerts together.
 // README claims and pictures describe the default, first defense exactly as the
 // app and the standalone replay page initially show it.
 const pathRecording = readRecording(JSON.parse(readFileSync(join(repository, PATH_RECORDING), "utf-8")));
 const path = firstView(pathRecording);
+// The run that a guard stopped at the SSH door, which turned to the shop's door and was stopped there too.
+const TURNED_RECORDING = "bluefire/data/recordings/range-one-ssh-account.json";
+const turned = firstView(readRecording(JSON.parse(readFileSync(join(repository, TURNED_RECORDING), "utf-8"))));
+// The scoreboard the app ships, which the Scoreboard page lays out.
+const BOARD = "bluefire/data/scoreboard.json";
+const board = JSON.parse(readFileSync(join(repository, BOARD), "utf-8")) as { title: string; source: { run_url?: string } };
+/** The words the live view's head gives a recording: its case's title where it names one. */
+function heading(recording: Recording): string {
+  return recording.case?.title ?? recording.title;
+}
 /** A step's marks on one side of a comparison: by the published rules, and with the lab's own rules too. */
 interface Marks {
   outcome: string;
@@ -104,6 +122,12 @@ const FILES = [
   "path-goal-wide.png",
   "path-no-alert.png",
   "replay.html",
+  "scoreboard-defenses.png",
+  "scoreboard-top.png",
+  "stopped-and-turned.html",
+  "stopped-block.png",
+  "stopped-end.png",
+  "stopped-turn.png",
   "watch-first-alert.png",
   "watch-seen.png",
   "watch-stopped.png",
@@ -210,9 +234,9 @@ if (defenses.map((defense) => defense.id).join("|") !== expectedDefenses.join("|
 const [defaultDefense] = defenses;
 if (!defaultDefense) untrue(DEFENSE_SECTION, "it has no default defense");
 const expectedScores = [
-  [1, 10, 0, 0],
+  [5, 6, 0, 0],
   [0, 11, 0, 0],
-  [0, 6, 5, 0],
+  [0, 11, 0, 0],
   [0, 11, 0, 0],
   [1, 10, 0, 0],
 ];
@@ -227,16 +251,14 @@ if (liveDetectors.join("|") !== "pinned" || afterRunDetectors.length !== 7)
   untrue(DEFENSE_SECTION, `it has ${afterRunDetectors.length} after-run rule sets and live detectors ${liveDetectors.join(", ") || "none"}`);
 const orderedPath = judgedBy(pathRecording, "ordered-credential");
 const orderedAlert = orderedPath.alerts.find((alert) => alert.counts && alert.rule.title === "Credential Search Followed By Remote Archive Collection");
-const orderedEvidenceIds = ["s06-1", "s07-1", "s08-1"];
-if (!orderedAlert || orderedAlert.step !== "s08" || orderedAlert.events.join("|") !== orderedEvidenceIds.join("|"))
-  untrue(DEFENSE_SECTION, "the tuned rule does not keep the ordered s06, s07 and s08 evidence on its terminal s08 alert");
-const orderedEvidence = orderedEvidenceIds.map((id) => {
+if (!orderedAlert || orderedAlert.step !== "s08") untrue(DEFENSE_SECTION, "the tuned rule raised no counting alert on its terminal step s08");
+const orderedEvidence = orderedAlert.events.map((id) => {
   const event = orderedPath.events.find((candidate) => candidate.id === id);
   if (!event) untrue(DEFENSE_SECTION, `the tuned rule names evidence ${id}, which the recording does not keep`);
   return event;
 });
-const afterGuessing = pathSteps.slice(1).filter((step) => step.outcome !== "seen");
-if (afterGuessing.length > 0) untrue(NO_ALERT_PICTURE, `these default-view steps after the first are not seen with no alert: ${afterGuessing.map((step) => `"${step.title}" (${step.outcome})`).join(", ")}`);
+if (orderedEvidence.map((event) => event.step).join("|") !== "s06|s07|s08")
+  untrue(DEFENSE_SECTION, `the tuned rule's alert keeps evidence of the steps ${orderedEvidence.map((event) => event.step).join(", ")}, not the ordered s06, s07 and s08`);
 // The step that logs in to the build server from the web server and copies files back: of the steps from the web server
 // to the build server, the last that a published rule matched below alert level, which "Fix this" starts from.
 const copies = pathSteps.filter((step) => step.from === webServer.id && step.host === buildServer.id && path.alerts.some((alert) => alert.step === step.id && stock(alert) && BELOW_ALERT.has(alert.rule.level ?? "")));
@@ -265,6 +287,17 @@ if (ruleMoved.length !== 4 || notAsSaid.length > 0)
     `${ruleMoved.length} steps moved, and these did not go from seen to alerted with the lab's rules while staying seen in the score: ${notAsSaid.map((step) => `"${step.title}" (${step.id}) ${step.before.outcome}/${step.before.outcome_with_lab_rules} to ${step.after.outcome}/${step.after.outcome_with_lab_rules}`).join(", ") || "none"}`,
     RULE_PAIR,
   );
+
+// The run a guard stopped and turned, found by what its steps are: the stopped step after which the attacker turned,
+// the step it turned to, and the last step, which the guard stopped too, the goal not reached.
+const turnedSteps = [...turned.steps].sort((one, other) => one.order - other.order);
+const block = turnedSteps.find((step) => step.outcome === "stopped" && step.turn !== undefined);
+const turnedTo = turnedSteps.find((step) => step.id === block?.turn?.to_step);
+const turnedEnd = turnedSteps[turnedSteps.length - 1];
+const blockGuard = (turned.guards ?? []).find((guard) => guard.id === block?.stopped_by?.guard);
+if (!block || !turnedTo || !turnedEnd || !blockGuard) throw new Error(`${TURNED_RECORDING}: no stopped step turned the run to a step it holds, by a guard it names.`);
+if (turnedEnd.outcome !== "stopped" || turnedEnd.stopped_by?.guard !== blockGuard.id || goalWasReached(turned.score))
+  throw new Error(`${TURNED_RECORDING}: its last step was not stopped by ${blockGuard.name}, or the attacker reached its goal.`);
 
 /** Every error the page prints, and every request it makes beyond what it may reach. */
 function watch(page: Page, allowed: (url: string) => boolean) {
@@ -410,9 +443,12 @@ async function expectMoment(page: Page, step: Step, recording: Shipped = shipped
   const where = page.getByRole("slider", { name: /^Timeline/ });
   await expect.poll(async () => (await where.getAttribute("aria-valuetext")) ?? "").toContain(step.title);
   await expect(where).not.toHaveAttribute("aria-valuetext", /, running: /);
-  // Every rule engine that matched the step shows a match of its own (each lists a few and counts the rest).
-  // A match line in an engine carries its rule's title as its tooltip, which the step's caption does not.
-  const matches = recording.alerts.filter((alert) => alert.step === step.id && !alert.launcher_only);
+  // Every rule engine that matched the step by its recorded end shows a match of its own (each lists a few and counts
+  // the rest). A match raised after the step ended arrives later, beside a later step or in the silence after the
+  // last, and is not on screen inside the step. A match line in an engine carries its rule's title as its tooltip,
+  // which the step's caption does not.
+  const ended = step.ended === undefined ? Number.POSITIVE_INFINITY : Date.parse(step.ended);
+  const matches = recording.alerts.filter((alert) => alert.step === step.id && !alert.launcher_only && Date.parse(alert.raised ?? alert.time) <= ended);
   await settle(page);
   const cut: string[] = [];
   for (const detector of new Set(matches.map((alert) => alert.detector))) {
@@ -529,10 +565,13 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   writePage(shipped, replay);
   const attackPath = join(folder, "attack-path.html");
   writePage(path, attackPath);
+  const turnedPage = join(folder, "stopped-and-turned.html");
+  writePage(turned, turnedPage);
 
   // A page may reach its own file only; the app, later, the service that serves it.
   const own = pathToFileURL(replay).href;
   const pathOwn = pathToFileURL(attackPath).href;
+  const turnedOwn = pathToFileURL(turnedPage).href;
   const address = process.env.BLUEFIRE_SERVICE_URL ?? "";
   const service = `${new URL(address).origin}/`;
   let reachable = own;
@@ -543,7 +582,11 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   };
   const openPath = async (query: string) => {
     await page.goto(`${pathOwn}?${query}`);
-    await expect(page.getByRole("heading", { level: 1, name: path.title })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: heading(path) })).toBeVisible();
+  };
+  const openTurned = async (query: string) => {
+    await page.goto(`${turnedOwn}?${query}`);
+    await expect(page.getByRole("heading", { level: 1, name: heading(turned) })).toBeVisible();
   };
   const at = (place: Place) => `step=${encodeURIComponent(place.step)}&at=${place.at}&paused=1`;
 
@@ -641,7 +684,7 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   const fix = told.getByRole("button", { name: "Fix this", exact: true });
   const hint = told.locator(".lv-fix-hint");
   await expect(fix, `${NO_ALERT_PICTURE}: the step it shows has no Fix this`).toBeVisible();
-  await expect(told, `${NO_ALERT_PICTURE}: the step it shows is not told as seen with one rule matched for review`).toContainText(/1 rule matched for review, none at alert level/);
+  await expect(told, `${NO_ALERT_PICTURE}: the step it shows is not told as seen with rules matched for review`).toContainText(/\d+ rules? matched for review, none at alert level/);
   await expect(told, `${NO_ALERT_PICTURE}: the step's hint does not start from a rule that matched it`).toContainText(/start from the rule/);
   await expectWholeRaceLine(page, "path-no-alert.png");
   // Bring the bottom of the step's story band just into the frame. The minimal scroll keeps the network and its
@@ -658,26 +701,77 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   const defenseChoices = page.getByRole("group", { name: "The defenses that judge this run" });
   await expect(defenseChoices.getByRole("button")).toHaveCount(5);
   await expect(defenseChoices.getByRole("button", { name: /Wazuh with its stock rules/ })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator(".lv-path-where")).toHaveText("No step was stopped.");
+  await expect(page.locator(".lv-path-where")).toHaveText("No guard was on in this run.");
   await picture(page, folder, "path-goal-wide.png");
 
-  // Inside the app: the Overview, which leads with the attack path and the turns of the loop.
+  // The run a guard stopped, in its own page at 1440 by 900: late in the step the guard stopped at the SSH door, where
+  // the attacker turned; late in the first step at the shop's door; and at the end, where the same guard stopped it
+  // again and the attacker did not reach its goal.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  reachable = turnedOwn;
+  const turnedStep = page.getByRole("region", { name: "The step", exact: true });
+  await openTurned(at({ step: block.id, at: LATE }));
+  expect(await expectMoment(page, block, turned), "stopped-block.png: match lines cut short").toEqual([]);
+  await expect(turnedStep.locator(".lv-word"), "stopped-block.png: the step is not told stopped").toHaveText("stopped");
+  await expect(turnedStep, "stopped-block.png: the guard and the turn are not told").toContainText(`${blockGuard.name} stopped this step.`);
+  await expect(turnedStep).toContainText("The attacker turned to");
+  await expectWholeRaceLine(page, "stopped-block.png");
+  await picture(page, folder, "stopped-block.png");
+  await openTurned(at({ step: turnedTo.id, at: LATE }));
+  expect(await expectMoment(page, turnedTo, turned), "stopped-turn.png: match lines cut short").toEqual([]);
+  await expect(turnedStep.locator(".lv-kicker-turn"), "stopped-turn.png: the turn is not told over the step").toContainText("The attacker turned here after");
+  await expectWholeRaceLine(page, "stopped-turn.png");
+  await picture(page, folder, "stopped-turn.png");
+  // The end of the run: past the last step, through the silence where matches raised after it arrive (2 is its end).
+  await openTurned(at({ step: turnedEnd.id, at: 2 }));
+  expect(await expectMoment(page, turnedEnd, turned), "stopped-end.png: match lines cut short").toEqual([]);
+  await expect(turnedStep.locator(".lv-word"), "stopped-end.png: the last step is not told stopped").toHaveText("stopped");
+  await expect(page.locator(".lv-winning"), "stopped-end.png: the race line does not say the attacker did not reach its goal").toContainText("The attacker did not reach its goal");
+  await expectWholeRaceLine(page, "stopped-end.png");
+  await picture(page, folder, "stopped-end.png");
+
+  // Inside the app: the Overview, which leads with the newest run shipped with it and the turns of the loop.
   await page.setViewportSize({ width: 1440, height: 900 });
   reachable = service;
   await page.goto(address);
   await expectConnected(page);
   const leading = page.getByRole("region", { name: "A run recorded in CI" });
-  await expect(leading).toContainText(path.title);
+  await expect(leading.getByRole("link", { name: /^Play the run/ })).toBeVisible();
   await expect(leading.getByRole("list", { name: "The changes to the defense, in order" }).getByRole("link")).toHaveCount(2);
   await picture(page, folder, "app-overview.png");
 
-  // The Runs screen with the recorded runs, and the run's page on its first alert.
+  // The Runs screen with the recorded runs, and the run's page on its first alert. Runs of range one share a title:
+  // the path's row is the one whose link opens it.
   await page.getByRole("link", { name: "Runs", exact: true }).first().click();
   const recorded = page.getByRole("region", { name: "Recorded runs" });
   const link = recorded.getByRole("link", { name: shipped.title, exact: true });
   await expect(link).toBeVisible();
-  await expect(recorded.getByRole("link", { name: path.title, exact: true })).toBeVisible();
+  await expect(recorded.locator(`a[href="#/runs/recorded/${path.id}"]`)).toHaveText(path.title);
   await picture(page, folder, "app-runs.png");
+
+  // The scoreboard the app ships: the top of its page, with the first of the guards; then the five defenses on the
+  // first way in with no guard, each with its price list, in a window tall enough to hold them whole, so that they are
+  // pictured in one piece and the app's top bar lies on none of them.
+  await page.getByRole("link", { name: "Scoreboard", exact: true }).first().click();
+  await expect(page.getByRole("heading", { level: 1, name: "Scoreboard", exact: true })).toBeVisible();
+  await expect(page.getByText(board.title, { exact: true })).toBeVisible();
+  await picture(page, folder, "scoreboard-top.png");
+  await page.setViewportSize({ width: 1440, height: 1600 });
+  const firstDoor = page.getByRole("region", { name: "The defenses", exact: true }).locator(".sb-door").first();
+  await expect(firstDoor.getByRole("heading", { level: 3 })).toHaveText(/, with no guard$/);
+  await expect(firstDoor.getByRole("heading", { level: 4 })).toHaveCount(5);
+  await firstDoor.evaluate((door) => door.scrollIntoView({ block: "center", behavior: "instant" }));
+  await settle(page);
+  const whole = await firstDoor.evaluate((door) => {
+    const box = door.getBoundingClientRect();
+    const corners = [[box.left + 4, box.top + 2], [box.right - 4, box.top + 2], [box.left + 4, box.bottom - 2]];
+    return box.top >= 0 && box.bottom <= window.innerHeight && corners.every(([x, y]) => door.contains(document.elementFromPoint(x ?? 0, y ?? 0)));
+  });
+  expect(whole, "scoreboard-defenses.png: the defenses on the first way in are not whole in the window, or something lies on them").toBe(true);
+  await picture(page, folder, "scoreboard-defenses.png", firstDoor);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("link", { name: "Runs", exact: true }).first().click();
+  await expect(link).toBeVisible();
 
   // The pair of runs shipped with the app: its part of the Runs screen alone, and its own page.
   const pairs = page.getByRole("region", { name: "Before against after" });
@@ -835,18 +929,21 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   writeFileSync(
     join(folder, "SOURCE.txt"),
     [
-      "Pictures of the live view and the single replay pages, made from the two recordings shipped with BlueFire,",
-      "and of the Overview, the Runs screen, the run on one Linux machine and the pages of the pair of runs and the run",
-      "evaluated twice shipped with it.",
+      "Pictures of the live view and the single replay pages, made from three recordings shipped with BlueFire,",
+      "and of the Overview, the Runs screen, the run on one Linux machine, the pages of the pair of runs and the run",
+      "evaluated twice shipped with it, and the Scoreboard page.",
       `Run on one Linux machine: ${shipped.id} (${RECORDING}), recorded in the CI run ${shipped.source.run_url ?? "not named in the recording"}`,
       `Attack path: ${path.id} (${PATH_RECORDING}), recorded in the CI run ${path.source.run_url ?? "not named in the recording"}`,
+      `Run stopped and turned: ${turned.id} (${TURNED_RECORDING}), recorded in the CI run ${turned.source.run_url ?? "not named in the recording"}`,
       `Pair: ${PAIR} (made in the CI run ${pairRun})`,
       `Run evaluated twice: ${RULE_PAIR} (made in the CI run ${rulePairRun})`,
+      `Scoreboard: ${BOARD} (written in the CI run ${board.source.run_url ?? "not named in the scoreboard"})`,
       `Made from the commit: ${process.env.GITHUB_SHA ?? "not known: made outside CI"}`,
       "",
       "Of the run on one Linux machine: replay.html, watch-*.png, analyse.png, analyse-unseen.png, wide-first-alert.png.",
       "Of the attack path: attack-path.html, live-view-loop.gif, path-no-alert.png, path-goal-wide.png.",
-      "Of the app: app-*.png.",
+      "Of the run stopped and turned: stopped-and-turned.html, stopped-block.png, stopped-turn.png, stopped-end.png.",
+      "Of the app: app-*.png, scoreboard-top.png, scoreboard-defenses.png.",
       "",
     ].join("\n"),
   );

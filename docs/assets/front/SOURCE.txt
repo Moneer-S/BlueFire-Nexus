@@ -2,15 +2,20 @@ The pictures of the README in this folder are files of the artifact
 live-view-pictures, which the job "screens in a browser" of the app workflow
 (.github/workflows/app.yml) makes with frontend/tests/pictures/live-view.ts.
 
-CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46266355186
-Artifact: 15312661855; ZIP SHA-256 107eb6368274e02f78f4547add06171f5d466ee0dae1192c1155c350a9d0bb27
-Workflow commit: f6313b2b2ff49ce0bcf9b66cdac3ef8274dfd7dc, the GitHub merge
-of pull-request head 0764f1b3c5a43ae89123322236058c3eefb050e9 into its base
+CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46890592644
+Artifact: 15608873404; ZIP SHA-256 857bafa0b3371878ea05d63b3dbb4dd29a933f2749f8f8b39426836d764a3343
+Workflow commit: 2b369edcf3ef376d49f4362d3dd2814aeb5938ce, the GitHub merge
+of pull-request head f7e7b86b5360bea566ccdab5ba8b0746e64cdd69 into its base
 
 Each file here and the artifact file it is:
-live-view-loop.gif     live-view-loop.gif     the attack path, its loop
-path-no-alert.png      path-no-alert.png      the attack path
-app-runs-pair.png      app-runs-pair.png      the app
-app-analyse.png        app-analyse.png        the app
-app-watch-stopped.png  app-watch-stopped.png  the app
-app-pair.png           app-pair.png           the app, not shown on the README
+live-view-loop.gif       live-view-loop.gif       the attack path, its loop
+path-no-alert.png        path-no-alert.png        the attack path
+stopped-block.png        stopped-block.png        the run stopped and turned
+stopped-turn.png         stopped-turn.png         the run stopped and turned
+stopped-end.png          stopped-end.png          the run stopped and turned
+scoreboard-top.png       scoreboard-top.png       the app's Scoreboard page
+scoreboard-defenses.png  scoreboard-defenses.png  the app's Scoreboard page
+app-runs-pair.png        app-runs-pair.png        the app
+app-analyse.png          app-analyse.png          the app
+app-watch-stopped.png    app-watch-stopped.png    the app
+app-pair.png             app-pair.png             the app, not shown on the README

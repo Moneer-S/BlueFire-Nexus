@@ -4,16 +4,18 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { span } from "../../src/live/format";
 
-/** The path through range one that the demo build ships, as its file holds it. */
-const rangePath = JSON.parse(readFileSync(join(resolve(process.cwd(), ".."), "bluefire/data/recordings/lab-range-one-path.json"), "utf-8")) as {
+/** The path through range one by its SSH door, with no guard, that the demo build ships, as its file holds it. */
+const rangePath = JSON.parse(readFileSync(join(resolve(process.cwd(), ".."), "bluefire/data/recordings/range-one-ssh-open.json"), "utf-8")) as {
+  id: string;
   title: string;
   network: { hosts: { name: string }[] };
   score: { steps: number; alerted: number; seen: number; unseen: number; first_alert_seconds: number; goal_seconds: number };
 };
 
 // The demo build ships the real recordings made in this repository's CI: 60
-// published tests on one Linux host, one of which nothing recorded, and the
-// path of eleven steps of ten published tests through range one.
+// published tests on one Linux host, one of which nothing recorded, and runs
+// of range one's cases, among them the path of eleven steps of ten published
+// tests through its SSH door.
 
 /** Where the timeline stands, without its clock: "Test 11, seen: List OS Information, 13 of 91". */
 async function moment(page: Page): Promise<string> {
@@ -33,7 +35,7 @@ test("a recorded run opens from Runs, plays in the live view and keeps its momen
   await page.goto("./#/runs");
 
   const recorded = page.getByRole("region", { name: "Recorded runs" });
-  // The example is the one run listed on its own; the pair's two runs are listed with their pair.
+  // The example, the run on one Linux host; the pair's two runs are listed with their pair.
   const example = recorded.getByRole("listitem").filter({ hasText: "60 published tests on one Linux host" });
   await expect(example.getByText("Shipped with BlueFire", { exact: true })).toBeVisible();
   await expect(example.getByText("3 of 60 tests alerted, 56 seen, 1 unseen")).toBeVisible();
@@ -193,24 +195,25 @@ test("at phone width the recorded run's page stacks the live view's bands and sc
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
-test("the demo lists the path through range one first, as an attack path with its score and its race, and opens it on the range's map", async ({ page }) => {
+test("the demo lists the path through range one's SSH door as an attack path with its score and its race, and opens it on the range's map", async ({ page }) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(String(error)));
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("./#/runs");
-  // The title, the score and the race are the shipped file's own.
-  const { title, score, network } = rangePath;
+  // The title, the score and the race are the shipped file's own. Other runs of range one share its title: its row is
+  // the one whose link opens it.
+  const { id, title, score, network } = rangePath;
   expect(score.first_alert_seconds).toBeLessThan(score.goal_seconds);
   const recorded = page.getByRole("region", { name: "Recorded runs" });
-  await expect(recorded.getByRole("listitem").first().getByRole("link")).toHaveText(title);
-  const path = recorded.getByRole("listitem").filter({ hasText: title });
+  const path = recorded.getByRole("listitem").filter({ has: page.locator(`a[href$="/runs/recorded/${id}"]`) });
+  await expect(path.getByRole("link")).toHaveText(title);
   await expect(path.getByText("Attack path", { exact: true })).toBeVisible();
   await expect(path.getByText("Shipped with BlueFire", { exact: true })).toBeVisible();
   await expect(path.getByText(`${score.alerted} of ${score.steps} steps alerted, ${score.seen} seen, ${score.unseen} unseen`, { exact: true })).toBeVisible();
   const race = `The first alert came after ${span(score.first_alert_seconds * 1000)}, ${span((score.goal_seconds - score.first_alert_seconds) * 1000)} before the attacker reached the goal`;
   await expect(path.getByText(race, { exact: true })).toBeVisible();
   await path.getByRole("link", { name: title }).click();
-  await expect(page).toHaveURL(/#\/runs\/recorded\/[A-Za-z0-9_-]+/);
+  await expect(page).toHaveURL(new RegExp(`#/runs/recorded/${id}`));
   const map = page.getByRole("region", { name: "Network map" });
   for (const host of network.hosts) await expect(map.getByText(host.name, { exact: true }).first()).toBeVisible();
   expect(problems).toEqual([]);

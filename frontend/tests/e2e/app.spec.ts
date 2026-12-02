@@ -1,6 +1,17 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { demoScenario } from "../../src/lib/demo";
+
+const repository = resolve(process.cwd(), "..");
+/** The scoreboard the demo build ships, as its file holds it. */
+const shippedBoard = JSON.parse(readFileSync(join(repository, "bluefire/data/scoreboard.json"), "utf-8")) as { title: string };
+/** The run stopped by Wazuh's account lock that ships beside it: its id, its file's SHA-256 and the case's title. */
+const lockedBytes = readFileSync(join(repository, "bluefire/data/recordings/range-one-ssh-account.json"));
+const locked = JSON.parse(lockedBytes.toString("utf-8")) as { id: string; case: { title: string } };
+const lockedFile = createHash("sha256").update(lockedBytes).digest("hex");
 
 test("primary navigation is keyboard-accessible and the overview has no serious axe violations", async ({ page }) => {
   const consoleErrors: string[] = [];
@@ -71,7 +82,7 @@ test("all major workspaces are reachable", async ({ page }) => {
   }
 });
 
-test("the Runs screen leads to the scoreboard page, which says that no scoreboard has been recorded while none ships", async ({ page }) => {
+test("the Runs screen leads to the scoreboard that ships, which opens a run kept beside it at its stop", async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
   await page.goto("./#/runs");
@@ -79,7 +90,12 @@ test("the Runs screen leads to the scoreboard page, which says that no scoreboar
   await page.getByRole("link", { name: "Scoreboard: the cases of one network side by side" }).click();
   expect(new URL(page.url()).hash).toBe("#/scoreboard");
   await expect(page.getByRole("heading", { name: "Scoreboard", exact: true })).toBeVisible();
-  await expect(page.getByText("No scoreboard has been recorded yet.")).toBeVisible();
+  await expect(page.getByText(shippedBoard.title, { exact: true })).toBeVisible();
+  // The band of Wazuh's account lock: its first run's recording ships, and opens at the stop, by its file.
+  const lock = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Wazuh's account lock on web", exact: true }) });
+  await lock.getByRole("link", { name: "Open run 1 at the stop", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`#/runs/recorded/${locked.id}/${lockedFile}\\?step=`));
+  await expect(page.getByRole("heading", { level: 1, name: locked.case.title })).toBeVisible();
   expect(consoleErrors).toEqual([]);
 });
 

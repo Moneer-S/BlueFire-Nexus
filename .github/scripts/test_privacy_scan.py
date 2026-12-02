@@ -218,7 +218,9 @@ class PrivacyScan(unittest.TestCase):
             f'"text": "cat {web_home}/.ssh/id_rsa {web_home}/.ssh/known_hosts"\n'
         )
         files = {
-            "bluefire/data/recordings/lab-range-one-path.json": f"{lines}{web_home}/notes.txt\n".encode(),
+            "bluefire/data/recordings/range-one-ssh-open.json": f"{lines}{web_home}/notes.txt\n".encode(),
+            # The runs through the shop's door name another account's home, not this one.
+            "bluefire/data/recordings/range-one-shop-open.json": lines.encode(),
             "bluefire/data/recordings/other.json": lines.encode(),
             "docs/notes.md": f"{web_home}/notes.txt\n".encode(),
         }
@@ -227,10 +229,42 @@ class PrivacyScan(unittest.TestCase):
         self.assertEqual(
             output.splitlines(),
             [
-                "bluefire/data/recordings/lab-range-one-path.json:3: user home path",
                 "bluefire/data/recordings/other.json:1: user home path",
                 "bluefire/data/recordings/other.json:2: user home path",
+                "bluefire/data/recordings/range-one-shop-open.json:1: user home path",
+                "bluefire/data/recordings/range-one-shop-open.json:2: user home path",
+                "bluefire/data/recordings/range-one-ssh-open.json:3: user home path",
                 "docs/notes.md:1: user home path",
+            ],
+        )
+
+    def test_the_runs_through_the_shop_accept_its_account_home_and_no_other_file_does(self) -> None:
+        shop_home = f"{HOME}/release-manager"
+        lines = (
+            f'"text": "env HOME={shop_home} USER=release-manager"\n'
+            f'"text": "cat {shop_home}/.ssh/id_rsa {shop_home}/.ssh/known_hosts"\n'
+        )
+        files = {
+            "bluefire/data/recordings/range-one-shop-open.json": lines.encode(),
+            "bluefire/data/recordings/range-one-shop-raised-rules.json": f"{lines}{shop_home}/notes.txt\n".encode(),
+            # The run that turned to the shop's door names the home folder alone, and only that is accepted in it.
+            "bluefire/data/recordings/range-one-ssh-account.json": lines.encode(),
+            "bluefire/data/recordings/range-one-ssh-open.json": lines.encode(),
+            "docs/live-view/stopped-and-turned.html": lines.encode(),
+            "docs/live-view/attack-path.html": lines.encode(),
+        }
+        status, output = scan(files)
+        self.assertEqual(status, 1)
+        self.assertEqual(
+            output.splitlines(),
+            [
+                "bluefire/data/recordings/range-one-shop-raised-rules.json:3: user home path",
+                "bluefire/data/recordings/range-one-ssh-account.json:2: user home path",
+                "bluefire/data/recordings/range-one-ssh-open.json:1: user home path",
+                "bluefire/data/recordings/range-one-ssh-open.json:2: user home path",
+                "docs/live-view/attack-path.html:1: user home path",
+                "docs/live-view/attack-path.html:2: user home path",
+                "docs/live-view/stopped-and-turned.html:2: user home path",
             ],
         )
 

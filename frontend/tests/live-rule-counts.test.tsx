@@ -25,7 +25,7 @@ function open(value: Recording, initial: LiveViewProps["initial"]) {
 describe("the column of rules matched in analyse mode", () => {
   it("counts the rules of step 1 of the attack path, as the step's sentence does, not their 1,364 matches", () => {
     // Step s01: one published rule alerted, six published rules below alert level matched 1,361 times, and two informational rules once each.
-    const view = open(shipped("lab-range-one-path"), { mode: "analyse", select: "s01" });
+    const view = open(shipped("range-one-ssh-open"), { mode: "analyse", select: "s01" });
     const cell = view.container.querySelector('tr[data-step="s01"] td.is-rules');
     expect(cell?.textContent).toBe("1 alert 6 review 2 info");
   }, 60_000);

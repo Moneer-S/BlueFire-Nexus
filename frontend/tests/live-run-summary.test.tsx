@@ -13,7 +13,7 @@ function shipped(name: string) {
 
 describe("the whole run, in analyse mode", () => {
   it("keeps the shipped repository-authored ordered alert counted without calling it published", () => {
-    const recording = judgedBy(shipped("lab-range-one-path"), "ordered-credential");
+    const recording = judgedBy(shipped("range-one-ssh-open"), "ordered-credential");
     const timeline = buildTimeline(recording);
 
     expect(recording.score.alerted).toBe(1);

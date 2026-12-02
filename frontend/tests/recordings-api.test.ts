@@ -1,6 +1,14 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../src/lib/api";
 import { readRecording } from "../src/live/recording";
+
+const SHIPPED_FOLDER = resolve(process.cwd(), "../bluefire/data/recordings");
+/** The id of a shipped recording, by the name of its file. */
+function shippedId(file: string): string {
+  return (JSON.parse(readFileSync(resolve(SHIPPED_FOLDER, file), "utf-8")) as { id: string }).id;
+}
 
 const summary = {
   id: "lab-run-1",
@@ -119,12 +127,14 @@ describe("the recordings in the demo build", () => {
     const demo = await demoApi();
     const list = await demo.recordings();
     expect(list).toMatchObject({ unreadable_count: 0, omitted_count: 0 });
-    // The example, the two runs of the shipped pair, the run evaluated twice, once by its first file, and the path through range one.
-    expect(list.recordings).toHaveLength(5);
-    expect(new Set(list.recordings.map((item) => item.id)).size).toBe(5);
+    // The example, the two runs of the shipped pair, the run evaluated twice, once by its first file, and the runs through range
+    // one: each id of a shipped file once.
+    const ids = new Set(readdirSync(SHIPPED_FOLDER).filter((name) => name.endsWith(".json")).map(shippedId));
+    expect(list.recordings.map((item) => item.id).sort()).toEqual([...ids].sort());
     expect(list.recordings.every((item) => item.origin.kind === "shipped")).toBe(true);
-    // The path through range one, as a CI run of this repository recorded it; the loop below checks its entry against its file.
-    const path = list.recordings.find((item) => item.kind === "attack path");
+    // The path through range one by the SSH door, as a CI run of this repository recorded it; the loop below checks its entry against its file.
+    const path = list.recordings.find((item) => item.id === shippedId("range-one-ssh-open.json"));
+    expect(path?.kind).toBe("attack path");
     expect(path).toMatchObject({ running: false, source: { environment: "GitHub-hosted runner" } });
     expect(path?.source.run_url).toMatch(/^https:\/\/github\.com\/Moneer-S\/BlueFire-Nexus\/actions\/runs\/\d+$/);
     expect(path?.score.first_alert_seconds).toBeGreaterThan(0);
@@ -144,17 +154,21 @@ describe("the recordings in the demo build", () => {
     expect(runUrl).toBe(shipped?.source.run_url);
     expect(shipped?.origin.note).toBe(`Shipped with BlueFire. A workflow of this repository recorded it in the CI run at ${runUrl}. BlueFire checked that it follows the recording format and that its parts agree with each other.`);
 
-    // Each list entry, which the build worked out of its file, says what the recording itself holds.
+    // Each list entry, which the build worked out of its file, says what the recording itself holds, and where a guard
+    // stopped the attacker, one stop for each step the recording says was stopped.
     for (const item of list.recordings) {
       const whole = readRecording((await demo.recording(item.id)).recording);
+      const stopped = whole.steps.filter((step) => step.outcome === "stopped" && step.role !== "hardened");
       expect(item).toEqual({
         id: whole.id, title: whole.title, kind: whole.kind,
         source: { engine: whole.source.engine, environment: whole.source.environment, started: whole.source.started, finished: whole.source.finished, run_url: whole.source.run_url, commit: whole.source.commit },
         score: whole.score,
         counts: { steps: whole.steps.length, events: whole.events.length, alerts: whole.alerts.length },
+        ...(stopped.length > 0 ? { stops: item.stops } : {}),
         origin: item.origin,
         running: false,
       });
+      expect(item.stops ?? []).toHaveLength(stopped.length);
     }
     const entry = await demo.recording(shipped?.id ?? "");
     expect(readRecording(entry.recording).steps).toHaveLength(91);

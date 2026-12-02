@@ -430,7 +430,7 @@ function shippedLayouts(name: string): { room: string; layout: NetworkLayout; va
 }
 
 describe("the badges on the shipped recordings' maps", () => {
-  it.each(["lab-range-one-path", "lab-linux-host"])(
+  it.each(["range-one-ssh-open", "lab-linux-host"])(
     "%s: no drawn line runs through the place of a badge, the widest the host can wear, on any host a step runs on",
     (name) => {
       const found: string[] = [];
@@ -465,7 +465,7 @@ describe("the fields on the shipped path's map", () => {
   it(
     "are drawn in every room from 1280 px wide, the map's least height included",
     () => {
-      const none = shippedLayouts("lab-range-one-path")
+      const none = shippedLayouts("range-one-ssh-open")
         .filter(({ layout }) => layout.width >= 1280 && !layout.zones.some((zone) => zone.drawn))
         .map(({ room }) => room);
       expect(none).toEqual([]);
@@ -477,7 +477,7 @@ describe("the fields on the shipped path's map", () => {
     "hold the badge of each host a step runs on wholly inside or wholly outside, never across their edge, wherever the map has more than its least height",
     () => {
       const found: string[] = [];
-      for (const { room, layout, value, network } of shippedLayouts("lab-range-one-path")) {
+      for (const { room, layout, value, network } of shippedLayouts("range-one-ssh-open")) {
         // At its least heights the map has no place for a badge that is clear of every edge: the fields stay, and a badge may lie a few pixels across one.
         if (layout.height <= leastHeights(network, layout.width).roomy) continue;
         const wearers = new Set(value.steps.map((item) => item.host));
@@ -516,7 +516,7 @@ describe("a hop's numbers on the shipped path's map", () => {
     "stand clear of their own line, lit or not, at every step and size: half the lit line's width and 3 px more",
     () => {
       const found: string[] = [];
-      for (const { room, layout, value } of shippedLayouts("lab-range-one-path")) {
+      for (const { room, layout, value } of shippedLayouts("range-one-ssh-open")) {
         // The numbers stand where the layout places them for the whole run, on the line the map draws for the hop.
         const places = stopPlaces(layout);
         if (!places) continue;

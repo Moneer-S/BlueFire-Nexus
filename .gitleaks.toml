@@ -31,3 +31,17 @@ regexes = [
   '''^bluefire\.s3\.pending\.v1$''',
   '''^bluefire\.s3\.pending-stops\.v1$''',
 ]
+
+# The single page of a shipped range run holds its recording on one line, so the
+# rule curl-auth-user reads the address that a later step gives sqlmap with -u as
+# the user of an earlier step's curl. That address, the range's own shop search,
+# is let through for that rule only, and only in that page.
+[[allowlists]]
+description = "The range shop's search address given to sqlmap, not a credential"
+targetRules = ["curl-auth-user"]
+condition = "AND"
+paths = ['''^docs/live-view/stopped-and-turned\.html$''']
+regexes = [
+  '''^'http://web/search\.php\?q=Blue%20mug'$''',
+  '''^'http://web/search\.php\?q=Blue mug'$''',
+]

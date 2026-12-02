@@ -11,7 +11,7 @@ import type { Alert, Defense, Detector, Recording, Step, StepVerdict } from "../
 // events and alerts of its view is checked there alone, as it is for a recording
 // without defenses.
 
-const SHIPPED = readFileSync(resolve(process.cwd(), "../bluefire/data/recordings/lab-range-one-path.json"), "utf-8");
+const SHIPPED = readFileSync(resolve(process.cwd(), "../bluefire/data/recordings/range-one-ssh-open.json"), "utf-8");
 
 type Judged = Recording & { defenses: Defense[] };
 
@@ -167,7 +167,9 @@ describe("a recording of one run judged by several defenses", () => {
   });
 
   it("gives each defense only what its own sensors recorded", () => {
-    const whole = readRecording(copy(withPacketCapture(judgedTwice(), 1)));
+    const before = judgedTwice();
+    const agents = before.steps[before.steps.length - 1]?.visibility.events ?? 0;
+    const whole = readRecording(copy(withPacketCapture(before, 1)));
     const last = whole.steps[whole.steps.length - 1];
     if (!last) throw new Error("fixture");
     const first = judgedBy(whole, "wazuh-stock");
@@ -176,7 +178,9 @@ describe("a recording of one run judged by several defenses", () => {
     expect(first.network.sensors.map((sensor) => sensor.id)).not.toContain("packet-capture");
     expect(second.events.map((event) => event.id)).toContain("capture-1");
     expect(second.network.sensors.map((sensor) => sensor.id)).toContain("packet-capture");
-    expect([first, second].map((view) => view.steps[view.steps.length - 1]?.visibility.events)).toEqual([1, 2]);
+    // The first counts the events the agents recorded of the last step, the second those and the capture's.
+    expect(agents).toBeGreaterThan(0);
+    expect([first, second].map((view) => view.steps[view.steps.length - 1]?.visibility.events)).toEqual([agents, agents + 1]);
     expect(second.events).toHaveLength(first.events.length + 1);
   });
 
