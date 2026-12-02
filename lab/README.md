@@ -1946,7 +1946,12 @@ the SHA-256 of each file, and `defense.raised_rules.in_place` says whether the
 lab's file was there, byte for byte. Such a run never calls its first defense
 stock. Its id is `wazuh-raised`, its name says how many rules were raised and
 to which level, and wherever its records name the manager's rules they say,
-for example, "stock rules but for 2 raised to level 12 (31106, 31171)".
+for example, "stock rules but for 2 raised to level 12 (31106, 31171)". Only
+the defense `wazuh-stock` takes that id. Any other defense that also runs the
+manager's rules keeps its own id, and its name gains, for example, ", with 2
+of the manager's rules raised to level 12". The lab refuses the file, before
+anything starts, for a spec in which two defenses would then share an id or a
+name would pass 200 characters.
 [`rules/wazuh-raised/`](rules/wazuh-raised/README.md) holds the one such file
 the lab has, and says why it raises those two rules.
 

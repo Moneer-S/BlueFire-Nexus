@@ -4235,7 +4235,7 @@ def scored(
     raised = (manifest.get("defense") or {}).get("raised_rules")
     if raised:
         # The manager of this run ran raised rules, so the defense that runs its rules is not stock.
-        defenses = wazuh.raised_defenses(defenses or (score.BASELINE,), raised)
+        defenses = wazuh.raised_defenses(defenses or (score.BASELINE,), raised, score.BASELINE.id)
     # The hashes each rule set's files had when they were fetched into the run's folder, by the run
     # itself, or, for the rule sets of another spec, by the lock beside that spec.
     fetched = (manifest.get("judged_by") or {}).get("rule_sets") if judged_by else manifest.get("rule_sets")
@@ -4327,11 +4327,14 @@ def rescore(
     if defenses is not None:
         try:
             judged_by = load(defenses)
+            raised = (manifest.get("defense") or {}).get("raised_rules")
+            if raised:
+                wazuh.raised_defenses(judged_by.defenses or (score.BASELINE,), raised, score.BASELINE.id)
             sets = {
                 found.name: rulesets.record(found, rulesets.locked(judged_by, found))
                 for found in judged_by.rule_sets
             }
-        except (OSError, SpecError) as error:
+        except (OSError, SpecError, wazuh.RaisedRulesError) as error:
             print(f"{defenses}: {error}", file=sys.stderr)
             return 2
         # What the run itself fetched stays under rule_sets: scored again without this spec, the run is
@@ -4497,7 +4500,9 @@ def read_raised_rules(spec: Spec, path: Path | None) -> bytes | None:
     if path.is_symlink() or not path.is_file():
         raise SpecError(f"the raised rules file {path.name} is not a regular file")
     data = path.read_bytes()
-    wazuh.raised_rules(data)
+    # Also refused here, before anything is created: defenses that the raised rules would leave
+    # with one id between two of them.
+    wazuh.raised_defenses(spec.defenses or (score.BASELINE,), wazuh.raised_rules(data), score.BASELINE.id)
     return data
 
 

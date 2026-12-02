@@ -1965,6 +1965,58 @@ def test_a_run_whose_manager_ran_raised_rules_never_calls_its_defense_stock(tmp_
     assert "but for" not in (folder / "score.md").read_text()
 
 
+def _recording_of_two_defenses_that_run_raised_manager_rules(tmp_path: Path, monkeypatch) -> dict:
+    """The recording of a run with raised rules whose spec has two defenses that run the manager's rules."""
+
+    folder = small_run(tmp_path)
+    with_rules(folder)
+    text = small_spec_text()
+    both = (
+        "defenses:\n"
+        "  - {id: wazuh-stock, name: Wazuh with its stock rules, sensors: [wazuh-agent], rules: [wazuh]}\n"
+        "  - {id: both, name: The stock rules and the public Sigma rules, sensors: [wazuh-agent],\n"
+        "     rules: [wazuh, sigma]}\n"
+    )
+    text = text[: text.index("  et-open:\n")] + both + text[text.index("networks:") :]
+    raised = wazuh.raised_rules(
+        (RANGE_ONE.parents[1] / "rules" / "wazuh-raised" / "raised_rules.xml").read_bytes()
+    )
+
+    def change(manifest: dict) -> None:
+        manifest["spec"].update(text=text)
+        manifest["defense"].update(raised_rules=raised)
+
+    rewrite(folder, change)
+    judged(folder, matching(monkeypatch, [("a program the test started", LOW)]))
+    return json.loads((folder / recording.FILE).read_text())
+
+
+def test_two_defenses_that_run_raised_manager_rules_are_recorded_under_two_ids(
+    tmp_path: Path, monkeypatch
+) -> None:
+    made = _recording_of_two_defenses_that_run_raised_manager_rules(tmp_path, monkeypatch)
+
+    assert [(defense["id"], defense["name"]) for defense in made["defenses"]] == [
+        ("wazuh-raised", "Wazuh with 2 of its rules raised to level 12"),
+        (
+            "both",
+            "The stock rules and the public Sigma rules, with 2 of the manager's rules raised to level 12",
+        ),
+    ]
+    # Both ran the manager's rules, and each has its own verdict on every step.
+    assert all("pinned" in defense["detectors"] for defense in made["defenses"])
+    assert all(set(defense["steps"]) == {"s01", "s03"} for defense in made["defenses"])
+
+
+@pytest.mark.app_recording_interop
+def test_app_accepts_recording_of_two_defenses_that_run_raised_manager_rules(
+    tmp_path: Path, monkeypatch
+) -> None:
+    made = _recording_of_two_defenses_that_run_raised_manager_rules(tmp_path, monkeypatch)
+    app_recordings = importlib.import_module("bluefire.recordings")
+    assert app_recordings.validate_recording(made) is made
+
+
 def test_a_run_made_before_its_spec_named_defenses_is_judged_by_those_of_another_spec(
     tmp_path: Path, monkeypatch, served
 ) -> None:

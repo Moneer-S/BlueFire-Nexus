@@ -16,14 +16,14 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from .spec import WAZUH_RULES, Defense
+from .spec import MAX_NAME, WAZUH_RULES, Defense
 
 ARCHIVES = "/var/ossec/logs/archives/archives.json"
 ALERTS = "/var/ossec/logs/alerts/alerts.json"
 # The manager's folder of local rules, and the one file a run adds to it when it raises stock rules.
 LOCAL_RULES = "/var/ossec/etc/rules"
 RAISED_RULES = LOCAL_RULES + "/bluefire_raised_rules.xml"
-# What a defense that runs the manager's rules is called once some of them are raised: it is not stock.
+# What the defense of the manager's stock rules is called once some of them are raised: it is not stock.
 RAISED_ID = "wazuh-raised"
 AGENT_STATE = "/var/ossec/var/run/wazuh-agentd.state"
 OSSEC_LOG = "/var/ossec/logs/ossec.log"
@@ -91,15 +91,36 @@ def raised_rules(data: bytes) -> dict:
     }
 
 
-def raised_defenses(defenses: tuple[Defense, ...], raised: dict) -> tuple[Defense, ...]:
-    """The defenses as they judge a run whose manager ran raised rules: the one that runs the
-    manager's rules is named for what it then is, never stock."""
+def raised_defenses(defenses: tuple[Defense, ...], raised: dict, stock_id: str) -> tuple[Defense, ...]:
+    """The defenses as they judge a run whose manager ran raised rules.
+
+    The defense `stock_id`, the manager's stock rules, takes the id and the name of the raised
+    rules: it is never called stock. Any other defense that runs the manager's rules keeps its
+    own id and says in its name that some of them were raised. Every defense keeps an id of its
+    own and a name a recording can hold, or the spec is refused with the reason.
+    """
 
     named = raised["defense"]
-    return tuple(
-        replace(defense, id=named["id"], name=named["name"]) if WAZUH_RULES in defense.rules else defense
-        for defense in defenses
-    )
+    said = f", with {len(raised['rules'])} of the manager's rules raised to level {raised['level']}"
+    found: list[Defense] = []
+    for defense in defenses:
+        if WAZUH_RULES not in defense.rules:
+            found.append(defense)
+        elif defense.id == stock_id:
+            found.append(replace(defense, id=named["id"], name=named["name"]))
+        elif len(defense.name + said) > MAX_NAME:
+            raise RaisedRulesError(
+                f"the defense {defense.id} runs the manager's rules, and a run with raised rules adds "
+                f'"{said}" to its name, which then has more than {MAX_NAME} characters: shorten its name'
+            )
+        else:
+            found.append(replace(defense, name=defense.name + said))
+    if len({defense.id for defense in found}) != len(found):
+        raise RaisedRulesError(
+            f"a run with raised rules records the defense {stock_id} under the id {named['id']}, and "
+            "the spec gives that id to another defense: give that one another id"
+        )
+    return tuple(found)
 
 
 def but_for_raised(defense: dict | None) -> str:

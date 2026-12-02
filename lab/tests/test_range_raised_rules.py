@@ -5,6 +5,7 @@ Nothing here starts a manager. The small range's published files are stand-ins, 
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -133,12 +134,59 @@ def test_a_run_records_the_raised_rules_and_what_its_defense_is_then_called(tmp_
             "and adds no rule",
         },
     ]
-    renamed = wazuh.raised_defenses(spec.defenses, raised.manifest["defense"]["raised_rules"])
+    renamed = wazuh.raised_defenses(spec.defenses, raised.manifest["defense"]["raised_rules"], "wazuh-stock")
     assert [(defense.id, defense.name) for defense in renamed][:2] == [
         ("wazuh-raised", "Wazuh with 2 of its rules raised to level 12"),
         ("sigma-public", "Public Sigma rules on host logs"),
     ]
     assert [defense.id for defense in renamed][1:] == [defense.id for defense in spec.defenses][1:]
+
+
+STOCK = range_spec.Defense("wazuh-stock", "Wazuh with its stock rules", ("wazuh-agent",), ("wazuh",))
+BOTH = range_spec.Defense("both", "The stock rules and a rule set", ("wazuh-agent",), ("wazuh", "sigma"))
+OTHER = range_spec.Defense("sigma-public", "Public Sigma rules on host logs", ("wazuh-agent",), ("sigma",))
+
+
+def test_every_defense_that_runs_the_raised_rules_keeps_an_id_of_its_own_and_says_so() -> None:
+    raised = wazuh.raised_rules(RAISED.read_bytes())
+
+    renamed = wazuh.raised_defenses((STOCK, BOTH, OTHER), raised, "wazuh-stock")
+
+    assert [(defense.id, defense.name) for defense in renamed] == [
+        ("wazuh-raised", "Wazuh with 2 of its rules raised to level 12"),
+        ("both", "The stock rules and a rule set, with 2 of the manager's rules raised to level 12"),
+        ("sigma-public", "Public Sigma rules on host logs"),
+    ]
+    # Sensors and rules stay as the spec has them.
+    assert [(d.sensors, d.rules) for d in renamed] == [(d.sensors, d.rules) for d in (STOCK, BOTH, OTHER)]
+
+
+def test_a_spec_whose_defenses_would_share_an_id_with_raised_rules_is_refused_before_a_run() -> None:
+    raised = wazuh.raised_rules(RAISED.read_bytes())
+    taken = range_spec.Defense("wazuh-raised", "Another defense", ("wazuh-agent",), ("sigma",))
+    refusal = (
+        "a run with raised rules records the defense wazuh-stock under the id wazuh-raised, and the spec "
+        "gives that id to another defense: give that one another id"
+    )
+
+    with pytest.raises(wazuh.RaisedRulesError, match=refusal):
+        wazuh.raised_defenses((STOCK, taken), raised, "wazuh-stock")
+    # Reading the file for a run or a render refuses the same spec, and its own spec it accepts.
+    spec = range_spec.load(RANGE_ONE)
+    assert engine.read_raised_rules(spec, RAISED) == RAISED.read_bytes()
+    with pytest.raises(wazuh.RaisedRulesError, match=refusal):
+        engine.read_raised_rules(replace(spec, defenses=(*spec.defenses, taken)), RAISED)
+
+
+def test_a_name_too_long_to_also_say_that_rules_were_raised_is_refused() -> None:
+    raised = wazuh.raised_rules(RAISED.read_bytes())
+    added = len(", with 2 of the manager's rules raised to level 12")
+    fits = replace(BOTH, name="n" * (range_spec.MAX_NAME - added))
+
+    (renamed,) = wazuh.raised_defenses((fits,), raised, "wazuh-stock")
+    assert len(renamed.name) == range_spec.MAX_NAME
+    with pytest.raises(wazuh.RaisedRulesError, match="the defense both runs the manager's rules.*shorten"):
+        wazuh.raised_defenses((replace(fits, name=fits.name + "n"),), raised, "wazuh-stock")
 
 
 def test_the_file_is_refused_before_anything_is_created(tmp_path: Path, capsys) -> None:

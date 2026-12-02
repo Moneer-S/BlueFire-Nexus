@@ -59,4 +59,5 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/pytest" --rootdir lab -c lab/pyproject.toml \
             lab/tests/test_range_score.py::test_app_accepts_recording_with_split_skipped_sigma_groups \
+            lab/tests/test_range_score.py::test_app_accepts_recording_of_two_defenses_that_run_raised_manager_rules \
             --strict-markers -m app_recording_interop
