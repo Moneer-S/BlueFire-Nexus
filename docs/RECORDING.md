@@ -1209,8 +1209,9 @@ earlier, or a folder that holds either up to two folders deep. In the range's
 workflow each case's job writes the scoreboard of its own run, a few
 kilobytes, once every check of the job has passed, and the last job joins
 those into the artifact `range-one-scoreboard`. That job runs only in a
-workflow run that selected every case. A manually started run can make every
-case two or three times (its input `repeats`).
+workflow run that selected every case, which is one started by hand: a push
+starts only the cases its changed files can affect. A run started by hand can
+make every case two or three times (its input `repeats`).
 
 The command checks what it writes, and every scoreboard it is given, against
 the JSON schema in `lab/bluefire_lab/range/scoreboard.schema.json`, and writes
