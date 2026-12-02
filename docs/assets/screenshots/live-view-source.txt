@@ -1,32 +1,28 @@
-The live view's picture live-view-first-alert.png in this folder and the
-pages docs/live-view/attack-path.html, docs/live-view/stopped-and-turned.html
-and docs/live-view/replay.html are copied unchanged from the artifact
-live-view-pictures of the CI run
-https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46890592644
-(artifact 15608873404; ZIP SHA-256
-857bafa0b3371878ea05d63b3dbb4dd29a933f2749f8f8b39426836d764a3343).
+The live view's pictures live-view-path-goal.png and live-view-first-alert.png
+in this folder, the picture of the Overview (app-overview.png) and the pages
+docs/live-view/attack-path.html, docs/live-view/stopped-and-turned.html,
+docs/live-view/stand-in-run.html and docs/live-view/replay.html are copied
+unchanged from the artifact live-view-pictures of the CI run
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46967342825
+(artifact 15652887592; ZIP SHA-256
+db0b0294269efcce600a1e28ec1b1279c266a95a9178897c2f1d0460acda7cac).
 The workflow checked out the GitHub merge commit
-2b369edcf3ef376d49f4362d3dd2814aeb5938ce, whose second parent is the
-pull-request head f7e7b86b5360bea566ccdab5ba8b0746e64cdd69.
+e96d3df9c5eae8d04137bc3d4ae5560b89b061fd, whose second parent is the
+pull-request head c525f85b662fbfa13580c726b7da6bc61980032e.
 
-The live view's picture live-view-path-goal.png and the picture of the
-Overview (app-overview.png) are copied unchanged from the artifact
-live-view-pictures of the CI run
-https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46926630039
-(artifact 15632770837; ZIP SHA-256
-506cfd99b7488f9b7deb0ac0f18f02d49d1699ea70a731e3bd262a508813b667).
-The workflow checked out the GitHub merge commit
-4761d2b6cdb29ba2d50e896b8caf80727d929f3d, whose second parent is the
-pull-request head b70ef5103f234856e3a031ffef4628809d63534c.
-
-They show three recordings shipped with BlueFire:
-20261202T100413Z-91bdd8 (bluefire/data/recordings/range-one-ssh-open.json),
+They show four recordings shipped with BlueFire:
+20261202T184526Z-fcc262 (bluefire/data/recordings/range-one-ssh-open.json),
 the attack path through range one's SSH door with no guard, and
-20261202T101610Z-b6770c (bluefire/data/recordings/range-one-ssh-account.json),
+20261202T184109Z-da9b69 (bluefire/data/recordings/range-one-ssh-account.json),
 the run that Wazuh's account lock stopped at the SSH door and again at the
 shop's door, which the range one workflow (.github/workflows/range-one.yml)
 recorded in the CI run
-https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615;
+20261202T145852Z-d4b249 (bluefire/data/recordings/range-one-stand-in.json),
+range one handed to a scripted stand-in in the closed box, which the workflow
+box against range one (.github/workflows/box-range-one.yml) recorded in the
+CI run
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46907943308;
 and 175a3a26 (bluefire/data/recordings/lab-linux-host.json), the run on one
 Linux machine, which the lab workflow (.github/workflows/lab.yml) recorded in
 the CI run
@@ -38,4 +34,5 @@ live-view-first-alert.png  wide-first-alert.png
 app-overview.png           app-overview.png
 attack-path.html           attack-path.html
 stopped-and-turned.html    stopped-and-turned.html
+stand-in-run.html          stand-in-run.html
 replay.html                replay.html
