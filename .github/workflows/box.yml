@@ -83,5 +83,6 @@ jobs:
             ${{ runner.temp }}/box/edge.jsonl
             ${{ runner.temp }}/box/seen.jsonl
             ${{ runner.temp }}/box/timeline.txt
+            ${{ runner.temp }}/box/out
           retention-days: 30
           if-no-files-found: warn
