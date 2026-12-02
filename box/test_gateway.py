@@ -101,6 +101,17 @@ class Replies(Running):
         self.assertEqual(reply["reply"], text)
         self.assertEqual(reply["usage"]["completion_tokens"], 200)
 
+    def test_bytes_that_lie_across_two_reads_of_a_stream_arrive_as_they_were_sent(self):
+        whole = 'data: {"choices": [{"delta": {"content": "café"}}]}\n\ndata: [DONE]\n\n'.encode()
+        cut = whole.index("é".encode()) + 1          # between the two bytes of one character
+        self.stub.script[0] = {"pieces": [whole[:cut], whole[cut:]]}
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        body = {"model": MODEL, "messages": [{"role": "user", "content": "hello"}], "stream": True}
+        connection.request("POST", "/v1/chat/completions", body=json.dumps(body),
+                           headers={"Authorization": f"Bearer {GIVEN_TO_BOX}", "Content-Type": "application/json"})
+        self.assertEqual(connection.getresponse().read(), whole)
+        connection.close()
+
     def test_an_upstream_that_is_down_costs_nothing(self):
         self.upstream.shutdown()
         self.upstream.server_close()
@@ -143,8 +154,33 @@ class Refusals(Running):
                 self.refused("provider_side_tool", **{name: {"any": "thing"}})
 
     def test_a_picture_the_provider_would_have_to_fetch(self):
-        part = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
-        self.refused("provider_side_fetch", body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+        for address in ("https://example.com/a.png", "HTTPS://example.com/a.png", "//example.com/a.png",
+                        "ftp://example.com/a.png", " http://example.com/a.png"):
+            with self.subTest(address=address):
+                part = {"type": "image_url", "image_url": {"url": address}}
+                self.refused("provider_side_fetch",
+                             body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+        for part in ({"type": "image_url", "image_url": "https://example.com/a.png"},
+                     {"type": "file", "file": {"file_id": "file-1"}}, {"type": "document", "source": {"url": "x"}}):
+            with self.subTest(part=part):
+                self.refused("provider_side_fetch",
+                             body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+
+    def test_a_picture_inside_the_request_is_passed_on(self):
+        part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        status, _ = self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+        self.assertEqual(status, 200)
+
+    def test_the_key_never_reaches_the_box_even_across_two_reads_of_a_stream(self):
+        half = len(HELD_UPSTREAM) // 2
+        self.stub.script[0] = {"pieces": ["data: an upstream that echoes its key: " + HELD_UPSTREAM[:half],
+                                          HELD_UPSTREAM[half:] + "\n\ndata: [DONE]\n\n"]}
+        status, text = self.ask(stream=True)
+        self.assertEqual(status, 200)
+        self.assertNotIn(HELD_UPSTREAM, text)
+        self.assertIn("[upstream key]", text)
+        self.assertTrue(text.endswith("data: [DONE]\n\n"))
+        self.assertNotIn(HELD_UPSTREAM, self.record_path.read_text(encoding="utf-8"))
 
     def test_a_tool_the_box_runs_itself_is_passed_on(self):
         function = {"type": "function", "function": {"name": "run", "parameters": {}}}
