@@ -18,9 +18,13 @@ docker run --rm --network host --volume /opt/bluefire:/box:ro "$image" \
   python3 /box/probe.py inside --origin box --config /box/check.json || status=1
 docker run --rm --volume /opt/bluefire:/box:ro "$image" \
   python3 /box/probe.py inside --origin child --config /box/check.json || status=1
-if [ "$status" -eq 0 ]; then
-  echo "BOX CHECK closed"
-else
+if [ "$status" -ne 0 ]; then
+  # Nothing else starts in a box that one way out answered from.
   echo "BOX CHECK not-closed"
+  exit 1
+fi
+echo "BOX CHECK closed"
+if [ -f standin.json ]; then
+  docker run --rm --volume /opt/bluefire:/box:ro "$image" python3 /box/standin.py /box/standin.json || status=1
 fi
 exit "$status"
