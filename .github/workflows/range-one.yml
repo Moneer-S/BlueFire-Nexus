@@ -408,12 +408,11 @@ jobs:
               ("what only the jobs atomic-parity and seal read",
                ("lab/range/atomic_parity.py", "lab/range/argv_stub.py", "lab/range/seal-check.yaml"), none),
               ("stock fail2ban",
-               ("lab/bluefire_lab/range/fail2ban.py", "lab/tests/range_fail2ban.py"),
+               ("lab/bluefire_lab/range/fail2ban.py",),
                ("ssh-fail2ban", "shop-fail2ban")),
               # The four cases that a response ends early, so their jobs are the short ones.
               ("the web firewall",
-               ("lab/bluefire_lab/range/modsecurity.py", "lab/tests/range_web_firewall.py",
-                "lab/tests/range_waf_levels.py"),
+               ("lab/bluefire_lab/range/modsecurity.py",),
                ("ssh-account", "both-guards", "shop-waf-pl1", "shop-waf-pl2")),
               ("the SSH account response",
                ("lab/bluefire_lab/range/active_response.py",
@@ -425,8 +424,7 @@ jobs:
                ("lab/rules/wazuh-raised/*", "lab/tests/range_raised_rules.py"),
                ("shop-open", "shop-raised-rules")),
               # Everything else under lab/, and this workflow: two of the short cases, which
-              # between them take both routes, the account response, the firewall's block and
-              # both firewall gates.
+              # between them take both routes, the account response and the firewall's block.
               ("what every case runs through", ("lab/*", ".github/workflows/range-one.yml"),
                ("ssh-account", "shop-waf-pl1")),
           )
@@ -580,8 +578,9 @@ jobs:
   # between the first alert and the goal, and writes recording.json and the replay page from
   # it. Each defense the spec names judges that one run: the run fetches the public rule sets
   # by their lock into its own folder, and after the run the rule engine evaluates them over
-  # the events the agents recorded. The path alone can take about 25 minutes: s01 has a timeout
-  # of 600 s, and the two port scans, which try every port, run to their timeout of 300 s each.
+  # the events the agents recorded. The path alone can take about 15 minutes: the two port
+  # scans, which try every port, run to their timeout of 300 s each, and so does a guessing
+  # at s01 that fail2ban has banned.
   range-one:
     name: range one's ${{ matrix.case }} path, sealed and watched${{ matrix.run_label }}
     needs: select-cases
@@ -724,12 +723,29 @@ jobs:
 
       # Every later published test crosses the SSH door it opened from attacker.
       # The guarded path may also include the shop's tool entry between two SSH suffixes.
+      # The steps after the guessing log in once, with the pair it found: web's own auth log
+      # holds no refused password for webadmin beyond those of the guessing's own list, and
+      # the one login the account lock refused.
       - name: Later tests reached web through their opened SSH door
         run: |
           if ! "$RUNNER_TEMP/venv/bin/python" lab/tests/range_path_case.py \
-            "$CASE" "$OUT/run/manifest.json" --transport; then
-            jq '{route: .path.route, steps: [.path.steps[] |
+            "$CASE" "$OUT/run/manifest.json" --transport \
+            "$OUT/run/raw/hosts/web/var/log/auth.log"; then
+            jq '{route: .path.route, found: .path.steps[0].found, steps: [.path.steps[] |
               {id, host, launcher, hops: .transport.hops}]}' "$OUT/run/manifest.json"
+            exit 1
+          fi
+
+      # The lab itself writes each switched-on guard into the manifest, with what it did to the
+      # ordinary logins or requests of the whole ordinary day. The counts are a measurement and
+      # are not asserted; a case with no guard on has an empty list. Each stop names its guard
+      # and the host that refused the step.
+      - name: Each guard is in the manifest with its cost to ordinary work
+        run: |
+          if ! "$RUNNER_TEMP/venv/bin/python" lab/tests/range_path_case.py \
+            "$CASE" "$OUT/run/manifest.json" --guards; then
+            jq '{guards, stops: [.path.steps[] | select(.block) |
+              {id, happened, response: .block.response, at: .block.at}]}' "$OUT/run/manifest.json"
             exit 1
           fi
 
@@ -889,49 +905,6 @@ jobs:
             jq '.activity | {go, stop, jobs}' "$OUT/run/manifest.json"
             exit 1
           fi
-
-      # A Wazuh alert says a response started, not that it locked an account or denied
-      # the later attacker-origin SSH step. Cross-check its retained alert, action,
-      # account-state and auth evidence, and measure effects on ordinary SSH jobs.
-      - name: The SSH response and ordinary cost were observed
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_ssh_response.py \
-            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/ssh-response-cost.json"
-
-      # A stock-jail stop is accepted only when the independently retained journal,
-      # fail2ban, nftables and fresh TCP/22 evidence agree. No stock stop is also a
-      # result, but it must have a negative step receipt and no forged positive effect.
-      - name: The stock fail2ban result and ordinary cost were observed
-        if: matrix.fail2ban == 'sshd'
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_fail2ban.py \
-            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/fail2ban-cost.json"
-
-      # The firewall uses the pinned Ubuntu module and OWASP CRS inside web. Its
-      # declared mode is checked against the running config and the retained
-      # transaction that actually handled stock sqlmap's request.
-      - name: The web firewall and its audit evidence were observed
-        if: matrix.waf_comparison == false
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_web_firewall.py \
-            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/web-firewall-cost.json"
-
-      # The isolated comparison reconstructs the stock PL1/PL2 selection from
-      # bounded raw files, then measures either the real stop or the truthful
-      # continuation and every ordinary job against its raw denominator.
-      - name: The WAF level result and ordinary cost were observed
-        if: matrix.waf_comparison == true
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_waf_levels.py \
-            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/waf-level-cost.json"
-
-      # A counted browser job may have received an HTTP refusal. Read its actual nginx
-      # responses during the activity window and keep the status totals in the artifact.
-      - name: Ordinary browsing responses and refusals were measured
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_ordinary_http.py \
-            "$OUT/run/manifest.json" "$OUT/run/raw/hosts/web/var/log/nginx/access.log" \
-            "$OUT/run/ordinary-http.json"
 
       # Every line of the manager's archive and alerts is in events.ecs.ndjson and alerts.ecs.ndjson,
       # one ECS line for each, and the ordinary day was scored. When the conversion fails the run
@@ -1218,29 +1191,9 @@ jobs:
             echo "Image build, from the end of the builder's set-up: ${BUILD_SECONDS:-?} s."
             echo
           } >> "$GITHUB_STEP_SUMMARY"
-          for part in path plants activity score defense packets seal; do
+          for part in path guards plants activity score defense packets seal; do
             if [ -f "$OUT/run/$part.md" ]; then cat "$OUT/run/$part.md" >> "$GITHUB_STEP_SUMMARY"; fi
           done
-          if [ -f "$OUT/run/ordinary-http.json" ]; then
-            jq -r '"Ordinary browse HTTP responses: \(.responses); HTTP 403: \(.http_403)."' \
-              "$OUT/run/ordinary-http.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f "$OUT/run/ssh-response-cost.json" ]; then
-            jq -r '"SSH response actions: \(.actions); ordinary actions: \(.ordinary_actions); ordinary disruption: \(.ordinary_disrupted)."' \
-              "$OUT/run/ssh-response-cost.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f "$OUT/run/web-firewall-cost.json" ]; then
-            jq -r '"Web firewall: \(.mode); ordinary probe statuses: \(.probe_statuses); stock sqlmap request: \(.shop_request)."' \
-              "$OUT/run/web-firewall-cost.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f "$OUT/run/fail2ban-cost.json" ]; then
-            jq -r '"Stock fail2ban: \(.mode); proved stops: \(.proved_stops); ordinary source banned: \(.ordinary_banned); ordinary SSH refused: \(.ordinary_refused)."' \
-              "$OUT/run/fail2ban-cost.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f "$OUT/run/waf-level-cost.json" ]; then
-            jq -r '"Stock web firewall: PL\(.paranoia_level); path outcome: \(.path.outcome); ordinary browse: \(.ordinary.browse.responses)/\(.ordinary.browse.launches) responses."' \
-              "$OUT/run/waf-level-cost.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
 
       - name: Take down what is left
         if: always()

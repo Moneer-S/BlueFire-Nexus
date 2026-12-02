@@ -470,6 +470,9 @@ class PlatformService(Protocol):
     def import_recording_delta(self, request: JsonObject) -> JsonResult:
         """Store a comparison whose two recordings are kept, as `bluefire-lab compare` wrote it."""
 
+    def scoreboard(self) -> JsonResult:
+        """Return the scoreboard shipped with BlueFire whole, or `null` in its place when none ships."""
+
     def prepare_replay(self, run_id: str, request: JsonObject) -> JsonResult: ...
 
     def submit_replay(self, run_id: str, request: JsonObject) -> JsonResult: ...

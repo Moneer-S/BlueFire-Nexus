@@ -23,6 +23,7 @@ Open the exact one-use URL printed after the listener is ready. Its fragment cap
 | Scenarios | Browse the 14 seeded versioned graphs and open the authoritative active definition for editing/running |
 | Builder | Edit typed nodes, parameters, bindings, outcomes, alternates, and route-depth layout; use focus mode and commands |
 | Runs | Watch recorded runs in the live view, import a recording, and configure, preflight, start, and open durable run history or deep links |
+| Scoreboard | See the cases of one network side by side: which guard stopped the attacker, where, what that cost ordinary work, and what each defense alerted on at each setting of its bar |
 | Compare | Select a baseline and one or more candidate runs |
 | Behaviors | Inspect contracts, readiness, observables, provenance, and limitations |
 | Runner Profiles / Runners | Inspect scope and capability policy or runner readiness |
@@ -311,6 +312,51 @@ recording the service refuses is not stored, and each problem it found is listed
 recording opens at once, with the service's note above the view: what BlueFire
 checked, and what it cannot confirm. A CI run that an imported file names is
 shown there as text, never as a link to the run that made the recording.
+
+## Scoreboard
+
+**Scoreboard**, in the menu and linked at the top of **Runs**, sets the cases
+of one network side by side, from the one scoreboard file that ships with
+BlueFire ([RECORDING.md](RECORDING.md), "A scoreboard"). While none ships, the
+page says "No scoreboard has been recorded yet."
+
+The page first says how many runs it holds and in how many the attacker reached
+its goal. Then come the guards, one band for each: the cases with no guard
+first, then each guard alone, then guards together. A band has one small map
+for each way in that was tried first. The attacker is on the left and its goal
+on the right, each way in is a lane, and each planned step is a node: filled
+where the step took effect, hatched with a bar before it where a guard stopped
+it, small and dashed where the path never got that far. Beside the map stand
+whether the attacker reached its goal, which guard stopped which step, and what
+the guard cost ordinary work, in the same size as the outcome. A cost the run
+did not measure reads "Not measured in this run", never as zero.
+
+A case that ran more than once is drawn by its first run. Under the outcome the
+page says whether the runs agreed, and each thing that differed in the file's
+own sentence. Runs that were not stopped at the same step are each told by
+themselves. A difference only in the level at which a rule matched is said
+smaller. Nothing is averaged.
+
+Under the guards, each run with no guard is priced by each defense, which says
+whether it judged live or after the run. Its first line is the defense as
+shipped: how many steps alerted, and what the ordinary day raised in the same
+run, in what the defense counts, alerts or rule matches. Each row under it sets
+the bar one level lower and counts the same run again: the steps that begin to
+alert there are bright, and the count of the ordinary day is what was raised
+from that level up. No second run was made for such a row. A change to a
+defense that was run for real stands in a block of its own under that defense,
+before against after, each run by itself.
+
+A stopped step on a map, a step that begins to alert in a price list and a
+defense's first alert open the live view of that run at that moment, and every
+run has a link that opens it at its stop, at its goal or at its end, where the
+app keeps the run's recording. Each link opens the file the scoreboard names by
+its SHA-256, so a run the app keeps more than one evaluation of opens at the one
+the scoreboard describes. The top of the page says how many of the runs'
+recordings the app keeps. Where it keeps some but not all, each run without one
+says so in plain text.
+
+Like the live view, the page keeps its dark look in the light theme.
 
 ## Run and review
 

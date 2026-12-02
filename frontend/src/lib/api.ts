@@ -1092,6 +1092,22 @@ export const api = {
     if (DEMO_MODE) return { runs: structuredClone(demoRuns), unavailable_run_count: 0 };
     return canonicalRunList(await request<unknown>("/runs"));
   },
+  /**
+   * The scoreboard shipped with BlueFire, as its file holds it, or null when
+   * none ships. The scoreboard page reads it (`readScoreboard`).
+   */
+  async scoreboard(): Promise<unknown> {
+    if (DEMO_MODE) {
+      // Only the demo build holds the shipped file: a chunk of its own, loaded when the page is opened.
+      const { shippedScoreboard } = await import("./demo-scoreboard");
+      return shippedScoreboard();
+    }
+    const envelope = jsonObject(await request<unknown>("/scoreboard"));
+    if (!envelope || envelope.schema_version !== "bluefire.scoreboard-entry.v1" || !("scoreboard" in envelope)) {
+      throw new ApiError("The service's answer about the scoreboard could not be read.", "invalid_scoreboard_entry");
+    }
+    return envelope.scoreboard;
+  },
   /** The recordings the service keeps: those shipped with BlueFire first, then the imported ones. */
   async recordings(): Promise<RecordingList> {
     if (DEMO_MODE) {

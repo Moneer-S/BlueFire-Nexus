@@ -80,6 +80,7 @@ Do not expose this API through a reverse proxy, tunnel, port forward, or contain
 | GET | `/api/v1/recordings/{recording_id}/files/{sha256}` | One kept file of a recording by its SHA-256, for a run evaluated more than once |
 | GET, POST | `/api/v1/recordings/deltas` | List the comparisons of two kept recordings, or import one (`201`) |
 | GET | `/api/v1/recordings/deltas/{delta_id}` | One whole comparison with its list entry |
+| GET | `/api/v1/scoreboard` | The scoreboard shipped with BlueFire, whole, or `null` in its place when none ships |
 | POST | `/api/v1/comparisons` | Compare two or more runs |
 | GET | `/api/v1/comparison-snapshots` | List recent immutable run-comparison snapshots |
 | GET | `/api/v1/comparison-snapshots/{snapshot_id}` | Reopen a saved comparison and check current source-bundle integrity |
@@ -595,6 +596,23 @@ run as the origin's `run_url`: the lab made both recordings and the delta in it.
 `{"schema_version": "bluefire.delta-entry.v1", "summary": {...}, "delta": {...}}`;
 any other id is `400 invalid_delta_id`, and an unknown one `404
 delta_not_found`. The app never computes or corrects a delta.
+
+### Scoreboard
+
+A scoreboard is one file in the format of [RECORDING.md](RECORDING.md), "A
+scoreboard": the cases of one CI run of a range side by side. At most one
+ships with BlueFire, as `bluefire/data/scoreboard.json`, and nothing imports
+or replaces it.
+
+`GET /api/v1/scoreboard` returns
+`{"schema_version": "bluefire.scoreboard-entry.v1", "scoreboard": {...}}` with
+the whole file, or `"scoreboard": null` when none ships. The route takes no
+query (`400 invalid_management_query`) and only reads (`405` for any other
+method). The service checks that the file is JSON, that its `schema` is
+`bluefire.scoreboard/1` and that it holds its `title`, `source`, `stages`,
+`defenses` and `cases`; a shipped file that fails is `409
+scoreboard_unreadable` with the reason. The lab checks the whole format against
+its JSON schema when it writes the file.
 
 ### Run event pages
 
