@@ -2615,7 +2615,8 @@ export interface StopAsk {
   cards: { host: string; width: number; height: number }[];
   /**
    * True for a run the map draws one step at a time, as it draws an attacker's own actions: only the door on screen
-   * is drawn, so the doors' words never stand together, and each door's stage name always stands by its line.
+   * is drawn, so the doors' words never stand together, and each door's stage name stands by its line wherever it can
+   * stand clear of every other word on the map.
    */
   alone?: boolean;
   /** The hosts where steps stay without a hop, as an attacker's action inside the box does: the widest number and longest stage name each shows. */
@@ -2742,6 +2743,14 @@ function thingsOf(layout: NetworkLayout): { words: Box[]; hosts: Box[]; badges: 
   // Only a host a step runs on, or the goal's, ever wears a badge.
   const badges = layout.hosts.filter((node) => BADGED.has(node.host) || GOAL.has(node.host)).map(badgeBoxOf);
   return { words: [...names, ...sensors, ...labels, ...side, heads], hosts: layout.hosts.map((node) => circleBox(node, BADGE.ring)), badges, wires };
+}
+
+/**
+ * The boxes of every word a network's map shows, a host's names, role, count and the chip of an alert under them
+ * included: what a word placed on the map, such as a stage's name, must not cover.
+ */
+export function wordsOnMap(layout: NetworkLayout): Box[] {
+  return thingsOf(layout).words;
 }
 
 const PLACED = new WeakMap<NetworkLayout, StopPlaces>();
@@ -2947,6 +2956,39 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
     }
     return best;
   };
+  // Of a run drawn one step at a time, where a door's stage name stands: close beside its line, never on a word, a host,
+  // a badge, a card, a tag or the door's own words, and a few pixels from each, so that it never reads as part of a
+  // host's words or of the chip of an alert under them. Best by the place asked for along the line; further along it
+  // where that is taken. Null where no such place is: the rail beside the map names the stage too.
+  const clearBeside = (curve: Curve, size: { w: number; h: number }, wanted: number, words: readonly Box[]): Point | null => {
+    let best: { score: number; point: Point } | null = null;
+    const own = Array.from({ length: 101 }, (_, index) => pointOn(curve, index / 100));
+    const taken = [...things.words, ...things.hosts, ...things.badges, ...cards.values(), ...placedTags, ...words];
+    for (let u = 0.08; u <= 0.921; u += 0.03) {
+      const on = pointOn(curve, u);
+      const ahead = pointOn(curve, Math.min(1, u + 0.02));
+      const length = Math.hypot(ahead.x - on.x, ahead.y - on.y) || 1;
+      const normal = { x: -(ahead.y - on.y) / length, y: (ahead.x - on.x) / length };
+      for (const side of [-1, 1]) {
+        const boxAt = (distance: number): Box => {
+          const x = on.x + normal.x * side * distance;
+          const y = on.y + normal.y * side * distance;
+          return [x - size.w / 2, y - size.h / 2, x + size.w / 2, y + size.h / 2];
+        };
+        let away = (size.w / 2) * Math.abs(normal.x) + (size.h / 2) * Math.abs(normal.y) + 6;
+        while (away < 60 && own.some((point) => awayFrom(point, boxAt(away)) < 6)) away += 1;
+        for (const further of [0, 6, 12]) {
+          const box = boxAt(away + further);
+          const room: Box = [box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8];
+          if (off(box) || taken.some((other) => overlap(room, other) > 0) || own.some((point) => awayFrom(point, box) < 5)) continue;
+          let score = Math.abs(u - wanted) * 12 + further * 0.15 + (box[1] > on.y ? 0.5 : 0);
+          for (const point of things.wires) if (inBox(point, box, 2)) score += 2;
+          if (!best || score < best.score) best = { score, point: { x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2 } };
+        }
+      }
+    }
+    return best ? best.point : null;
+  };
   // The numbers of every door first: they stand where the steps arrive. Then the stages' names. A door drawn alone keeps
   // clear only of its own words and line: no other door's stand with it.
   const numbersAt = new Map<string, Point>();
@@ -2974,10 +3016,9 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
       }
     }
     if (ask.alone) {
-      // Drawn alone, a door always names its stage, best by the middle of its line: at the best place beside it, also
-      // where none is quite free.
-      const name = door.title === null ? null : beside(curve, titleSize(door.title), 0.5, ownWords.get(door.key) ?? [], samples(curve, 60));
-      doors.set(door.key, { curve, gate, numbers, title: name?.point ?? null });
+      // Drawn alone, a door names its stage by its line, best by the middle of it, where the name stands clear.
+      const name = door.title === null ? null : clearBeside(curve, titleSize(door.title), 0.5, ownWords.get(door.key) ?? []);
+      doors.set(door.key, { curve, gate, numbers, title: name });
       continue;
     }
     // A stage's name that finds no free place beside its line is left out: the timeline and the step's words name the stage too.

@@ -149,7 +149,8 @@
   border-right: 1px solid var(--lv-line);
 }
 
-/* The rail takes the height of the map beside it and scrolls inside: a long run never makes the view taller. */
+/* The rail takes the height of the map beside it: a long run never makes the view taller. Who the attacker was and the
+   run's counts stand at its top; only the stages under them scroll, inside the rail. */
 .lv-ar-in {
   position: absolute;
   inset: 0;
@@ -157,6 +158,18 @@
   flex-direction: column;
   gap: 10px;
   padding: 6px 16px 8px 0;
+  overflow: hidden;
+}
+
+.lv-ar-in > .lv-ar-counter,
+.lv-ar-in > .lv-ar-head {
+  flex: none;
+}
+
+.lv-ar-in > .lv-ar-stages {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -485,6 +498,20 @@
   color: var(--lv-text-soft);
 }
 
+/* Where the rail is short even with its far stages folded: what it ran and what came back are cut to one line each, and
+   still open whole. */
+.lv-ar.is-tight .lv-ar-open {
+  gap: 6px;
+}
+
+.lv-ar.is-tight .lv-ar-facts {
+  gap: 4px;
+}
+
+.lv-ar.is-tight .lv-ar-code {
+  -webkit-line-clamp: 1;
+}
+
 .lv-ar-whole {
   all: unset;
   margin-top: 2px;
@@ -619,16 +646,16 @@
 .lv-ar-v.is-future { color: var(--lv-muted); }
 .lv-ar-v.is-running { color: #ffb59c; }
 
-/* A text open whole: over the map, beside the rail, as tall as the rail, scrolling inside. */
+/* A text open whole: over the map beside the rail, under the outcome and the race line, scrolling inside. */
 .lv-ar-sheet {
   position: absolute;
-  top: 0;
-  left: calc(100% + 12px);
+  top: 8px;
+  left: 12px;
   z-index: 9;
   display: flex;
   flex-direction: column;
-  width: min(720px, 46vw);
-  max-height: 100%;
+  width: min(720px, calc(100% - 24px));
+  max-height: calc(100% - 16px);
   border-radius: 10px;
   background: var(--lv-ink-875);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55), inset 0 0 0 1px var(--lv-line-strong);

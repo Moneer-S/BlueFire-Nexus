@@ -7,6 +7,7 @@ import type { Tally } from "./defenses";
 import { firstAlertWords } from "./defenses";
 import { capital, elapsed, plural, unitWord } from "./format";
 import { TIME_UNVERIFIED_WORDS, timeUnverified } from "./stops";
+import { judgedWords } from "./actions";
 
 /**
  * Whether an attack path's attacker reached its goal, as the head of the view
@@ -57,16 +58,18 @@ interface DefenseTableProps {
   chosen: string;
   onChoose: (id: string) => void;
   goalTold: boolean;
+  /** True to say beside each defense how it judged: "Judged live" or "Judged after the run". */
+  judged?: boolean;
 }
 
-export function DefenseTable({ recording, tallies, chosen, onChoose, goalTold }: DefenseTableProps) {
+export function DefenseTable({ recording, tallies, chosen, onChoose, goalTold, judged = false }: DefenseTableProps) {
   const unit = unitWord(recording);
   // A recording whose times were not shown to be on one clock gives no time to the first alert: it says on which step, and that.
   const unverified = timeUnverified(recording);
   return (
-    <div className="lv-dtab" role="group" aria-label="The defenses side by side">
+    <div className={`lv-dtab${judged ? " has-judged" : ""}`} role="group" aria-label="The defenses side by side">
       <div className="lv-dtab-head" aria-hidden="true">
-        <span /><span>Judged by</span><span>{`${capital(unit)}s 1 to ${recording.steps.length}`}</span>
+        <span /><span>Judged by</span>{judged ? <span /> : null}<span>{`${capital(unit)}s 1 to ${recording.steps.length}`}</span>
         <span className="is-num" title={unit === "action" ? "Actions that reached the range and raised an alert. An action that reached nothing is not counted." : `${capital(unit)}s that took effect and raised an alert. A ${unit} that a guard stopped counts as stopped, also when a rule alerted on it.`}>Alerted</span><span className="is-num">Seen, no alert</span><span className="is-num">Unseen</span>
         <span title={unverified ? TIME_UNVERIFIED_WORDS : undefined}>{unverified ? "First alert · time unverified" : "First alert"}</span><span className="is-num">False alerts</span>
       </div>
@@ -77,6 +80,7 @@ export function DefenseTable({ recording, tallies, chosen, onChoose, goalTold }:
           <button key={tally.id} type="button" className={`lv-dtab-row${picked ? " is-chosen" : ""}`} aria-pressed={picked} aria-label={tallySaid(tally, goalTold)} onClick={() => onChoose(tally.id)} title={`${tally.name}. ${tally.when}. ${tally.made}`}>
             <kbd title={`Key ${tally.key} chooses this defense`}>{tally.key}</kbd>
             <span className="lv-dtab-name">{tally.name}</span>
+            {judged ? <span className="lv-dtab-judged">{judgedWords(tally.judged)}</span> : null}
             <StepMarks recording={recording} tally={tally} />
             <span className={`lv-dtab-n is-alerted${tally.alerted === 0 ? " is-zero" : ""}`}>{tally.alerted}</span>
             <span className={`lv-dtab-n is-seen${tally.seen === 0 ? " is-zero" : ""}`}>{tally.seen}</span>

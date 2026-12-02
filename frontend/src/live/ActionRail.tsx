@@ -8,9 +8,11 @@
 // A run of hundreds of actions in sixteen stages still fits: a closed stage is
 // one row whatever its length, its actions packed into thin marks, and when the
 // rail is shorter than its stages, the stages far from the one on screen fold
-// into one row before it and one after it.
+// into one row before it and one after it. Who the attacker was and the run's
+// counts stay at the top of the rail: only the stages under them scroll.
 
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import "./actions.css";
 import type { Outcome, Recording, Step } from "./recording";
 import { timeOf } from "./recording";
@@ -38,6 +40,11 @@ interface ActionRailProps {
   onChoose: (id: string) => void;
   /** Analyse mode: watch the run from the start of an action. */
   onWatch?: (id: string) => void;
+  /**
+   * While watching: the box of the map beside the rail, where a text opened whole stands, over the map and under the
+   * outcome, so that it never covers the outcome or the race line.
+   */
+  sheetIn?: HTMLElement | null;
 }
 
 /** A text open whole beside the rail: what an action ran, or what came back. */
@@ -47,6 +54,8 @@ interface Whole {
   /** Its length in the record, and whether that is as long as the recording keeps such a text: it may then have been cut. */
   length: string;
   kept: boolean;
+  /** The button that opened it, which has the focus again once it is shut. */
+  from: HTMLElement | null;
 }
 
 function markClass(told: Told): string {
@@ -105,35 +114,69 @@ function Counter({ recording, begun }: { recording: Recording; begun: number }) 
   );
 }
 
-function SideRail({ recording, tallies, chosen, open, start, unverified, onStep, onChoose }: ActionRailProps) {
+/** How far down `element` stands in the box `list` scrolls, in the list's own pixels. */
+function topIn(element: HTMLElement, list: HTMLElement): number {
+  const down = (item: HTMLElement): number => {
+    let top = 0;
+    for (let at: HTMLElement | null = item; at; at = at.offsetParent as HTMLElement | null) top += at.offsetTop;
+    return top;
+  };
+  return down(element) - down(list) - list.clientTop;
+}
+
+function SideRail({ recording, tallies, chosen, open, start, unverified, onStep, onChoose, sheetIn }: ActionRailProps) {
   const stages = stagesOfRun(recording);
   const pick = tallies.find((tally) => tally.id === chosen) ?? tallies[0];
   const told: Told[] = pick ? pick.steps : recording.steps.map((step) => step.outcome);
   const openStep = recording.steps[open];
   const current = stages.findIndex((run) => run.steps.includes(open));
-  const inner = useRef<HTMLDivElement | null>(null);
-  const openRef = useRef<HTMLDivElement | null>(null);
+  // Only the stages scroll: who the attacker was and the run's counts stand over them at every moment.
+  const list = useRef<HTMLOListElement | null>(null);
+  // The open action, whose height can change after the stages are folded: a text found cut gains its "Open whole".
+  const [card, setCard] = useState<HTMLDivElement | null>(null);
+  const [cardTall, setCardTall] = useState(0);
   const [whole, setWhole] = useState<Whole | null>(null);
   // How many stages stand on each side of the one on screen before the rest fold: as many as the rail has room for.
   const [around, setAround] = useState(stages.length);
+  // Where even the folded stages are longer than the room, the open action's texts are cut to fewer lines (`tight`).
+  const [tight, setTight] = useState(false);
   const [room, setRoom] = useState(0);
   useEffect(() => {
-    const element = inner.current;
+    const element = list.current;
     if (!element || typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(() => setRoom(element.clientHeight));
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  // A new stage on screen, or a new room, starts again from every stage, and folds one more on each side until all fit.
-  useLayoutEffect(() => setAround(stages.length), [current, room, stages.length]);
-  useLayoutEffect(() => {
-    const element = inner.current;
-    if (element && around > 0 && element.scrollHeight > element.clientHeight + 1) setAround((value) => Math.max(0, value - 1));
-  }, [around, current, room]);
-  // The open action stays in view when even the folded rail is longer than its room.
   useEffect(() => {
-    openRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [open]);
+    if (!card || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(() => setCardTall(card.offsetHeight));
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [card]);
+  // A new action on screen, whose words may be longer, or a new room, starts again from every stage, and folds one more
+  // on each side until all fit; then, if they still do not, cuts the open action's texts shorter. The open action
+  // growing folds further, and never starts again, so the two never chase each other.
+  useLayoutEffect(() => {
+    setAround(stages.length);
+    setTight(false);
+  }, [open, room, stages.length]);
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element || element.scrollHeight <= element.clientHeight + 1) return;
+    if (around > 0) setAround((value) => Math.max(0, value - 1));
+    else setTight(true);
+  }, [around, open, room, cardTall]);
+  // When even that is longer than the room, the list scrolls inside the rail to keep the open action in view; nothing
+  // outside the rail moves.
+  useLayoutEffect(() => {
+    const box = list.current;
+    if (!box || !card) return;
+    const top = topIn(card, box);
+    const bottom = top + card.offsetHeight;
+    if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = Math.min(top, bottom - box.clientHeight);
+    else if (top < box.scrollTop) box.scrollTop = top;
+  }, [card, open, around, tight, room, cardTall]);
   // A text open whole belongs to the action it came from.
   useEffect(() => setWhole(null), [open]);
 
@@ -165,11 +208,11 @@ function SideRail({ recording, tallies, chosen, open, start, unverified, onStep,
   };
 
   return (
-    <aside className="lv-ar" aria-label="The run in stages">
-      <div className="lv-ar-in" ref={inner}>
+    <aside className={`lv-ar${tight ? " is-tight" : ""}`} aria-label="The run in stages">
+      <div className="lv-ar-in">
         <Counter recording={recording} begun={Math.max(0, open + 1)} />
         <RailHead recording={recording} stages={stages.length} />
-        <ol className="lv-ar-stages">
+        <ol className="lv-ar-stages" ref={list}>
           {before ? foldRow(before) : null}
           {stages.slice(low, high + 1).map((run) => {
             const state = stageState(run, told, open);
@@ -195,8 +238,8 @@ function SideRail({ recording, tallies, chosen, open, start, unverified, onStep,
                       })}
                     </div>
                     {openStep ? (
-                      <div ref={openRef}>
-                        <ActionOpen recording={recording} step={openStep} index={open} tallies={tallies} chosen={chosen} start={start} unverified={unverified} onChoose={onChoose} onWhole={setWhole} />
+                      <div ref={setCard}>
+                        <ActionOpen recording={recording} step={openStep} index={open} tallies={tallies} chosen={chosen} start={start} unverified={unverified} onChoose={onChoose} onWhole={setWhole} tight={tight} />
                       </div>
                     ) : null}
                   </>
@@ -207,7 +250,8 @@ function SideRail({ recording, tallies, chosen, open, start, unverified, onStep,
           {after ? foldRow(after) : null}
         </ol>
       </div>
-      {whole ? <WholeText whole={whole} onClose={() => setWhole(null)} /> : null}
+      {/* Over the map beside the rail, under the outcome and the race line: it covers neither. */}
+      {whole && sheetIn ? createPortal(<WholeText whole={whole} onClose={() => setWhole(null)} />, sheetIn) : null}
     </aside>
   );
 }
@@ -368,10 +412,12 @@ interface ActionOpenProps {
   onWhole: (whole: Whole) => void;
   onWatch?: (id: string) => void;
   wide?: boolean;
+  /** True where the rail is short: its texts are cut to fewer lines, and each still opens whole. */
+  tight?: boolean;
 }
 
 /** One action, open: what the model said, ran and got back, what crossed the box's port, and each defense's verdict. */
-function ActionOpen({ recording, step, index, tallies, chosen, start, unverified, onChoose, onWhole, onWatch, wide = false }: ActionOpenProps) {
+function ActionOpen({ recording, step, index, tallies, chosen, start, unverified, onChoose, onWhole, onWatch, wide = false, tight = false }: ActionOpenProps) {
   const agent = step.agent ?? {};
   const at = unverified ? "Time unverified" : step.started !== undefined ? `${elapsed((timeOf(step.started) - start) / 1000)} into the run` : "";
   const attacker = recording.network.hosts.find((host) => host.id === step.host)?.kind === "attacker";
@@ -399,11 +445,11 @@ function ActionOpen({ recording, step, index, tallies, chosen, start, unverified
           <dt>
             Ran{agent.tool ? <span className="lv-ar-tool">{agent.tool}</span> : null}
           </dt>
-          <dd>{agent.ran ? <CutText text={agent.ran} label={`${label}: what it ran`} onWhole={onWhole} /> : <span className="lv-ar-none">The record names nothing it ran.</span>}</dd>
+          <dd>{agent.ran ? <CutText text={agent.ran} label={`${label}: what it ran`} onWhole={onWhole} tight={tight} /> : <span className="lv-ar-none">The record names nothing it ran.</span>}</dd>
         </div>
         <div>
           <dt>Came back</dt>
-          <dd>{agent.got ? <CutText text={agent.got} label={`${label}: what came back`} onWhole={onWhole} /> : <span className="lv-ar-none">Nothing came back.</span>}</dd>
+          <dd>{agent.got ? <CutText text={agent.got} label={`${label}: what came back`} onWhole={onWhole} tight={tight} /> : <span className="lv-ar-none">Nothing came back.</span>}</dd>
         </div>
         <div>
           <dt>Box&rsquo;s port</dt>
@@ -449,7 +495,7 @@ function ActionOpen({ recording, step, index, tallies, chosen, start, unverified
 }
 
 /** A record's own text cut to its first lines, with a button that opens it whole beside the rail, and its length. */
-function CutText({ text, label, onWhole }: { text: string; label: string; onWhole: (whole: Whole) => void }) {
+function CutText({ text, label, onWhole, tight = false }: { text: string; label: string; onWhole: (whole: Whole) => void; tight?: boolean }) {
   const box = useRef<HTMLDivElement | null>(null);
   const [cut, setCut] = useState(false);
   const plain = plainText(text);
@@ -458,14 +504,14 @@ function CutText({ text, label, onWhole }: { text: string; label: string; onWhol
   useLayoutEffect(() => {
     const element = box.current;
     if (element) setCut(element.scrollHeight > element.clientHeight + 1);
-  }, [plain]);
+  }, [plain, tight]);
   return (
     <>
       <div className="lv-ar-code" ref={box}>
         <FreeText text={plain} />
       </div>
       {cut || kept ? (
-        <button type="button" className="lv-ar-whole" onClick={() => onWhole({ label, text: plain, length: lengthSaid(text), kept })}>
+        <button type="button" className="lv-ar-whole" onClick={(event) => onWhole({ label, text: plain, length: lengthSaid(text), kept, from: event.currentTarget })}>
           Open whole &middot; {lengthSaid(text)}
         </button>
       ) : null}
@@ -473,12 +519,16 @@ function CutText({ text, label, onWhole }: { text: string; label: string; onWhol
   );
 }
 
-/** A text open whole, over the map beside the rail: Escape or Close shuts it. */
+/** A text open whole, over the map beside the rail: Escape or Close shuts it, and the button that opened it has the focus again. */
 function WholeText({ whole, onClose }: { whole: Whole; onClose: () => void }) {
   const closeButton = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     closeButton.current?.focus();
   }, [whole]);
+  const shut = () => {
+    onClose();
+    whole.from?.focus();
+  };
   return (
     <div
       className="lv-ar-sheet"
@@ -487,7 +537,7 @@ function WholeText({ whole, onClose }: { whole: Whole; onClose: () => void }) {
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         event.stopPropagation();
-        onClose();
+        shut();
       }}
     >
       <div className="lv-ar-sheet-head">
@@ -496,7 +546,7 @@ function WholeText({ whole, onClose }: { whole: Whole; onClose: () => void }) {
           {whole.length}
           {whole.kept ? ", the most the recording keeps of it: the rest may have been cut" : ""}
         </span>
-        <button type="button" className="lv-button" ref={closeButton} onClick={onClose}>
+        <button type="button" className="lv-button" ref={closeButton} onClick={shut}>
           Close
         </button>
       </div>

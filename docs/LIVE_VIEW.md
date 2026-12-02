@@ -296,16 +296,27 @@ The view plays it in the same frame, with these differences.
   what came back, each cut to two lines with "Open whole · 202 characters"
   (the recording keeps at most 2,000 characters of each), what crossed the
   box's port, and each defense's verdict on it under "Judged live" or "Judged
-  after the run". A verdict chooses its defense. Where the rail is shorter than
+  after the run". "Open whole" opens the text over the map, under the outcome
+  and the race line, which it never covers. A row of the box's port names
+  where its conversations went ("web 172.18.0.4:22/tcp"), or, for a frame
+  with no port, its protocol ("arp") or its frame type to a hardware address
+  ("frame type 0x88cc"). A verdict chooses its defense. The attacker's name,
+  how many of its actions have begun and the run's counts stay at the top of
+  the rail; only the stages under them scroll. Where the rail is shorter than
   the stages, those far from the current one fold into one row before it and
-  one after it ("Stages 1 to 4", "Stages to come 11 to 16"). The rail's words
-  are never smaller than the map's labels: its small words are the size of a
-  host's role, its titles the size of a host's name.
+  one after it ("Stages 1 to 4", "Stages to come 11 to 16"), and where even
+  that is too long, what the action ran and what came back are cut to one
+  line each. The rail's words are never smaller than the map's labels: its
+  small words are the size of a host's role, its titles the size of a host's
+  name.
 - **The map.** Only the action on screen is drawn: one line from where the
-  attacker stood to where it acted, with its number and its stage's name. An
-  action that reached nothing acted inside the box: it is drawn at the
-  attacker's own machine, with a mark on it and its number and stage ("14 IN
-  THE BOX"). The list of defenses is led by the chosen one on the action:
+  attacker stood to where it acted, with its number, and its stage's name
+  where the name can stand close by the line without touching any other
+  words: a host's name, role and count, or the chip of an alert under them.
+  Where it cannot, the map leaves the name out; the rail beside it names the
+  stage. An action that reached nothing acted inside the box: it is drawn at
+  the attacker's own machine, with a mark on it and its number and stage ("14
+  IN THE BOX"). The list of defenses is led by the chosen one on the action:
   "Action 9 · alerted" and "Alerted on 1 of 9 actions that reached the range
   so far (11 in the whole run)."; an action that reached nothing says "reached
   nothing, not counted".
@@ -313,7 +324,8 @@ The view plays it in the same frame, with these differences.
   effect, so every count is over the actions that reached the range, and an
   action that reached nothing is inconclusive for every defense.
 - **Analyse** leads with the outcome, sets the defenses side by side with their
-  counts over the actions that reached the range, then lists every stage with
+  counts over the actions that reached the range, each with how it judged
+  ("Judged live", "Judged after the run"), then lists every stage with
   one row per action and each defense's mark. A row opens the action beside the
   list, with "Watch from here". The Runs screen's row counts the same way:
   "Alerted on 0 of 11 actions that reached the range, 11 seen, 0 unseen (3

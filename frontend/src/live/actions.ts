@@ -122,17 +122,18 @@ export function boxAndGatewaySaid(box: Box | undefined, gateway: Gateway | undef
 export function boxTries(box: Box | undefined): string {
   if (!box) return "";
   const tries = (box.tries ?? []).map((item) => `${item.way} (${item.target}): from the box ${item.from_box}, from a container it started ${item.from_container}`);
-  const dropped = box.dropped !== undefined ? `The rules on the box's port dropped ${plural(box.dropped, "packet")} during the run.` : "";
+  const dropped = box.dropped !== undefined ? `The rules at the box's port dropped ${plural(box.dropped, "frame")} from the box during the run.` : "";
   return [tries.length > 0 ? `Before anything started in it, the box tried ${plural(tries.length, "way")} out:` : "", ...tries, dropped].filter(Boolean).join("\n");
 }
 
 /**
  * Where a row of the box's port went: "web 172.18.0.4:22/tcp", "172.18.0.4 (12 ports)/tcp", or for a frame with no
- * port, such as an ARP frame to a hardware address, "02:42:ac:12:00:04 (arp)".
+ * port, "web 172.18.0.4 (arp)", or of another kind, named by its frame type, to a hardware address:
+ * "01:80:c2:00:00:0e (frame type 0x88cc)".
  */
 export function edgeWhere(row: EdgeRow): string {
   const host = row.host ? `${row.host} ` : "";
-  if (row.port === undefined && row.ports === undefined) return `${host}${row.address} (${row.protocol})`;
+  if (row.port === undefined && row.ports === undefined) return `${host}${row.address} (${/^0x[0-9a-f]+$/i.test(row.protocol) ? `frame type ${row.protocol}` : row.protocol})`;
   const port = row.port !== undefined ? `:${row.port}` : ` (${plural(row.ports ?? 0, "port")})`;
   return `${host}${row.address}${port}/${row.protocol}`;
 }

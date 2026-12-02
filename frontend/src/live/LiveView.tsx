@@ -410,6 +410,8 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
   const [transport, setTransport] = useState<HTMLElement | null>(null);
   const stuck = useStuck(transport);
   const [view, setView] = useState<HTMLDivElement | null>(null);
+  // The box of the map and the log while watching: a text of an action opened whole stands over it.
+  const [mainBox, setMainBox] = useState<HTMLDivElement | null>(null);
   const [mapHeights, setMapHeights] = useState<MapHeights | null>(null);
   // A new object only when a height changes, so the plan is not made again for nothing.
   const onMapHeights = useCallback((next: MapHeights) => setMapHeights((old) => (old && old.least === next.least && old.roomy === next.roomy ? old : next)), []);
@@ -747,8 +749,8 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
             who={who}
             detail={actionDetail}
           />
-          {actions ? <ActionRail recording={recording} tallies={tallies} chosen={chosen?.defense.id} open={frame.segment?.index ?? -1} start={facts.start} unverified={unverified} onStep={goToAction} onChoose={chooseDefense} /> : null}
-          <div className="lv-main">
+          {actions ? <ActionRail recording={recording} tallies={tallies} chosen={chosen?.defense.id} open={frame.segment?.index ?? -1} start={facts.start} unverified={unverified} onStep={goToAction} onChoose={chooseDefense} sheetIn={mainBox} /> : null}
+          <div className="lv-main" ref={actions ? setMainBox : undefined}>
             <NetworkMap
               recording={recording}
               oneHop={actions}
@@ -821,7 +823,7 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
         <section className="lv-analyse is-actions" aria-label="Analyse">
           <div className="lv-an-defenses">
             {wholeOutcome ? <PathOutcome recording={recording} said={{ ...wholeOutcome, lead: wholeOutcome.lead.replace(/^The attacker/, who ?? "The attacker") }} /> : null}
-            {multi && chosen ? <DefenseTable recording={recording} tallies={tallies} chosen={chosen.defense.id} onChoose={chooseDefense} goalTold /> : null}
+            {multi && chosen ? <DefenseTable recording={recording} tallies={tallies} chosen={chosen.defense.id} onChoose={chooseDefense} goalTold judged /> : null}
             <p className="lv-an-said">
               Counted over the {plural(reachedCount(held), "action")} that reached the range. {unreachedSaid(held) ?? ""}
             </p>
