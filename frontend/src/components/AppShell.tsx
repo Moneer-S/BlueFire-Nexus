@@ -2,7 +2,7 @@ import * as Tooltip from "@radix-ui/react-tooltip";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity, Bot, Braces, BookOpen, ChevronDown, PanelLeftClose, PanelLeftOpen, FlaskConical, GitCompareArrows, HelpCircle,
-  Cloud, FileLock2, Home, ListChecks, Menu, MoreHorizontal, Network, PackageCheck, PlaySquare, Puzzle, ScrollText, Server, Settings, SlidersHorizontal, X,
+  Cloud, FileLock2, Home, ListChecks, Menu, MoreHorizontal, Network, PackageCheck, PlaySquare, Puzzle, ScrollText, Server, Settings, ShieldHalf, SlidersHorizontal, X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
@@ -21,6 +21,7 @@ const workItems = [
   { to: "/", label: "Overview", icon: Home },
   { to: "/builder", label: "Build", icon: Network },
   { to: "/runs", label: "Runs", icon: PlaySquare },
+  { to: "/scoreboard", label: "Scoreboard", icon: ShieldHalf },
   { to: "/detection-lab", label: "Detection Lab", icon: FlaskConical },
   { to: "/compare", label: "Compare", icon: GitCompareArrows },
   { to: "/scenarios", label: "Experiments", icon: ScrollText },
@@ -78,8 +79,9 @@ function WorkspaceShell() {
   const location = useLocation();
   // A recorded run's live view needs the window's width, so its page uses the
   // icon rail the same way, without changing the saved preference; so does the
-  // page of two compared runs, which sets two runs side by side on the same stage.
-  const pageNeedsRail = location.pathname.startsWith("/runs/recorded/") || location.pathname.startsWith("/runs/compared/");
+  // page of two compared runs, which sets two runs side by side on the same stage,
+  // and the scoreboard, which sets two runs' maps side by side in every band.
+  const pageNeedsRail = location.pathname.startsWith("/runs/recorded/") || location.pathname.startsWith("/runs/compared/") || location.pathname === "/scoreboard";
   const temporaryRail = pageNeedsRail || (Boolean(assistantOpen) && dockNeedsRail);
   const [labelsBesideAssistant, setLabelsBesideAssistant] = useState(false);
   useEffect(() => { if (!temporaryRail) setLabelsBesideAssistant(false); }, [temporaryRail]);
