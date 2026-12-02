@@ -7,7 +7,9 @@ conftest.py). Nothing is fetched from a network.
 """
 
 import hashlib
+import io
 import shutil
+import tarfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -143,6 +145,125 @@ def tracked(
         document["hosts"]["web"]["packages"].append("tcpdump")
         document["hosts"]["web"]["capture"] = "packets"
     return range_spec.parse(document, folder=repository / "lab" / "range"), manifest_data, hashes
+
+
+# A published set as its publisher packs it: one folder, a rule file in which every rule ships commented
+# out among the others.
+PACKED_FILES = {
+    "rules/LICENSE": b"made-up licence\n",
+    "rules/classification.config": b"config kept byte for byte\n",
+    "rules/alpha.rules": b'alert tcp any any -> any any (msg:"alpha"; sid:1;)\n',
+    "rules/retired.rules": b'#alert tcp any any -> any any (msg:"retired"; sid:2;)\n',
+}
+PACKED = "published.tar.gz"
+
+
+def packed(files: dict[str, bytes], link: str | None = None) -> bytes:
+    """The bytes of a .tar.gz archive that holds the files below one folder, and a link when asked."""
+
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as archive:
+        folder = tarfile.TarInfo("rules")
+        folder.type = tarfile.DIRTYPE
+        archive.addfile(folder)
+        for name, content in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+        if link is not None:
+            member = tarfile.TarInfo(link)
+            member.type = tarfile.SYMTYPE
+            member.linkname = "alpha.rules"
+            archive.addfile(member)
+    return data.getvalue()
+
+
+def tracked_archive(
+    repository: Path,
+    *,
+    archive: bytes | None = None,
+    listed: dict[str, bytes] | None = None,
+    list_archive: bool = True,
+) -> tuple[range_spec.Spec, dict[str, str]]:
+    """A spec whose published rules are kept in an archive beside the manifest, in a stand-in worktree."""
+
+    if archive is None:
+        archive = packed(PACKED_FILES)
+    members = PACKED_FILES if listed is None else listed
+    hashes = {path: hashlib.sha256(data).hexdigest() for path, data in members.items()}
+    lines = [f"{hashlib.sha256(archive).hexdigest()}  {PACKED}"] if list_archive else []
+    lines += [f"{hashes[path]}  {path}" for path in hashes]
+    spec, manifest_data, _ = tracked(
+        repository, manifest_data=("\n".join(lines) + "\n").encode("ascii"), files={PACKED: archive}
+    )
+    rule_set = replace(spec.rule_sets[0], archive=PACKED)
+    lock = {"SHA256SUMS": hashlib.sha256(manifest_data).hexdigest(), **hashes}
+    return replace(spec, rule_sets=(rule_set,)), lock
+
+
+def test_a_set_kept_in_its_publishers_archive_is_unpacked_whole_into_the_run(tmp_path: Path) -> None:
+    spec, lock = tracked_archive(tmp_path / "repository")
+    rule_set = spec.rule_sets[0]
+
+    made = rulesets.fetch(spec, rule_set, tmp_path / "run")
+
+    copied = tmp_path / "run" / "rules" / "published"
+    assert {path: copied.joinpath(*path.split("/")).read_bytes() for path in PACKED_FILES} == PACKED_FILES
+    # The run holds the files, not the archive, and its lock lists exactly what it holds.
+    assert not (copied / PACKED).exists()
+    assert made["lock"] == dict(sorted(lock.items())) == rulesets.locked(spec, rule_set)
+    assert made["archive"] == PACKED and PACKED in made["note"]
+    # Both rule files count, also the one whose only rule ships commented out.
+    assert made["files"] == 2
+    assert rulesets.held(tmp_path / "run", "published", made["lock"]) == copied
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (
+            {
+                "archive": packed(
+                    PACKED_FILES | {"rules/extra.rules": b"alert ip any any -> any any (sid:3;)\n"}
+                )
+            },
+            "holds rules/extra.rules, which .* does not list",
+        ),
+        (
+            {"listed": PACKED_FILES | {"rules/missing.rules": b"alert ip any any -> any any (sid:4;)\n"}},
+            "does not hold rules/missing.rules, which .* lists",
+        ),
+        (
+            {"listed": PACKED_FILES | {"rules/alpha.rules": b"another rule\n"}},
+            "rules/alpha.rules of published has SHA-256",
+        ),
+        ({"archive": packed(PACKED_FILES, link="rules/linked.rules")}, "is not one regular file"),
+        ({"archive": b"not an archive"}, "is not a readable .tar.gz archive"),
+        ({"list_archive": False}, "does not list published.tar.gz, the archive of published"),
+    ],
+)
+def test_an_archive_that_is_not_exactly_what_the_manifest_lists_stops_the_run(
+    tmp_path: Path, change: dict, message: str
+) -> None:
+    spec, _ = tracked_archive(tmp_path / "repository", **change)
+
+    with pytest.raises(range_spec.SpecError, match=message):
+        rulesets.fetch(spec, spec.rule_sets[0], tmp_path / "run")
+
+    assert not (tmp_path / "run" / "rules").exists()
+
+
+def test_a_changed_archive_is_refused_by_the_manifests_own_line_for_it(tmp_path: Path) -> None:
+    spec, _ = tracked_archive(tmp_path / "repository")
+    kept = tmp_path / "repository" / "lab" / "rules" / "published" / PACKED
+    kept.write_bytes(packed(PACKED_FILES | {"rules/alpha.rules": b"alert ip any any -> any any (sid:9;)\n"}))
+
+    with pytest.raises(
+        range_spec.SpecError, match="published.tar.gz of published has SHA-256 .* and .* says"
+    ):
+        rulesets.fetch(spec, spec.rule_sets[0], tmp_path / "run")
+
+    assert not (tmp_path / "run" / "rules").exists()
 
 
 def test_the_lock_command_lists_each_folder_and_writes_every_hash_under_the_sets_name(
@@ -704,13 +825,13 @@ def test_a_run_folders_rules_are_refused_when_an_expected_parent_is_a_link(tmp_p
         rulesets.held(tmp_path / "run", "made-up", lock)
 
 
-def test_range_ones_rule_set_and_defenses_are_those_its_spec_and_lock_give() -> None:
+def test_range_ones_rule_set_and_defenses_are_those_its_spec_and_lock_give(tmp_path: Path) -> None:
     spec = range_spec.load(Path(__file__).parents[1] / "range" / "range-one.yaml")
     et_manifest_digest = "".join(
-        ("a7b140e3", "95557d19", "a234b0fa", "465f4471", "39ba5071", "7ee6efcb", "0e23df6b", "7c6f30dc")
+        ("c425a293", "f8489d10", "425ecd9f", "50998757", "adb2faf5", "a3e02770", "601fa1a4", "55f9fabd")
     )
     et_rule_digest = "".join(
-        ("64294a19", "ec3946f5", "4c5e4cb3", "39a13766", "cd41aa69", "c2021d9f", "dbf7cbe4", "1efcc508")
+        ("cb1bae64", "e42a1d8c", "8ee9e4a2", "7c9ba93e", "1d97311c", "238c4cfa", "ec190d60", "7dd89142")
     )
     ordered_digest = "".join(
         ("d489218c", "3a2cd098", "a23e04a7", "902f0a23", "53f2fca0", "2efd37cf", "bda141a9", "5ce47b41")
@@ -724,18 +845,25 @@ def test_range_ones_rule_set_and_defenses_are_those_its_spec_and_lock_give() -> 
     assert {path.split("/")[1] for path in locked if path != "LICENSE"} == {"linux", "web"}
     assert len(locked) == 166 and rulesets.record(sigma, locked)["files"] == 165
     assert sigma.repository_authored is None
-    assert (et_open.kind, et_open.source_file, et_open.sha256, et_open.version) == (
+    assert (et_open.kind, et_open.source_file, et_open.sha256, et_open.version, et_open.archive) == (
         "suricata",
         "lab/rules/et-open/SHA256SUMS",
         et_manifest_digest,
-        "11342",
+        "11346",
+        "emerging.rules.tar.gz",
     )
     assert et_open.repository_authored is False
+    # The publisher's whole archive: its 61 files and the manifest, none of them the archive itself.
     et_lock = rulesets.locked(spec, et_open)
-    assert len(et_lock) == 13 and et_lock["SHA256SUMS"] == et_open.sha256
-    assert sum(path.endswith(".rules") for path in et_lock) == 8
-    assert rulesets.record(et_open, et_lock)["files"] == 8
+    assert len(et_lock) == 62 and et_lock["SHA256SUMS"] == et_open.sha256
+    assert sum(path.endswith(".rules") for path in et_lock) == 54
+    assert rulesets.record(et_open, et_lock)["files"] == 54
     assert rulesets.digest(et_open, et_lock) == et_rule_digest
+    # The kept archive unpacks into exactly those files, as a run does it.
+    assert rulesets.fetch(spec, et_open, tmp_path)["lock"] == dict(sorted(et_lock.items()))
+    # The notice kept readable beside the archive is the archive's own.
+    notice = Path(__file__).parents[1] / "rules" / "et-open" / "LICENSE"
+    assert hashlib.sha256(notice.read_bytes()).hexdigest() == et_lock["rules/LICENSE"]
 
     aipt_sigma_lock = rulesets.locked(spec, aipt_sigma)
     assert len(aipt_sigma_lock) == 64

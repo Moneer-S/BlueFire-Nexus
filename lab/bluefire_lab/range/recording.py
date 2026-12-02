@@ -1812,6 +1812,25 @@ def skipped_group_notes(name: str, skipped: list[dict]) -> list[str]:
     return notes
 
 
+def packet_rule_notes(name: str, matched: list[dict]) -> list[str]:
+    """Name every matched packet rule in notes the recording format can import: a whole published set
+    can match more rules than one note holds."""
+
+    opening = f"The packet rules of {name} that matched in this run: "
+    continuation = f"The matched packet rules of {name}, continued: "
+    notes, current = [], opening
+    for rule in matched:
+        fact = lab.cut(f"{rule['title']} ({rule['rule']})", lab.KEPT_FIELD)
+        separator = "" if current in (opening, continuation) else "; "
+        if len(current + separator + fact + ".") > lab.KEPT_TEXT:
+            notes.append(current + ".")
+            current, separator = continuation, ""
+        current += separator + fact
+    if current not in (opening, continuation):
+        notes.append(current + ".")
+    return notes
+
+
 def defense_notes(manifest: dict) -> list[str]:
     """What a reader must know of the named defenses: which judged the run, and for each rule set that was
     evaluated after the run what its rules were given and what they were not."""
@@ -1854,13 +1873,7 @@ def defense_notes(manifest: dict) -> list[str]:
                 f"and no raised time, and count from that time. Of its {entry['rules']} rules the engine loaded "
                 f"{entry['loaded']}; a rule it did not load was not evaluated."
             )
-            matched = entry.get("rules that matched") or []
-            if matched:
-                said.append(
-                    f"The packet rules of {name} that matched in this run: "
-                    + "; ".join(f"{rule['title']} ({rule['rule']})" for rule in matched)
-                    + "."
-                )
+            said += packet_rule_notes(name, entry.get("rules that matched") or [])
             network_result = (manifest.get("ecs") or {}).get("network") or {}
             home_net = network_result.get("HOME_NET") or network_result.get("home_net")
             captures = network_result.get("captures")

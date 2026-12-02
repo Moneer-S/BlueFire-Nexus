@@ -13,19 +13,30 @@ multi-platform image reference is
 Suricata is GPL-2.0-only. Its source and executable are not copied into this
 repository, and BlueFire's license does not replace its terms.
 
-The repository keeps a verbatim subset of the published Emerging Threats Open
-rules, version 11342, under `lab/rules/et-open/`. Its source archive SHA-256,
-each retained file's SHA-256, and the exact eight-category coverage are in
-`lab/rules/et-open/SOURCE.md`; the archive itself is not committed. The subset
-comes from `https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz`,
-whose SHA-256 is
-`993ba9ec3a0a185e30f418a157e1858e2276f27dc8fb7059402d96ead16c0a88`.
-It preserves the distribution's three complete licence files. Rules with SIDs
-1 through 3464 and 100000000 through 100000908 are GPLv2; rules with SIDs
-2000000
-through 2799999 are under the BSD 3-Clause terms printed by the distribution.
-Copyright (c) 2003-2026 Emerging Threats. Suricata reads the retained rule text
-as data after the range has ended.
+The repository keeps the complete Emerging Threats Open rule archive for
+Suricata 7.0.3 and later, version 11346, as
+`lab/rules/et-open/emerging.rules.tar.gz`. It is the publisher's own file,
+byte for byte, fetched on 1 December 2026 from
+`https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz`:
+5,677,974 bytes, SHA-256
+`9edbdc58b840fdf122ba9df25332e52b0e988f7919894d6a00b648319f2060a6`.
+`lab/rules/et-open/SOURCE.md` says what it holds and how to check it, and
+`lab/rules/et-open/SHA256SUMS` lists the SHA-256 of the archive and of each of
+its 61 files.
+
+The archive carries its three licence files, and `lab/rules/et-open/LICENSE`
+is its `rules/LICENSE`, unchanged. That file puts rules with SIDs 1 through
+3464 and 100000000 through 100000908 under the GPLv2, rules with SIDs 2000000
+through 2799999 under the BSD terms it prints, and rules with SIDs 2800000
+through 2900000 under the Emerging Threats Pro licence. Each of the 72,635
+rules in this archive, enabled or commented out, has a SID from 2000000 to
+2799999, so the BSD terms apply to all of them: redistribution and use, with
+or without modification, are permitted when the copyright notice, the
+conditions and the disclaimer are kept. Copyright (c) 2003-2026 Emerging
+Threats. A range run unpacks the archive into its own folder, so a `range-one`
+run artifact holds the rule files with those licence files. Suricata reads the
+rule text as data after the range has ended, and BlueFire's license does not
+replace the rules' terms.
 
 ## Range web firewall
 
@@ -462,7 +473,7 @@ Each `lab-run` artifact includes the SigmaHQ rules used and their license.
 
 The ranges (`lab/range/`, `.github/workflows/range-one.yml`) pull the following
 images, packages, rules and tools at the pins their spec files and workflow give,
-when a range is built or runs. Except for the verbatim ET Open subset described
+when a range is built or runs. Except for the Emerging Threats Open archive described
 above, none of them is copied into this repository. The nginx image runs unchanged; the
 others are external programs, fetched rule data, or the base of images the lab
 builds from a spec (`bluefire-lab range render`), which adds the lab configuration
