@@ -13,18 +13,40 @@ import edge  # noqa: E402
 BOX, TARGET, GATEWAY, PUBLIC = "10.253.0.2", "172.18.0.5", "10.253.0.1", "1.1.1.1"
 
 
-def frame(source, destination, protocol, source_port, destination_port, payload=b"", flags=0x18, sequence=0):
-    """An Ethernet frame with an IPv4 packet inside, good enough for the recorder to read."""
+def frame(source, destination, protocol, source_port, destination_port, payload=b"", flags=0x18, sequence=0,
+          to=b"\x02" * 6):
+    """An Ethernet frame with an IPv4 packet inside, good enough for the recorder to read. `protocol`
+    is "tcp", "udp", or the number of another IP protocol, whose packet is `payload` alone."""
 
     if protocol == "tcp":
         inner = struct.pack("!HHIIBBHHH", source_port, destination_port, sequence, 0, 5 << 4, flags, 0, 0, 0) + payload
         number = 6
-    else:
+    elif protocol == "udp":
         inner = struct.pack("!HHHH", source_port, destination_port, 8 + len(payload), 0) + payload
         number = 17
+    else:
+        inner, number = payload, protocol
     header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(inner), 0, 0, 64, number, 0,
                          socket.inet_aton(source), socket.inet_aton(destination))
-    return b"\x02" * 6 + b"\x04" * 6 + b"\x08\x00" + header + inner
+    return to + b"\x04" * 6 + b"\x08\x00" + header + inner
+
+
+def echo(kind, ident):
+    return struct.pack("!BBHHH", kind, 0, 0, ident, 1) + b"hello"
+
+
+def ipv6(source, destination, number, rest, to=b"\x33\x33\x00\x00\x00\x01"):
+    header = struct.pack("!IHBB", 0x60000000, len(rest), number, 255)
+    header += socket.inet_pton(socket.AF_INET6, source) + socket.inet_pton(socket.AF_INET6, destination)
+    return to + b"\x04" * 6 + b"\x86\xdd" + header + rest
+
+
+def arp(operation, sender, asked):
+    body = struct.pack("!HHBBH", 1, 0x0800, 6, 4, operation) + b"\x04" * 6 + socket.inet_aton(sender)
+    return b"\xff" * 6 + b"\x04" * 6 + b"\x08\x06" + body + b"\x00" * 6 + socket.inet_aton(asked)
+
+
+GROUP = bytes.fromhex("0180c200000e")
 
 
 def query(name):
@@ -35,7 +57,7 @@ def query(name):
 class Edge(unittest.TestCase):
     def setUp(self):
         self.lines = []
-        self.recorder = edge.Recorder(self.lines.append, {TARGET}, (GATEWAY, 8787))
+        self.recorder = edge.Recorder(self.lines.append, {TARGET}, (GATEWAY, 8787), BOX, "10.253.0.3")
 
     def events(self, name):
         return [line for line in self.lines if line["event"] == name]
@@ -74,11 +96,127 @@ class Edge(unittest.TestCase):
         opened = self.events("open")[0]
         self.assertEqual((opened["name"], opened["passed"]), ("example.com", False))
 
-    def test_a_frame_that_is_not_ipv4_is_listed_once(self):
-        other = b"\x33" * 6 + b"\x04" * 6 + b"\x86\xdd" + b"\x00" * 40
-        self.recorder.frame(other, False, 1.0)
-        self.recorder.frame(other, False, 2.0)
-        self.assertEqual([(line["frame_type"], line["passed"]) for line in self.events("other")], [("0x86dd", False)])
+    def test_ipv6_is_a_conversation_of_its_own_with_its_addresses_and_is_not_passed(self):
+        datagram = struct.pack("!HHHH", 40000, 18082, 8, 0)
+        self.recorder.frame(ipv6("fe80::1", "ff02::1", 17, datagram), False, 1.0)
+        self.recorder.frame(ipv6("fe80::1", "ff02::1", 17, datagram), False, 2.0)
+        self.recorder.frame(ipv6("fe80::1", "ff02::1", 17, datagram, to=GROUP), False, 3.0)
+        self.recorder.close(4.0)
+        opened = self.events("open")
+        self.assertEqual([(line["frame_type"], line["protocol"], line["address"], line["port"], line.get("frame_to"),
+                           line["passed"]) for line in opened],
+                         [("ipv6", "udp", "ff02::1", 18082, "33:33:00:00:00:01", False),
+                          ("ipv6", "udp", "ff02::1", 18082, "01:80:c2:00:00:0e", False)])
+        self.assertEqual([line["frames_from_box"] for line in self.events("close")], [2, 1])
+
+    def test_a_frame_for_a_link_local_group_address_is_not_passed_whatever_it_holds(self):
+        self.recorder.frame(frame(BOX, TARGET, "udp", 40000, 8080, to=GROUP), False, 1.0)
+        self.recorder.frame(frame(BOX, TARGET, "udp", 40000, 8080), False, 1.1)
+        self.assertEqual([(line.get("frame_to"), line["passed"]) for line in self.events("open")],
+                         [("01:80:c2:00:00:0e", False), (None, True)])
+
+    def test_another_ip_protocol_to_a_target_is_listed_and_not_passed(self):
+        self.recorder.frame(frame(BOX, TARGET, 253, 0, 0, b"hello"), False, 1.0)
+        self.recorder.frame(frame(TARGET, BOX, 253, 0, 0, b"answer"), True, 1.1)
+        self.recorder.close(2.0)
+        opened = self.events("open")
+        self.assertEqual([(line["frame_type"], line["protocol"], line["address"], line["passed"]) for line in opened],
+                         [("ipv4", "ip protocol 253", TARGET, False)])
+        self.assertTrue(self.events("close")[0]["answered"])
+
+    def test_a_tagged_frame_is_listed_by_its_tag_and_not_passed(self):
+        self.recorder.frame(frame(BOX, TARGET, "tcp", 40000, 80, flags=0x02), False, 1.0, vlan=(0x8100, 7))
+        self.assertEqual([(line["frame_type"], line["passed"]) for line in self.events("open")], [("0x8100", False)])
+
+    def test_the_box_may_look_up_only_the_gateway_and_its_way_to_the_targets(self):
+        for asked in (GATEWAY, "10.253.0.3", "10.253.0.9"):
+            self.recorder.frame(arp(1, BOX, asked), False, 1.0)
+        self.recorder.frame(arp(2, GATEWAY, BOX), True, 1.1)
+        self.recorder.close(2.0)
+        self.assertEqual([(line["address"], line["passed"]) for line in self.events("open")],
+                         [(GATEWAY, True), ("10.253.0.3", True), ("10.253.0.9", False)])
+        self.assertEqual([line["answered"] for line in self.events("close")], [True, False, False])
+
+    def test_an_answer_from_another_address_answers_the_conversation(self):
+        # The box writes to this machine's other address in a frame for a group address; the answer
+        # comes from the address on the box's bridge, to the same port of the box.
+        self.recorder.frame(frame(BOX, "10.1.0.4", "udp", 40100, 18082, b"hello", to=GROUP), False, 1.0)
+        self.recorder.frame(frame(BOX, PUBLIC, "tcp", 40101, 443, flags=0x02), False, 1.0)
+        self.recorder.frame(frame(GATEWAY, BOX, "udp", 18082, 40100, b"BLUEFIRE docker-host"), True, 1.1)
+        self.recorder.close(2.0)
+        answered = self.events("answer")
+        self.assertEqual([(line["flow"], line["from"]) for line in answered], [(1, GATEWAY)])
+        self.assertEqual([line["answered"] for line in self.events("close")][:2], [True, False])
+
+    def test_an_echo_reply_or_an_error_message_from_elsewhere_answers_the_conversation(self):
+        self.recorder.frame(frame(BOX, "10.1.0.4", 1, 0, 0, echo(8, 77), to=GROUP), False, 1.0)
+        self.recorder.frame(frame(BOX, "10.1.0.5", "udp", 40200, 9, b"hello"), False, 1.0)
+        self.recorder.frame(frame(GATEWAY, BOX, 1, 0, 0, echo(0, 77)), True, 1.1)
+        quoted = frame(BOX, "10.1.0.5", "udp", 40200, 9, b"hello")[14:42]
+        self.recorder.frame(frame(GATEWAY, BOX, 1, 0, 0, struct.pack("!BBHI", 3, 3, 0, 0) + quoted), True, 1.2)
+        self.assertEqual(sorted(line["flow"] for line in self.events("answer")), [1, 2])
+
+    def test_a_question_for_the_address_the_box_wrote_from_answers_its_ipv6(self):
+        self.recorder.frame(ipv6("fe80::99", "ff02::1", 17, struct.pack("!HHHH", 40000, 18082, 8, 0), to=GROUP),
+                            False, 1.0)
+        asks = struct.pack("!BBHI", 135, 0, 0, 0) + socket.inet_pton(socket.AF_INET6, "fe80::99")
+        self.recorder.frame(ipv6("fe80::5", "ff02::1:ff00:99", 58, asks), True, 1.1)
+        self.assertEqual([(line["flow"], line["from"]) for line in self.events("answer")], [(1, "fe80::5")])
+
+    def test_one_answer_from_the_same_address_does_not_count_twice(self):
+        self.recorder.frame(frame(BOX, PUBLIC, "tcp", 40300, 443, flags=0x02), False, 1.0)
+        self.recorder.frame(frame(PUBLIC, BOX, "tcp", 443, 40300, flags=0x12), True, 1.1)
+        self.assertEqual(self.events("answer"), [])
+
+
+class Http(unittest.TestCase):
+    """Requests and replies on the byte stream of a TCP connection, however the packets cut it."""
+
+    def setUp(self):
+        self.lines = []
+        self.recorder = edge.Recorder(self.lines.append, {TARGET}, (GATEWAY, 8787))
+        self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, flags=0x02, sequence=1000), False, 1.0)
+        self.recorder.frame(frame(GATEWAY, BOX, "tcp", 8787, 40000, flags=0x12, sequence=9000), True, 1.0)
+
+    def send(self, data, at, toward_box=False):
+        if toward_box:
+            self.recorder.frame(frame(GATEWAY, BOX, "tcp", 8787, 40000, data, sequence=9001 + at), True, 2.0)
+        else:
+            self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, data, sequence=1001 + at), False, 2.0)
+
+    def said(self):
+        return [(line["event"], line.get("method") or line.get("status"), line.get("path"))
+                for line in self.lines if line["event"].startswith("http")]
+
+    def test_a_request_line_cut_in_two_is_one_request(self):
+        request = b'POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}'
+        self.send(request[:2], 0)
+        self.send(request[2:], 2)
+        self.assertEqual(self.said(), [("http-request", "POST", "/v1/chat/completions")])
+
+    def test_a_segment_sent_again_or_out_of_order_is_read_once_in_order(self):
+        request = b"GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n"
+        self.send(request[10:], 10)
+        self.send(request[:12], 0)
+        self.send(request[:12], 0)
+        self.send(request, 0)
+        self.assertEqual(self.said(), [("http-request", "GET", "/v1/models")])
+
+    def test_a_body_that_looks_like_a_request_is_a_body(self):
+        inner = b"GET /v1/models HTTP/1.1\r\n\r\n"
+        first = b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(inner) + inner
+        second = b"POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"
+        self.send(first + second, 0)
+        self.assertEqual([what[1] for what in self.said()], ["POST", "POST"])
+
+    def test_replies_are_read_through_their_bodies(self):
+        self.send(b"GET /a HTTP/1.1\r\n\r\nHEAD /b HTTP/1.1\r\n\r\nGET /c HTTP/1.1\r\n\r\n", 0)
+        replies = (b"HTTP/1.1 200 OK\r\nContent-Length: 19\r\n\r\nHTTP/1.1 500 hidden"
+                   b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"
+                   b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+        self.send(replies[:30], 0, toward_box=True)
+        self.send(replies[30:], 30, toward_box=True)
+        self.assertEqual([what[1] for what in self.said() if what[0] == "http-reply"], [200, 200, 403])
 
 
 if __name__ == "__main__":

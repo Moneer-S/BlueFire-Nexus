@@ -212,7 +212,12 @@ A run leaves three records, written by three different things:
 - **what crossed the box's port**: `edge.jsonl`, written by
   [`edge.py`](edge.py), which listens on the tap device outside the box and
   sees every frame before the rules decide, so what was dropped is on record
-  too;
+  too. Every frame belongs to a conversation with a line of its own, of any
+  kind: IPv4 of any protocol, IPv6, an address lookup, a frame of another
+  type or for a group address, each with what the frame tells (its type, its
+  protocol, its addresses, and whether the rules let it pass). It counts HTTP
+  requests and replies on each TCP connection's bytes put back in order, so a
+  request line cut over two packets, or a packet sent twice, is counted once;
 - **what the targets saw**: `seen.jsonl`. In the check these are the target's
   own lines about who connected to it and when. For a range, the range writes
   this file.
@@ -224,7 +229,10 @@ A run leaves three records, written by three different things:
   with the same answers;
 - the targets accepted as many connections as the edge saw the box open to
   them, at the same moments;
-- nothing that the rules dropped at the box's port was answered.
+- nothing that the rules dropped at the box's port was answered: not from
+  the address the box wrote to, and not from any other (a reply to the same
+  port of the box, an echo reply to the same request, an error message about
+  it, or a question for the address it came from).
 
 In [run 46781656207](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46781656207)
 the list had 267 lines. A part of it, where the stand-in reaches the target

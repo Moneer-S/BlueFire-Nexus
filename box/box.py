@@ -755,7 +755,7 @@ def started_edge(work: Path) -> None:
     out = work / "edge.jsonl"
     run(["rm", "-f", str(out)], root=True, check=False)
     command = ["python3", str(HERE / "edge.py"), "--interface", TAP, "--scope", str(work / "scope.txt"),
-               "--gateway", f"{HOST_IP}:{GATEWAY_PORT}", "--out", str(out)]
+               "--gateway", f"{HOST_IP}:{GATEWAY_PORT}", "--box", BOX_IP, "--way", VIA_IP, "--out", str(out)]
     subprocess.Popen(command if os.geteuid() == 0 else ["sudo", "-n", *command])
     for _ in range(50):
         if out.exists() and out.stat().st_size:

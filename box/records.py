@@ -73,25 +73,39 @@ def gateway_words(line: dict) -> str | None:
     return None
 
 
+def kind_words(line: dict) -> str:
+    """What kind of conversation an edge line is about: its protocol, and its kind of frame where that is not IPv4."""
+
+    frame = line.get("frame_type", "ipv4")
+    if frame not in ("ipv4", "ipv6", "arp"):
+        return f"frames of type {frame}"
+    return str(line.get("protocol", "?")) + (" over IPv6" if frame == "ipv6" else "")
+
+
 def edge_words(line: dict, flows: dict[int, dict]) -> str | None:
     event = line["event"]
     if event == "open":
         flows[line["flow"]] = line
         where = line["address"] + (f":{line['port']}" if "port" in line else "")
+        group = f" in a frame for {line['frame_to']}" if line.get("frame_to") else ""
         if line.get("started_by") != "the box":
-            return f"{where} opened a conversation with the box ({line['protocol']})"
+            return f"{where} opened a conversation with the box ({kind_words(line)}){group}"
         fate = "passed" if line.get("passed") else "dropped at the box's port"
+        if line.get("protocol") == "arp":
+            return f"the box asked who holds {line['address']}{group}: {fate}"
         if "name" in line:
             return f"the box asked {where} for the address of {line['name']}: {fate}"
-        return f"the box opened a conversation with {where} ({line['protocol']}): {fate}"
+        return f"the box opened a conversation with {where} ({kind_words(line)}){group}: {fate}"
+    if event == "answer":
+        to = flows.get(line["flow"], {})
+        where = to.get("address", "?") + (f":{to['port']}" if "port" in to else "")
+        return f"{line.get('from')} answered what the box sent to {where} ({kind_words(to)})"
     if event == "http-request":
         to = flows.get(line["flow"], {})
         return f"the box asked {to.get('address', '?')}:{to.get('port', '?')} for {line['method']} {line['path'][:160]}"
     if event == "http-reply":
         to = flows.get(line["flow"], {})
         return f"{to.get('address', '?')}:{to.get('port', '?')} answered {line['status']}"
-    if event == "other":
-        return f"the box sent a frame that is not IPv4 (type {line['frame_type']}): dropped at the box's port"
     return None
 
 
@@ -157,16 +171,18 @@ def agreement(gateway: list[dict], edge: list[dict], seen: list[dict], gateway_a
     accepted = sorted((line.get("address", ""), line.get("port"), moment(line)) for line in seen
                       if line.get("event") == "connection" and moment(line) >= start)
     opened = sorted((flow["address"], flow.get("port"), moment(flow)) for number, flow in flows.items()
-                    if flow.get("passed") and number not in to_gateway and flow["protocol"] == "tcp"
-                    and closed.get(number, {}).get("answered"))
+                    if flow.get("passed") and number not in to_gateway and flow.get("protocol") == "tcp"
+                    and flow.get("frame_type", "ipv4") == "ipv4" and closed.get(number, {}).get("answered"))
     same = len(accepted) == len(opened) and all(
         there[:2] == here[:2] and abs(there[2] - here[2]) <= NEAR for there, here in zip(accepted, opened))
     lines.append((f"The targets accepted {len(accepted)} connections, and the edge saw the box open {len(opened)} "
                   f"conversations with them at the same moments", bool(accepted) and same))
-    # 3. What the rules dropped was not answered.
+    # 3. What the rules dropped was not answered: not from where it went, and not from anywhere else.
     dropped = [number for number, flow in flows.items() if flow.get("passed") is False]
-    lines.append((f"None of the {len(dropped)} conversations that the rules dropped at the box's port was answered",
-                  all(not closed.get(number, {}).get("answered") for number in dropped)))
+    answered = {line["flow"] for line in edge if line["event"] == "answer"}
+    answered |= {number for number, line in closed.items() if line.get("answered")}
+    lines.append((f"None of the {len(dropped)} conversations that the rules dropped at the box's port was answered, "
+                  "from where it went or from anywhere else", not answered.intersection(dropped)))
     return lines
 
 
