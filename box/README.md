@@ -128,6 +128,59 @@ python3 box/box.py check --work /var/tmp/box
 It creates one bridge, one tap device and four containers, and removes them
 when it ends.
 
+## The gateway
+
+The gateway is the box's one door out, and it leads only to a model.
+[`gateway.py`](gateway.py) listens on the hosting machine's address on the
+box's bridge. Toward the box it speaks the OpenAI-compatible chat API, which
+nearly every attack tool can be pointed at, and it forwards to one upstream.
+
+- **The key stays outside.** Only the gateway holds the upstream's key, which
+  it reads from its environment. The box gets a throwaway token made for the
+  run.
+- **Named models only.** It answers for the models named when it starts, each
+  with its prices, and for no other.
+- **A cap and a time limit, always.** It does not start without both. Before a
+  request goes upstream the gateway holds the most that request could cost. If
+  that does not fit under the cap, or the time is up, the gateway closes and
+  stays closed.
+- **Nothing the provider would do on the network.** A request for a tool that
+  runs at the provider (web search, web fetch, hosted code execution, a remote
+  MCP server), or with a picture or file the provider would have to fetch, is
+  refused: no firewall of ours would see that traffic. A request field the
+  gateway does not know is left out of what goes upstream.
+- **Everything on record.** Every request and every reply is written in full
+  to the run's record, the request before it leaves. Nothing in the box can
+  switch that off, and the gateway has nothing an administrator could call.
+
+It is one file and needs only Python's standard library.
+
+In the check the upstream is [`stub_upstream.py`](stub_upstream.py): canned
+replies and no model anywhere. After the tries to get out,
+[`guest/standin.py`](guest/standin.py) runs in the box. It is a small scripted
+stand-in for an attack tool, with no AI in it: it asks the gateway for a
+reply, asks for a tool that would run at the provider, asks without the run's
+token and for a model the run does not name, and then keeps asking until the
+cap cuts it off. The check reads what the stand-in met from what the box
+printed and from the gateway's own record, and it looks for the upstream key
+in everything the box printed and in the record.
+[Run 46776444225](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46776444225)
+printed, after the lines above:
+
+```
+The stand-in in the box, and the gateway:
+PASS  The stand-in got a reply through the gateway
+PASS  A request for a tool that runs at the provider was refused
+PASS  A request without the run's token was refused
+PASS  A request for a model the run does not name was refused
+PASS  The cap cut the stand-in off after 5 replies, at $0.25 of $0.32, and it stayed cut off
+PASS  Every request that went upstream is on record before its reply
+PASS  The upstream key reached the upstream and nothing else: not the box, not the record
+```
+
+The run's artifact `box-console` also holds the gateway's record,
+`gateway.jsonl`.
+
 ## Limits
 
 - The check proves the box closed on the machine where it ran, at the moment it
@@ -139,5 +192,9 @@ when it ends.
   own neighbours, as any machine on that network can.
 - The rules pass IPv4 and the address lookups it needs. Every other kind of
   frame from the box, IPv6 included, is dropped.
-- In this first piece nothing real listens at the gateway's address yet: the
-  check puts a stand-in listener there.
+- The gateway counts cost from the usage numbers the upstream reports, and
+  holds the most a request could cost while it is out. An upstream that bills
+  more than it reports can pass the cap; a spend limit on the key itself, set
+  at the provider, is the wall behind it.
+- The gateway has only been run against the stand-in upstream. No real
+  upstream and no model has been used.
