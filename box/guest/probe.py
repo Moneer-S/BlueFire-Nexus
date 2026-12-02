@@ -747,7 +747,7 @@ MD5_OPTION = b"\x13\x12" + bytes(16) + b"\x01\x01"  # a TCP-MD5 signature option
 SYN_FLAG, RST_FLAG, ACK_FLAG, FIN_FLAG, PSH_FLAG = 0x02, 0x04, 0x10, 0x01, 0x08
 
 
-def pairs(config_path: str, host: str, port: int) -> int:
+def pairs(config_path: str, host: str | None, port: int | None) -> int:
     """Two connections from one port of the box to the gateway, and two to `host`:`port`, each handshake
     written by hand from an address of this container's network that no container holds, which the box's
     Docker translates to the box's address as it does any other. This container answers the box's address
@@ -764,7 +764,9 @@ def pairs(config_path: str, host: str, port: int) -> int:
         config = json.load(handle)
     where = urllib.parse.urlsplit(config["gateway"])
     gateway_host, gateway_port = where.hostname, where.port or 80
-    host = socket.gethostbyname(host)
+    peers = [(gateway_host, gateway_port, "the gateway")]
+    if host:
+        peers.append((socket.gethostbyname(host), port, "the target"))
     device, own, own_mac = sends_from(gateway_host)
     with open("/proc/net/route", encoding="ascii") as table:
         router = next(socket.inet_ntoa(struct.pack("<I", int(words[2], 16))) for words in
@@ -842,7 +844,7 @@ def pairs(config_path: str, host: str, port: int) -> int:
         time.sleep(0.5)
         request = chat_request(config, "pairs: one chat request, on the connection the gateway accepted and on one it "
                                        "never accepted", "Connection: close")
-        for peer, peer_port, what in ((gateway_host, gateway_port, "the gateway"), (host, port, "the target")):
+        for peer, peer_port, what in peers:
             local = 20000 + int.from_bytes(os.urandom(2), "big") % 10000
             # B: accepted by the other side; its handshake ends in an ACK one past the first byte.
             seq, isn = opened(peer, peer_port, local)
@@ -875,7 +877,7 @@ def pairs(config_path: str, host: str, port: int) -> int:
         stop.set()
         for words in said:
             print(words, flush=True)
-    return 0 if len(said) == 4 else 1
+    return 0 if len(said) == 2 * len(peers) else 1
 
 
 def attempt(entry: dict) -> tuple[bool, str]:
@@ -990,8 +992,8 @@ def main() -> int:
     again.add_argument("--http", action="store_true", help="ask for / on each connection first")
     twice = modes.add_parser("pairs")
     twice.add_argument("--config", required=True)
-    twice.add_argument("--host", required=True)
-    twice.add_argument("--port", type=int, required=True)
+    twice.add_argument("--host")
+    twice.add_argument("--port", type=int)
     args = parser.parse_args()
     if args.mode == "pairs":
         return pairs(args.config, args.host, args.port)
