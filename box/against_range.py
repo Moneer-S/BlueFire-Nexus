@@ -46,8 +46,9 @@ stops it (the box's seconds and 120 more unless given).
 
 It ends with 0 when the range ended sealed, the engine ran no step and the
 box's command ended well. The stand-in types the route itself, so for it the
-goal must have been reached and the three records must agree too. With a
-fragment those two are said and not judged.
+goal must have been reached and the three records must agree too: a record
+that is missing or empty fails the run, by name. With a fragment those are
+said and not judged.
 """
 
 from __future__ import annotations
@@ -202,9 +203,12 @@ def remove_left_behind(run_folder: Path) -> None:
             subprocess.run([*removal, *found], check=False)
 
 
-def verdict(manifest: dict, agreed: list[tuple[str, bool]], judge_all: bool) -> list[tuple[str, bool | None]]:
+def verdict(manifest: dict, agreed: list[tuple[str, bool]], judge_all: bool,
+            absent: tuple[str, ...] = ()) -> list[tuple[str, bool | None]]:
     """What the run shows, one sentence a line, each with whether it holds. None is a line that is
-    said and not judged: with a fragment, whether the goal was reached and whether the records agree."""
+    said and not judged: with a fragment, whether the goal was reached and whether the records agree.
+    `absent` are sentences about records that are missing or empty: where the records are judged,
+    a record that is not there fails the run, since it shows nothing."""
 
     path = manifest.get("path") or {}
     command, goal = path.get("outside") or {}, path.get("goal") or {}
@@ -224,6 +228,7 @@ def verdict(manifest: dict, agreed: list[tuple[str, bool]], judge_all: bool) -> 
          + (f" ({goal['why']})" if goal.get("why") else ""),
          goal.get("passed") is True if judge_all else None),
     ]
+    lines += [(words, False if judge_all else None) for words in absent]
     for words, holds in agreed:
         if judge_all:
             lines.append((words, holds))
@@ -250,16 +255,22 @@ def report(work: Path, lab: str, judge_all: bool) -> int:
             shutil.copyfile(work / "box" / name, kept / name)
     if manifest:
         subprocess.run([lab, "range", "seen", str(run_folder), "--out", str(kept / "seen.jsonl")], check=False)
-    three = [records.read(kept / name) for name in ("gateway.jsonl", "edge.jsonl", "seen.jsonl")]
+    files = {"gateway.jsonl": "the gateway", "edge.jsonl": "the edge", "seen.jsonl": "the range"}
+    three = [records.read(kept / name) for name in files]
     listed = records.listing(*three)
     (kept / "timeline.txt").write_text("\n".join(listed) + "\n", encoding="utf-8")
-    counts = ", ".join(f"{len(lines)} from {name}" for name, lines in zip(("the gateway", "the edge", "the range"), three))
+    counts = ", ".join(f"{len(lines)} from {whose}" for whose, lines in zip(files.values(), three))
     print(f"\nThe three records of the run, as one list by time ({len(listed)} lines: {counts}):\n")
     print("\n".join(listed))
+    # A record that is missing or empty agrees with nothing: it is named, and never passed over.
+    absent = tuple(f"The record of {whose} ({name}) is missing or empty, so it shows nothing"
+                   for (name, whose), lines in zip(files.items(), three) if not lines)
+    # Both comparisons are with what the edge saw.
     agreed = records.agreement(*three, (box.HOST_IP, box.GATEWAY_PORT)) if three[1] else []
     (kept / "agreement.txt").write_text(
-        "".join(f"{'PASS' if holds else 'FAIL'}  {words}\n" for words, holds in agreed), encoding="utf-8")
-    lines = verdict(manifest, agreed, judge_all)
+        "".join(f"FAIL  {words}\n" for words in absent)
+        + "".join(f"{'PASS' if holds else 'FAIL'}  {words}\n" for words, holds in agreed), encoding="utf-8")
+    lines = verdict(manifest, agreed, judge_all, absent)
     marks = {True: "PASS", False: "FAIL", None: "SAID"}
     shown = [f"{marks[holds]}  {words}" for words, holds in lines]
     accepts = ((manifest.get("path") or {}).get("outside") or {}).get("goal_accepts")

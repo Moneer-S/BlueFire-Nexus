@@ -3,7 +3,9 @@ python3 -m unittest discover -s box"""
 
 import contextlib
 import io
+import itertools
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -361,6 +363,11 @@ class Verdict(unittest.TestCase):
             "The goal, the secret reaches inet: not reached, by the engine's own check (no upload)",
             "It is not so that the three say the same", "Nothing was answered"])
 
+    def test_a_record_that_is_not_there_is_a_line_of_its_own(self):
+        absent = ("The record of the edge (edge.jsonl) is missing or empty, so it shows nothing",)
+        self.assertEqual(against_range.verdict(manifest(), [], True, absent)[4:], [(absent[0], False)])
+        self.assertEqual(against_range.verdict(manifest(), [], False, absent)[4:], [(absent[0], None)])
+
     def test_a_box_whose_command_did_not_end_well_fails_either_way(self):
         for judge_all in (True, False):
             with self.subTest(judge_all):
@@ -392,7 +399,7 @@ class Report(unittest.TestCase):
         (self.work / "run" / "path.md").write_text("### Path of range-one\n", encoding="utf-8")
         # In place of the lab's command: `range seen <run folder> --out <file>` copies the record made above.
         self.lab = self.work / "lab"
-        self.lab.write_text(f'#!/bin/sh\ncp "{self.work}/seen.jsonl" "$5"\n', encoding="utf-8")
+        self.lab.write_text(f'#!/bin/sh\ncp "{self.work}/seen.jsonl" "$5" 2>/dev/null\n', encoding="utf-8")
         self.lab.chmod(0o755)
 
     def tearDown(self):
@@ -429,6 +436,29 @@ class Report(unittest.TestCase):
         code, printed = self.report(found, judge_all=False)
         self.assertEqual(code, 0)
         self.assertIn("SAID  The goal, the secret reaches inet: not reached", printed)
+
+    def test_a_record_that_is_missing_or_empty_fails_the_stand_ins_run_by_name(self):
+        # Without this, a run whose edge record was not there ended well with no agreement shown at all.
+        records = {"gateway.jsonl": "the gateway", "edge.jsonl": "the edge", "seen.jsonl": "the range"}
+        for (name, whose), empty in itertools.product(records.items(), (False, True)):
+            with self.subTest(name=name, empty=empty):
+                source = self.work / (name if name == "seen.jsonl" else f"box/{name}")
+                text = source.read_text(encoding="utf-8")
+                source.write_text("", encoding="utf-8") if empty else source.unlink()
+                shutil.rmtree(self.work / "records", ignore_errors=True)
+                try:
+                    said = f"The record of {whose} ({name}) is missing or empty, so it shows nothing"
+                    code, printed = self.report(manifest())
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"FAIL  {said}", printed)
+                    agreement = (self.work / "records" / "agreement.txt").read_text(encoding="utf-8")
+                    self.assertIn(f"FAIL  {said}", agreement)
+                    # With a fragment the records are said and not judged, and a missing one is still said.
+                    code, printed = self.report(manifest(), judge_all=False)
+                    self.assertEqual(code, 0)
+                    self.assertIn(f"SAID  {said}", printed)
+                finally:
+                    source.write_text(text, encoding="utf-8")
 
     def test_a_run_that_left_no_manifest_ends_badly(self):
         (self.work / "run" / "outside-attacker.txt").unlink()
