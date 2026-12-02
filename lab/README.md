@@ -906,6 +906,25 @@ enough for cron to start each cron job at least once; CI runs it so, without
 the path; it is needed only when the spec has no path: without it, a cron
 job may not start at all and the ordinary day is then "not scored".
 
+A run reads from the network before it creates anything: the published tests'
+files at the spec's commit, the public rule sets by their lock, and the layers
+of the pinned images that the range's images are built on, from their
+registries. On a machine with no way out, read all of that into a folder
+first, build the images, and give the run both:
+
+```bash
+bluefire-lab range prepare lab/range/range-one.yaml --out <folder>
+bluefire-lab range render lab/range/range-one.yaml --out <context>   # then: docker buildx bake --load, in it
+bluefire-lab range run lab/range/range-one.yaml --out <new folder> --build-context <context> --prepared <folder>
+```
+
+The run checks every file in the folder against the same lock as a file it
+fetches and takes the layers of exactly the pinned images. It pulls and builds
+nothing: a file, an image or a layer list that the folder or Docker lacks
+refuses the run before anything is created, with a sentence that names it.
+`range prepare` reads again only what the folder lacks. Without `--prepared`,
+a run fetches as before.
+
 - **The pieces.** The manager is the official `wazuh/wazuh-manager` 4.14.10
   image, pinned by digest, alone: no indexer and no dashboard, and its Filebeat
   is kept from starting. Its rules are the stock ruleset. The lab adds one
@@ -930,7 +949,8 @@ job may not start at all and the ordinary day is then "not scored".
   and a bake file. Every image is tagged with the spec's prefix and a hash of
   the build context, so `range run` builds with `docker buildx bake --load`
   only when a tag is missing or its image is not built on the pinned image
-  (the pinned image's layers are read from its registry), and starts each
+  (the pinned image's layers are read from its registry, or from the folder
+  that `--prepared` names), and starts each
   container from the image ID it found. A local image under the right tag and
   on the right base is trusted to be what the context builds: nothing checks
   the rest of it. The containers have no mount of any kind: the manager image declares
@@ -1825,26 +1845,42 @@ said and not judged.
 `--wait-seconds` how long the engine waits for the box's command before it
 stops it (the box's seconds and 120 more unless given).
 
-`--prepare-only` makes ready what a run needs and can have before it starts,
-and starts nothing: the two programs that judge the run, the range's images
-(rendered into `range-build` in the folder and built there, unless
-`--build-context` names a context whose images are built already), and the
-guest image and base image the box boots from. A later run with the same
-folder finds all of it there and fetches none of it again.
+`--prepare-only` makes ready everything a run reads from outside, and starts
+nothing: the two programs that judge the run, the range's images (rendered
+into `range-build` in the folder and built there, unless `--build-context`
+names a context whose images are built already), the guest image and base
+image the box boots from, and `prepared` in the folder, which
+`bluefire-lab range prepare` writes. The engine is given that folder, so it
+reads nothing from the network itself. A later run with the same folder finds
+all of it there and needs no way out of the machine:
 
-That is not everything a run reads from outside. When a run starts, and
-before it creates anything, the engine itself still makes three reads from
-the network: it fetches the published tests' files at their pinned commit to
-check the build context against the spec, it fetches the public rule sets by
-their lock into the run's folder, and it asks the registries of the range's
-two pinned images for their layers. On a machine whose way out was closed
-after `--prepare-only`, the engine is refused at the first of them and
-nothing starts.
+```bash
+python3 box/against_range.py --prepare-only --work <a new folder>   # while the machine may fetch
+python3 box/against_range.py --route shop --work <the same folder>  # then with no way out
+```
 
 The workflow `.github/workflows/box-range-one.yml` installs what that command
 needs on a hosted runner, builds the range's images from the cache that
-`range-one.yml` keeps, runs the command with `--prepare-only` and then
-without it, with the shop route, and keeps what it leaves.
+`range-one.yml` keeps, and runs the command with `--prepare-only`. Then it
+runs the command again with the shop route as a user of its own, whose
+packets the runner's firewall rejects unless they stay on the machine
+(loopback, the box's bridge and Docker's networks), with its name lookups
+rejected too. Before that run it shows that this user can neither look up
+nor reach a file that the runner's own user fetches, and after it, from
+Docker's own events, that Docker pulled no image while the run lasted. The
+commands that `box.py` runs with sudo (the box's network and its edge record)
+and the Docker daemon run as root and are not under the rule. It keeps what
+the run leaves.
+
+[Run 46849322983](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46849322983)
+did that. The run's user could neither look up `raw.githubusercontent.com`
+nor connect to the address from which the runner's own user had just fetched
+Atomic Red Team's licence file at its pin. The run then passed every line:
+the range ended sealed, the engine ran no step, the box's command ended with
+0, the goal was reached and the three records agreed. While it lasted, the
+firewall rejected 2 packets of name lookups by the run's user and no other
+packet, and Docker's event stream showed two tags and three saves of images
+and no pull.
 
 [Its first run](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46787815308)
 took 21 minutes, 19 of them the command, which that run did not yet start
