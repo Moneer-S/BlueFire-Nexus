@@ -66,6 +66,27 @@ class Listing(unittest.TestCase):
         self.assertIn("target accepted a connection from 172.18.0.9 on port 8080", text)
         self.assertEqual(listed, sorted(listed, key=lambda line: line[:12]))
 
+    def test_every_kind_of_conversation_is_said_with_its_kind(self):
+        edge = [
+            {"time": at(1.0), "event": "open", "flow": 1, "frame_type": "ipv6", "protocol": "udp",
+             "started_by": "the box", "address": "ff02::1", "port": 18082, "box_port": 40000,
+             "frame_to": "01:80:c2:00:00:0e", "passed": False},
+            {"time": at(1.1), "event": "open", "flow": 2, "frame_type": "ipv4", "protocol": "ip protocol 253",
+             "started_by": "the box", "address": TARGET, "passed": False},
+            {"time": at(1.2), "event": "open", "flow": 3, "frame_type": "0x8100", "started_by": "the box",
+             "address": "02:02:02:02:02:02", "passed": False},
+            {"time": at(1.3), "event": "open", "flow": 4, "frame_type": "arp", "protocol": "arp",
+             "started_by": "the box", "address": "10.253.0.1", "passed": True},
+            {"time": at(1.4), "event": "answer", "flow": 2, "by_flow": 5, "from": "10.253.0.1"},
+        ]
+        text = "\n".join(records.listing([], edge, []))
+        self.assertIn("the box opened a conversation with ff02::1:18082 (udp over IPv6) in a frame for "
+                      "01:80:c2:00:00:0e: dropped at the box's port", text)
+        self.assertIn(f"the box opened a conversation with {TARGET} (ip protocol 253): dropped", text)
+        self.assertIn("02:02:02:02:02:02 (frames of type 0x8100): dropped", text)
+        self.assertIn("the box asked who holds 10.253.0.1: passed", text)
+        self.assertIn(f"10.253.0.1 answered what the box sent to {TARGET} (ip protocol 253)", text)
+
 
 class Agreement(unittest.TestCase):
     def holds(self, gateway, edge, seen):
@@ -101,6 +122,11 @@ class Agreement(unittest.TestCase):
         for line in edge:
             if line["event"] == "close" and line["flow"] == 3:
                 line["answered"] = True
+        self.assertEqual(self.holds(gateway, edge, seen), [True, True, False])
+
+    def test_an_answer_from_another_address_breaks_the_third_line(self):
+        gateway, edge, seen = run()
+        edge.insert(-4, {"time": at(3.1), "event": "answer", "flow": 3, "by_flow": 5, "from": "10.253.0.1"})
         self.assertEqual(self.holds(gateway, edge, seen), [True, True, False])
 
 
