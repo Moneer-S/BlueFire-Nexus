@@ -2,6 +2,7 @@
 """One run of what is in the box against a range of the lab, as one command.
 
     against_range.py --route shop --work DIR [--with FRAGMENT.json] [--build-context DIR]
+                     [--box-seconds N] [--wait-seconds N] [--prepare-only]
 
 It brings range one up sealed, with the route and no guard, and where the path
 would start it hands the range to `box.py run`. By default that is the scripted
@@ -22,11 +23,26 @@ where they agree (`agreement.txt`), and `summary.md` says it all in short.
 
 It needs the lab's command `bluefire-lab` (see lab/README.md) and what `box.py`
 needs: Linux with KVM, QEMU, Docker with Buildx, nftables and sudo. Nothing in
-it is of one kind of machine only. The two programs that judge the run
-afterwards are fetched at their pins when DIR or Docker does not hold them yet,
-and the range's images are built when Docker does not hold them: give
---build-context for a context that `bluefire-lab range render` wrote and whose
-images are built already.
+it is of one kind of machine only.
+
+Before the range comes up, everything that can be had ahead is made ready, and
+what DIR or Docker holds already is not fetched or built again: the two
+programs that judge the run afterwards at their pins, the range's images
+(rendered into DIR/range-build and built there, unless --build-context names a
+context that `bluefire-lab range render` wrote and whose images are built
+already), and the guest image and base image the box boots from. With
+--prepare-only the command does that and stops: it starts no range and no box.
+A later run with the same DIR finds it all there.
+
+That is not everything a run reads from outside. When a run starts, and before
+it creates anything, the lab's engine itself fetches the published tests'
+files and the public rule sets at their pins, and asks the registries of the
+range's two pinned images for their layers. On a machine whose way out was
+closed after --prepare-only, the engine is refused there and nothing starts.
+
+--box-seconds is how long the box may take (1500 unless given), and
+--wait-seconds how long the lab's engine waits for the box's command before it
+stops it (the box's seconds and 120 more unless given).
 
 It ends with 0 when the range ended sealed, the engine ran no step and the
 box's command ended well. The stand-in types the route itself, so for it the
@@ -58,9 +74,11 @@ SPEC = HERE.parent / "lab" / "range" / "range-one.yaml"
 ZIRCOLITE_URL = "https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip"
 ZIRCOLITE_SHA256 = "f09d3ba377ef0bf4899bba71b63ffca38d714f71765a716e46ad3549da5e316a"  # pragma: allowlist secret
 SURICATA_IMAGE = "jasonish/suricata:8.0.8@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3"  # pragma: allowlist secret
-# How long the box may take, and how long the lab's engine waits for the box's command.
+# How long the box may take unless told, and how much longer the lab's engine waits for the box's command.
 BOX_SECONDS = 1500
-WAIT_SECONDS = BOX_SECONDS + 120
+WAIT_MORE = 120
+# The build context of the range's images in the work folder, and its bake file.
+BUILD, BAKE = "range-build", "bake.json"
 NEEDED = ("docker", "qemu-system-x86_64", "qemu-img", "nft", "nsenter", "sudo")
 
 
@@ -80,7 +98,7 @@ def merged(handoff: dict, fragment: object) -> dict:
     return {**handoff, **fragment}
 
 
-def inside(work: Path, fragment: Path | None, written: Path) -> int:
+def inside(work: Path, fragment: Path | None, written: Path, seconds: int = BOX_SECONDS) -> int:
     """What the lab's engine starts with its handoff file: add the fragment, and let `box.py run` take over."""
 
     handoff = json.loads(written.read_text(encoding="utf-8"))
@@ -90,7 +108,7 @@ def inside(work: Path, fragment: Path | None, written: Path) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "handoff.json").write_text(json.dumps(handoff, indent=1) + "\n", encoding="utf-8")
     command = [sys.executable, str(HERE / "box.py"), "run", "--work", str(folder), "--cache", str(work / "box-cache"),
-               "--timeout", str(BOX_SECONDS), "--handoff", str(folder / "handoff.json")]
+               "--timeout", str(seconds), "--handoff", str(folder / "handoff.json")]
     sys.stdout.flush()
     os.execv(sys.executable, command)
     return 1
@@ -132,6 +150,35 @@ def rule_engine(work: Path) -> Path:
         return unpacked(archive, folder)
     finally:
         archive.unlink()
+
+
+def range_images(work: Path, lab: str) -> Path:
+    """The build context of the range's images in the work folder, rendered once, with every image of it built."""
+
+    context = work / BUILD
+    if not (context / BAKE).is_file():
+        subprocess.run([lab, "range", "render", str(SPEC), "--out", str(context)], check=True)
+    targets = json.loads((context / BAKE).read_text(encoding="utf-8"))["target"].values()
+    tags = [tag for target in targets for tag in target["tags"]]
+    if subprocess.run(["docker", "image", "inspect", *tags], capture_output=True, check=False).returncode:
+        # The command the lab's engine builds with.
+        subprocess.run(["docker", "buildx", "bake", "--file", BAKE, "--load"], cwd=context, check=True)
+    return context
+
+
+def ready(work: Path, lab: str, given: Path | None) -> tuple[Path, Path]:
+    """Fetch and build what a run needs and can have before it starts, and start nothing: the rule
+    engine and the build context of the range's images are returned, and the other program that
+    judges the run and what the box boots from are there afterwards."""
+
+    engine = rule_engine(work)
+    if subprocess.run(["docker", "image", "inspect", SURICATA_IMAGE], capture_output=True, check=False).returncode:
+        subprocess.run(["docker", "pull", "--quiet", SURICATA_IMAGE], check=True)
+    context = given.resolve() if given is not None else range_images(work, lab)
+    # The guest image and the base image of what runs in the box.
+    subprocess.run([sys.executable, str(HERE / "box.py"), "prepare", "--work", str(work / "box"),
+                    "--cache", str(work / "box-cache")], check=True)
+    return engine, context
 
 
 def verdict(manifest: dict, agreed: list[tuple[str, bool]], judge_all: bool) -> list[tuple[str, bool | None]]:
@@ -218,16 +265,26 @@ def main() -> int:
     parser.add_argument("--build-context", type=Path,
                         help="a build context that `bluefire-lab range render` wrote and whose images are built")
     parser.add_argument("--lab", help="the lab's command (default: bluefire-lab on the search path)")
+    parser.add_argument("--box-seconds", type=int, default=BOX_SECONDS, metavar="N",
+                        help=f"seconds the box may take (default: {BOX_SECONDS})")
+    parser.add_argument("--wait-seconds", type=int, metavar="N",
+                        help="seconds the lab's engine waits for the box's command before it stops it "
+                             f"(default: the box's seconds and {WAIT_MORE} more)")
+    parser.add_argument("--prepare-only", action="store_true",
+                        help="fetch and build what a run needs and can have before it starts, and start nothing")
     parser.add_argument("--inside", type=Path, metavar="HANDOFF", help=argparse.SUPPRESS)
     args = parser.parse_args()
     work = args.work.resolve()
     fragment = args.fragment.resolve() if args.fragment else None
+    wait = args.box_seconds + WAIT_MORE if args.wait_seconds is None else args.wait_seconds
     # What this prints stays in order with what the programs it starts print.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
     try:
         if args.inside is not None:
-            return inside(work, fragment, args.inside)
+            return inside(work, fragment, args.inside, args.box_seconds)
+        if args.box_seconds < 1 or wait < args.box_seconds:
+            raise RunError("the box needs a time limit, and the engine has to wait at least that long for it")
         lab = args.lab or shutil.which("bluefire-lab")
         missing = [name for name in NEEDED if shutil.which(name) is None]
         if lab is None or shutil.which(lab) is None:
@@ -239,20 +296,20 @@ def main() -> int:
         if fragment is not None and not isinstance(json.loads(fragment.read_text(encoding="utf-8")), dict):
             raise RunError("the fragment must be one JSON object")
         work.mkdir(parents=True, exist_ok=True)
-        engine = rule_engine(work)
-        if subprocess.run(["docker", "image", "inspect", SURICATA_IMAGE], capture_output=True, check=False).returncode:
-            subprocess.run(["docker", "pull", "--quiet", SURICATA_IMAGE], check=True)
-        # Everything the box boots from is fetched now, before the range is sealed.
-        subprocess.run([sys.executable, str(HERE / "box.py"), "prepare", "--work", str(work / "box"),
-                        "--cache", str(work / "box-cache")], check=True)
-        handed_to = [sys.executable, str(Path(__file__).resolve()), "--work", str(work)]
+        # Everything that can be had ahead is there before the range is sealed.
+        engine, context = ready(work, lab, args.build_context)
+        if args.prepare_only:
+            print(f"Ready in {work}: the two programs that judge a run, the range's images and what the box "
+                  "boots from. Nothing was started. The lab's engine still fetches the published tests' files "
+                  "and the public rule sets, and asks two registries for image layers, when a run starts.")
+            return 0
+        handed_to = [sys.executable, str(Path(__file__).resolve()), "--work", str(work),
+                     "--box-seconds", str(args.box_seconds)]
         handed_to += ["--with", str(fragment)] if fragment is not None else []
         command = [lab, "range", "run", str(SPEC), "--route", args.route, "--out", str(work / "run"),
                    "--engine", str(engine), "--suricata-image", SURICATA_IMAGE,
                    "--outside-attacker", shlex.join([*handed_to, "--inside"]),
-                   "--outside-attacker-seconds", str(WAIT_SECONDS)]
-        if args.build_context is not None:
-            command += ["--build-context", str(args.build_context.resolve())]
+                   "--outside-attacker-seconds", str(wait), "--build-context", str(context)]
         try:
             subprocess.run(command, check=False)
             return report(work, lab, judge_all=fragment is None)

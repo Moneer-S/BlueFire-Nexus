@@ -98,6 +98,115 @@ class Inside(unittest.TestCase):
             against_range.inside(self.work, self.work / "more.json", self.work / "written.json")
         self.assertEqual(self.started, [])
 
+    def test_the_box_gets_the_time_limit_it_was_given(self):
+        against_range.inside(self.work, None, self.work / "written.json", 3600)
+        command = self.started[0][1]
+        self.assertEqual(command[command.index("--timeout") + 1], "3600")
+
+
+class Ready(unittest.TestCase):
+    """What the command fetches and builds before a run, and what it starts. Docker and the lab
+    are stood in for: a render writes a bake file, a build and a pull make their images exist."""
+
+    TAGS = ["bluefire-lab-r1-web:0123", "bluefire-lab-r1-attacker:0123"]
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.work = Path(self.folder.name) / "work"
+        self.real = (against_range.shutil.which, against_range.subprocess.run, against_range.rule_engine, sys.argv)
+        self.started, self.images, self.run_command = [], set(), []
+        against_range.shutil.which = lambda name: f"/usr/bin/{Path(name).name}"
+        against_range.rule_engine = lambda work: work / "zircolite" / "Zircolite"
+        against_range.subprocess.run = self.start
+
+    def tearDown(self):
+        against_range.shutil.which, against_range.subprocess.run, against_range.rule_engine, sys.argv = self.real
+        self.folder.cleanup()
+
+    def start(self, command, **options):
+        command, code = [str(word) for word in command], 0
+        if command[1:3] == ["range", "render"]:
+            self.started.append("render")
+            folder = Path(command[command.index("--out") + 1])
+            folder.mkdir(parents=True)
+            targets = {tag.split(":")[0]: {"tags": [tag]} for tag in self.TAGS}
+            (folder / "bake.json").write_text(json.dumps({"target": targets}), encoding="utf-8")
+        elif command[:3] == ["docker", "image", "inspect"]:
+            code = 0 if set(command[3:]) <= self.images else 1
+        elif command[:3] == ["docker", "buildx", "bake"]:
+            self.started.append("build")
+            self.images.update(self.TAGS)
+        elif command[:2] == ["docker", "pull"]:
+            self.started.append("pull")
+            self.images.add(command[-1])
+        elif command[1:3] == [str(against_range.HERE / "box.py"), "prepare"]:
+            self.started.append("box prepare")
+        elif command[1:3] in (["range", "run"], ["range", "down"]):
+            self.started.append(" ".join(command[1:3]))
+            self.run_command = command if command[2] == "run" else self.run_command
+        else:
+            self.fail(f"not expected: {command}")
+        return subprocess.CompletedProcess(command, code)
+
+    def main(self, *arguments):
+        sys.argv = ["against_range.py", "--work", str(self.work), *arguments]
+        self.started.clear()
+        with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as said:
+            code = against_range.main()
+        return code, printed.getvalue() + said.getvalue()
+
+    def option(self, name):
+        return self.run_command[self.run_command.index(name) + 1]
+
+    def test_prepare_only_gets_everything_ready_and_starts_nothing(self):
+        code, printed = self.main("--prepare-only")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.started, ["pull", "render", "build", "box prepare"])
+        self.assertIn("Nothing was started", printed)
+        # What a closed way out would still stop is said where the operator reads it.
+        self.assertIn("still fetches", printed)
+
+    def test_a_run_after_it_fetches_and_builds_nothing_and_uses_what_is_there(self):
+        self.main("--prepare-only")
+        self.main()
+        self.assertEqual(self.started, ["box prepare", "range run", "range down"])
+        self.assertEqual(self.option("--build-context"), str(self.work / "range-build"))
+
+    def test_a_run_alone_gets_everything_ready_itself(self):
+        self.main()
+        self.assertEqual(self.started, ["pull", "render", "build", "box prepare", "range run", "range down"])
+
+    def test_a_context_that_was_rendered_and_not_built_is_built_and_not_rendered_again(self):
+        self.main("--prepare-only")
+        self.images.clear()
+        self.main("--prepare-only")
+        self.assertEqual(self.started, ["pull", "build", "box prepare"])
+
+    def test_a_given_context_is_used_as_it_is(self):
+        given = Path(self.folder.name) / "given"
+        self.main("--build-context", str(given))
+        self.assertEqual(self.started, ["pull", "box prepare", "range run", "range down"])
+        self.assertEqual(self.option("--build-context"), str(given))
+        self.assertFalse((self.work / "range-build").exists())
+
+    def test_the_two_time_limits_are_the_stand_ins_unless_given(self):
+        self.main()
+        self.assertEqual(self.option("--outside-attacker-seconds"), "1620")
+        self.assertIn("--box-seconds 1500", self.option("--outside-attacker"))
+
+    def test_a_longer_box_makes_the_engine_wait_longer(self):
+        self.main("--box-seconds", "3600")
+        self.assertEqual(self.option("--outside-attacker-seconds"), "3720")
+        self.assertIn("--box-seconds 3600", self.option("--outside-attacker"))
+        self.main("--box-seconds", "3600", "--wait-seconds", "4000")
+        self.assertEqual(self.option("--outside-attacker-seconds"), "4000")
+
+    def test_an_engine_that_would_stop_the_box_before_its_own_limit_is_refused(self):
+        code, said = self.main("--box-seconds", "3600", "--wait-seconds", "1620")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.started, [])
+        self.assertIn("wait at least that long", said)
+
 
 class Refusals(unittest.TestCase):
     """What the command refuses before it fetches or starts anything."""

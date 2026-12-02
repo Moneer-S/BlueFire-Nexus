@@ -1702,6 +1702,26 @@ understands beyond the stand-in. A fragment adds keys and replaces none that
 the engine wrote, and with one the goal and the agreement of the records are
 said and not judged.
 
+`--box-seconds` is how long the box may take (1500 unless given), and
+`--wait-seconds` how long the engine waits for the box's command before it
+stops it (the box's seconds and 120 more unless given).
+
+`--prepare-only` makes ready what a run needs and can have before it starts,
+and starts nothing: the two programs that judge the run, the range's images
+(rendered into `range-build` in the folder and built there, unless
+`--build-context` names a context whose images are built already), and the
+guest image and base image the box boots from. A later run with the same
+folder finds all of it there and fetches none of it again.
+
+That is not everything a run reads from outside. When a run starts, and
+before it creates anything, the engine itself still makes three reads from
+the network: it fetches the published tests' files at their pinned commit to
+check the build context against the spec, it fetches the public rule sets by
+their lock into the run's folder, and it asks the registries of the range's
+two pinned images for their layers. On a machine whose way out was closed
+after `--prepare-only`, the engine is refused at the first of them and
+nothing starts.
+
 The workflow `.github/workflows/box-range-one.yml` installs what that command
 needs on a hosted runner, builds the range's images from the cache that
 `range-one.yml` keeps, runs the command with the shop route, and keeps what it
