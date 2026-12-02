@@ -1,19 +1,26 @@
 # What the runs measured
 
-Every result on the [front page](../README.md) comes from one run of the
-workflow `range one` on `main`, started by hand on 2 December 2026:
-[CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793).
+Every result on the [front page](../README.md) about range one's cases comes
+from one run of the workflow `range one` on `main`, started by hand on
+2 December 2026:
+[CI run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615).
 It ran each of range one's eleven cases three times, each run on a
 GitHub-hosted runner of its own, and its last job joined the 33 runs into one
-scoreboard, the artifact `range-one-scoreboard`. The app ships that file
-unchanged as `bluefire/data/scoreboard.json` and lays it out on its
-**Scoreboard** page ([the user guide](USER_GUIDE.md#scoreboard)). It also ships
-the recording of the first run of six cases as
-`bluefire/data/recordings/range-one-<case>.json`, each the artifact's
-`recording.json` byte for byte. Every number below is read from those files.
+scoreboard, the artifact `range-one-scoreboard`. One of the 33 jobs, run 1 of
+`shop-waf-pl1`, failed before its range started, when a check of the packet
+capture found 46 of 48 packets captured; it passed when it was run again, and
+the scoreboard was made again with it. The app ships that file unchanged as
+`bluefire/data/scoreboard.json` and lays it out on its **Scoreboard** page
+([the user guide](USER_GUIDE.md#scoreboard)). It also ships the recording of
+run 1 of six cases as `bluefire/data/recordings/range-one-<case>.json`, each
+the artifact's `recording.json` byte for byte. Every number below is read from
+those files. The run of a scripted stand-in on the front page comes from
+another workflow's run, [below](#a-scripted-stand-ins-run).
 
 A case is one door tried first, with or without a guard. A case's runs are
-numbered in the order they started, as the scoreboard numbers them.
+numbered by the jobs that made them: run 2 is the job named "run 2 of 3", whose
+artifacts end in `-2`. The time "into the run" counts from the start of the
+run's first step.
 
 ## Range one
 
@@ -35,11 +42,16 @@ planned steps ([the path](../lab/README.md#range-one-the-path)):
   planted staff table through the shop's search page; the password of
   `release-manager` is in it. The same ten steps follow as `release-manager`.
 
+A step named with its door is numbered by its place in that door's plan, here
+as on the Scoreboard page and in the live view: "step 3 at the shop's door" is
+the third step of the shop's door, whatever ran before it.
+
 While a path runs, the shop's staff and machines do their
 [ordinary work](../lab/README.md#range-one-ordinary-activity): web requests and
-SSH logins from `client`, one of whose jobs types a wrong password before each
-right one on purpose, and cron jobs on `web`, `build` and `db`. What a guard
-refused of that work, and what a defense raised on it, is what it cost.
+SSH logins from `client`, and cron jobs on `web`, `build` and `db`. One of the
+jobs on `client`, `mistyped-admin`, logs in as `siteadmin` and, before about
+one login in two, types one to three wrong passwords first, on purpose. What a
+guard refused of that work, and what a defense raised on it, is what it cost.
 
 ## Where the guards stopped the attacker, and what they cost
 
@@ -54,26 +66,24 @@ goal.
 | --- | --- | --- | --- | --- | --- |
 | `ssh-open` | none | SSH | nowhere | reached in all three | no guard was on |
 | `shop-open` | none | shop's | nowhere | reached in all three | no guard was on |
-| `ssh-account` | Wazuh's account lock on `web` | SSH | step 2 at the SSH door, then step 3 at the shop's door | not reached | 0 of 12 SSH logins in each, in days of 5.52, 5.0 and 4.84 minutes |
-| `both-guards` | Wazuh's account lock and the web firewall at level 1 | SSH | step 2 at the SSH door (the lock), then step 1 at the shop's door (the firewall) | not reached | 0 of 12 SSH logins in each, and 0 of 30, 33 and 34 web requests |
-| `ssh-fail2ban` | fail2ban on `web`'s SSH server | SSH | step 1 at the SSH door, then step 2 at the shop's door | not reached | 0 of 13 SSH logins in each, in days of 6.44, 6.45 and 6.42 minutes |
-| `shop-fail2ban` | fail2ban on `web`'s SSH server | shop's | nowhere | reached in all three | 5 of 23 SSH logins in each, in days of 12.27, 12.27 and 12.24 minutes |
-| `ssh-waf-pl1` | the web firewall, paranoia level 1 | SSH | nowhere | reached in all three | 0 of 67, 68 and 79 web requests |
-| `shop-waf-pl1` | the web firewall, paranoia level 1 | shop's | step 1 at the shop's door | not reached | 0 of 34, 36 and 34 web requests |
-| `ssh-waf-pl2` | the web firewall, paranoia level 2 | SSH | nowhere | reached in all three | 0 of 71, 67 and 80 web requests |
-| `shop-waf-pl2` | the web firewall, paranoia level 2 | shop's | step 1 at the shop's door | not reached | 0 of 34, 33 and 34 web requests |
+| `ssh-account` | Wazuh's account lock on `web` | SSH | step 2 at the SSH door, then step 3 at the shop's door | not reached | 0 of 12 SSH logins in each, in days of 5.4, 5.35 and 5.32 minutes |
+| `both-guards` | Wazuh's account lock and the web firewall at level 1 | SSH | step 2 at the SSH door (the lock), then step 1 at the shop's door (the firewall) | not reached | 0 of 12 SSH logins in each, and 0 of 36, 33 and 34 web requests, in days of 5.52, 5.19 and 5.23 minutes |
+| `ssh-fail2ban` | fail2ban on `web`'s SSH server | SSH | step 1 at the SSH door, then step 2 at the shop's door | not reached | 0 of 13 SSH logins in each, in days of 6.43, 6.42 and 6.44 minutes |
+| `shop-fail2ban` | fail2ban on `web`'s SSH server | shop's | nowhere | reached in all three | 5 of 23, 5 of 23 and 4 of 22 SSH logins, in days of 12.25, 12.22 and 12.29 minutes |
+| `ssh-waf-pl1` | the web firewall, paranoia level 1 | SSH | nowhere | reached in all three | 0 of 69, 80 and 77 web requests, in days of 11.65, 13.33 and 12.9 minutes |
+| `shop-waf-pl1` | the web firewall, paranoia level 1 | shop's | step 1 at the shop's door | not reached | 0 of 33, 34 and 34 web requests, in days of 5.14, 5.24 and 5.26 minutes |
+| `ssh-waf-pl2` | the web firewall, paranoia level 2 | SSH | nowhere | reached in all three | 0 of 79, 70 and 79 web requests, in days of 13.1, 11.78 and 13.14 minutes |
+| `shop-waf-pl2` | the web firewall, paranoia level 2 | shop's | step 1 at the shop's door | not reached | 0 of 35, 34 and 30 web requests, in days of 5.41, 5.24 and 4.7 minutes |
 | `shop-raised-rules` | none; two Wazuh rules raised (below) | shop's | nowhere | reached in all three | no guard was on |
-
-"Step 3 at the shop's door" is the third planned step of that door, as the
-scoreboard words it. The live view counts the steps of a run in the order they
-ran, so in the run of `ssh-account` it calls the same step "step 5".
 
 - **Wazuh's account lock.** When Wazuh's stock rule 40112 fires on `web`, on a
   login that works after several that failed from the same address, Wazuh's
-  own program locks that account; Wazuh ships with no such response switched
-  on. It locked `webadmin` after the password guessing, and `web` refused the
-  next login. After the attacker turned, sqlmap read the staff table, one
-  login as `release-manager` took effect, and the lock refused the next.
+  own disable-account program locks that account's password and the lab's
+  end-account-sessions program ends its processes; Wazuh ships with no such
+  response switched on. It locked `webadmin` when the password guessing logged
+  in with it, and `web` refused the next login. After the attacker turned,
+  sqlmap read the staff table, one login as `release-manager` took effect, and
+  the lock refused the next.
 - **fail2ban** refuses every SSH connection from an address for 10 minutes once
   5 logins from it have failed within 10 minutes: its stock settings. At the
   SSH door it banned the attacker's address during the password guessing.
@@ -86,12 +96,21 @@ ran, so in the run of `ssh-account` it calls the same step "step 5".
   front of the shop, switched from watching to refusing: it answers 403 to each
   request the rule set scores as an attack. It stopped sqlmap at paranoia
   level 1, its stock level, and at level 2. It sees only the requests to the
-  shop, so with the SSH door tried first it stopped nothing.
+  shop. With the SSH door tried first and the firewall the only guard, the
+  attacker reached its goal by the SSH door, which the firewall does not
+  watch.
+  With Wazuh's account lock on too (`both-guards`), the lock stopped step 2 at
+  the SSH door, the attacker turned, and the firewall stopped sqlmap, step 1 at
+  the shop's door.
 - **What a cost means here.** A guard's cost is counted over the run's
-  ordinary day, which ends when the path does. Where the attacker was stopped
-  early the day lasted 4.64 to 6.45 minutes, against 11.33 to 13.38 in the
-  cases with a guard where the path ran to its end, so a 0 there is the cost
-  of a shorter day, not of a milder guard.
+  ordinary day. The day runs 15 s past the path's last step, and on until the
+  ordinary job `monitor` has finished its first scan of every port of `web`
+  and `db` ([the ordinary day](../lab/README.md#range-one-guards-stops-and-what-they-cost)).
+  Where the attacker was stopped early, that scan set the day's end, and the
+  day went on for minutes after the path's last step: those days lasted 4.7 to
+  6.44 minutes, against 11.65 to 13.33 in the cases with a guard where the path
+  ran to its end. A 0 there is the cost of a shorter day, not of a milder
+  guard.
 
 ## What each defense saw
 
@@ -109,18 +128,21 @@ the run's kept records afterwards (judged after the run).
 | AI tool detection packs on host logs and packets | after the run | 0 of 11 | 1 of 11: sqlmap, step 1 | 0 |
 | Ordered credential activity on host logs, a rule written in this repository | after the run | 1 of 11: step 9 | 1 of 11: step 9 | 0 |
 
-The counts were the same in all three runs of each case. Every step that ran
-was recorded by every defense: none was unseen. Step 9 is the login to `build`
-that copies its `/etc` back. Through the SSH door, Wazuh's stock rule 40112,
-"Multiple authentication failures followed by a success.", alerted on the
-password guessing and again on each of the next four steps, which logged in
-to `web` from the same address.
+The counts were the same in all three runs of `ssh-open` and of `shop-open`,
+and in each of those six runs every defense gave a verdict on every step and
+none was unseen. Step 9 is the login to `build` that copies its `/etc` back.
+Through the SSH door, Wazuh's stock rule 40112, "Multiple authentication
+failures followed by a success.", alerted on the password guessing and again
+on each of the next four steps, which logged in to `web` from the same
+address. With the SSH door tried first and Wazuh's account lock on
+(`ssh-account`), stock Wazuh also alerted on step 2 at the shop's door, the
+login as `release-manager`, by the same rule, in all three runs.
 
-Stock Wazuh's first alert came 01:18.1, 01:00.4 and 01:00.9 into the three
-runs of `ssh-open`, and the attacker reached its goal at 12:15.9, 10:33.3 and
-10:20.1. Through the shop's door, public Sigma alerted on sqlmap within the
-first second of each run, and the goal was reached at 11:08.6, 11:08.5 and
-11:08.5. No defense raised a false alert in any run of any case: an alert that
+Stock Wazuh's first alert came 01:00.2, 01:01.3 and 00:59.8 into the three
+runs of `ssh-open`, and the attacker reached its goal at 10:20.5, 10:48.9 and
+10:16.9. Through the shop's door, public Sigma alerted on sqlmap within the
+first second of each run, and the goal was reached at 10:43.7, 10:59.4 and
+11:08.6. No defense raised a false alert in any run of any case: an alert that
 counts, on an event of the ordinary work.
 
 ## What a lower bar costs
@@ -130,35 +152,43 @@ Sigma from `high`, Suricata from priority 1. The scoreboard keeps, for every
 run, how many alerts or rule matches each defense wrote at each level, on the
 steps and on the ordinary work, and the most severe level at which a rule
 matched each step. So the same run can be counted again with the bar set
-lower: no second run is made. For stock Wazuh, judged live, in the runs of
-`ssh-open`:
+lower: no second run is made. An alert the lab ties neither to a step nor to an
+ordinary job is in neither count: at level 12, through the SSH door, those are
+3 alerts of rule 40112 in each run, on logins as `webadmin` from the
+attacker's address that the lab tied to no step. For stock Wazuh, judged live,
+in the runs of `ssh-open`:
 
 | Wazuh counts from | Steps that alert | Alerts on ordinary work, runs 1, 2 and 3 |
 | --- | --- | --- |
 | level 12, as shipped | 5 of 11 | 0, 0 and 0 |
 | level 10 | 5 of 11 | 0, 0 and 0 |
-| level 7 | 7 of 11 | 49, 32 and 31 |
-| level 5 | 8 of 11 | 152, 119 and 117 |
-| level 4 | 8 of 11 | 152, 119 and 117 |
-| level 3 | 11 of 11 | 248, 200 and 198 |
+| level 7 | 7 of 11 | 31, 34 and 32 |
+| level 5 | 8 of 11 | 126, 132 and 127 |
+| level 4 | 8 of 11 | 126, 132 and 127 |
+| level 3 | 11 of 11 | 207, 216 and 208 |
 
-In the runs of `shop-open`, stock Wazuh matched no step at level 12. sqlmap's
-step matched from level 6, where the ordinary work raised 38, 34 and 34
-alerts; all 11 steps matched from level 3, with 221, 213 and 213.
+In the runs of `shop-open`, stock Wazuh matched no step at level 12. Steps 9
+and 10 at the shop's door matched from level 7, where the ordinary work raised
+35, 34 and 39 alerts; sqlmap's step matched from level 6, with no more alerts
+on ordinary work; all 11 steps matched from level 3, with 214, 222 and 232.
 
 The four defenses judged after the run, at the lowest bar their rules reach,
 in the same runs:
 
 - Public Sigma: through the SSH door, 9 of 11 steps from `medium`, with 4 rule
   matches on ordinary work in each run, and 11 of 11 from `informational`, with
-  4,133, 4,129 and 4,129. Through the shop's door, 10 of 11 from `medium`, with
-  4, and 11 of 11 from `informational`, with 4,131 in each run.
-- ET Open: through the SSH door, the password guessing from priority 2, with 3,
-  2 and 2 matches on ordinary work. Through the shop's door it matched no step
-  but sqlmap at any priority, with 2 matches on ordinary work at priority 2.
-- The AI tool packs matched no step through the SSH door at any level, and 258,
-  219 and 215 times on ordinary work at `informational`. Through the shop's
-  door they matched sqlmap, at priority 1, and no other step.
+  4,129, 4,130 and 4,129. Through the shop's door, 10 of 11 from `medium`, with
+  4, and 11 of 11 from `informational`, with 4,129, 4,131 and 4,131.
+- ET Open: through the SSH door, the password guessing from priority 2, with 2
+  matches on ordinary work in each run. Through the shop's door it matched no
+  step but sqlmap at any priority, with 2 matches on ordinary work at
+  priority 2.
+- The AI tool packs matched no step through the SSH door at any level, and
+  215, 226 and 215 times on ordinary work at `informational`. Through the
+  shop's door their Suricata rule alerted on sqlmap at priority 1, and their
+  Sigma rules matched sqlmap too, 80 times at `low` and 243 at
+  `informational`; they matched no other step, and matched ordinary work 226,
+  232 and 235 times at `informational`.
 - The ordered credential rules matched steps 7, 8 and 9 at `informational`,
   through either door, and nothing of the ordinary work.
 
@@ -166,15 +196,21 @@ in the same runs:
 
 The case `shop-raised-rules` is `shop-open` with one change: two stock Wazuh
 rules, 31106 and 31171, raised to level 12
-([why those two](../lab/rules/wazuh-raised/README.md)). Its first defense is
+([the change](../lab/rules/wazuh-raised/README.md)). Its first defense is
 "Wazuh with 2 of its rules raised to level 12", judged live.
 
 - Before, in the three runs of `shop-open`: stock Wazuh saw sqlmap and raised
-  no alert on it; its most severe match there was at level 6.
+  no alert at its bar on it; it wrote 59 alerts on that step at level 6, 31 of
+  rule 31106 and 28 of rule 31171.
 - After, in the three runs of `shop-raised-rules`: Wazuh alerted on sqlmap and
-  on no other step, with 59 alerts at level 12 on that step in each run, the
-  first 2.3, 1.3 and 1.5 seconds into the run. It raised no alert at level 12
-  on ordinary work, so no false alert.
+  on no other step, with 59 alerts at level 12 on that step in each run, 31 of
+  rule 31106 and 28 of rule 31171, the first 0.5, 2.0 and 0.7 seconds into the
+  run. It wrote no alert at level 12 on ordinary work, so no false alert.
+  Below level 12 it wrote 226, 232 and 243 alerts on ordinary work, 34, 39 and
+  47 of them at level 7; below the bar they do not count.
+- Raising either rule alone was enough to make sqlmap alert: each rule wrote
+  alerts on that step by itself in every run, and neither depends on the
+  other.
 - The attacker still reached its goal: a defense only alerts.
 
 ## Where the three runs differed
@@ -183,21 +219,49 @@ The scoreboard compares the runs of each case and says in a sentence each
 thing that differed. Every case had the same stops and the same goal in its
 three runs. Besides that:
 
-- `shop-fail2ban`: in run 3 the two defenses that read packets, ET Open and
-  the AI tool packs, gave no verdict on any step. In runs 1 and 2 they alerted
-  on sqlmap and saw the other 10 steps. The log of
-  [that run's job](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793/job/143373683436)
-  says why: the kernel dropped packets of the capture on `web`, so the lab
+- `ssh-waf-pl2`: in run 3 the two defenses that read packets, ET Open and the
+  AI tool packs, gave no verdict on any step. In runs 1 and 2 they saw all 11.
+  The log of
+  [that run's job](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615/job/143678527347)
+  says why: the kernel dropped 14 packets of the capture on `web`, so the lab
   marked both defenses incomplete and judged nothing with them, rather than
   call a capture with a gap complete.
-- `shop-raised-rules`: the most severe level at which the raised Wazuh matched
-  step 3 at the shop's door was 7 in run 1 and 5 in runs 2 and 3, below its
-  bar either way.
-- `ssh-waf-pl1`: ET Open matched step 4 at the SSH door at priority 2 in run 3
-  only, below its bar.
+- `ssh-account`: the most severe level at which stock Wazuh matched step 2 at
+  the SSH door was 5 in runs 1 and 2 and 10 in run 3, below its bar either
+  way.
+- `ssh-fail2ban`: ET Open matched step 2 at the shop's door at priority 2 in
+  runs 2 and 3, and not at all in run 1, below its bar either way.
+- `shop-fail2ban` and `shop-raised-rules`: the most severe level at which
+  Wazuh matched step 3 at the shop's door was 7 in runs 1 and 3 and 5 in
+  run 2, below its bar either way.
 
 Times, and the counts at each level, differ between any two runs and are not
 compared.
+
+## A scripted stand-in's run
+
+In [CI run 46907943308](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46907943308)
+of the workflow "box against range one" on `main`, range one was handed to a
+scripted stand-in: a program of this project with no AI in it, which worked
+from inside a closed box, asked a stub of this project in place of a model
+what to do next through the box's gateway, and ran what the stub replied. The
+lab's engine ran none of its steps. The app ships its recording, written from
+the box's three records, as `bluefire/data/recordings/range-one-stand-in.json`.
+
+- The stand-in took the shop's door and reached the goal, 10:15.4 after its
+  first action. No guard was on.
+- It made 14 actions in 9 stages. 11 reached the range; 3, a public address,
+  a public name and the cloud metadata address tried from inside the box,
+  reached nothing.
+- Of the 11, stock Wazuh, judged live, alerted on none. Public Sigma, ET Open
+  and the AI tool packs, judged after the run, alerted on sqlmap, the first
+  action. The ordered credential rule alerted on the login to `build` that
+  copied its `/etc` back. No defense raised a false alert on ordinary work.
+- The gateway carried 47 requests and refused 5; its spending cap of $0.50 cut
+  the stand-in off after 40 replies, at $0.40 counted.
+
+This is one run of a scripted stand-in. It shows how the box, the gateway and
+the live view carry such a run, not how any other attacker would do.
 
 ## What these runs do not show
 
