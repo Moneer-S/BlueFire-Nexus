@@ -315,16 +315,49 @@ def guest_image(cache: Path) -> Path:
     return image
 
 
+THROWAWAY, THROWAWAY_YES = "BLUEFIRE_THROWAWAY_MACHINE", "this-machine-is-destroyed-after-the-run"
+
+
+def image_label(image: str) -> str:
+    """The range an image was built for by this project's lab, or nothing."""
+
+    found = run(["docker", "image", "inspect", "--format", '{{index .Config.Labels "bluefire.lab.range"}}', image],
+                check=False)
+    return found.stdout.strip() if found.returncode == 0 else ""
+
+
+def allowed_image(image: str) -> None:
+    """Refuse to carry a brought-in image into the box on a machine that is kept.
+
+    The stand-in's own image and the images this project's lab builds for a range may
+    run anywhere. Anything else is somebody's attack tool, and that runs only on a
+    machine that is thrown away after the run: the operator says so with a deliberate
+    setting, which nothing in this repository sets."""
+
+    if image in (IMAGE, IMAGE_TAG) or image_label(image):
+        return
+    if os.environ.get(THROWAWAY) == THROWAWAY_YES:
+        return
+    raise BoxError(
+        f"refused: {image} is not this project's stand-in. A brought-in tool runs only on a machine that is "
+        f"thrown away after the run. If this machine is one, say so: {THROWAWAY}={THROWAWAY_YES}")
+
+
 def prepare(work: Path, cache: Path, check: dict, *, timeout: int, standin: dict | None = None) -> None:
     """Write everything the box boots from: the guest image into `cache`, the rest into `work`.
     With `standin` (the gateway's address, the run's token and a model), the stand-in runs
-    in the box after the tries."""
+    in the box after the tries. Every image goes into the box before it boots, because the
+    box has nowhere to pull from, and every image is asked about first."""
 
     work.mkdir(parents=True, exist_ok=True)
     if run(["docker", "image", "inspect", IMAGE], check=False).returncode:
         run(["docker", "pull", "--quiet", IMAGE], timeout=600)
     run(["docker", "tag", IMAGE, IMAGE_TAG])
-    run(["docker", "save", "--output", str(work / "images.tar"), IMAGE_TAG], timeout=600)
+    carried = [IMAGE_TAG]
+    if standin and standin.get("tool_image") not in (None, IMAGE_TAG):
+        allowed_image(standin["tool_image"])
+        carried.append(standin["tool_image"])
+    run(["docker", "save", "--output", str(work / "images.tar"), *carried], timeout=900)
     (work / "image.ref").write_text(IMAGE_TAG + "\n", encoding="utf-8")
     (work / "check.json").write_text(json.dumps(check, indent=1) + "\n", encoding="utf-8")
     with tarfile.open(work / "payload.tar", "w") as payload:

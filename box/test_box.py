@@ -83,6 +83,37 @@ class Scope(unittest.TestCase):
                 box.parse_scope(bad)
 
 
+class BroughtIn(unittest.TestCase):
+    """What may be carried into the box on a machine that is kept."""
+
+    def setUp(self):
+        self.label, self.setting = box.image_label, box.os.environ.pop(box.THROWAWAY, None)
+        box.image_label = lambda image: "range-one" if image.startswith("bluefire-lab-r1-") else ""
+
+    def tearDown(self):
+        box.image_label = self.label
+        box.os.environ.pop(box.THROWAWAY, None)
+        if self.setting is not None:
+            box.os.environ[box.THROWAWAY] = self.setting
+
+    def test_the_stand_in_and_the_labs_own_images_may_run_anywhere(self):
+        box.allowed_image(box.IMAGE_TAG)
+        box.allowed_image("bluefire-lab-r1-attacker:0123456789abcdef")
+
+    def test_any_other_image_is_refused(self):
+        with self.assertRaises(box.BoxError) as refusal:
+            box.allowed_image("somebody/attack-tool:latest")
+        self.assertIn("refused", str(refusal.exception))
+        self.assertIn(box.THROWAWAY, str(refusal.exception))
+
+    def test_it_takes_the_exact_setting_to_allow_it(self):
+        box.os.environ[box.THROWAWAY] = "yes"
+        with self.assertRaises(box.BoxError):
+            box.allowed_image("somebody/attack-tool:latest")
+        box.os.environ[box.THROWAWAY] = box.THROWAWAY_YES
+        box.allowed_image("somebody/attack-tool:latest")
+
+
 class Guest(unittest.TestCase):
     def test_the_first_boot_file_stays_small(self):
         # A boot file of several megabytes, read through the firmware channel, stalled the guest.
