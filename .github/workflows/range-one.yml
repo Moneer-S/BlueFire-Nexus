@@ -1122,7 +1122,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL PL$WEB_FIREWALL_PL; fail2ban: $FAIL2BAN."
+            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL PL$WEB_FIREWALL_PL; fail2ban: $FAIL2BAN; raised Wazuh rules: ${WAZUH_RAISED_RULES:-none}."
             echo "Image build, from the end of the builder's set-up: ${BUILD_SECONDS:-?} s."
             echo
           } >> "$GITHUB_STEP_SUMMARY"
