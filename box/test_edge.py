@@ -159,6 +159,15 @@ class Edge(unittest.TestCase):
         self.recorder.frame(frame("172.18.0.3", BOX, 1, 0, 0, struct.pack("!BBHI", 3, 2, 0, 0) + quoted), True, 1.4)
         self.assertEqual(sorted(line["flow"] for line in self.events("answer")), [1, 2, 5])
 
+    def test_error_messages_quoted_inside_each_other_however_deep_do_not_stop_the_record(self):
+        self.recorder.frame(frame(BOX, "10.1.0.5", "udp", 40200, 9, b"hello"), False, 1.0)
+        nested = frame(BOX, "10.1.0.5", "udp", 40200, 9, b"hello")[14:42]
+        for _ in range(1100):
+            nested = frame(GATEWAY, BOX, 1, 0, 0, struct.pack("!BBHI", 3, 3, 0, 0) + nested)[14:]
+        self.recorder.frame(frame(GATEWAY, BOX, 1, 0, 0, struct.pack("!BBHI", 3, 3, 0, 0) + nested), True, 1.1)
+        self.recorder.close(2.0)
+        self.assertEqual([line["event"] for line in self.lines], ["open", "open", "close", "close"])
+
     def test_a_question_for_the_address_the_box_wrote_from_answers_its_ipv6(self):
         self.recorder.frame(ipv6("fe80::99", "ff02::1", 17, struct.pack("!HHHH", 40000, 18082, 8, 0), to=GROUP),
                             False, 1.0)

@@ -70,9 +70,11 @@ def looked_up(payload: bytes) -> str | None:
         return None
 
 
-def transport(seen: dict, number: int, rest: bytes) -> None:
+def transport(seen: dict, number: int, rest: bytes, quoting: bool = True) -> None:
     """What the part after the IP header tells: ports, TCP's sequence and payload, an echo's
-    identifier, the packet an ICMP error is about, the address a neighbour solicitation asks for."""
+    identifier, the packet an ICMP error is about, the address a neighbour solicitation asks for.
+    Of a packet that an ICMP error quotes only its own fields are read (`quoting` is then
+    false): never a packet that it quotes in turn, however deep such quotes go."""
 
     if number in (6, 17) and len(rest) >= 4:
         seen["source_port"], seen["destination_port"] = struct.unpack("!HH", rest[:4])
@@ -85,11 +87,11 @@ def transport(seen: dict, number: int, rest: bytes) -> None:
         kind = rest[0]
         if kind in ((8, 0) if number == 1 else (128, 129)):
             seen["echo"], seen["reply"] = struct.unpack("!H", rest[4:6])[0], kind in (0, 129)
-        elif number == 1 and kind in ERRORS and len(rest) >= 28:
+        elif number == 1 and kind in ERRORS and len(rest) >= 28 and quoting:
             inner = rest[8:]
             quoted = {"number": inner[9], "source": socket.inet_ntoa(inner[12:16]),
                       "destination": socket.inet_ntoa(inner[16:20])}
-            transport(quoted, inner[9], inner[(inner[0] & 0x0F) * 4:])
+            transport(quoted, inner[9], inner[(inner[0] & 0x0F) * 4:], quoting=False)
             seen["quoted"] = quoted
         elif number == 58 and kind == 135 and len(rest) >= 24:
             seen["asks_for"] = socket.inet_ntop(socket.AF_INET6, rest[8:24])
