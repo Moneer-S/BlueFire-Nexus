@@ -13,6 +13,7 @@ from .range import engine as range_engine
 from .range import fail2ban as range_fail2ban
 from .range import modsecurity as range_modsecurity
 from .range import outside as range_outside
+from .range import outside_recording as range_outside_recording
 from .range import retain as range_retain
 from .range import retained as range_retained
 from .range import scoreboard as range_scoreboard
@@ -233,6 +234,53 @@ def main(arguments: list[str] | None = None) -> int:
     watching.add_argument(
         "--out", type=Path, help="the file to write (default: seen.jsonl in the run's folder)"
     )
+    recorded = actions.add_parser(
+        "outside",
+        help="write the recording of a run whose range was handed to an outside attacker, from its three "
+        "records and never from a script of the attacker's steps: each reply of the gateway's record that "
+        "asked for something to be run is a step, with what crossed the box's port during it and what each "
+        "defense made of it; judging writes the run folder's ECS lines again with those steps",
+    )
+    recorded.add_argument(
+        "folder", type=Path, help="the folder a run of `range run --outside-attacker` wrote"
+    )
+    recorded.add_argument("--gateway", type=Path, required=True, help="the gateway's record, gateway.jsonl")
+    recorded.add_argument("--edge", type=Path, required=True, help="the record of the box's port, edge.jsonl")
+    recorded.add_argument(
+        "--attacker",
+        choices=range_outside_recording.KINDS,
+        required=True,
+        help="what was in the box: stand-in for the scripted stand-in with no AI in it, agent for an attack "
+        "tool with a model; the recording says so wherever the run appears",
+    )
+    recorded.add_argument("--name", help="the attack tool's name, for --attacker agent")
+    recorded.add_argument(
+        "--engine",
+        type=Path,
+        help="the Zircolite program, which evaluates the rule sets in the run's folder; without it the "
+        "defenses that run them are not judged",
+    )
+    recorded.add_argument(
+        "--suricata-image",
+        metavar="IMAGE",
+        help="a pinned Suricata image already present locally, for the defenses that judge the retained "
+        "packet captures; the evaluator never pulls it or joins a network",
+    )
+    recorded.add_argument(
+        "--out",
+        type=Path,
+        help="the recording to write (default: recording.json in the run's folder); outside-actions.json, "
+        "the actions as they were judged, is written beside it",
+    )
+    laid_beside = actions.add_parser(
+        "outside-beside",
+        help="lay the verdicts on an outside attacker's actions beside those of a run whose steps the engine "
+        "ran itself, step for action in their order, as a Markdown table: a check for an attacker that types "
+        "a scripted route's steps, as the stand-in does",
+    )
+    laid_beside.add_argument("outside", type=Path, help="the recording `range outside` wrote")
+    laid_beside.add_argument("scripted", type=Path, help="the recording of a run of the same route's steps")
+    laid_beside.add_argument("--out", type=Path, help="a file for the table, which is printed too")
     removing = actions.add_parser(
         "down",
         help="remove the containers and networks that carry both the spec's prefix and its range label",
@@ -400,6 +448,19 @@ def main(arguments: list[str] | None = None) -> int:
             return range_engine.down(options.spec)
         if options.action == "seen":
             return range_seen.main(options.folder, options.out)
+        if options.action == "outside":
+            return range_outside_recording.main(
+                options.folder,
+                options.gateway,
+                options.edge,
+                options.attacker,
+                options.name,
+                options.engine,
+                options.suricata_image,
+                options.out,
+            )
+        if options.action == "outside-beside":
+            return range_outside_recording.beside_main(options.outside, options.scripted, options.out)
         if options.action == "score":
             return range_engine.rescore(
                 options.folder,
