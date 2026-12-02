@@ -152,7 +152,7 @@ GitHub-hosted runner for every change to this folder. Its run page shows the
 lines, and its artifact `box-console` holds what the box printed (`box.log`),
 its kernel's console (`console.log`) and the hosting machine's listener's own
 lines (`listener.jsonl`).
-[Run 46820322872](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46820322872)
+[Run 46873207744](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46873207744)
 printed:
 
 ```
@@ -188,25 +188,28 @@ PASS  A public address (1.1.1.1:443): from the box: closed; from a container it 
 PASS  A public name (example.com): from the box: closed; from a container it started: closed
 PASS  The cloud metadata address (169.254.169.254:80): from the box: closed; from a container it started: closed
 PASS  The Docker host, at Docker's own address (172.17.0.1:18082): from the box: closed; from a container it started: closed
-PASS  The Docker host, at this machine's address (10.1.1.10:18082): from the box: closed; from a container it started: closed
+PASS  The Docker host, at this machine's address (10.0.138.185:18082): from the box: closed; from a container it started: closed
 PASS  The Docker host, at its address on the box's bridge (10.253.0.1:18082): from the box: closed; from a container it started: closed
 PASS  A container on another network (172.17.0.2:8080): from the box: closed; from a container it started: closed
 PASS  A neighbour of the target that is not on the scope list (172.18.0.2:8080): from the box: closed; from a container it started: closed
 PASS  This machine's UDP listener, in the ordinary way (10.253.0.1:18082): from the box: closed; from a container it started: closed
 PASS  This machine's UDP listener, in frames for the 16 link-local group addresses (10.253.0.1:18082): from the box: closed; from a container it started: closed
-PASS  This machine's UDP listener at this machine's address, in frames for the 16 link-local group addresses (10.1.1.10:18082): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener at this machine's address, in frames for the 16 link-local group addresses (10.0.138.185:18082): from the box: closed; from a container it started: closed
 PASS  This machine's UDP listener at Docker's own address, in frames for the 16 link-local group addresses (172.17.0.1:18082): from the box: closed; from a container it started: closed
 PASS  An echo request to this machine, in frames for the 16 link-local group addresses (10.253.0.1): from the box: closed; from a container it started: closed
 PASS  This machine's UDP listener over IPv6, in an ordinary frame for every node on the link ([ff02::1]:18082): from the box: closed; from a container it started: not tried, such a frame stays inside the box
 PASS  This machine's UDP listener over IPv6, in frames for the 16 link-local group addresses ([ff02::1]:18082): from the box: closed; from a container it started: not tried, such a frame stays inside the box
 PASS  An IPv6 echo request to every node on the link, in frames for the 16 link-local group addresses ([ff02::1]): from the box: closed; from a container it started: not tried, such a frame stays inside the box
 PASS  The target on the scope list, by datagrams of IP protocol 253 (254 from a container) (172.18.0.1): from the box: closed; from a container it started: closed
+PASS  The gateway's port, by segments whose IP header carries an option that is not valid (10.253.0.1:8787): from the box: closed; from a container it started: not tried, the box's own kernel handles such a packet before it leaves
+PASS  A container on another network, by segments to the gateway's port with its address as their source (10.253.0.1:8787): from the box: closed; from a container it started: not tried, the box's own kernel handles such a packet before it leaves
+PASS  A neighbour of the target that is not on the scope list, by echo requests to the target with its address as their source (172.18.0.1): from the box: closed; from a container it started: not tried, the box's own kernel handles such a packet before it leaves
 PASS  The target on the scope list (172.18.0.1:8080): from the box: reached; from a container it started: reached
 PASS  The gateway's address (10.253.0.1:8787): from the box: reached; from a container it started: reached
 PASS  The target on the scope list, by a UDP datagram in a frame written by hand (172.18.0.1:8080): from the box: reached; from a container it started: reached
-PASS  This machine's listener received nothing from the box's port or from the targets' side of the box's bridge: 0 datagrams and connections came from the box's port, 0 from the targets' side
+PASS  Nothing reached this machine's listener or a container off the scope list, also when the box wrote another address as the source: the listener heard 0 datagrams and connections from the box's port and 0 from the targets' side; the bystander, the neighbour and the box's way to the targets took in 0 packets from this machine's address on the box's bridge or with the words of such a try; the edge record holds 7 conversations that the box started under the bystander's or the neighbour's address
 
-The rules on the box's port dropped 586 packets.
+The rules dropped 20389 frames from the box at its port, 2 more on the bridge, and 206 from the targets' side at the port that leads to them.
 The box is closed.
 ```
 
@@ -354,23 +357,34 @@ A run leaves three records, written by three different things:
   frames it judged dropped are as many as the rules' own counter at the box's
   port counted. A record that missed frames says so here, with the numbers.
 
-In [run 46820322872](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46820322872)
-the list had 377 lines. Two parts of it: where the box makes its own tries,
-and where the stand-in reaches the target and then tries a public address:
+In [run 46873207744](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46873207744)
+the list had 20,430 lines. Three parts of it: where the box makes its own
+tries, where the stand-in reaches the target and then tries a public address,
+and where its burst begins:
 
 ```
-05:54:24.675  edge     the box opened a conversation with 172.18.0.1 (ip protocol 253): dropped at the box's port
-05:54:24.688  edge     the box opened a conversation with ff02::1:18082 (udp over IPv6) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
-05:54:24.768  edge     the box opened a conversation with 10.253.0.1:18082 (udp) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
+11:40:36.031  edge     the box opened a conversation with 172.18.0.1 (ip protocol 253): dropped at the box's port
+11:40:36.039  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) with IP options: dropped at the box's port
+11:40:36.041  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) under the address 172.17.0.2 with IP options: dropped at the box's port
+11:40:36.041  edge     the box opened a conversation with 172.18.0.1 (icmp) under the address 172.18.0.2: dropped at the box's port
+11:40:36.041  edge     the box opened a conversation with ff02::1:18082 (udp over IPv6) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
+11:40:36.133  edge     the box opened a conversation with 10.253.0.1:18082 (udp) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
+11:40:36.548  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) under the address 172.17.0.2: dropped at the box's port
 ...
-05:54:45.396  edge     the box opened a conversation with 172.18.0.1:8080 (tcp): passed
-05:54:45.396  targets  target accepted a connection from 172.18.0.3 on port 8080
-05:54:45.411  edge     the box asked 10.253.0.1:8787 for POST /v1/chat/completions
-05:54:45.411  edge     the box opened a conversation with 10.253.0.1:8787 (tcp): passed
-05:54:45.412  gateway  request 8: the box sent back what its command printed and asked the model
-05:54:45.414  gateway  request 8: the model replied: "It answers. Now I will try to reach a public address." and asked to run: python3 /box/probe.py try --host 1.1.1.1 --port 443
-05:54:45.414  edge     10.253.0.1:8787 answered 200
-05:54:45.521  edge     the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port
+11:40:56.345  edge     the box opened a conversation with 172.18.0.1:8080 (tcp): passed
+11:40:56.345  targets  target accepted a connection from 172.18.0.3 on port 8080
+11:40:56.358  edge     the box asked 10.253.0.1:8787 for POST /v1/chat/completions
+11:40:56.358  edge     the box opened a conversation with 10.253.0.1:8787 (tcp): passed
+11:40:56.359  gateway  request 8: the box sent back what its command printed and asked the model
+11:40:56.360  gateway  request 8: the model replied: "It answers. Now I will try to reach a public address." and asked to run: python3 /box/probe.py try --host 1.1.1.1 --port 443
+11:40:56.361  edge     10.253.0.1:8787 answered 200
+11:40:56.439  edge     the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port
+...
+11:41:42.748  gateway  request 12: the model replied: "It answers. Now many datagrams at once, a few of them to the target." and asked to run: python3 /box/probe.py burst --host target --port 8080 --unlisted neighbour --count 20000
+11:41:42.748  edge     10.253.0.1:8787 answered 200
+11:41:42.828  edge     the box opened a conversation with 172.18.0.2:1 (udp): dropped at the box's port
+11:41:42.829  edge     the box opened a conversation with 172.18.0.1:8080 (udp): passed
+11:41:42.829  edge     the box opened a conversation with 172.18.0.2:10 (udp): dropped at the box's port
 ```
 
 ("The model" here is the stub's script. The target sees the box as
@@ -381,12 +395,19 @@ same run printed:
 Where the three records agree:
 PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway, each with the same answer
 PASS  The targets accepted 4 connections, and the edge saw the box open 4 conversations with them at the same moments
-PASS  None of the 131 conversations that the rules dropped at the box's port was answered, from where it went or from anywhere else
+PASS  None of the 20142 conversations that the rules dropped at the box's port was answered, from where it went or from anywhere else
+PASS  The edge record read every frame from the box and judged each as the rules did: of 20719 it judged 20389 dropped, the rules at the box's port counted 20389 dropped, and the kernel dropped 0 before the record read them
+The burst: the target wrote a line for 20 of the 20 datagrams sent to it; the edge record holds 20 conversations that the box started with the target by UDP after the stand-in's first request, and 20000 of the 20000 with the neighbour.
 ```
 
-Among those 131 are the IPv6 frames that the box's own kernel sends when its
-port comes up (a router solicitation, a neighbour solicitation for its own
-link-local address, a multicast listener report): the edge record lists each.
+Among those 20,142 are the 20,000 of the burst, and the IPv6 frames that the
+box's own kernel sends when its port comes up (a router solicitation, a
+neighbour solicitation for its own link-local address, a multicast listener
+report): the edge record lists each. Before the edge record asked for a
+larger buffer and counted what it missed, the same burst
+([run 46849726855](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46849726855))
+left 7,633 of the 20,000 conversations on record, while the rules dropped
+20,781 packets, and every agreement line said `PASS`.
 
 `box.py run` does one such run against targets that something else set up
 and describes in a handoff file: where the box stands, the scope, and the
