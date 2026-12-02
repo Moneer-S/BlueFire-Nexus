@@ -27,11 +27,19 @@ ordinary work at level 6 or higher in that run (550 and 553, 37 alerts).
 
 The two rules as Wazuh 4.14.10 writes them in
 `ruleset/rules/0245-web_rules.xml`, each with `level="12"` in place of
-`level="6"` and with `overwrite="yes"`. That is how Wazuh's documentation
-changes a stock rule: a rule in a local rules file with the same id and
-`overwrite="yes"` replaces the stock one. The rest of each rule is the stock
-text, byte for byte. Those two rule bodies are Wazuh's (Copyright (C) 2015,
-Wazuh Inc., Copyright (C) 2009 Trend Micro Inc., GPLv2), not this project's.
+`level="6"` and with `overwrite="yes"`. That is how
+[Wazuh's documentation](https://documentation.wazuh.com/current/user-manual/ruleset/rules/custom.html)
+changes a stock rule: copy the rule into the manager's local rules, change its
+level and add `overwrite="yes"`, and the copy replaces the stock rule. Wazuh
+keeps the stock `if_sid` of an overwritten rule whatever the copy says, so
+each rule still fires on what it fired on before. The rest of each rule is the
+stock text, byte for byte. Those two rule bodies are Wazuh's (Copyright (C)
+2015, Wazuh Inc., Copyright (C) 2009 Trend Micro Inc., GPLv2), not this
+project's.
+
+The documentation puts the copy into `etc/rules/local_rules.xml`. The lab adds
+a file of its own to the same folder instead, which the manager loads in the
+same way, so that Wazuh's own `local_rules.xml` stays as it ships.
 
 ## How a run uses it
 
