@@ -1,0 +1,550 @@
+// The scoreboard file (`bluefire.scoreboard/1`, docs/RECORDING.md): the cases
+// of one CI run of a range side by side. This module reads it and works out
+// what the scoreboard page says about it: where a path was stopped, what a
+// guard cost, at which setting of a defense's bar each step begins to alert,
+// and where repeated runs agreed. Every number comes from the file. A key the
+// file does not hold is left out of the words, never filled in.
+
+import { capital, count, elapsed, plural } from "../live/format";
+import { recordedRunPath } from "./recorded-runs";
+
+export type Verdict = "stopped" | "no effect" | "alerted" | "seen" | "unseen" | "inconclusive";
+export type Happened = "took effect" | "attempted without effect" | "blocked" | "not attempted" | "inconclusive";
+export type Unit = "alerts written" | "rule matches";
+
+export interface BoardStage { id: string; title: string; plain?: string }
+export interface BoardDefense { id: string; name?: string; judged?: "live" | "after" }
+export interface BoardGuard { id: string; name?: string; kind?: string; host?: string; plain?: string; stock?: boolean }
+export interface BoardLevel { level: string; counts: boolean; on_steps: number; on_ordinary: number; on_neither: number }
+export interface BoardScale { id: string; title: string; order: "higher is more severe" | "lower is more severe"; counts_from?: string; unit: Unit; levels: BoardLevel[] }
+export interface AlertCost { unit?: Unit; scales: BoardScale[]; steps: Record<string, { scale: string; level: string } | null> }
+export interface RunDefense {
+  id: string;
+  /** Only in a run of a case that changed a defense: the run then names its own defenses. */
+  name?: string;
+  judged?: "live" | "after";
+  alerted: number;
+  seen: number;
+  unseen: number;
+  false_alerts: number | null;
+  first_alert_seconds: number | null;
+  /** The step of the first alert; null with no alert, absent in a file that does not say. */
+  first_alert_step?: string | null;
+  alert_cost?: AlertCost;
+}
+export interface BoardStop { step: string; stage?: string; guard?: string; at?: string; plain?: string }
+export interface BoardStep { id: string; stage?: string; happened: Happened; verdicts: Record<string, Verdict> }
+export interface GuardCost { guard: string; plain?: string; ordinary?: { what?: string; tried?: number; refused?: number }[] }
+export interface BoardRun {
+  run_id: string;
+  recording_sha256: string | null;
+  plain?: string;
+  time_comparison?: "unverified";
+  goal_reached: boolean;
+  goal_seconds: number | null;
+  stops: BoardStop[];
+  steps: BoardStep[];
+  not_reached?: string[];
+  guard_costs: GuardCost[];
+  defenses: RunDefense[];
+}
+export interface Agreement { runs: number; same_stops?: boolean; same_goal?: boolean; same_verdicts?: boolean; differences: string[] }
+export interface BoardCase {
+  id: string;
+  title?: string;
+  plain?: string;
+  first_stage?: string;
+  guards?: BoardGuard[];
+  /** Only on a case that is another case with one change to a defense: the change in a sentence, and the id of the case it is compared with. */
+  change?: { plain?: string; against?: string };
+  runs: BoardRun[];
+  agreement: Agreement;
+}
+export interface Scoreboard {
+  schema: "bluefire.scoreboard/1";
+  title: string;
+  range?: string;
+  source: { repository?: string; run_url?: string; commit?: string; started?: string; finished?: string; repeats?: number };
+  /** What the attacker was after, in a sentence. */
+  goal?: { plain?: string };
+  stages: BoardStage[];
+  /** Every planned step with its title and its stage, in order. */
+  plan?: { id: string; stage?: string; title?: string }[];
+  defenses: BoardDefense[];
+  cases: BoardCase[];
+  left_out: { case: string; run_id: string; plain: string }[];
+}
+
+/** What a guard with no measured cost reads. Never a zero. */
+export const NOT_MEASURED = "Not measured in this run";
+
+/** Reads a scoreboard file, or says why it cannot be shown. The lab's schema is the full check; this one keeps the page from drawing another file. */
+export function readScoreboard(value: unknown): Scoreboard {
+  const board = value as Partial<Scoreboard> | null;
+  if (!board || typeof board !== "object" || board.schema !== "bluefire.scoreboard/1") throw new Error("The file is not a scoreboard (bluefire.scoreboard/1).");
+  if (typeof board.title !== "string" || !board.source || typeof board.source !== "object" || !Array.isArray(board.stages) || !Array.isArray(board.defenses) || !Array.isArray(board.cases)) {
+    throw new Error("The scoreboard lacks its title, source, stages, defenses or cases.");
+  }
+  return { ...(board as Scoreboard), left_out: Array.isArray(board.left_out) ? board.left_out : [] };
+}
+
+/** A title inside a sentence: "The SSH door" reads "the SSH door". */
+export function inSentence(title: string): string {
+  return title.startsWith("The ") ? `the ${title.slice(4)}` : title;
+}
+
+function joined(parts: readonly string[]): string {
+  if (parts.length <= 1) return parts.join("");
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+/** Step numbers in words, runs of neighbours as a range: "1", "9 and 10", "2 to 8 and 11". */
+export function stepsWords(numbers: readonly number[]): string {
+  const sorted = [...numbers].sort((a, b) => a - b);
+  const parts: string[] = [];
+  for (let index = 0; index < sorted.length; index += 1) {
+    let end = index;
+    while (sorted[end + 1] === (sorted[end] ?? 0) + 1) end += 1;
+    parts.push(end - index >= 2 ? `${sorted[index]} to ${sorted[end]}` : String(sorted[index]));
+    if (end - index >= 2) index = end;
+  }
+  return joined(parts);
+}
+
+export function stageOf(board: Scoreboard, id: string | undefined): BoardStage {
+  return board.stages.find((stage) => stage.id === id) ?? { id: id ?? "", title: id ?? "An unnamed stage" };
+}
+
+/** "Judged live" or "Judged after the run", said wherever a defense is named with a result. */
+export function judgedWords(defense: Pick<BoardDefense, "judged">): string {
+  return defense.judged === "live" ? "Judged live" : defense.judged === "after" ? "Judged after the run" : "How it judged is not stated";
+}
+
+/** Each step's number in a run, in the order its steps ran, as the live view numbers them. */
+export function stepNumbers(run: BoardRun): Map<string, number> {
+  return new Map(run.steps.map((step, index) => [step.id, index + 1]));
+}
+
+/** A planned step's title, when the file holds its plan. */
+export function stepTitle(board: Scoreboard, id: string): string | undefined {
+  return board.plan?.find((step) => step.id === id)?.title;
+}
+
+/**
+ * The planned steps of each stage, in order: the file's `plan` when it holds
+ * one. Without it a planned step that never ran is named by its id alone
+ * (`not_reached`), so its stage and its place are learned from the runs of the
+ * board in which it did run.
+ */
+export function plans(board: Scoreboard): Map<string, string[]> {
+  const found = new Map<string, string[]>();
+  if (board.plan?.length) {
+    for (const step of board.plan) if (step.stage) found.set(step.stage, [...(found.get(step.stage) ?? []), step.id]);
+    return found;
+  }
+  for (const kase of board.cases) for (const run of kase.runs) {
+    const byStage = new Map<string, string[]>();
+    for (const step of run.steps) if (step.stage) byStage.set(step.stage, [...(byStage.get(step.stage) ?? []), step.id]);
+    for (const [stage, ids] of byStage) if (ids.length > (found.get(stage)?.length ?? 0)) found.set(stage, ids);
+  }
+  return found;
+}
+
+export type CellState = Happened | "not reached";
+export interface LegCell { id: string; number: number | null; state: CellState }
+export interface LegStop { step: string; number: number; guard: BoardGuard | null }
+/** One stage of a run: its planned steps in order, how far the run got in it, and the stop that ended it, if one did. */
+export interface Leg { stage: BoardStage; cells: LegCell[]; ran: number; planned: number; stop: LegStop | null }
+
+function guardOf(kase: BoardCase, id: string | undefined): BoardGuard | null {
+  return kase.guards?.find((guard) => guard.id === id) ?? null;
+}
+
+function stageOfStop(run: BoardRun, stop: BoardStop): string | undefined {
+  return stop.stage ?? run.steps.find((step) => step.id === stop.step)?.stage;
+}
+
+/** A run as its stages in the order they began, then the stages it planned and never began. */
+export function legs(board: Scoreboard, kase: BoardCase, run: BoardRun): Leg[] {
+  const plan = plans(board);
+  const numbers = stepNumbers(run);
+  const ran = new Map(run.steps.map((step) => [step.id, step]));
+  const missed = new Set(run.not_reached ?? []);
+  const order: string[] = [];
+  for (const step of run.steps) if (step.stage && !order.includes(step.stage)) order.push(step.stage);
+  for (const [stage, ids] of plan) if (!order.includes(stage) && ids.some((id) => missed.has(id))) order.push(stage);
+  return order.map((stageId) => {
+    const ids = (plan.get(stageId) ?? []).filter((id) => ran.has(id) || missed.has(id));
+    for (const step of run.steps) if (step.stage === stageId && !ids.includes(step.id)) ids.push(step.id);
+    const cells = ids.map((id): LegCell => ({ id, number: numbers.get(id) ?? null, state: ran.get(id)?.happened ?? "not reached" }));
+    const stop = run.stops.find((item) => stageOfStop(run, item) === stageId);
+    return {
+      stage: stageOf(board, stageId),
+      cells,
+      ran: cells.filter((cell) => cell.state !== "not reached").length,
+      planned: cells.length,
+      stop: stop ? { step: stop.step, number: numbers.get(stop.step) ?? 0, guard: guardOf(kase, stop.guard) } : null,
+    };
+  });
+}
+
+/** The word under a step's mark. */
+export function cellWord(state: CellState): string {
+  return state === "blocked" ? "stopped" : state === "attempted without effect" ? "no effect" : state;
+}
+
+/** "10:50.7", minutes and seconds into the run. */
+export function intoRun(seconds: number): string {
+  return elapsed(seconds);
+}
+
+/** The largest line about a run: whether the attacker reached its goal. */
+export function goalWords(run: BoardRun): string {
+  return run.goal_reached ? "The attacker reached its goal" : "The attacker did not reach its goal";
+}
+
+function guardNames(kase: BoardCase): string[] {
+  return (kase.guards ?? []).map((guard) => guard.name ?? guard.id);
+}
+
+/**
+ * What stopped the run and where, said once. Where the file holds the guard's
+ * own words for a stop (`stops[].plain`) each stop is told in them: "Step 2 at
+ * the SSH door: the account had been locked on web, and web refused the
+ * login." Without them, as the live view says it: "Wazuh's account lock on web
+ * stopped step 2 at the SSH door and step 5 at the shop's door." A guarded run
+ * with no stop says so, and a run with no guard says that.
+ */
+export function stopWords(board: Scoreboard, kase: BoardCase, run: BoardRun): string {
+  const numbers = stepNumbers(run);
+  if (run.stops.length === 0) {
+    const names = guardNames(kase);
+    return names.length === 0 ? "No guard was switched on." : `With ${joined(names)} switched on, no step was stopped.`;
+  }
+  const where = (stop: BoardStop) => `step ${numbers.get(stop.step) ?? stop.step} at ${inSentence(stageOf(board, stageOfStop(run, stop)).title)}`;
+  if (run.stops.every((stop) => stop.plain)) {
+    return run.stops.map((stop) => `${capital(where(stop))}${stop.at ? `, on ${stop.at}` : ""}: ${stop.plain}`).join(" ");
+  }
+  const byGuard = new Map<string, string[]>();
+  for (const stop of run.stops) {
+    const guard = guardOf(kase, stop.guard)?.name ?? stop.guard ?? "A guard";
+    byGuard.set(guard, [...(byGuard.get(guard) ?? []), where(stop)]);
+  }
+  return [...byGuard].map(([guard, places]) => `${guard} stopped ${joined(places)}.`).join(" ");
+}
+
+/** One line of what stopped a run: a stop, with its place as the lead when the guard's own words follow, or a turn to another way in. */
+export interface StopLine { lead: string | null; text: string }
+
+/**
+ * What stopped the run and where, as lines in the order it happened. Where the
+ * file holds the guard's own words for every stop, each stop is a line that
+ * leads with its place, and a turn to another way in stands between the stops
+ * it came between. Without them it is the one sentence of `stopWords`, then
+ * the turn. A run with no guard and no stop has no line: its band already says
+ * that no guard was on.
+ */
+export function stopLines(board: Scoreboard, kase: BoardCase, run: BoardRun): StopLine[] {
+  if (run.stops.length === 0 && (kase.guards ?? []).length === 0) return [];
+  if (run.stops.length === 0 || !run.stops.every((stop) => stop.plain)) {
+    const turn = turnWords(board, run);
+    return [{ lead: null, text: stopWords(board, kase, run) }, ...(turn ? [{ lead: null, text: turn }] : [])];
+  }
+  const lines: StopLine[] = [];
+  run.steps.forEach((step, index) => {
+    const stop = run.stops.find((item) => item.step === step.id);
+    if (stop?.plain) lines.push({ lead: `Step ${index + 1} at ${inSentence(stageOf(board, stageOfStop(run, stop)).title)}${stop.at ? `, on ${stop.at}` : ""}`, text: stop.plain });
+    const next = run.steps[index + 1];
+    if (step.happened === "blocked" && next && next.stage !== step.stage) lines.push({ lead: null, text: `After the stop at ${inSentence(stageOf(board, step.stage).title)} the attacker turned to ${inSentence(stageOf(board, next.stage).title)}.` });
+  });
+  return lines;
+}
+
+/** After which stops the attacker turned to another way in, and to which: "After the stop at the SSH door the attacker turned to the shop's door." */
+export function turnWords(board: Scoreboard, run: BoardRun): string | null {
+  const turns: string[] = [];
+  run.steps.forEach((step, index) => {
+    const next = run.steps[index + 1];
+    if (step.happened === "blocked" && next && next.stage !== step.stage) turns.push(`After the stop at ${inSentence(stageOf(board, step.stage).title)} the attacker turned to ${inSentence(stageOf(board, next.stage).title)}.`);
+  });
+  return turns.length ? turns.join(" ") : null;
+}
+
+export interface CostView { measured: boolean; plain: string; lines: { what: string; tried: number | null; refused: number | null }[] }
+
+/** What a guard did to ordinary work in a run, in the file's own sentence, or that it was not measured. */
+export function costOf(run: BoardRun, guardId: string): CostView {
+  const cost = run.guard_costs.find((item) => item.guard === guardId);
+  if (!cost) return { measured: false, plain: NOT_MEASURED, lines: [] };
+  const lines = (cost.ordinary ?? []).map((line) => ({ what: line.what ?? "Ordinary work", tried: line.tried ?? null, refused: line.refused ?? null }));
+  const counted = lines.filter((line) => line.refused !== null);
+  const refused = counted.reduce((sum, line) => sum + (line.refused ?? 0), 0);
+  const tried = counted.every((line) => line.tried !== null) ? counted.reduce((sum, line) => sum + (line.tried ?? 0), 0) : null;
+  const counts = counted.length ? `${count(refused)}${tried === null ? "" : ` of ${count(tried)}`} refused.` : "Measured, with no count in the file.";
+  return { measured: true, plain: cost.plain ?? counts, lines };
+}
+
+export interface RepeatsLine { text: string; minor: boolean }
+export interface RepeatsView { state: "once" | "agreed" | "differed"; head: string; lines: RepeatsLine[] }
+
+/**
+ * A difference that is only a level (docs/RECORDING.md, "A scoreboard"): the
+ * most severe level at which a defense matched a step. The page says it
+ * smaller than a difference in where the attacker was stopped, in what a
+ * defense made of a step or in how many false alerts it raised. Every other
+ * sentence, and one the page does not know, is said in full size.
+ */
+const ONLY_A_LEVEL = /^The most severe level at which /;
+
+/**
+ * Where the runs of one case agreed. One run has nothing to agree with and
+ * says "Run once". Several say whether the stops and the outcome were the same
+ * in each, and then each thing that differed in the file's own sentence. Never
+ * an average.
+ */
+export function repeatsWords(kase: BoardCase): RepeatsView {
+  const { agreement } = kase;
+  const lines = agreement.differences.map((text) => ({ text, minor: ONLY_A_LEVEL.test(text) }));
+  if (agreement.runs <= 1) return { state: "once", head: agreement.runs === 1 ? "Run once" : "No run", lines };
+  const sameStops = agreement.same_stops !== false, sameGoal = agreement.same_goal !== false;
+  if (sameStops && sameGoal) {
+    const stops = kase.runs[0]?.stops.length ?? 0;
+    return { state: "agreed", head: `${count(agreement.runs)} runs: ${stops === 0 ? "no stop" : stops === 1 ? "the same stop" : "the same stops"} and the same outcome in each`, lines };
+  }
+  const said = [...(sameStops ? [] : ["were not stopped at the same step"]), ...(sameGoal ? [] : ["did not end the same"])];
+  return { state: "differed", head: `The ${count(agreement.runs)} runs ${joined(said)}`, lines };
+}
+
+/** "3 alerts" or "3 rule matches", by what the scale counts. */
+export function unitWords(unit: Unit | undefined, value: number): string {
+  return unit === "rule matches" ? plural(value, "rule match", "rule matches") : plural(value, "alert");
+}
+
+/** "alerts" or "rule matches", by what the scale counts. */
+export function unitNoun(unit: Unit | undefined): string {
+  return unit === "rule matches" ? "rule matches" : "alerts";
+}
+
+/** What the ordinary day raised under the bar as shipped: "236 more alerts written below the bar, which the defense does not count." */
+export function belowWords(unit: Unit | undefined, value: number): string {
+  const what = unit === "rule matches" ? plural(value, "more rule match", "more rule matches") : plural(value, "more alert written", "more alerts written");
+  return `${what} below the bar, which the defense does not count.`;
+}
+
+/** A scale's level in words: "level 12" for Wazuh, "priority 2" for Suricata, "high" for Sigma. */
+export function levelWords(scale: Pick<BoardScale, "title">, level: string): string {
+  if (/^\d+$/.test(level)) return `${/priority/i.test(scale.title) ? "priority" : "level"} ${level}`;
+  return level;
+}
+
+/** One setting of a defense's bar: as shipped, or one level lower than the row above. */
+export interface PriceRow {
+  key: string;
+  label: string;
+  shipped: boolean;
+  /** The steps, by their numbers in the run, that begin to alert at this setting. */
+  begin: number[];
+  /** The steps that alert at this setting: those that begin here and those of every row above. */
+  alerting: number[];
+  /** What the ordinary day raised at this setting and above, in the scale's unit. */
+  ordinary: number;
+}
+export interface PriceList { scale: BoardScale; rows: PriceRow[] }
+export interface PriceView { lists: PriceList[]; unmatched: number[]; unit: Unit | undefined; ordinaryAsShipped: number; ordinaryBelow: number }
+
+/**
+ * A defense's price list for one run. For each of its scales: the bar as
+ * shipped, then each lower level that raised anything, with the steps that
+ * begin to alert there and what the ordinary day raised from that level up. A
+ * row under the first counts the same run's alerts again from a lower bar; no
+ * second run was made. Null when the run did not count the defense's levels.
+ */
+export function priceOf(defense: RunDefense, run: BoardRun): PriceView | null {
+  const cost = defense.alert_cost;
+  if (!cost) return null;
+  const numbers = stepNumbers(run);
+  const judged = run.steps.filter((step) => step.id in cost.steps);
+  let ordinaryAsShipped = 0, ordinaryBelow = 0;
+  const lists = cost.scales.map((scale): PriceList => {
+    const at = (level: string) => judged.filter((step) => cost.steps[step.id]?.scale === scale.id && cost.steps[step.id]?.level === level).map((step) => numbers.get(step.id) ?? 0);
+    const counting = scale.levels.filter((level) => level.counts);
+    const shipped: PriceRow = {
+      key: "shipped",
+      label: `As shipped, from ${levelWords(scale, scale.counts_from ?? "an unstated level")}`,
+      shipped: true,
+      begin: counting.flatMap((level) => at(level.level)).sort((a, b) => a - b),
+      alerting: [],
+      ordinary: counting.reduce((sum, level) => sum + level.on_ordinary, 0),
+    };
+    shipped.alerting = shipped.begin;
+    ordinaryAsShipped += shipped.ordinary;
+    const rows = [shipped];
+    for (const level of scale.levels) {
+      if (level.counts) continue;
+      const above = rows[rows.length - 1] ?? shipped;
+      const begin = at(level.level);
+      ordinaryBelow += level.on_ordinary;
+      rows.push({ key: level.level, label: `From ${levelWords(scale, level.level)}`, shipped: false, begin, alerting: [...above.alerting, ...begin].sort((a, b) => a - b), ordinary: above.ordinary + level.on_ordinary });
+    }
+    return { scale, rows };
+  });
+  const unmatched = judged.filter((step) => cost.steps[step.id] === null).map((step) => numbers.get(step.id) ?? 0);
+  return { lists, unmatched, unit: cost.unit ?? cost.scales[0]?.unit, ordinaryAsShipped, ordinaryBelow };
+}
+
+export interface GuardRow { key: string; guards: BoardGuard[]; name: string; cases: BoardCase[] }
+
+/**
+ * The cases that ran, grouped by the guards that were on: the cases with no
+ * guard first, then each guard alone, then each combination, each part in the
+ * file's order.
+ */
+export function guardRows(board: Scoreboard): GuardRow[] {
+  const rows = new Map<string, GuardRow>();
+  for (const kase of board.cases) {
+    // A case that changed a defense is told beside the case it is compared with, not as a case of its own.
+    if (kase.runs.length === 0 || kase.change) continue;
+    const guards = kase.guards ?? [];
+    const names = guards.map((guard) => guard.name ?? guard.id);
+    const key = names.join(" + ");
+    const row = rows.get(key) ?? { key, guards, name: names.length ? joined(names) : "No guard", cases: [] };
+    row.cases.push(kase);
+    rows.set(key, row);
+  }
+  return [...rows.values()].sort((a, b) => a.guards.length - b.guards.length);
+}
+
+/** The case of a row that tried this stage first, or undefined when the range ran none. */
+export function caseFor(row: GuardRow, stageId: string): BoardCase | undefined {
+  return row.cases.find((kase) => kase.first_stage === stageId);
+}
+
+/** The run of a case the page draws: its first. The others are told beside it. */
+export function shownRun(kase: BoardCase): BoardRun | undefined {
+  return kase.runs[0];
+}
+
+/** The cases with no guard and no change to a defense, one per way in: the runs on which the defenses are compared. */
+export function openCases(board: Scoreboard): BoardCase[] {
+  return board.cases.filter((kase) => (kase.guards ?? []).length === 0 && kase.runs.length > 0 && !kase.change);
+}
+
+/** One run's side of a measured change: what the defense alerted on and what the ordinary day raised, in that run. */
+export interface ChangeSide {
+  run: BoardRun;
+  /** The defense's id in this run. */
+  id: string;
+  /** The run's place among the runs of its case, from 1. */
+  number: number;
+  of: number;
+  name: string;
+  judged: "live" | "after" | undefined;
+  /** The steps the defense alerted on, by their numbers in the run. */
+  alerted: number[];
+  steps: number;
+  /** What the ordinary day raised at the levels that count, or null when the run did not count them. */
+  ordinary: number | null;
+  unit: Unit | undefined;
+}
+/** A change to one defense that was run for real: the case as it ships against the case with the change. */
+export interface ChangeView { kase: BoardCase; plain: string; defense: string; before: ChangeSide[]; after: ChangeSide[] }
+
+function changeSides(board: Scoreboard, kase: BoardCase, defenseId: string): ChangeSide[] {
+  return kase.runs.flatMap((run, index): ChangeSide[] => {
+    const defense = run.defenses.find((item) => item.id === defenseId);
+    if (!defense) return [];
+    const known = board.defenses.find((item) => item.id === defenseId);
+    const price = priceOf(defense, run);
+    return [{
+      run,
+      id: defenseId,
+      number: index + 1,
+      of: kase.runs.length,
+      name: defense.name ?? known?.name ?? defenseId,
+      judged: defense.judged ?? known?.judged,
+      alerted: run.steps.flatMap((step, place) => (step.verdicts[defenseId] === "alerted" ? [place + 1] : [])),
+      steps: run.steps.length,
+      ordinary: price ? price.ordinaryAsShipped : null,
+      unit: price?.unit,
+    }];
+  });
+}
+
+/**
+ * The measured changes to a defense that the file compares with this case: a
+ * case with `change.against` naming it. Its runs name their own defenses; the
+ * one this case's runs do not have is the changed one, and it stands against
+ * the defense in the same place of this case's runs. Each run is told by
+ * itself, before and after. Empty when the file holds no such case.
+ */
+export function changesAgainst(board: Scoreboard, base: BoardCase): ChangeView[] {
+  const baseRun = base.runs[0];
+  if (!baseRun) return [];
+  const views: ChangeView[] = [];
+  for (const kase of board.cases) {
+    const changedRun = kase.runs[0];
+    if (!kase.change || kase.change.against !== base.id || !changedRun) continue;
+    const baseIds = new Set(baseRun.defenses.map((defense) => defense.id));
+    changedRun.defenses.forEach((defense, place) => {
+      const against = baseRun.defenses[place];
+      if (baseIds.has(defense.id) || !against) return;
+      views.push({ kase, plain: kase.change?.plain ?? kase.plain ?? kase.title ?? kase.id, defense: against.id, before: changeSides(board, base, against.id), after: changeSides(board, kase, defense.id) });
+    });
+  }
+  return views;
+}
+
+/** "CI run 46783252476", from the address of the CI run. */
+export function runName(board: Scoreboard): string | null {
+  const match = /\/actions\/runs\/(\d+)/.exec(board.source.run_url ?? "");
+  return match ? `CI run ${match[1]}` : null;
+}
+
+/** How many runs of the board reached the goal, of how many, with and without a guard. */
+export function tally(board: Scoreboard): { runs: number; reached: number; guarded: number; guardedReached: number; open: number; openReached: number } {
+  const result = { runs: 0, reached: 0, guarded: 0, guardedReached: 0, open: 0, openReached: 0 };
+  for (const kase of board.cases) for (const run of kase.runs) {
+    const guarded = (kase.guards ?? []).length > 0;
+    result.runs += 1;
+    result.reached += Number(run.goal_reached);
+    if (guarded) { result.guarded += 1; result.guardedReached += Number(run.goal_reached); } else { result.open += 1; result.openReached += Number(run.goal_reached); }
+  }
+  return result;
+}
+
+/**
+ * The address of a moment of a recorded run in the live view: of the file the
+ * scoreboard names by its SHA-256, since a run evaluated more than once keeps
+ * one file per evaluation and the run's id alone opens the first of them.
+ */
+function moment(run: BoardRun, query: Record<string, string>): string {
+  const search = new URLSearchParams(query).toString();
+  return `${recordedRunPath(run.run_id, run.recording_sha256 ?? undefined)}${search ? `?${search}` : ""}`;
+}
+
+/** The live view at the moment a step was stopped. */
+export function stopMoment(run: BoardRun, stepId: string): string {
+  return moment(run, { step: stepId, at: "0.97", paused: "1" });
+}
+
+/** The live view at the end of the run's last step. */
+export function endMoment(run: BoardRun): string {
+  const last = run.steps[run.steps.length - 1];
+  return last ? moment(run, { step: last.id, at: "1", paused: "1" }) : moment(run, {});
+}
+
+/** The moment a run's row is about: its last stop, or its end. */
+export function rowMoment(run: BoardRun): string {
+  const stop = run.stops[run.stops.length - 1];
+  return stop ? stopMoment(run, stop.step) : endMoment(run);
+}
+
+/** The live view's Analyse on one defense's judgement of the run. */
+export function defenseMoment(run: BoardRun, defenseId: string): string {
+  return moment(run, { mode: "analyse", defense: defenseId });
+}
+
+/** The live view paused on one step, as one defense judged it. */
+export function stepMoment(run: BoardRun, stepId: string, defenseId: string): string {
+  return moment(run, { step: stepId, at: "0.97", paused: "1", defense: defenseId });
+}
