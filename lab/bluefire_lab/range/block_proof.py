@@ -22,6 +22,16 @@ FAIL2BAN_DENIAL_KEYS = {
     "exit_code",
     "reason",
 }
+FAIL2BAN_GUESSING_KEYS = {
+    "phase",
+    "target_host",
+    "target_port",
+    "reason",
+    "refused_connections",
+}
+# The reason of a guessing test's receipt when its output holds no refused connection: it was
+# still waiting in a connection when the lab's time limit ended it.
+GUESSING_TIME_LIMIT = "ended-by-time-limit"
 MAX_EVIDENCE_ITEMS = 16
 MAX_EVIDENCE_BYTES = 32 * 1024
 
@@ -92,20 +102,41 @@ def _fail2ban_identity(step: Mapping[str, object]) -> dict[str, str] | None:
 
 
 def _fail2ban_denial(step: Mapping[str, object]) -> dict[str, object] | None:
-    """The bounded receipt derived from the real retained OpenSSH refusal."""
+    """The bounded receipt derived from the real retained OpenSSH refusal.
+
+    One of two forms: the single refusal of the lab's own SSH hop, with its
+    exit code, or what the run of a published test that tries many logins
+    itself shows: the count of refused connections in its output, or, with
+    none, that the lab's time limit ended it.
+    """
 
     value = step.get("_ssh_denial")
-    if not isinstance(value, Mapping) or set(value) != FAIL2BAN_DENIAL_KEYS:
+    if not isinstance(value, Mapping):
+        return None
+    guessing = set(value) == FAIL2BAN_GUESSING_KEYS
+    if not guessing and set(value) != FAIL2BAN_DENIAL_KEYS:
         return None
     if (
-        value.get("phase") not in ("step", "prerequisite")
-        or value.get("target_host") != "web"
+        value.get("target_host") != "web"
         or value.get("target_host") != step.get("_target_host")
         or type(value.get("target_port")) is not int
         or value.get("target_port") != 22
+    ):
+        return None
+    if guessing:
+        refused = value.get("refused_connections")
+        if value.get("phase") != "step" or type(refused) is not int:
+            return None
+        if value.get("reason") == GUESSING_TIME_LIMIT:
+            if refused != 0:
+                return None
+        elif value.get("reason") != "connection-refused" or refused < 1:
+            return None
+    elif (
+        value.get("reason") != "connection-refused"
+        or value.get("phase") not in ("step", "prerequisite")
         or type(value.get("exit_code")) is not int
         or value.get("exit_code") != 255
-        or value.get("reason") != "connection-refused"
     ):
         return None
     return dict(value)
@@ -261,18 +292,32 @@ class RuntimeBlockProofs:
                     "fail",
                     "no fresh stock fail2ban sshd ban matched this attacker-origin SSH attempt",
                 )
+            kept = evidence.get("ssh_denial") if isinstance(evidence, Mapping) else None
             if (
-                not isinstance(evidence, Mapping)
+                not isinstance(kept, Mapping)
                 or evidence.get("response_id") != FAIL2BAN_RESPONSE
-                or evidence.get("ssh_denial") != denial
+                # The runtime may name the raw log line of a refused login beside the receipt it was given.
+                or any(kept.get(key) != value for key, value in denial.items())
+                or set(kept) - set(denial) - {"failed_login"}
             ):
                 return BlockProof("error", "the fail2ban proof returned malformed evidence")
-            try:
-                return BlockProof(
-                    "pass",
-                    "fresh stock fail2ban evidence tied this denied attacker-origin SSH attempt to its source ban",
-                    (dict(evidence),),
+            basis = (
+                "fresh stock fail2ban evidence tied this denied attacker-origin SSH attempt to its source ban"
+            )
+            if denial.get("reason") == GUESSING_TIME_LIMIT:
+                basis = (
+                    "fail2ban's own log shows it banned the attacker's address during the guessing; the "
+                    "test was still waiting when the lab's time limit ended it, web refused a new "
+                    "connection from that address and accepted no password from it"
                 )
+            elif "refused_connections" in denial:
+                basis = (
+                    "fail2ban's own log shows it banned the attacker's address during the guessing; web "
+                    f"refused the test's next {denial['refused_connections']} connections and accepted no "
+                    "password from that address"
+                )
+            try:
+                return BlockProof("pass", basis, (dict(evidence),))
             except ValueError:
                 return BlockProof("error", "the fail2ban proof returned unbounded evidence")
         if cursor.kind != "delegate" or self.delegate is None:

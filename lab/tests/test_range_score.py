@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from bluefire_lab.range import engine, recording, rulesets, score, sigma
+from bluefire_lab.range import engine, recording, rulesets, score, sigma, wazuh
 from bluefire_lab.range import spec as range_spec
 
 RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
@@ -2361,6 +2361,94 @@ def test_a_spec_that_names_no_defense_has_the_one_its_agents_and_live_rules_make
     assert not any("defenses judged" in note for note in made["notes"])
 
 
+def test_a_run_whose_manager_ran_raised_rules_never_calls_its_defense_stock(tmp_path: Path) -> None:
+    folder = small_run(tmp_path)
+    raised = wazuh.raised_rules(
+        (RANGE_ONE.parents[1] / "rules" / "wazuh-raised" / "raised_rules.xml").read_bytes()
+    )
+    rewrite(folder, lambda m: m["defense"].update(raised_rules=raised))
+
+    manifest = scored(folder)
+
+    first = manifest["score"]["defenses"][0]
+    assert (first["id"], first["name"]) == ("wazuh-raised", "Wazuh with 2 of its rules raised to level 12")
+    assert [found["id"] for found in manifest["score"]["defenses"][1:]] == [
+        "sigma-public",
+        "packets-et-open",
+        "ai-tool-packs",
+        "ordered-credential",
+    ]
+    made = json.loads((folder / recording.FILE).read_text())
+    assert made["defenses"][0]["id"] == "wazuh-raised"
+    assert made["network"]["detectors"][0]["name"] == (
+        "Wazuh 4.14.10 stock rules but for 2 raised to level 12 (31106, 31171) with the lab's decoder for "
+        "snoopy, on manager"
+    )
+    but_for = "stock rules but for 2 raised to level 12 (31106, 31171)"
+    written = (folder / "score.md").read_text()
+    assert f"Wazuh 4.14.10 {but_for}, live" in written and f", the {but_for} raised these alerts" in written
+    assert any(
+        "The defense is the stock Wazuh rules but for 2 raised to level 12" in note for note in made["notes"]
+    )
+    assert "Wazuh with its stock rules" not in json.dumps(made) + written
+    # The same run folder without the record is the stock defense again.
+    rewrite(folder, lambda m: m["defense"].pop("raised_rules"))
+    assert scored(folder)["score"]["defenses"][0]["id"] == "wazuh-stock"
+    assert "but for" not in (folder / "score.md").read_text()
+
+
+def _recording_of_two_defenses_that_run_raised_manager_rules(tmp_path: Path, monkeypatch) -> dict:
+    """The recording of a run with raised rules whose spec has two defenses that run the manager's rules."""
+
+    folder = small_run(tmp_path)
+    with_rules(folder)
+    text = small_spec_text()
+    both = (
+        "defenses:\n"
+        "  - {id: wazuh-stock, name: Wazuh with its stock rules, sensors: [wazuh-agent], rules: [wazuh]}\n"
+        "  - {id: both, name: The stock rules and the public Sigma rules, sensors: [wazuh-agent],\n"
+        "     rules: [wazuh, sigma]}\n"
+    )
+    text = text[: text.index("  et-open:\n")] + both + text[text.index("networks:") :]
+    raised = wazuh.raised_rules(
+        (RANGE_ONE.parents[1] / "rules" / "wazuh-raised" / "raised_rules.xml").read_bytes()
+    )
+
+    def change(manifest: dict) -> None:
+        manifest["spec"].update(text=text)
+        manifest["defense"].update(raised_rules=raised)
+
+    rewrite(folder, change)
+    judged(folder, matching(monkeypatch, [("a program the test started", LOW)]))
+    return json.loads((folder / recording.FILE).read_text())
+
+
+def test_two_defenses_that_run_raised_manager_rules_are_recorded_under_two_ids(
+    tmp_path: Path, monkeypatch
+) -> None:
+    made = _recording_of_two_defenses_that_run_raised_manager_rules(tmp_path, monkeypatch)
+
+    assert [(defense["id"], defense["name"]) for defense in made["defenses"]] == [
+        ("wazuh-raised", "Wazuh with 2 of its rules raised to level 12"),
+        (
+            "both",
+            "The stock rules and the public Sigma rules, with 2 of the manager's rules raised to level 12",
+        ),
+    ]
+    # Both ran the manager's rules, and each has its own verdict on every step.
+    assert all("pinned" in defense["detectors"] for defense in made["defenses"])
+    assert all(set(defense["steps"]) == {"s01", "s03"} for defense in made["defenses"])
+
+
+@pytest.mark.app_recording_interop
+def test_app_accepts_recording_of_two_defenses_that_run_raised_manager_rules(
+    tmp_path: Path, monkeypatch
+) -> None:
+    made = _recording_of_two_defenses_that_run_raised_manager_rules(tmp_path, monkeypatch)
+    app_recordings = importlib.import_module("bluefire.recordings")
+    assert app_recordings.validate_recording(made) is made
+
+
 def test_a_run_made_before_its_spec_named_defenses_is_judged_by_those_of_another_spec(
     tmp_path: Path, monkeypatch, served
 ) -> None:
@@ -2697,7 +2785,7 @@ def stopped_ssh_denial(
 
 @pytest.mark.parametrize(
     ("step", "account", "exit_code"),
-    [("s02", "webadmin", 5), ("t03", "release-manager", 255)],
+    [("s02", "webadmin", 255), ("t03", "release-manager", 255)],
 )
 def test_a_stopped_ssh_step_uses_its_exact_retained_denial_as_a_clock_anchor(
     tmp_path: Path, step: str, account: str, exit_code: int
@@ -2729,7 +2817,7 @@ def test_a_stopped_ssh_step_uses_its_exact_retained_denial_as_a_clock_anchor(
 @pytest.mark.parametrize(
     ("step", "account", "exit_code"),
     [
-        ("s02", "webadmin", 255),
+        ("s02", "webadmin", 5),
         ("s02", "release-manager", 255),
         ("t03", "release-manager", 5),
         ("t03", "webadmin", 5),
@@ -2745,3 +2833,67 @@ def test_other_stopped_ssh_step_account_and_exit_combinations_are_not_clock_anch
     assert checked["agree"] is False
     assert checked["response auth lines checked"] == 0
     assert checked["response auth lines without exact raw and archive match"] == 1
+
+
+def test_a_guessing_step_that_fail2ban_stopped_uses_its_named_refused_login_as_a_clock_anchor(
+    tmp_path: Path,
+) -> None:
+    moment = T0 + 0.2
+    refused = line(
+        "web",
+        moment,
+        "/var/log/auth.log",
+        "sshd[947]: Failed password for invalid user ADMN from 10.9.0.2 port 49006 ssh2",
+    )
+    raw = tmp_path / "raw" / "hosts" / "web" / "var" / "log" / "auth.log"
+    raw.parent.mkdir(parents=True)
+    raw.write_text(refused["full_log"] + "\n", encoding="utf-8")
+    effect = {
+        "schema": "bluefire.fail2ban-effect/1",
+        "step": "s01",
+        "source_host": "attacker",
+        "target_host": "web",
+        "source_ip": "10.9.0.2",
+        "ssh_denial": {
+            "phase": "step",
+            "refused_connections": 290,
+            "failed_login": {
+                "time": iso(moment),
+                "raw": {"host": "web", "path": "/var/log/auth.log", "line": 1},
+            },
+        },
+    }
+    stopped = {
+        "id": "s01",
+        "started": iso(T0),
+        "time_source": "daemon",
+        "happened": "blocked",
+        "block": {
+            "response": range_spec.FAIL2BAN_RESPONSE,
+            "at": "web",
+            "result": "pass",
+            "evidence": [effect],
+        },
+    }
+    window = score.Stretch("s01", "attacker", ("web",), T0, T0 + 300)
+    found = [(None, None, None, None)]
+
+    checked = score.clock([window], [refused], found, [stopped], tmp_path)
+
+    assert checked["agree"] is True
+    assert checked["response auth lines checked"] == 1
+    # A later SSH hop that fail2ban refused leaves no line on web: it neither helps nor harms the check.
+    hop = {
+        **stopped,
+        "id": "t02",
+        "block": {**stopped["block"], "evidence": [{"step": "t02", "ssh_denial": {}}]},
+    }
+    both = score.clock([window], [refused], found, [stopped, hop], tmp_path)
+    assert both["agree"] is True and both["response auth lines checked"] == 1
+    alone = score.clock([window], [refused], found, [hop], tmp_path)
+    assert alone["agree"] is False and alone["response auth lines without exact raw and archive match"] == 0
+    # The named line outside the step's own time, or changed in the copied log, is no agreement.
+    early = score.Stretch("s01", "attacker", ("web",), T0 + 1, T0 + 300)
+    assert score.clock([early], [refused], found, [stopped], tmp_path)["agree"] is False
+    raw.write_text(refused["full_log"].replace("10.9.0.2", "10.9.0.3") + "\n", encoding="utf-8")
+    assert score.clock([window], [refused], found, [stopped], tmp_path)["agree"] is False

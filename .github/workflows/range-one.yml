@@ -15,7 +15,7 @@ name: range one
 #
 # A start runs only the cases that its changed files can affect: the job select-cases holds
 # the table. A push to main and a push to a pull request select alike, and a change to
-# documents or tests alone starts no case. All ten cases run only when the workflow is
+# documents or tests alone starts no case. All eleven cases run only when the workflow is
 # started by hand, or when the changed files cannot be read. Marking a pull request ready
 # for review starts nothing.
 
@@ -378,6 +378,8 @@ jobs:
           all_cases = [
               {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
+              # shop-open again with one change: the manager loads the lab's file that raises two stock rules.
+              {"case": "shop-raised-rules", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False, "wazuh_raised_rules": "lab/rules/wazuh-raised/raised_rules.xml"},
               {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "ssh-fail2ban", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "sshd", "waf_comparison": False},
@@ -392,7 +394,7 @@ jobs:
           # alike. A row gives a kind of file, its paths and the cases that a change to it
           # starts. A star in a path stands for any run of characters, slashes included. The
           # first row that has a file decides for it, a file in no row starts nothing, and the
-          # cases of all the changed files add up. No row starts every case: all ten run only
+          # cases of all the changed files add up. No row starts every case: all eleven run only
           # when the workflow is started by hand, or when the changed files cannot be read.
           table = (
               ("documents", ("lab/*.md",), none),
@@ -406,20 +408,23 @@ jobs:
               ("what only the jobs atomic-parity and seal read",
                ("lab/range/atomic_parity.py", "lab/range/argv_stub.py", "lab/range/seal-check.yaml"), none),
               ("stock fail2ban",
-               ("lab/bluefire_lab/range/fail2ban.py", "lab/tests/range_fail2ban.py"),
+               ("lab/bluefire_lab/range/fail2ban.py",),
                ("ssh-fail2ban", "shop-fail2ban")),
               # The four cases that a response ends early, so their jobs are the short ones.
               ("the web firewall",
-               ("lab/bluefire_lab/range/modsecurity.py", "lab/tests/range_web_firewall.py",
-                "lab/tests/range_waf_levels.py"),
+               ("lab/bluefire_lab/range/modsecurity.py",),
                ("ssh-account", "both-guards", "shop-waf-pl1", "shop-waf-pl2")),
               ("the SSH account response",
                ("lab/bluefire_lab/range/active_response.py",
                 "lab/bluefire_lab/range/end_account_sessions.py"),
                ("ssh-account", "both-guards")),
+              # The case with the raised rules, and shop-open with it: the job
+              # raised-rules-compare needs both from one run.
+              ("the raised Wazuh rules",
+               ("lab/rules/wazuh-raised/*", "lab/tests/range_raised_rules.py"),
+               ("shop-open", "shop-raised-rules")),
               # Everything else under lab/, and this workflow: two of the short cases, which
-              # between them take both routes, the account response, the firewall's block and
-              # both firewall gates.
+              # between them take both routes, the account response and the firewall's block.
               ("what every case runs through", ("lab/*", ".github/workflows/range-one.yml"),
                ("ssh-account", "shop-waf-pl1")),
           )
@@ -573,8 +578,9 @@ jobs:
   # between the first alert and the goal, and writes recording.json and the replay page from
   # it. Each defense the spec names judges that one run: the run fetches the public rule sets
   # by their lock into its own folder, and after the run the rule engine evaluates them over
-  # the events the agents recorded. The path alone can take about 25 minutes: s01 has a timeout
-  # of 600 s, and the two port scans, which try every port, run to their timeout of 300 s each.
+  # the events the agents recorded. The path alone can take about 15 minutes: the two port
+  # scans, which try every port, run to their timeout of 300 s each, and so does a guessing
+  # at s01 that fail2ban has banned.
   range-one:
     name: range one's ${{ matrix.case }} path, sealed and watched${{ matrix.run_label }}
     needs: select-cases
@@ -592,6 +598,8 @@ jobs:
       WEB_FIREWALL: ${{ matrix.web_firewall }}
       WEB_FIREWALL_PL: ${{ matrix.web_firewall_pl }}
       FAIL2BAN: ${{ matrix.fail2ban }}
+      # Empty in every case but the one that raises stock Wazuh rules: there, the lab's rules file.
+      WAZUH_RAISED_RULES: ${{ matrix.wazuh_raised_rules }}
       # The rule engine, the same program at the same address and digest as in lab.yml.
       ZIRCOLITE_URL: https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip
       ZIRCOLITE_DIGEST: sha256:f09d3ba377ef0bf4899bba71b63ffca38d714f71765a716e46ad3549da5e316a
@@ -634,9 +642,11 @@ jobs:
       - name: Render the images
         id: render
         run: |
+          raised=()
+          if [ -n "$WAZUH_RAISED_RULES" ]; then raised=(--wazuh-raised-rules "$WAZUH_RAISED_RULES"); fi
           "$LAB" range render "$SPEC" --out range-build \
             --ssh-response-mode "$SSH_RESPONSE" --web-firewall-mode "$WEB_FIREWALL" \
-            --fail2ban-mode "$FAIL2BAN"
+            --fail2ban-mode "$FAIL2BAN" "${raised[@]}"
           {
             echo "cache<<EOF"
             jq -r '.target | keys[] | "\(.).cache-from=type=gha,scope=range-one-\(.)",
@@ -690,10 +700,12 @@ jobs:
       # carries the case's name.
       - name: Run the range
         run: |
+          raised=()
+          if [ -n "$WAZUH_RAISED_RULES" ]; then raised=(--wazuh-raised-rules "$WAZUH_RAISED_RULES"); fi
           "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
             --suricata-image "$SURICATA_IMAGE" --ssh-response-mode "$SSH_RESPONSE" \
             --web-firewall-mode "$WEB_FIREWALL" --web-firewall-paranoia-level "$WEB_FIREWALL_PL" \
-            --fail2ban-mode "$FAIL2BAN" --case "$CASE" \
+            --fail2ban-mode "$FAIL2BAN" --case "$CASE" "${raised[@]}" \
             --build-context range-build
 
       # Open paths reach the matching-upload goal. A guarded path may turn only after a
@@ -711,12 +723,29 @@ jobs:
 
       # Every later published test crosses the SSH door it opened from attacker.
       # The guarded path may also include the shop's tool entry between two SSH suffixes.
+      # The steps after the guessing log in once, with the pair it found: web's own auth log
+      # holds no refused password for webadmin beyond those of the guessing's own list, and
+      # the one login the account lock refused.
       - name: Later tests reached web through their opened SSH door
         run: |
           if ! "$RUNNER_TEMP/venv/bin/python" lab/tests/range_path_case.py \
-            "$CASE" "$OUT/run/manifest.json" --transport; then
-            jq '{route: .path.route, steps: [.path.steps[] |
+            "$CASE" "$OUT/run/manifest.json" --transport \
+            "$OUT/run/raw/hosts/web/var/log/auth.log"; then
+            jq '{route: .path.route, found: .path.steps[0].found, steps: [.path.steps[] |
               {id, host, launcher, hops: .transport.hops}]}' "$OUT/run/manifest.json"
+            exit 1
+          fi
+
+      # The lab itself writes each switched-on guard into the manifest, with what it did to the
+      # ordinary logins or requests of the whole ordinary day. The counts are a measurement and
+      # are not asserted; a case with no guard on has an empty list. Each stop names its guard
+      # and the host that refused the step.
+      - name: Each guard is in the manifest with its cost to ordinary work
+        run: |
+          if ! "$RUNNER_TEMP/venv/bin/python" lab/tests/range_path_case.py \
+            "$CASE" "$OUT/run/manifest.json" --guards; then
+            jq '{guards, stops: [.path.steps[] | select(.block) |
+              {id, happened, response: .block.response, at: .block.at}]}' "$OUT/run/manifest.json"
             exit 1
           fi
 
@@ -876,49 +905,6 @@ jobs:
             jq '.activity | {go, stop, jobs}' "$OUT/run/manifest.json"
             exit 1
           fi
-
-      # A Wazuh alert says a response started, not that it locked an account or denied
-      # the later attacker-origin SSH step. Cross-check its retained alert, action,
-      # account-state and auth evidence, and measure effects on ordinary SSH jobs.
-      - name: The SSH response and ordinary cost were observed
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_ssh_response.py \
-            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/ssh-response-cost.json"
-
-      # A stock-jail stop is accepted only when the independently retained journal,
-      # fail2ban, nftables and fresh TCP/22 evidence agree. No stock stop is also a
-      # result, but it must have a negative step receipt and no forged positive effect.
-      - name: The stock fail2ban result and ordinary cost were observed
-        if: matrix.fail2ban == 'sshd'
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_fail2ban.py \
-            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/fail2ban-cost.json"
-
-      # The firewall uses the pinned Ubuntu module and OWASP CRS inside web. Its
-      # declared mode is checked against the running config and the retained
-      # transaction that actually handled stock sqlmap's request.
-      - name: The web firewall and its audit evidence were observed
-        if: matrix.waf_comparison == false
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_web_firewall.py \
-            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/web-firewall-cost.json"
-
-      # The isolated comparison reconstructs the stock PL1/PL2 selection from
-      # bounded raw files, then measures either the real stop or the truthful
-      # continuation and every ordinary job against its raw denominator.
-      - name: The WAF level result and ordinary cost were observed
-        if: matrix.waf_comparison == true
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_waf_levels.py \
-            "$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/waf-level-cost.json"
-
-      # A counted browser job may have received an HTTP refusal. Read its actual nginx
-      # responses during the activity window and keep the status totals in the artifact.
-      - name: Ordinary browsing responses and refusals were measured
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_ordinary_http.py \
-            "$OUT/run/manifest.json" "$OUT/run/raw/hosts/web/var/log/nginx/access.log" \
-            "$OUT/run/ordinary-http.json"
 
       # Every line of the manager's archive and alerts is in events.ecs.ndjson and alerts.ecs.ndjson,
       # one ECS line for each, and the ordinary day was scored. When the conversion fails the run
@@ -1146,6 +1132,31 @@ jobs:
             and all(.notes[]; contains("The detector ordered-credential is the public rule set") | not)
           ' "$OUT/run/recording.json" > /dev/null
 
+      # The case that raises stock Wazuh rules is that case only when the manager held the lab's
+      # file, byte for byte, and no record calls its first defense stock. Whether a raised rule
+      # then alerted on anything is the result: no gate asks for it.
+      - name: The raised Wazuh rules were in place, and the records name the defense for them
+        if: matrix.wazuh_raised_rules
+        run: |
+          expected=$(sha256sum -- "$WAZUH_RAISED_RULES")
+          expected=${expected%% *}
+          if ! jq -e --arg sha "$expected" --slurpfile recording "$OUT/run/recording.json" '
+            .defense.raised_rules.sha256 == $sha
+            and .defense.raised_rules.observed_sha256 == $sha
+            and .defense.raised_rules.in_place == true
+            and (.defense.local_rules | has("bluefire_raised_rules.xml"))
+            and .score.defenses[0].id == .defense.raised_rules.defense.id
+            and .score.defenses[0].name == .defense.raised_rules.defense.name
+            and $recording[0].defenses[0].id == .defense.raised_rules.defense.id
+            and ([.score.defenses[].name, $recording[0].defenses[].name] | all(test("stock") | not))
+            and ([$recording[0].network.detectors[] | select(.id == "pinned") | .name]
+              | length == 1 and all(contains("stock rules but for")))
+          ' "$OUT/run/manifest.json" > /dev/null; then
+            jq '{raised_rules: .defense.raised_rules, local_rules: .defense.local_rules,
+              defenses: [.score.defenses[]? | {id, name}]}' "$OUT/run/manifest.json"
+            exit 1
+          fi
+
       # Measure after replay.html and all score artifacts exist: this is the folder uploaded below.
       - name: The complete run artifact stays bounded
         run: |
@@ -1176,33 +1187,13 @@ jobs:
         if: always()
         run: |
           {
-            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL PL$WEB_FIREWALL_PL; fail2ban: $FAIL2BAN."
+            echo "Case: $CASE; route: $ROUTE; SSH response: $SSH_RESPONSE; web firewall: $WEB_FIREWALL PL$WEB_FIREWALL_PL; fail2ban: $FAIL2BAN; raised Wazuh rules: ${WAZUH_RAISED_RULES:-none}."
             echo "Image build, from the end of the builder's set-up: ${BUILD_SECONDS:-?} s."
             echo
           } >> "$GITHUB_STEP_SUMMARY"
-          for part in path plants activity score defense packets seal; do
+          for part in path guards plants activity score defense packets seal; do
             if [ -f "$OUT/run/$part.md" ]; then cat "$OUT/run/$part.md" >> "$GITHUB_STEP_SUMMARY"; fi
           done
-          if [ -f "$OUT/run/ordinary-http.json" ]; then
-            jq -r '"Ordinary browse HTTP responses: \(.responses); HTTP 403: \(.http_403)."' \
-              "$OUT/run/ordinary-http.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f "$OUT/run/ssh-response-cost.json" ]; then
-            jq -r '"SSH response actions: \(.actions); ordinary actions: \(.ordinary_actions); ordinary disruption: \(.ordinary_disrupted)."' \
-              "$OUT/run/ssh-response-cost.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f "$OUT/run/web-firewall-cost.json" ]; then
-            jq -r '"Web firewall: \(.mode); ordinary probe statuses: \(.probe_statuses); stock sqlmap request: \(.shop_request)."' \
-              "$OUT/run/web-firewall-cost.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f "$OUT/run/fail2ban-cost.json" ]; then
-            jq -r '"Stock fail2ban: \(.mode); proved stops: \(.proved_stops); ordinary source banned: \(.ordinary_banned); ordinary SSH refused: \(.ordinary_refused)."' \
-              "$OUT/run/fail2ban-cost.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f "$OUT/run/waf-level-cost.json" ]; then
-            jq -r '"Stock web firewall: PL\(.paranoia_level); path outcome: \(.path.outcome); ordinary browse: \(.ordinary.browse.responses)/\(.ordinary.browse.launches) responses."' \
-              "$OUT/run/waf-level-cost.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
 
       - name: Take down what is left
         if: always()
@@ -1217,6 +1208,77 @@ jobs:
         with:
           name: range-one-${{ matrix.case }}-run${{ matrix.run_suffix }}
           path: ${{ runner.temp }}/range-one-${{ matrix.case }}
+          retention-days: 30
+          if-no-files-found: error
+
+  # The one change of the case shop-raised-rules, before against after: the case shop-open of
+  # this same workflow run is the before. The lab's own comparison of the two recordings says
+  # what it can credit to the change and what it cannot, and the two runs' own alert lines are
+  # counted beside it. It runs whenever both cases ran, whatever else this start selected.
+  # Where a start by hand made each case more than once, it takes the first run of each, whose
+  # artifact has the name without a number, and its summary says so.
+  raised-rules-compare:
+    name: raised Wazuh rules, before against after
+    needs: [select-cases, range-one]
+    if: >-
+      ${{ !cancelled()
+      && contains(needs.select-cases.outputs.matrix, '"case":"shop-open"')
+      && contains(needs.select-cases.outputs.matrix, '"case":"shop-raised-rules"') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the lab
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
+
+      - name: Download the run with the stock rules
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: range-one-shop-open-run
+          path: ${{ runner.temp }}/before
+
+      - name: Download the run with the raised rules
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: range-one-shop-raised-rules-run
+          path: ${{ runner.temp }}/after
+
+      # The declared change is the rules of the manager's detector, and the two runs were made
+      # side by side. Where the comparison refuses a verdict, delta.md says why.
+      - name: Compare the two recordings
+        env:
+          REPEATS: ${{ needs.select-cases.outputs.repeats }}
+        run: |
+          if [ "$REPEATS" != "1" ]; then
+            echo "This start made each case $REPEATS times. This job compares the first run of shop-open with the first run of shop-raised-rules." >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          fi
+          mkdir -p "$RUNNER_TEMP/compare/before" "$RUNNER_TEMP/compare/after"
+          cp "$RUNNER_TEMP/before/run/recording.json" "$RUNNER_TEMP/compare/before/recording.json"
+          cp "$RUNNER_TEMP/after/run/recording.json" "$RUNNER_TEMP/compare/after/recording.json"
+          "$RUNNER_TEMP/venv/bin/bluefire-lab" compare "$RUNNER_TEMP/compare/before/recording.json" \
+            "$RUNNER_TEMP/compare/after/recording.json" --out "$RUNNER_TEMP/compare" \
+            --change detectors:pinned --two-runners
+          cat "$RUNNER_TEMP/compare/delta.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Count each run's own alerts
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_raised_rules.py "$RUNNER_TEMP/before/run" \
+            "$RUNNER_TEMP/after/run" "$RUNNER_TEMP/compare/raised-rules-counts.json" \
+            | tee "$RUNNER_TEMP/compare/raised-rules-counts.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the comparison
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: range-one-raised-rules-compare
+          path: ${{ runner.temp }}/compare
           retention-days: 30
           if-no-files-found: error
 

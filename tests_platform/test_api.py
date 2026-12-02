@@ -785,6 +785,10 @@ class StubService:
         self.calls.append(("import_recording_delta", request))
         return {"created": True}
 
+    def scoreboard(self) -> Mapping[str, Any]:
+        self.calls.append(("scoreboard",))
+        return {"scoreboard": None}
+
 
 @contextmanager
 def running_server(
@@ -1319,6 +1323,7 @@ def test_get_routes_dispatch_to_the_injected_service() -> None:
             ("/api/v1/catalog", "catalog"),
             ("/api/v1/build-info", "build_info"),
             ("/api/v1/scenarios", "scenarios"),
+            ("/api/v1/scoreboard", "scoreboard"),
             ("/api/v1/settings", "settings"),
             ("/api/v1/scenario-versions", "scenario_versions"),
             (f"/api/v1/scenario-versions/{SCENARIO_ID}/versions", "scenario_version_history"),

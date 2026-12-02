@@ -235,7 +235,7 @@ def test_key_argv_uses_only_the_referenced_identity_and_never_sshpass() -> None:
     assert found.exec_argv[-2:] == ("webadmin@web", found.remote_command)
 
 
-def test_password_list_argv_selects_only_the_account_without_putting_candidates_in_argv() -> None:
+def test_a_password_list_route_logs_in_once_with_the_pair_the_guessing_found() -> None:
     route = parse(contract("password-list"))
 
     found = transport.invocation(
@@ -246,208 +246,111 @@ def test_password_list_argv_selects_only_the_account_without_putting_candidates_
         ("sh", "-c", "id -un"),
     )
 
-    assert found.exec_argv[:8] == (
-        "sh",
-        "-c",
-        found.exec_argv[2],
-        "bluefire-ssh-password-list",
-        PASSWORD_LIST,
-        "webadmin",
-        "web",
-        str(transport.MAX_PASSWORD_CANDIDATES),
-    )
-    assert found.exec_argv[8:10] == ("sshpass", "-e")
-    assert "SSHPASS=$password" in found.exec_argv[2]
-    assert "Permission denied (publickey,password)." in found.exec_argv[2]
-    assert "wrong-password" not in "\0".join(found.docker_argv)
+    kept = "/run/bluefire/found-s01-webadmin.password"
+    assert transport.found_file(route) == kept
+    # One guarded sshpass with the found password's file: no list, no second try.
+    assert found.exec_argv[:5] == ("sh", "-c", found.exec_argv[2], "bluefire-ssh-transport", kept)
+    assert found.exec_argv[5:8] == ("sshpass", "-f", kept)
+    assert found.exec_argv.count("sshpass") == 1
+    assert PASSWORD_LIST not in found.exec_argv
+    assert "NumberOfPasswordPrompts=1" in found.exec_argv
     assert found.exec_argv[-2:] == ("webadmin@web", found.remote_command)
 
 
-@pytest.mark.parametrize(
-    ("code", "denial"),
-    [
-        (5, "webadmin@web: Permission denied (password).\n"),
-        (5, "webadmin@web: Permission denied (password).\r\n"),
-        (255, "webadmin@web: Permission denied (publickey,password).\n"),
-        (255, "webadmin@web: Permission denied (publickey,password).\r\n"),
-    ],
-    ids=["password-lf", "password-crlf", "publickey-password-lf", "hosted-publickey-password-crlf"],
-)
-def test_password_list_retries_only_complete_openssh_auth_denials(
-    tmp_path: Path, code: int, denial: str
-) -> None:
-    credential = tmp_path / "credentials"
-    credential.write_text(
-        "someone:ignored\nwebadmin:wrong-password\nwebadmin:right-password\nwebadmin:unused\n"
-    )
-    attempts = tmp_path / "attempts"
-    runner = transport.invocation(
-        "attacker-container",
-        parse(contract("password-list")),
-        "step:s02",
-        "/tmp",
-        ("sh", "-c", "true"),
-    ).exec_argv[2]
-    fake_ssh = (
-        'printf "%s\\n" "$SSHPASS" >> "$1"; '
-        'if [ "$SSHPASS" = right-password ]; then exit 0; fi; '
-        'printf "%s" "$2" >&2; exit "$3"'
+AUTH = "2026-12-01T18:36:11.{:06d}+00:00 web sshd[{}]: {} password for {} from 10.20.0.2 port {} ssh2"
+
+
+def auth_lines(*tried: tuple[str, str]) -> str:
+    return "".join(
+        AUTH.format(number, 900 + number, what, account, 44000 + number) + "\n"
+        for number, (what, account) in enumerate(tried)
     )
 
-    done = subprocess.run(
-        [
-            "sh",
-            "-c",
-            runner,
-            "password-list-test",
-            str(credential),
-            "webadmin",
-            "web",
-            str(transport.MAX_PASSWORD_CANDIDATES),
-            "sh",
-            "-c",
-            fake_ssh,
-            "fake-ssh",
-            str(attempts),
-            denial,
-            str(code),
-        ],
-        text=True,
-        capture_output=True,
-        check=False,
+
+def test_the_found_pair_is_the_accounts_entry_that_the_targets_own_log_shows_accepted() -> None:
+    probe = transport.accepted_probe("10.20.0.2")
+    text = auth_lines(
+        ("Failed", "root"), ("Failed", "webadmin"), ("Accepted", "webadmin"), ("Failed", "root")
     )
 
-    assert done.returncode == 0
-    assert attempts.read_text().splitlines() == ["wrong-password", "right-password"]
-    assert done.stdout == "" and done.stderr == ""
+    found = transport.accepted_pair(text, "10.20.0.2", "webadmin")
+
+    assert "/var/log/auth.log" in probe and "10\\.20\\.0\\.2" in probe
+    assert "invalid user" not in probe
+    assert found == {
+        "account": "webadmin",
+        "entry": 2,
+        "refused_before": 1,
+        "accepted": text.splitlines()[2],
+    }
+    # A password the list holds first is entry 1, whatever other accounts were refused before it.
+    first = auth_lines(("Failed", "root"), ("Accepted", "webadmin"))
+    assert transport.accepted_pair(first, "10.20.0.2", "webadmin")["entry"] == 1
 
 
 @pytest.mark.parametrize(
-    ("code", "stderr"),
+    ("text", "why"),
     [
-        (5, ""),
-        (5, "remote command failed\n"),
-        (255, ""),
-        (255, "Host key verification failed.\n"),
-        (255, "ssh: connect to host web port 22: Connection refused\n"),
-        (255, "remote command failed\n"),
-        (255, "webadmin@web: Permission denied (publickey,password).\r\nextra output\r\n"),
-        (255, "webadmin@web: Permission denied (publickey,password).\r\r\n"),
-        (255, "webadmin@web: Permission denied (publickey,password)."),
-        (255, "other@web: Permission denied (publickey,password).\r\n"),
+        (auth_lines(("Failed", "webadmin")), "0 accepted passwords"),
+        ("", "0 accepted passwords"),
+        (auth_lines(("Accepted", "webadmin"), ("Accepted", "webadmin")), "2 accepted passwords"),
+        (auth_lines(("Accepted", "siteadmin")), "not for the step's account webadmin"),
+        (auth_lines(("Accepted", "webadmin")).replace("10.20.0.2", "10.20.0.9"), "not a password line"),
+        ("an unrelated line\n", "not a password line"),
     ],
-    ids=[
-        "exit-5-empty",
-        "exit-5-remote-stderr",
-        "exit-255-empty",
-        "exit-255-host-key",
-        "exit-255-network",
-        "exit-255-remote-stderr",
-        "exit-255-auth-extra-output",
-        "exit-255-auth-extra-carriage-return",
-        "exit-255-auth-missing-line-ending",
-        "exit-255-auth-wrong-account",
-    ],
+    ids=["none-accepted", "empty", "two-accepted", "another-account", "another-address", "another-line"],
 )
-def test_password_list_auth_exit_fails_closed_unless_denial_is_exact(
-    tmp_path: Path, code: int, stderr: str
-) -> None:
-    credential = tmp_path / "credentials"
-    credential.write_text("webadmin:wrong-password\nwebadmin:right-password\n")
-    attempts = tmp_path / "attempts"
-    runner = transport.invocation(
-        "attacker-container",
-        parse(contract("password-list")),
-        "step:s02",
-        "/tmp",
-        ("sh", "-c", "true"),
-    ).exec_argv[2]
-    fake_ssh = 'printf "%s\\n" "$SSHPASS" >> "$1"; printf "%s" "$2" >&2; exit "$3"'
+def test_a_log_that_gives_no_clean_answer_names_no_pair(text: str, why: str) -> None:
+    with pytest.raises(ValueError, match=why):
+        transport.accepted_pair(text, "10.20.0.2", "webadmin")
 
+
+def select(tmp_path: Path, listed: str | None, entry: int) -> tuple[subprocess.CompletedProcess, Path]:
+    credential = tmp_path / "credentials"
+    if listed is not None:
+        credential.write_text(listed)
+    route = parse(contract("password-list"))
+    script = shlex.split(transport.select_script(route, entry))
+    kept = tmp_path / "kept" / "found.password"
+    # The script as the engine builds it, with this test's files in place of the range's.
+    assert script[:4] == ["sh", "-c", script[2], "bluefire-found-pair"]
+    assert script[4:] == [PASSWORD_LIST, "webadmin", str(entry), transport.found_file(route)]
     done = subprocess.run(
-        [
-            "sh",
-            "-c",
-            runner,
-            "password-list-test",
-            str(credential),
-            "webadmin",
-            "web",
-            str(transport.MAX_PASSWORD_CANDIDATES),
-            "sh",
-            "-c",
-            fake_ssh,
-            "fake-ssh",
-            str(attempts),
-            stderr,
-            str(code),
-        ],
-        capture_output=True,
-        check=False,
-    )
-
-    assert done.returncode == code
-    assert attempts.read_text().splitlines() == ["wrong-password"]
-    assert done.stdout == b""
-    assert done.stderr == stderr.encode()
-    assert b"wrong-password" not in done.stderr
-    assert b"right-password" not in done.stderr
-
-
-def test_password_list_fails_closed_when_missing_or_over_the_bound(tmp_path: Path) -> None:
-    runner = transport.invocation(
-        "attacker-container",
-        parse(contract("password-list")),
-        "step:s02",
-        "/tmp",
-        ("sh", "-c", "true"),
-    ).exec_argv[2]
-    credential = tmp_path / "credentials"
-    credential.write_text("someone:password\n")
-
-    missing = subprocess.run(
-        [
-            "sh",
-            "-c",
-            runner,
-            "password-list-test",
-            str(credential),
-            "webadmin",
-            "web",
-            str(transport.MAX_PASSWORD_CANDIDATES),
-            "sh",
-            "-c",
-            "exit 0",
-        ],
+        [*script[:4], str(credential), "webadmin", str(entry), str(kept)],
         text=True,
         capture_output=True,
         check=False,
     )
+    return done, kept
 
-    credential.write_text(
-        "".join(f"webadmin:synthetic-{number}\n" for number in range(transport.MAX_PASSWORD_CANDIDATES + 1))
-    )
-    too_many = subprocess.run(
-        [
-            "sh",
-            "-c",
-            runner,
-            "password-list-test",
-            str(credential),
-            "webadmin",
-            "web",
-            str(transport.MAX_PASSWORD_CANDIDATES),
-            "sh",
-            "-c",
-            'printf "%s\\n" "webadmin@web: Permission denied (password)." >&2; exit 5',
-        ],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
 
-    assert missing.returncode == 67 and "no entry for webadmin" in missing.stderr
-    assert too_many.returncode == 69 and "too many entries for webadmin" in too_many.stderr
+def test_the_selection_keeps_only_the_found_entrys_password_on_the_source(tmp_path: Path) -> None:
+    listed = "someone:ignored\nwebadmin:first-try\nroot:toor\nwebadmin:the-found-one\nwebadmin:unused\n"
+
+    done, kept = select(tmp_path, listed, 2)
+
+    assert done.returncode == 0 and done.stdout == "" and done.stderr == ""
+    assert kept.read_text() == "the-found-one\n"
+    assert kept.stat().st_mode & 0o777 == 0o600
+    # The engine's command line names the entry's place, never its password.
+    assert "the-found-one" not in transport.select_script(parse(contract("password-list")), 2)
+
+
+def test_the_selection_refuses_a_missing_list_or_entry_and_leaves_no_file(tmp_path: Path) -> None:
+    missing_list, kept = select(tmp_path, None, 1)
+    assert missing_list.returncode == 66 and not kept.exists()
+
+    no_entry, kept = select(tmp_path, "webadmin:only\nsomeone:else\n", 2)
+    assert no_entry.returncode == 67 and "no entry 2 for webadmin" in no_entry.stderr
+    assert not kept.exists()
+
+    no_password, kept = select(tmp_path, "webadmin:\n", 1)
+    assert no_password.returncode == 68 and not kept.exists()
+
+    with pytest.raises(ValueError, match="count from 1"):
+        transport.select_script(parse(contract("password-list")), 0)
+    with pytest.raises(ValueError, match="only a password-list credential"):
+        transport.select_script(parse(), 1)
 
 
 @pytest.mark.parametrize(

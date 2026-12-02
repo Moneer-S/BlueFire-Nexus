@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,16 @@ ALL_CASES = [
         "web_firewall_pl": 1,
         "fail2ban": "off",
         "waf_comparison": False,
+    },
+    {
+        "case": "shop-raised-rules",
+        "route": "shop",
+        "ssh_response": "off",
+        "web_firewall": "detection",
+        "web_firewall_pl": 1,
+        "fail2ban": "off",
+        "waf_comparison": False,
+        "wazuh_raised_rules": "lab/rules/wazuh-raised/raised_rules.xml",
     },
     {
         "case": "ssh-account",
@@ -116,6 +127,8 @@ ACCOUNT_CASES = cases("ssh-account", "both-guards")
 # The four cases that a response ends early, and the two of them that a shared change starts.
 SHORT_CASES = cases("ssh-account", "both-guards", "shop-waf-pl1", "shop-waf-pl2")
 PAIR_CASES = cases("ssh-account", "shop-waf-pl1")
+# The case whose manager loads the raised rules, and the case it is compared with.
+RAISED_RULES_CASES = cases("shop-open", "shop-raised-rules")
 
 
 def workflow(path: Path = WORKFLOW) -> dict:
@@ -320,9 +333,9 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     ]
     defense_gate = named_step(job, "Every defense has a complete or measured incomplete result")["run"]
     recording_gate = named_step(job, "Every step is scored, and the recording plays")["run"]
-    fail2ban_gate = named_step(job, "The stock fail2ban result and ordinary cost were observed")
-    legacy_waf_gate = named_step(job, "The web firewall and its audit evidence were observed")
-    waf_gate = named_step(job, "The WAF level result and ordinary cost were observed")
+    transport_gate = named_step(job, "Later tests reached web through their opened SSH door")["run"]
+    guards_gate = named_step(job, "Each guard is in the manifest with its cost to ordinary work")["run"]
+    summary = named_step(job, "Summary")["run"]
     upload = named_step(job, "Upload the run")["with"]
 
     assert 'echo "OUT=$RUNNER_TEMP/range-one-$CASE"' in install
@@ -335,15 +348,15 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert '--web-firewall-mode "$WEB_FIREWALL"' in run
     assert '--web-firewall-paranoia-level "$WEB_FIREWALL_PL"' in run
     assert '--fail2ban-mode "$FAIL2BAN"' in run
-    assert fail2ban_gate["if"] == "matrix.fail2ban == 'sshd'"
-    assert "range_fail2ban.py \\" in fail2ban_gate["run"]
-    assert '"$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/fail2ban-cost.json"' in fail2ban_gate["run"]
-    assert legacy_waf_gate["if"] == "matrix.waf_comparison == false"
-    assert waf_gate["if"] == "matrix.waf_comparison == true"
-    assert "range_waf_levels.py \\" in waf_gate["run"]
-    assert '"$CASE" "$OUT/run/manifest.json" "$OUT/run" "$OUT/run/waf-level-cost.json"' in waf_gate["run"]
     assert "--build-context range-build" in run
     assert 'range_path_case.py "$CASE" "$OUT/run/manifest.json"' in path_gate
+    assert '"$CASE" "$OUT/run/manifest.json" --transport' in transport_gate
+    assert '"$OUT/run/raw/hosts/web/var/log/auth.log"' in transport_gate
+    assert '"$CASE" "$OUT/run/manifest.json" --guards' in guards_gate
+    # What a guard cost ordinary work is the lab's own measurement, in the manifest and guards.md:
+    # no step of the workflow computes it or writes a cost file.
+    assert "for part in path guards plants activity score defense packets seal; do" in summary
+    assert not [step["name"] for step in job["steps"] if "cost.json" in step.get("run", "")]
     assert '.result == "sealed"' in delivery_gate
     assert ".plants.passed == true" in delivery_gate
     assert ".judged == false" in defense_gate
@@ -366,11 +379,7 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
         "The defense saw every mark and every line, and every plant is in place",
         "Every packet capture is reconciled and bounded",
         "Every job of the ordinary activity ran and reached the archive",
-        "The SSH response and ordinary cost were observed",
-        "The stock fail2ban result and ordinary cost were observed",
-        "The web firewall and its audit evidence were observed",
-        "The WAF level result and ordinary cost were observed",
-        "Ordinary browsing responses and refusals were measured",
+        "Each guard is in the manifest with its cost to ordinary work",
         "Every archived event and alert is an ECS line, and the ordinary day is scored",
         "Every step is scored, and the recording plays",
         "Every defense has a complete or measured incomplete result",
@@ -400,6 +409,64 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert "($phases | length) == 1" in host_gate
     assert "($probes | length) == 3" in host_gate
     assert '| sort) == ["left", "middle", "right"]' in host_gate
+
+
+def test_the_raised_rules_case_is_shop_open_with_one_file_and_is_compared_with_it(tmp_path: Path) -> None:
+    document = workflow()
+    by_name = {item["case"]: item for item in ALL_CASES}
+    stock, raised = by_name["shop-open"], dict(by_name["shop-raised-rules"])
+
+    # The one difference between the two cases is the lab's file of raised rules, which is in the repository.
+    rules_file = raised.pop("wazuh_raised_rules")
+    assert {**raised, "case": "shop-open"} == stock
+    assert (ROOT / rules_file).is_file()
+
+    job = document["jobs"]["range-one"]
+    assert job["env"]["WAZUH_RAISED_RULES"] == "${{ matrix.wazuh_raised_rules }}"
+    for name in ("Render the images", "Run the range"):
+        script = named_step(job, name)["run"]
+        assert (
+            'if [ -n "$WAZUH_RAISED_RULES" ]; then raised=(--wazuh-raised-rules "$WAZUH_RAISED_RULES"); fi'
+            in script
+        )
+        assert '"${raised[@]}"' in script
+    in_place = named_step(
+        job, "The raised Wazuh rules were in place, and the records name the defense for them"
+    )
+    assert in_place["if"] == "matrix.wazuh_raised_rules"
+    assert ".defense.raised_rules.in_place == true" in in_place["run"]
+    # The gate asks that the change was made and named, never that it alerted on anything.
+    assert "alerted" not in in_place["run"] and "outcome" not in in_place["run"]
+
+    compare = document["jobs"]["raised-rules-compare"]
+    assert compare["needs"] == ["select-cases", "range-one"]
+    assert '"case":"shop-open"' in compare["if"] and '"case":"shop-raised-rules"' in compare["if"]
+    downloads = [
+        step["with"]["name"] for step in compare["steps"] if "download-artifact" in step.get("uses", "")
+    ]
+    assert downloads == ["range-one-shop-open-run", "range-one-shop-raised-rules-run"]
+    comparing = named_step(compare, "Compare the two recordings")
+    said = comparing["run"]
+    assert 'bluefire-lab" compare' in said and "--change detectors:pinned --two-runners" in said
+    # With more than one run of each case, its summary names the runs it compared.
+    assert comparing["env"]["REPEATS"] == "${{ needs.select-cases.outputs.repeats }}"
+    assert "compares the first run of shop-open with the first run of shop-raised-rules" in said
+    assert "lab/tests/range_raised_rules.py" in named_step(compare, "Count each run's own alerts")["run"]
+    assert named_step(compare, "Upload the comparison")["with"]["name"] == "range-one-raised-rules-compare"
+
+    # Where a manual run makes each case more than once, the job still finds both cases in the
+    # matrix, and the two names it downloads are those the first run of each case uploads under.
+    assert repeated(tmp_path, RAISED_RULES_CASES, "2").returncode == 0
+    matrix = outputs(tmp_path)["matrix"]
+    assert '"case":"shop-open"' in matrix and '"case":"shop-raised-rules"' in matrix
+    upload = named_step(job, "Upload the run")["with"]["name"]
+    assert [
+        upload.replace("${{ matrix.case }}", entry["case"]).replace(
+            "${{ matrix.run_suffix }}", entry["run_suffix"]
+        )
+        for entry in json.loads(matrix)["include"]
+        if entry["repeat"] == 1
+    ] == downloads
 
 
 def repeated(tmp_path: Path, cases: list[dict], repeats: str) -> subprocess.CompletedProcess[str]:
@@ -534,7 +601,7 @@ def test_the_scoreboard_is_made_from_the_parts_of_a_run_that_selected_every_case
 def test_only_a_run_that_selected_every_case_is_said_to_be_full(
     tmp_path: Path, event_name: str, full: str
 ) -> None:
-    # A file that every case runs through: a push that changes it starts two cases, not all ten.
+    # A file that every case runs through: a push that changes it starts two cases, not all eleven.
     result = run_case_selector(tmp_path, "lab/bluefire_lab/range/engine.py", event_name=event_name)
 
     assert result.returncode == 0, result.stderr
@@ -564,7 +631,7 @@ def test_the_case_job_is_skipped_when_no_case_is_selected() -> None:
     assert jobs["range-one"]["if"] == "needs.select-cases.outputs.any == 'true'"
 
 
-def test_manual_run_selects_all_ten_cases_whatever_changed(tmp_path: Path) -> None:
+def test_manual_run_selects_all_eleven_cases_whatever_changed(tmp_path: Path) -> None:
     result = run_case_selector(tmp_path, "lab/README.md", event_name="workflow_dispatch")
 
     assert result.returncode == 0, result.stderr
@@ -581,6 +648,7 @@ def test_manual_run_selects_all_ten_cases_whatever_changed(tmp_path: Path) -> No
         ("lab/bluefire_lab/range/fail2ban.py", FAIL2BAN_CASES),
         ("lab/bluefire_lab/range/modsecurity.py", SHORT_CASES),
         ("lab/bluefire_lab/range/active_response.py", ACCOUNT_CASES),
+        ("lab/rules/wazuh-raised/raised_rules.xml", RAISED_RULES_CASES),
         ("lab/range/range-one.yaml", PAIR_CASES),
         ("lab/bluefire_lab/range/engine.py", PAIR_CASES),
         (".github/workflows/range-one.yml", PAIR_CASES),
@@ -597,15 +665,16 @@ def test_push_to_main_and_push_to_a_pull_request_select_alike(
 
 
 @pytest.mark.parametrize("event_name", ["pull_request", "push"])
-def test_no_push_selects_all_ten_cases(tmp_path: Path, event_name: str) -> None:
-    # A file of every row that starts a case. The two open cases and the two long firewall
-    # cases are left to a run started by hand.
+def test_no_push_selects_all_eleven_cases(tmp_path: Path, event_name: str) -> None:
+    # A file of every row that starts a case. The open case on the SSH route and the two
+    # long firewall cases are left to a run started by hand.
     result = run_case_selector(
         tmp_path,
         [
             "lab/bluefire_lab/range/fail2ban.py",
             "lab/bluefire_lab/range/modsecurity.py",
             "lab/bluefire_lab/range/active_response.py",
+            "lab/rules/wazuh-raised/raised_rules.xml",
             "lab/bluefire_lab/range/engine.py",
             "lab/range/range-one.yaml",
             ".github/workflows/range-one.yml",
@@ -616,7 +685,14 @@ def test_no_push_selects_all_ten_cases(tmp_path: Path, event_name: str) -> None:
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {
         "include": cases(
-            "ssh-account", "both-guards", "ssh-fail2ban", "shop-fail2ban", "shop-waf-pl1", "shop-waf-pl2"
+            "shop-open",
+            "shop-raised-rules",
+            "ssh-account",
+            "both-guards",
+            "ssh-fail2ban",
+            "shop-fail2ban",
+            "shop-waf-pl1",
+            "shop-waf-pl2",
         )
     }
 
@@ -657,10 +733,11 @@ def test_opened_and_reopened_pull_requests_select_by_the_whole_pull_request(
     [
         "lab/README.md",
         "lab/rules/et-open/SOURCE.md",
+        "lab/rules/wazuh-raised/README.md",
         "lab/tests/test_range_path_case_gate.py",
         [
             "lab/tests/test_range_fail2ban.py",
-            "lab/tests/test_range_waf_levels_gate.py",
+            "lab/tests/test_range_modsecurity.py",
             "lab/tests/conftest.py",
         ],
         "lab/tests/fixtures/range/ecs/run.json",
@@ -706,17 +783,10 @@ def test_push_outside_the_lab_starts_no_case_in_a_pull_request_that_changed_the_
     assert selected_matrix(tmp_path) == {"include": []}
 
 
-@pytest.mark.parametrize(
-    "changed_path",
-    [
-        "lab/bluefire_lab/range/fail2ban.py",
-        "lab/tests/range_fail2ban.py",
-    ],
-)
-def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, changed_path: str) -> None:
+def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
-        changed_path,
+        "lab/bluefire_lab/range/fail2ban.py",
         message="[skip ci] does not skip changed-file selection",
     )
 
@@ -724,19 +794,20 @@ def test_provider_only_push_selects_only_the_two_fail2ban_cases(tmp_path: Path, 
     assert selected_matrix(tmp_path) == {"include": FAIL2BAN_CASES}
 
 
-@pytest.mark.parametrize(
-    "changed_path",
-    [
-        "lab/bluefire_lab/range/modsecurity.py",
-        "lab/tests/range_web_firewall.py",
-        "lab/tests/range_waf_levels.py",
-    ],
-)
-def test_web_firewall_only_push_selects_only_the_four_short_cases(tmp_path: Path, changed_path: str) -> None:
-    result = run_case_selector(tmp_path, changed_path)
+def test_web_firewall_only_push_selects_only_the_four_short_cases(tmp_path: Path) -> None:
+    result = run_case_selector(tmp_path, "lab/bluefire_lab/range/modsecurity.py")
 
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {"include": SHORT_CASES}
+
+
+def test_every_single_file_that_the_table_names_exists() -> None:
+    # A row that still names a removed file is the next contributor's wrong example.
+    table = case_selector_source().split("table = (", 1)[1].split("if not {case for row in table", 1)[0]
+    named = re.findall(r'"((?:lab|\.github)/[^"*]+)"', table)
+
+    assert "lab/bluefire_lab/range/fail2ban.py" in named and "lab/range/seal-check.yaml" in named
+    assert [name for name in named if not (ROOT / name).is_file()] == []
 
 
 @pytest.mark.parametrize(
@@ -751,6 +822,25 @@ def test_account_response_only_push_selects_only_its_two_cases(tmp_path: Path, c
 
     assert result.returncode == 0, result.stderr
     assert selected_matrix(tmp_path) == {"include": ACCOUNT_CASES}
+
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [
+        "lab/rules/wazuh-raised/raised_rules.xml",
+        "lab/tests/range_raised_rules.py",
+    ],
+)
+def test_raised_rules_only_push_selects_the_case_and_the_case_it_is_compared_with(
+    tmp_path: Path, changed_path: str
+) -> None:
+    result = run_case_selector(tmp_path, changed_path)
+
+    assert result.returncode == 0, result.stderr
+    assert selected_matrix(tmp_path) == {"include": RAISED_RULES_CASES}
+    # Both names are in the matrix as the comparison job looks for them.
+    matrix = (tmp_path / "output.txt").read_text(encoding="utf-8")
+    assert '"case":"shop-open"' in matrix and '"case":"shop-raised-rules"' in matrix
 
 
 def test_moved_file_counts_under_both_of_its_names(tmp_path: Path) -> None:
@@ -768,7 +858,7 @@ def test_moved_file_counts_under_both_of_its_names(tmp_path: Path) -> None:
 def test_provider_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
-        "lab/tests/range_fail2ban.py",
+        "lab/bluefire_lab/range/fail2ban.py",
         prior_changed_path="lab/bluefire_lab/range/build.py",
     )
 
@@ -794,7 +884,7 @@ def test_push_with_shared_and_provider_changes_adds_the_cases_of_both(tmp_path: 
 def test_waf_gate_followup_uses_only_the_latest_synchronize_push_delta(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
-        "lab/tests/range_waf_levels.py",
+        "lab/bluefire_lab/range/modsecurity.py",
         prior_changed_path="lab/bluefire_lab/range/engine.py",
     )
 
@@ -806,7 +896,7 @@ def test_mixed_provider_groups_add_the_cases_of_both(tmp_path: Path) -> None:
     result = run_case_selector(
         tmp_path,
         [
-            "lab/tests/range_waf_levels.py",
+            "lab/bluefire_lab/range/modsecurity.py",
             "lab/bluefire_lab/range/fail2ban.py",
         ],
     )

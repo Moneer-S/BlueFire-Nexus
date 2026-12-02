@@ -70,6 +70,113 @@ def test_fail2ban_proof_binds_the_closed_window_and_exact_ssh_identity() -> None
     assert proof.evidence[0]["response_id"] == "fail2ban-sshd"
 
 
+GUESSING_DENIAL = {
+    "phase": "step",
+    "target_host": "web",
+    "target_port": 22,
+    "reason": "connection-refused",
+    "refused_connections": 467,
+}
+FAILED_LOGIN = {"time": "2026-12-01T18:36:57.312773+00:00", "raw": {"host": "web", "line": 101}}
+
+
+def guessing_proof(receipt: dict, returned) -> block_proof.BlockProof | None:
+    class Run:
+        def fail2ban_cursor(self, **_identity):
+            return {"journal_cursor": "s=41"}
+
+        def fail2ban_finish(self, _cursor):
+            return None
+
+        def fail2ban_proof(self, _cursor, **identity):
+            assert identity["ssh_denial"] == receipt
+            return returned(identity["ssh_denial"])
+
+    request = {**SSH_REQUEST, "id": "s01", "_ssh_denial": receipt}
+    provider = block_proof.for_run(Run())
+    assert provider is not None
+    cursor = provider.finish("fail2ban-sshd", request, provider.before("fail2ban-sshd", request))
+    return provider.after("fail2ban-sshd", request, cursor)
+
+
+def test_a_guessing_tests_count_of_refused_connections_proves_its_block_in_plain_words() -> None:
+    proof = guessing_proof(
+        GUESSING_DENIAL,
+        lambda denial: {
+            "response_id": "fail2ban-sshd",
+            "ssh_denial": {**denial, "failed_login": FAILED_LOGIN},
+        },
+    )
+
+    assert proof is not None and proof.result == "pass"
+    assert proof.basis == (
+        "fail2ban's own log shows it banned the attacker's address during the guessing; web refused the "
+        "test's next 467 connections and accepted no password from that address"
+    )
+    # The runtime may add the raw line of one refused login, and nothing else, to the receipt.
+    assert proof.evidence[0]["ssh_denial"] == {**GUESSING_DENIAL, "failed_login": FAILED_LOGIN}
+    changed = guessing_proof(
+        GUESSING_DENIAL,
+        lambda denial: {"response_id": "fail2ban-sshd", "ssh_denial": {**denial, "refused_connections": 1}},
+    )
+    extra = guessing_proof(
+        GUESSING_DENIAL,
+        lambda denial: {"response_id": "fail2ban-sshd", "ssh_denial": {**denial, "exit_code": 255}},
+    )
+    assert changed is not None and changed.result == "error"
+    assert extra is not None and extra.result == "error"
+
+
+def test_a_guessing_test_that_waited_until_the_time_limit_proves_its_block_in_plain_words() -> None:
+    waiting = {**GUESSING_DENIAL, "reason": "ended-by-time-limit", "refused_connections": 0}
+
+    proof = guessing_proof(waiting, lambda denial: {"response_id": "fail2ban-sshd", "ssh_denial": denial})
+
+    assert proof is not None and proof.result == "pass"
+    assert proof.basis == (
+        "fail2ban's own log shows it banned the attacker's address during the guessing; the test was "
+        "still waiting when the lab's time limit ended it, web refused a new connection from that "
+        "address and accepted no password from it"
+    )
+    assert proof.evidence[0]["ssh_denial"] == waiting
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {**GUESSING_DENIAL, "refused_connections": 0},
+        {**GUESSING_DENIAL, "reason": "ended-by-time-limit"},
+        {**GUESSING_DENIAL, "reason": "timeout", "refused_connections": 0},
+        {**GUESSING_DENIAL, "refused_connections": True},
+        {**GUESSING_DENIAL, "phase": "prerequisite"},
+        {**GUESSING_DENIAL, "target_host": "build"},
+        {**GUESSING_DENIAL, "exit_code": 255},
+    ],
+)
+def test_a_guessing_receipt_without_a_refused_connection_to_web_never_reaches_the_runtime(receipt) -> None:
+    def unreachable(_denial):
+        raise AssertionError("a malformed receipt must not reach the runtime proof")
+
+    request = {**SSH_REQUEST, "id": "s01", "_ssh_denial": receipt}
+    provider = block_proof.for_run(
+        type(
+            "Run",
+            (),
+            {
+                "fail2ban_cursor": lambda self, **_: {"journal_cursor": "s=41"},
+                "fail2ban_finish": lambda self, _cursor: None,
+                "fail2ban_proof": lambda self, _cursor, **_: unreachable(None),
+            },
+        )()
+    )
+    assert provider is not None
+    cursor = provider.finish("fail2ban-sshd", request, provider.before("fail2ban-sshd", request))
+
+    proof = provider.after("fail2ban-sshd", request, cursor)
+
+    assert proof is not None and proof.result == "fail"
+
+
 def test_fail2ban_denial_without_the_runtime_proof_hook_is_rejected() -> None:
     class Run:
         def fail2ban_cursor(self, **_identity):

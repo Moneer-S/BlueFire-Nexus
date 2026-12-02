@@ -234,10 +234,11 @@ def net_up(scope: list[str], gateway_port: int = GATEWAY_PORT) -> None:
     docker_rule("-I")
 
 
-def join_container(container: str) -> None:
+def join_container(container: str) -> str:
     """Give the box its way to the targets: a container that stands on their network gets a
     second port on the box's bridge and passes the box's packets on under its own address.
-    It passes on only what the box started, and the answers to it."""
+    It passes on only what the box started, and the answers to it. Returns what the
+    container's forwarding setting was, for `leave_container` to put back."""
 
     pid = run(["docker", "inspect", "--format", "{{.State.Pid}}", container]).stdout.strip()
     inside = ["nsenter", "--target", pid, "--net"]
@@ -247,8 +248,25 @@ def join_container(container: str) -> None:
     run(["ip", "link", "set", VETH_PEER, "netns", pid], root=True)
     run([*inside, "ip", "address", "add", f"{VIA_IP}/{PREFIX}", "dev", VETH_PEER], root=True)
     run([*inside, "ip", "link", "set", VETH_PEER, "up"], root=True)
-    run([*inside, "sysctl", "-q", "-w", "net.ipv4.ip_forward=1"], root=True)
+    # The rules first, and forwarding last: nothing is passed on before the rules are there.
     run([*inside, "nft", "-f", "-"], root=True, text=WAY_RULES)
+    forwarding = run([*inside, "sysctl", "-n", "net.ipv4.ip_forward"], root=True).stdout.strip()
+    run([*inside, "sysctl", "-q", "-w", "net.ipv4.ip_forward=1"], root=True)
+    return forwarding
+
+
+def leave_container(container: str, forwarding: str | None) -> None:
+    """Take back what `join_container` changed in a container that outlives the run: its
+    forwarding setting as it was, and the rules. Its port goes when the box's bridge does.
+    A range checks, after its attacker has left, that none of its hosts forwards packets."""
+
+    pid = run(["docker", "inspect", "--format", "{{.State.Pid}}", container], check=False).stdout.strip()
+    if not pid.isdigit() or pid == "0":
+        return
+    inside = ["nsenter", "--target", pid, "--net"]
+    if forwarding in ("0", "1"):
+        run([*inside, "sysctl", "-q", "-w", f"net.ipv4.ip_forward={forwarding}"], root=True, check=False)
+    run([*inside, "nft", "delete", "table", "ip", f"{TABLE}_way"], root=True, check=False)
 
 
 def dropped_packets() -> int:
@@ -830,11 +848,12 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
     `work`. It ends well when the box was closed and, for the stand-in, the gateway held."""
 
     running: list = []
+    forwarding = None
     net_down()
     try:
         scope = handoff["scope"]
         net_up(parse_scope("\n".join(scope.values())))
-        join_container(handoff["via_container"])
+        forwarding = join_container(handoff["via_container"])
         running.append(subprocess.Popen(
             ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host"]))
         cap = float(handoff.get("cap_usd", STANDIN_CAP))
@@ -898,9 +917,7 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
     finally:
         for process in running:
             process.kill()
-        pid = run(["docker", "inspect", "--format", "{{.State.Pid}}", handoff["via_container"]], check=False).stdout.strip()
-        if pid.isdigit() and pid != "0":
-            run(["nsenter", "--target", pid, "--net", "nft", "delete", "table", "ip", f"{TABLE}_way"], root=True, check=False)
+        leave_container(handoff["via_container"], forwarding)
         net_down()
 
 
