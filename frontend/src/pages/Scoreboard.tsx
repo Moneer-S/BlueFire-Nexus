@@ -1,6 +1,6 @@
 // The scoreboard page: the cases of one CI run of a range side by side, read
 // from the one scoreboard file that ships with BlueFire. First the guards: one
-// band per guard, and in it one small map per way in, with the attacker on the
+// band per guard as it was set, and in it one small map per way in, with the attacker on the
 // left, its goal on the right, the two ways in as two lanes, and the stop drawn
 // on the lane where it happened; beside the map, whether the attacker reached
 // its goal and what the guard cost ordinary work, in the same size. Then the
@@ -120,7 +120,8 @@ function Band({ board, row, kept }: { board: Scoreboard; row: GuardRow; kept: Ke
   return <article className={`sb-band${row.guards.length ? "" : " is-open"}`}>
     <header className="sb-band-guard">
       <p className="sb-label">{row.guards.length > 1 ? "Guards" : "Guard"}</p>
-      <h3>{row.name}</h3>
+      {/* Two bands whose guards have the same names say what tells them apart. */}
+      <h3>{row.name}{row.tag ? <span className="sb-band-tag">, {row.tag}</span> : null}</h3>
       {row.guards.map((guard) => guard.plain ? <p key={guard.name ?? guard.id} className="sb-guard-plain">{guard.plain}</p> : null)}
       {row.guards.length === 0 ? <p className="sb-guard-plain">Nothing in the network was set to stop the attacker. Every guard is measured against these runs.</p> : null}
     </header>
@@ -226,7 +227,7 @@ function PathMap({ board, kase, run, linked }: { board: Scoreboard; kase: BoardC
           const guard = cell.state === "blocked" ? leg?.stop?.guard : null;
           const title = stepTitle(board, cell.id);
           const node = <g className={`sb-node is-${word.replaceAll(" ", "-")}`}>
-            <title>{cell.number === null ? `A planned step at ${inSentence(stage.title)}${title ? `, ${title}` : ""}: not reached` : `Step ${cell.number}${title ? `, ${title}` : ""}: ${word}`}</title>
+            <title>{cell.number === null ? `A planned step at ${inSentence(stage.title)}${title ? `, ${title}` : ""}: not reached` : `Step ${cell.number} at ${inSentence(stage.title)}${title ? `, ${title}` : ""}: ${word}`}</title>
             {cell.state === "blocked" ? <>
               <circle className="sb-node-halo" cx={cx} cy={y} r="13" />
               <path className="sb-node-bar" d={`M ${cx - 14} ${y - 12} L ${cx - 14} ${y + 12}`} />
@@ -275,9 +276,13 @@ function Door({ board, kase, kept }: { board: Scoreboard; kase: BoardCase; kept:
   </div>;
 }
 
-/** A change to one defense that was run for real, beside the defense it changed: before and after, each run by itself. */
+/**
+ * A change to one defense that was run for real, beside the defense it changed: before and after, each run by itself,
+ * then where the runs with the change differed, as a case's band and a door say it.
+ */
 function Change({ view, kept }: { view: ChangeView; kept: Kept }) {
   const sides = [...view.before.map((side) => ({ side, word: "Before" })), ...view.after.map((side) => ({ side, word: "After" }))];
+  const differed = view.kase.runs.length > 1 ? repeatsWords(view.kase).lines : [];
   return <div className="sb-change">
     <p className="sb-label">A change to this defense, run for real</p>
     <p className="sb-change-what">{view.plain}</p>
@@ -298,6 +303,7 @@ function Change({ view, kept }: { view: ChangeView; kept: Kept }) {
         <td className="is-cost"><span className={side.ordinary ? "sb-change-cost" : "sb-change-cost is-zero"}>{side.ordinary === null ? NOT_MEASURED : unitWords(side.unit, side.ordinary)}</span></td>
       </tr>)}</tbody>
     </table>
+    {differed.map((line, index) => <p key={index} className={`sb-change-note${line.minor ? " is-minor" : ""}`}>{line.text}</p>)}
   </div>;
 }
 
@@ -333,25 +339,38 @@ function PriceTable({ list, run, defense, kept, several }: { list: PriceList; ru
   const planned = run.steps.length;
   // A bar is as long as its row's share of this scale's costliest setting, and never full for fewer than 100: 2 must not look like 4,131.
   const most = Math.max(100, ...list.rows.map((row) => row.ordinary));
-  return <table className="sb-prices">
-    <caption>{several ? `${list.scale.title}: ` : ""}the bar, the steps that alert at it, and the {unitNoun(list.scale.unit)} the ordinary day raised at it</caption>
-    <thead><tr>
-      <th scope="col">{several ? list.scale.title : "The bar"}</th>
-      <th scope="col">Steps, bright where one begins to alert</th>
-      <th scope="col" className="is-number">Alerting</th>
-      <th scope="col" className="is-cost">{unitNoun(list.scale.unit)} on ordinary work</th>
-    </tr></thead>
-    <tbody>{list.rows.map((row) => <tr key={row.key} className={row.shipped ? "is-shipped" : ""}>
-      <th scope="row">{row.label}</th>
-      <td><span className="sb-strip">{run.steps.map((step, index) => {
-        const number = index + 1;
-        const state = row.begin.includes(number) ? "begins" : row.alerting.includes(number) ? "alerting" : "quiet";
-        const words = state === "begins" ? `Step ${number} begins to alert at this bar` : state === "alerting" ? `Step ${number} alerts at this bar` : `Step ${number} does not alert at this bar`;
-        return state === "begins" ? <Moment key={step.id} run={run} kept={kept} to={stepMoment(run, step.id, defense.id)} className="sb-chip is-begins"><span title={words}>{number}</span></Moment>
-          : <span key={step.id} className={`sb-chip is-${state}`} title={words}>{number}</span>;
-      })}</span></td>
-      <td className="is-number">{row.alerting.length} of {planned}</td>
-      <td className="is-cost"><b className={row.ordinary ? "" : "is-zero"}>{count(row.ordinary)}</b><i><u style={{ width: `${(100 * row.ordinary) / most}%` }} /></i></td>
-    </tr>)}</tbody>
-  </table>;
+  // With several scales, a step lights where this scale's rules first reach it, and alerts on every row where another scale alerts on it as shipped.
+  const onScale = several ? " on this scale" : "";
+  const reached = new Map<number, number>();
+  list.rows.forEach((row, index) => { for (const number of row.begin) if (!reached.has(number)) reached.set(number, index); });
+  /** Why a step alerts at a row where this scale has not reached it: another of the defense's scales alerts on it as shipped. */
+  const elsewhere = (number: number, index: number) => {
+    const other = list.elsewhere.get(number);
+    return other && (reached.get(number) ?? Infinity) > index ? `, by its ${other.title} as shipped` : "";
+  };
+  return <>
+    <table className="sb-prices">
+      <caption>{several ? `${list.scale.title}: ` : ""}the bar, the steps that alert at it, and the {unitNoun(list.scale.unit)} the ordinary day raised at it</caption>
+      <thead><tr>
+        <th scope="col">{several ? list.scale.title : "The bar"}</th>
+        <th scope="col">Steps, bright where one begins to alert{onScale}</th>
+        <th scope="col" className="is-number">Alerting</th>
+        <th scope="col" className="is-cost">{unitNoun(list.scale.unit)} on ordinary work</th>
+      </tr></thead>
+      <tbody>{list.rows.map((row, at) => <tr key={row.key} className={row.shipped ? "is-shipped" : ""}>
+        <th scope="row">{row.label}</th>
+        <td><span className="sb-strip">{run.steps.map((step, index) => {
+          const number = index + 1;
+          const state = row.begin.includes(number) ? "begins" : row.alerting.includes(number) ? "alerting" : "quiet";
+          const words = state === "begins" ? `Step ${number} begins to alert${onScale} at this bar` : state === "alerting" ? `Step ${number} alerts at this bar${elsewhere(number, at)}`
+            : list.untold.includes(number) ? `Step ${number}: the file does not say whether this scale matched it` : `Step ${number} does not alert at this bar`;
+          return state === "begins" ? <Moment key={step.id} run={run} kept={kept} to={stepMoment(run, step.id, defense.id)} className="sb-chip is-begins"><span title={words}>{number}</span></Moment>
+            : <span key={step.id} className={`sb-chip is-${state}`} title={words}>{number}</span>;
+        })}</span></td>
+        <td className="is-number">{row.alerting.length} of {planned}</td>
+        <td className="is-cost"><b className={row.ordinary ? "" : "is-zero"}>{count(row.ordinary)}</b><i><u style={{ width: `${(100 * row.ordinary) / most}%` }} /></i></td>
+      </tr>)}</tbody>
+    </table>
+    {list.untold.length ? <p className="sb-price-note">{list.scale.title}: the file does not say whether {list.untold.length === 1 ? "step" : "steps"} {stepsWords(list.untold)} matched at any level here. It gives each step only its most severe match, which was on another scale.</p> : null}
+  </>;
 }

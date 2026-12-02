@@ -78,6 +78,7 @@
 .sb-band { display: grid; grid-template-columns: 216px repeat(2, minmax(0, 1fr)); gap: 0 26px; padding: 9px 0 10px; border-top: 1px solid var(--sb-line); }
 .sb-band-guard h3 { margin: 3px 0 5px; font-size: 15.5px; font-weight: 650; line-height: 1.25; letter-spacing: -0.01em; text-wrap: balance; }
 .sb-band.is-open .sb-band-guard h3 { color: var(--sb-muted-strong); }
+.sb-band-tag { color: var(--sb-muted-strong); font-weight: 500; }
 .sb-guard-plain { margin: 0 0 4px; color: var(--sb-muted); font-size: 12px; line-height: 1.35; }
 .sb-case { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 0 16px; min-width: 0; }
 .sb-case.is-absent { display: block; }
@@ -190,6 +191,9 @@
 .sb-change-run b { color: var(--sb-text); font-weight: 650; }
 .sb-change-cost { color: var(--sb-amber-soft); font-weight: 700; }
 .sb-change-cost.is-zero { color: var(--sb-muted-strong); font-weight: 400; }
+/* Where the runs with the change differed, as a door's head says it of the runs without. */
+.sb-change-note { margin: 5px 0 0; color: var(--sb-text-soft); font-size: 12.5px; overflow-wrap: anywhere; }
+.sb-change-note.is-minor { color: var(--sb-muted); font-size: 11.5px; }
 .sb-left-out { margin: 0; padding-left: 18px; color: var(--sb-muted-strong); font-size: 13px; }
 
 /* A laptop's width: the second run of a band goes under the first. */

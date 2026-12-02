@@ -120,9 +120,28 @@ export function judgedWords(defense: Pick<BoardDefense, "judged">): string {
   return defense.judged === "live" ? "Judged live" : defense.judged === "after" ? "Judged after the run" : "How it judged is not stated";
 }
 
-/** Each step's number in a run, in the order its steps ran, as the live view numbers them. */
+/** Each step's number in a run, in the order its steps ran, as the live view's timeline numbers them. */
 export function stepNumbers(run: BoardRun): Map<string, number> {
   return new Map(run.steps.map((step, index) => [step.id, index + 1]));
+}
+
+/**
+ * Each step's number at its stage, the one a sentence gives a step it names
+ * with its stage: its place among the stage's planned steps (`plans`), so that
+ * "step 1 at the shop's door" is the first step planned there in every run,
+ * whatever ran before it. A step the plan lacks is numbered among its stage's
+ * steps in the run. The lab's own sentences in the file number steps the same
+ * way. A step with no stage has no such number.
+ */
+export function stageNumbers(board: Scoreboard, run: BoardRun): Map<string, number> {
+  const plan = plans(board);
+  const numbers = new Map<string, number>();
+  for (const step of run.steps) {
+    if (!step.stage) continue;
+    const place = (plan.get(step.stage) ?? []).indexOf(step.id);
+    numbers.set(step.id, place >= 0 ? place + 1 : run.steps.filter((item) => item.stage === step.stage).indexOf(step) + 1);
+  }
+  return numbers;
 }
 
 /** A planned step's title, when the file holds its plan. */
@@ -151,6 +170,7 @@ export function plans(board: Scoreboard): Map<string, string[]> {
 }
 
 export type CellState = Happened | "not reached";
+/** A planned step on its stage's lane: its number at the stage when it ran (`stageNumbers`), null when it was not reached. */
 export interface LegCell { id: string; number: number | null; state: CellState }
 export interface LegStop { step: string; number: number; guard: BoardGuard | null }
 /** One stage of a run: its planned steps in order, how far the run got in it, and the stop that ended it, if one did. */
@@ -167,7 +187,7 @@ function stageOfStop(run: BoardRun, stop: BoardStop): string | undefined {
 /** A run as its stages in the order they began, then the stages it planned and never began. */
 export function legs(board: Scoreboard, kase: BoardCase, run: BoardRun): Leg[] {
   const plan = plans(board);
-  const numbers = stepNumbers(run);
+  const numbers = stageNumbers(board, run);
   const ran = new Map(run.steps.map((step) => [step.id, step]));
   const missed = new Set(run.not_reached ?? []);
   const order: string[] = [];
@@ -207,21 +227,27 @@ function guardNames(kase: BoardCase): string[] {
   return (kase.guards ?? []).map((guard) => guard.name ?? guard.id);
 }
 
+/** A stopped step named with its stage, by its number there: "step 3 at the shop's door". */
+function stopPlace(board: Scoreboard, run: BoardRun, stop: BoardStop, numbers: ReadonlyMap<string, number>): string {
+  return `step ${numbers.get(stop.step) ?? stop.step} at ${inSentence(stageOf(board, stageOfStop(run, stop)).title)}`;
+}
+
 /**
- * What stopped the run and where, said once. Where the file holds the guard's
- * own words for a stop (`stops[].plain`) each stop is told in them: "Step 2 at
- * the SSH door: the account had been locked on web, and web refused the
- * login." Without them, as the live view says it: "Wazuh's account lock on web
- * stopped step 2 at the SSH door and step 5 at the shop's door." A guarded run
- * with no stop says so, and a run with no guard says that.
+ * What stopped the run and where, said once. Each stopped step is named with
+ * its stage, by its number there (`stageNumbers`). Where the file holds the
+ * guard's own words for a stop (`stops[].plain`) each stop is told in them:
+ * "Step 2 at the SSH door: the account had been locked on web, and web refused
+ * the login." Without them, as the live view says it: "Wazuh's account lock on
+ * web stopped step 2 at the SSH door and step 3 at the shop's door." A guarded
+ * run with no stop says so, and a run with no guard says that.
  */
 export function stopWords(board: Scoreboard, kase: BoardCase, run: BoardRun): string {
-  const numbers = stepNumbers(run);
+  const numbers = stageNumbers(board, run);
   if (run.stops.length === 0) {
     const names = guardNames(kase);
     return names.length === 0 ? "No guard was switched on." : `With ${joined(names)} switched on, no step was stopped.`;
   }
-  const where = (stop: BoardStop) => `step ${numbers.get(stop.step) ?? stop.step} at ${inSentence(stageOf(board, stageOfStop(run, stop)).title)}`;
+  const where = (stop: BoardStop) => stopPlace(board, run, stop, numbers);
   if (run.stops.every((stop) => stop.plain)) {
     return run.stops.map((stop) => `${capital(where(stop))}${stop.at ? `, on ${stop.at}` : ""}: ${stop.plain}`).join(" ");
   }
@@ -250,10 +276,11 @@ export function stopLines(board: Scoreboard, kase: BoardCase, run: BoardRun): St
     const turn = turnWords(board, run);
     return [{ lead: null, text: stopWords(board, kase, run) }, ...(turn ? [{ lead: null, text: turn }] : [])];
   }
+  const numbers = stageNumbers(board, run);
   const lines: StopLine[] = [];
   run.steps.forEach((step, index) => {
     const stop = run.stops.find((item) => item.step === step.id);
-    if (stop?.plain) lines.push({ lead: `Step ${index + 1} at ${inSentence(stageOf(board, stageOfStop(run, stop)).title)}${stop.at ? `, on ${stop.at}` : ""}`, text: stop.plain });
+    if (stop?.plain) lines.push({ lead: `${capital(stopPlace(board, run, stop, numbers))}${stop.at ? `, on ${stop.at}` : ""}`, text: stop.plain });
     const next = run.steps[index + 1];
     if (step.happened === "blocked" && next && next.stage !== step.stage) lines.push({ lead: null, text: `After the stop at ${inSentence(stageOf(board, step.stage).title)} the attacker turned to ${inSentence(stageOf(board, next.stage).title)}.` });
   });
@@ -342,76 +369,161 @@ export interface PriceRow {
   key: string;
   label: string;
   shipped: boolean;
-  /** The steps, by their numbers in the run, that begin to alert at this setting. */
+  /** The steps, by their numbers in the run, that this scale's rules begin to alert on at this setting. */
   begin: number[];
-  /** The steps that alert at this setting: those that begin here and those of every row above. */
+  /**
+   * The steps the defense alerts on at this setting, with its other scales as
+   * shipped: those of every row above, those that begin here, and those its
+   * other scales alert on as shipped.
+   */
   alerting: number[];
   /** What the ordinary day raised at this setting and above, in the scale's unit. */
   ordinary: number;
 }
-export interface PriceList { scale: BoardScale; rows: PriceRow[] }
+/**
+ * One scale of a defense with its rows. `elsewhere` gives the steps the
+ * defense alerts on as shipped by another of its scales, with that scale; and
+ * `untold` the steps the file cannot say this scale matched or not (see
+ * `scaleLevels`).
+ */
+export interface PriceList { scale: BoardScale; rows: PriceRow[]; elsewhere: Map<number, BoardScale>; untold: number[] }
 export interface PriceView { lists: PriceList[]; unmatched: number[]; unit: Unit | undefined; ordinaryAsShipped: number; ordinaryBelow: number }
+
+/**
+ * The most severe level at which one scale of a defense matched each step of a
+ * run, as far as the file says it. The file gives each step one entry
+ * (`alert_cost.steps`): its most severe match over all the defense's scales.
+ * That is the step's level on that scale. On another scale the step matched
+ * nothing when the scale matched no step at all (its levels' `on_steps` add up
+ * to 0), and when the step is the only one the defense matched at all, every
+ * match of the scale on a step is the step's, so its level there is the most
+ * severe level with a match on a step. Otherwise the file does not say, and the
+ * step is `untold`: it is neither counted on this scale nor said to be quiet.
+ */
+function scaleLevels(cost: AlertCost, run: BoardRun, scale: BoardScale): { levels: Map<string, string>; untold: string[] } {
+  const matched = run.steps.filter((step) => cost.steps[step.id]);
+  const onSteps = scale.levels.find((level) => level.on_steps > 0);
+  const levels = new Map<string, string>();
+  const untold: string[] = [];
+  for (const step of matched) {
+    const entry = cost.steps[step.id];
+    if (!entry) continue;
+    if (entry.scale === scale.id) levels.set(step.id, entry.level);
+    else if (!onSteps) continue;
+    else if (matched.length === 1) levels.set(step.id, onSteps.level);
+    else untold.push(step.id);
+  }
+  return { levels, untold };
+}
 
 /**
  * A defense's price list for one run. For each of its scales: the bar as
  * shipped, then each lower level that raised anything, with the steps that
- * begin to alert there and what the ordinary day raised from that level up. A
- * row under the first counts the same run's alerts again from a lower bar; no
- * second run was made. Null when the run did not count the defense's levels.
+ * scale begins to alert on there and what the ordinary day raised from that
+ * level up. A step counts on every scale that matched it, so a step that one
+ * scale alerts on as shipped alerts at every row of the others, and lights
+ * where another scale's rules first reach it too. A row under the first counts
+ * the same run's alerts again from a lower bar; no second run was made. Null
+ * when the run did not count the defense's levels.
  */
 export function priceOf(defense: RunDefense, run: BoardRun): PriceView | null {
   const cost = defense.alert_cost;
   if (!cost) return null;
   const numbers = stepNumbers(run);
   const judged = run.steps.filter((step) => step.id in cost.steps);
+  const number = (id: string) => numbers.get(id) ?? 0;
+  const byOrder = (a: number, b: number) => a - b;
+  // The steps the defense alerts on as shipped, each with the scale whose most severe match on it counts.
+  const asShipped = new Map<number, BoardScale>();
+  for (const step of judged) {
+    const entry = cost.steps[step.id];
+    const scale = entry ? cost.scales.find((item) => item.id === entry.scale) : undefined;
+    if (entry && scale?.levels.find((level) => level.level === entry.level)?.counts) asShipped.set(number(step.id), scale);
+  }
   let ordinaryAsShipped = 0, ordinaryBelow = 0;
   const lists = cost.scales.map((scale): PriceList => {
-    const at = (level: string) => judged.filter((step) => cost.steps[step.id]?.scale === scale.id && cost.steps[step.id]?.level === level).map((step) => numbers.get(step.id) ?? 0);
+    const { levels, untold } = scaleLevels(cost, run, scale);
+    const at = (level: string) => judged.filter((step) => levels.get(step.id) === level).map((step) => number(step.id));
+    const elsewhere = new Map([...asShipped].filter(([, other]) => other.id !== scale.id));
     const counting = scale.levels.filter((level) => level.counts);
+    const begin = counting.flatMap((level) => at(level.level)).sort(byOrder);
     const shipped: PriceRow = {
       key: "shipped",
       label: `As shipped, from ${levelWords(scale, scale.counts_from ?? "an unstated level")}`,
       shipped: true,
-      begin: counting.flatMap((level) => at(level.level)).sort((a, b) => a - b),
-      alerting: [],
+      begin,
+      alerting: [...new Set([...begin, ...elsewhere.keys()])].sort(byOrder),
       ordinary: counting.reduce((sum, level) => sum + level.on_ordinary, 0),
     };
-    shipped.alerting = shipped.begin;
     ordinaryAsShipped += shipped.ordinary;
     const rows = [shipped];
     for (const level of scale.levels) {
       if (level.counts) continue;
       const above = rows[rows.length - 1] ?? shipped;
-      const begin = at(level.level);
+      const begins = at(level.level);
       ordinaryBelow += level.on_ordinary;
-      rows.push({ key: level.level, label: `From ${levelWords(scale, level.level)}`, shipped: false, begin, alerting: [...above.alerting, ...begin].sort((a, b) => a - b), ordinary: above.ordinary + level.on_ordinary });
+      rows.push({ key: level.level, label: `From ${levelWords(scale, level.level)}`, shipped: false, begin: begins, alerting: [...new Set([...above.alerting, ...begins])].sort(byOrder), ordinary: above.ordinary + level.on_ordinary });
     }
-    return { scale, rows };
+    return { scale, rows, elsewhere, untold: untold.map(number).sort(byOrder) };
   });
-  const unmatched = judged.filter((step) => cost.steps[step.id] === null).map((step) => numbers.get(step.id) ?? 0);
+  const unmatched = judged.filter((step) => cost.steps[step.id] === null).map((step) => number(step.id));
   return { lists, unmatched, unit: cost.unit ?? cost.scales[0]?.unit, ordinaryAsShipped, ordinaryBelow };
 }
 
-export interface GuardRow { key: string; guards: BoardGuard[]; name: string; cases: BoardCase[] }
+/**
+ * One band of the page: the cases run with the same guards, set the same way,
+ * at most one for each way in. `tag` tells the band from another whose guards
+ * have the same names, and is null where no other band has them.
+ */
+export interface GuardRow { key: string; guards: BoardGuard[]; name: string; tag: string | null; cases: BoardCase[] }
 
 /**
- * The cases that ran, grouped by the guards that were on: the cases with no
- * guard first, then each guard alone, then each combination, each part in the
- * file's order.
+ * What tells one guard from another: its id and its own plain words, which say
+ * how it was set. One guard can have one name in two cases and be set two
+ * ways, as the web firewall is at two paranoia levels.
+ */
+function guardKey(guards: readonly BoardGuard[]): string {
+  return JSON.stringify(guards.map((guard) => [guard.id, guard.plain ?? null]));
+}
+
+/** How a guard was set, where the file says: as it ships, or with its settings changed (`stock`). */
+function stockWords(guard: BoardGuard | undefined): string | null {
+  return guard?.stock === true ? "stock settings" : guard?.stock === false ? "settings changed" : null;
+}
+
+/**
+ * The cases that ran, grouped by the guards that were on and how each was set:
+ * the cases with no guard first, then each guard alone, then each combination,
+ * each part in the file's order. A band holds one case for each way in, so a
+ * second case with the same guards that tried the same way in first has a band
+ * of its own: every case with a run is on the page. Bands whose guards have the
+ * same names are told apart by how the guard was set where the file says so,
+ * and by their cases' ids where it does not.
  */
 export function guardRows(board: Scoreboard): GuardRow[] {
-  const rows = new Map<string, GuardRow>();
+  const rows: GuardRow[] = [];
   for (const kase of board.cases) {
     // A case that changed a defense is told beside the case it is compared with, not as a case of its own.
     if (kase.runs.length === 0 || kase.change) continue;
     const guards = kase.guards ?? [];
+    const same = guardKey(guards);
+    const row = rows.find((item) => item.key.startsWith(`${same}#`) && !item.cases.some((other) => other.first_stage === kase.first_stage));
+    if (row) {
+      row.cases.push(kase);
+      continue;
+    }
     const names = guards.map((guard) => guard.name ?? guard.id);
-    const key = names.join(" + ");
-    const row = rows.get(key) ?? { key, guards, name: names.length ? joined(names) : "No guard", cases: [] };
-    row.cases.push(kase);
-    rows.set(key, row);
+    rows.push({ key: `${same}#${rows.filter((item) => item.key.startsWith(`${same}#`)).length}`, guards, name: names.length ? joined(names) : "No guard", tag: null, cases: [kase] });
   }
-  return [...rows.values()].sort((a, b) => a.guards.length - b.guards.length);
+  for (const row of rows) {
+    const named = rows.filter((other) => other.name === row.name);
+    if (named.length < 2) continue;
+    const words = named.map((other) => (other.guards.length === 1 ? stockWords(other.guards[0]) : null));
+    const apart = words.every((word) => word !== null) && new Set(words).size === words.length;
+    const ids = row.cases.map((kase) => kase.id);
+    row.tag = apart ? stockWords(row.guards[0]) : `${ids.length === 1 ? "case" : "cases"} ${joined(ids)}`;
+  }
+  return rows.sort((a, b) => a.guards.length - b.guards.length);
 }
 
 /** The case of a row that tried this stage first, or undefined when the range ran none. */

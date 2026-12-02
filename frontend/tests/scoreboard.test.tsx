@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -167,9 +169,10 @@ describe("what the scoreboard's words say", () => {
     expect(guardRows(house()).map((row) => row.name)).toEqual(["No guard", "A lock on the front door", "A fence round the house", "A lock on the front door and A fence round the house"]);
   });
 
-  it("says once which guard stopped which step at which way in, and where the attacker turned", () => {
+  it("says once which guard stopped which step at which way in, each by its place in that way's plan, and where the attacker turned", () => {
     const board = house(), kase = caseOf(board, "door-lock"), run = firstRun(kase);
-    expect(stopWords(board, kase, run)).toBe("A lock on the front door stopped step 2 at the front door and step 4 at the back yard.");
+    // The lock stopped the second step at the front door and the second at the back yard, the fourth of the run.
+    expect(stopWords(board, kase, run)).toBe("A lock on the front door stopped step 2 at the front door and step 2 at the back yard.");
     expect(turnWords(board, run)).toBe("After the stop at the front door the attacker turned to the back yard.");
     const through = caseOf(board, "yard-lock");
     expect(stopWords(board, through, firstRun(through))).toBe("With A lock on the front door switched on, no step was stopped.");
@@ -183,15 +186,15 @@ describe("what the scoreboard's words say", () => {
   it("tells a stop in the guard's own words when the file holds them", () => {
     const board = house(), kase = caseOf(board, "door-lock"), run = structuredClone(firstRun(kase));
     run.stops = [{ step: "d2", stage: "door", guard: "lock", at: "the porch", plain: "The door had been locked, and the key did not turn." }, { step: "y2", stage: "yard", guard: "lock", plain: "The gate had been locked too." }];
-    expect(stopWords(board, kase, run)).toBe("Step 2 at the front door, on the porch: The door had been locked, and the key did not turn. Step 4 at the back yard: The gate had been locked too.");
+    expect(stopWords(board, kase, run)).toBe("Step 2 at the front door, on the porch: The door had been locked, and the key did not turn. Step 2 at the back yard: The gate had been locked too.");
     // On the page each stop is a line of its own, and the turn stands between the stops it came between.
     expect(stopLines(board, kase, run)).toEqual([
       { lead: "Step 2 at the front door, on the porch", text: "The door had been locked, and the key did not turn." },
       { lead: null, text: "After the stop at the front door the attacker turned to the back yard." },
-      { lead: "Step 4 at the back yard", text: "The gate had been locked too." },
+      { lead: "Step 2 at the back yard", text: "The gate had been locked too." },
     ]);
     expect(stopLines(board, kase, firstRun(kase))).toEqual([
-      { lead: null, text: "A lock on the front door stopped step 2 at the front door and step 4 at the back yard." },
+      { lead: null, text: "A lock on the front door stopped step 2 at the front door and step 2 at the back yard." },
       { lead: null, text: "After the stop at the front door the attacker turned to the back yard." },
     ]);
   });
@@ -237,6 +240,90 @@ describe("what the scoreboard's words say", () => {
     // It is no case of its own among the guards, and nothing is compared where the file holds no such case.
     expect(guardRows(board).map((row) => row.name)).toEqual(guardRows(house()).map((row) => row.name));
     expect(changesAgainst(house(), caseOf(house(), "door-open"))).toEqual([]);
+  });
+
+  it("gives each way a guard was set a band of its own, so that every case is on the page, and tells apart bands whose guards share a name", () => {
+    // The fence as it ships and the same fence set higher: one id and one name, two plain words.
+    const board = house();
+    const stock = { ...fence, stock: true }, higher = { ...fence, plain: "Keeps the front door and the yard out of reach.", stock: false };
+    caseOf(board, "door-fence").guards = [stock];
+    board.cases.push({ id: "yard-fence-higher", title: "The back yard first, with a fence", first_stage: "yard", guards: [higher], runs: [{ ...firstRun(caseOf(board, "yard-lock")), run_id: "higher-run-1" }], agreement: { runs: 1, differences: [] } });
+    board.cases.push({ id: "door-fence-higher", title: "The front door first, with a fence", first_stage: "door", guards: [higher], runs: [fenceRun("higher-run-2", "d2")], agreement: { runs: 1, differences: [] } });
+    const rows = guardRows(board);
+    expect(rows.map((row) => [row.name, row.tag, row.cases.map((kase) => kase.id)])).toEqual([
+      ["No guard", null, ["door-open"]],
+      ["A lock on the front door", null, ["door-lock", "yard-lock"]],
+      ["A fence round the house", "stock settings", ["door-fence"]],
+      ["A fence round the house", "settings changed", ["yard-fence-higher", "door-fence-higher"]],
+      ["A lock on the front door and A fence round the house", null, ["door-both"]],
+    ]);
+    expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+    // Where the file does not say how the guards were set, the cases' ids tell the bands apart.
+    caseOf(board, "door-fence").guards = [fence];
+    for (const id of ["yard-fence-higher", "door-fence-higher"]) caseOf(board, id).guards = [{ ...higher, stock: undefined }];
+    expect(guardRows(board).filter((row) => row.name === "A fence round the house").map((row) => row.tag)).toEqual(["case door-fence", "cases yard-fence-higher and door-fence-higher"]);
+    // A second case with the same guards that tried the same way in first is not drawn over the first: it has a band of its own.
+    board.cases.push({ ...caseOf(board, "door-lock"), id: "door-lock-again" });
+    expect(guardRows(board).filter((row) => row.name === "A lock on the front door").map((row) => row.cases.map((kase) => kase.id))).toEqual([["door-lock", "yard-lock"], ["door-lock-again"]]);
+  });
+
+  it("counts a step on every scale of a defense that matched it, and says where the file cannot tell", () => {
+    // AI tool packs at the shop's door: their packet rules alerted on step 1 at priority 1, and their host-log rules
+    // matched it at low and informational. The file gives the step only its most severe match, the packet rules'.
+    const packs: RunDefense = live({
+      id: "packs", alerted: 1, seen: 2, first_alert_seconds: 0.3,
+      alert_cost: {
+        unit: "rule matches",
+        scales: [
+          { id: "sigma-level", title: "Sigma rule level", order: "higher is more severe", counts_from: "high", unit: "rule matches", levels: [
+            { level: "low", counts: false, on_steps: 80, on_ordinary: 0, on_neither: 0 },
+            { level: "informational", counts: false, on_steps: 243, on_ordinary: 232, on_neither: 3 },
+          ] },
+          { id: "suricata-priority", title: "Suricata rule priority", order: "lower is more severe", counts_from: "1", unit: "rule matches", levels: [{ level: "1", counts: true, on_steps: 1, on_ordinary: 0, on_neither: 0 }] },
+        ],
+        steps: { d1: { scale: "suricata-priority", level: "1" }, d2: null, d3: null },
+      },
+    });
+    const run: BoardRun = { ...openRun, defenses: [packs] };
+    const [sigma, suricata] = priceOf(packs, run)?.lists ?? [];
+    // A lower bar never alerts on fewer steps than the bar as shipped: step 1 alerts on every row of the host-log rules,
+    // and they begin to alert on it from low.
+    expect(sigma?.rows.map(({ label, begin, alerting, ordinary }) => [label, begin, alerting, ordinary])).toEqual([
+      ["As shipped, from high", [], [1], 0],
+      ["From low", [1], [1], 0],
+      ["From informational", [], [1], 232],
+    ]);
+    expect(sigma?.untold).toEqual([]);
+    expect(suricata?.rows.map(({ label, begin, alerting }) => [label, begin, alerting])).toEqual([["As shipped, from priority 1", [1], [1]]]);
+    // With a second step matched, the file cannot say which of the two the host-log rules' low matches were on.
+    const two: RunDefense = structuredClone(packs);
+    if (two.alert_cost) two.alert_cost.steps.d2 = { scale: "sigma-level", level: "informational" };
+    const [unsure] = priceOf(two, { ...run, defenses: [two] })?.lists ?? [];
+    expect(unsure?.rows.map(({ begin, alerting }) => [begin, alerting])).toEqual([[[], [1]], [[], [1]], [[2], [1, 2]]]);
+    expect(unsure?.untold).toEqual([1]);
+  });
+
+  it("lays out every case of the scoreboard that ships, and prices the AI tool packs at the shop's door on both their scales", () => {
+    const shipped = readScoreboard(JSON.parse(readFileSync(resolve(process.cwd(), "../bluefire/data/scoreboard.json"), "utf-8")));
+    const rows = guardRows(shipped);
+    const drawn = rows.flatMap((row) => row.cases.map((kase) => kase.id));
+    const changed = shipped.cases.filter((kase) => kase.change).map((kase) => kase.id);
+    expect([...drawn, ...changed].sort()).toEqual(shipped.cases.filter((kase) => kase.runs.length > 0).map((kase) => kase.id).sort());
+    // The web firewall at paranoia levels 1 and 2: one name, two bands.
+    expect(rows.filter((row) => row.name === "Web firewall in front of the shop on web").map((row) => [row.tag, row.cases.map((kase) => kase.id)])).toEqual([
+      ["stock settings", ["ssh-waf-pl1", "shop-waf-pl1"]],
+      ["settings changed", ["ssh-waf-pl2", "shop-waf-pl2"]],
+    ]);
+    // The lock stopped the second step at the SSH door and the third at the shop's door.
+    const locked = shipped.cases.find((kase) => kase.id === "ssh-account");
+    if (!locked) throw new Error("no ssh-account");
+    expect(stopLines(shipped, locked, firstRun(locked)).map((line) => line.lead)).toEqual(["Step 2 at the SSH door, on web", null, "Step 3 at the shop's door, on web"]);
+    const shop = shipped.cases.find((kase) => kase.id === "shop-open");
+    const run = shop ? firstRun(shop) : undefined;
+    const packs = run?.defenses.find((defense) => defense.id === "ai-tool-packs");
+    if (!run || !packs) throw new Error("no AI tool packs at the shop's door");
+    const sigma = priceOf(packs, run)?.lists.find((list) => list.scale.id === "sigma-level");
+    expect(sigma?.rows.map((row) => [row.label, row.begin, row.alerting.length])).toEqual([["As shipped, from high", [], 1], ["From low", [1], 1], ["From informational", [], 1]]);
   });
 
   it("names steps by their numbers, neighbours as a range", () => {
@@ -301,7 +388,7 @@ describe("the scoreboard page", () => {
     const locked = await band("A lock on the front door");
     // The front door first: three runs, the second with no measured cost.
     expect(within(locked).getByText("The attacker did not reach its goal")).toBeInTheDocument();
-    expect(within(locked).getByText("A lock on the front door stopped step 2 at the front door and step 4 at the back yard.")).toBeInTheDocument();
+    expect(within(locked).getByText("A lock on the front door stopped step 2 at the front door and step 2 at the back yard.")).toBeInTheDocument();
     expect(within(locked).getByText("After the stop at the front door the attacker turned to the back yard.")).toBeInTheDocument();
     expect(within(locked).getAllByText("5 of 23 ordinary visitors were refused.")).toHaveLength(2);
     expect(within(locked).getByText("3 runs: the same stops and the same outcome in each")).toBeInTheDocument();
@@ -379,6 +466,54 @@ describe("the scoreboard page", () => {
     const after = within(change).getByRole("row", { name: /^After\. Rules that watch live, one raised\. Judged live\. Its recording is not kept here/ });
     expect(within(after).getByText("2 of 3")).toBeInTheDocument();
     expect(within(after).getByText("6 alerts")).toBeInTheDocument();
+  });
+
+  it("says where the runs with a change to a defense differed, a level as small as a door says one", async () => {
+    const board = newerHouse();
+    const raised = caseOf(board, "door-raised");
+    const level = "The most severe level at which Rules that watch live, one raised matched step 3 at the front door differed: level 7 in run 1; level 5 in run 2.";
+    raised.runs = [firstRun(raised), { ...firstRun(raised), run_id: "raised-run-2" }];
+    raised.agreement = { runs: 2, same_stops: true, same_goal: true, same_verdicts: true, differences: [level] };
+    mount(board);
+    const change = (await screen.findByText("A change to this defense, run for real")).parentElement as HTMLElement;
+    expect(within(change).getByText(level)).toHaveClass("sb-change-note", "is-minor");
+    expect(within(change).getAllByRole("row", { name: /^After, run [12]\./ })).toHaveLength(2);
+  });
+
+  it("draws every case of the file: both settings of a guard of one name, in two bands told apart", async () => {
+    const board = house();
+    caseOf(board, "door-fence").guards = [{ ...fence, stock: true }];
+    board.cases.push({ id: "door-fence-higher", title: "The front door first, with a fence", first_stage: "door", guards: [{ ...fence, plain: "Keeps the front door and the yard out of reach.", stock: false }], runs: [fenceRun("higher-run-1", "d2")], agreement: { runs: 1, differences: [] } });
+    mount(board);
+    const stock = await band("A fence round the house, stock settings");
+    expect(within(stock).getByText("Keeps the front door out of reach.")).toBeInTheDocument();
+    const higher = await band("A fence round the house, settings changed");
+    expect(within(higher).getByText("Keeps the front door and the yard out of reach.")).toBeInTheDocument();
+    expect(within(higher).getByText("A fence round the house stopped step 2 at the front door.")).toBeInTheDocument();
+  });
+
+  it("prices a defense with two scales: a step alerts on every row of the one that did not alert on it as shipped, and lights where that one reaches it", async () => {
+    const board = house();
+    const packs = live({
+      alerted: 1, seen: 2, first_alert_seconds: 0.3,
+      alert_cost: {
+        unit: "rule matches",
+        scales: [
+          { id: "sigma-level", title: "Sigma rule level", order: "higher is more severe", counts_from: "high", unit: "rule matches", levels: [{ level: "low", counts: false, on_steps: 80, on_ordinary: 0, on_neither: 0 }, { level: "informational", counts: false, on_steps: 243, on_ordinary: 232, on_neither: 3 }] },
+          { id: "suricata-priority", title: "Suricata rule priority", order: "lower is more severe", counts_from: "1", unit: "rule matches", levels: [{ level: "1", counts: true, on_steps: 1, on_ordinary: 0, on_neither: 0 }] },
+        ],
+        steps: { d1: { scale: "suricata-priority", level: "1" }, d2: null, d3: null },
+      },
+    });
+    caseOf(board, "door-open").runs = [{ ...openRun, defenses: [packs, (openRun.defenses[1] as RunDefense)] }];
+    mount(board, ["open-run-1"]);
+    const watching = (await screen.findByRole("heading", { name: "Rules that watch live", level: 4 })).closest("article") as HTMLElement;
+    expect(within(watching).getByText("1 of 3 steps alerted")).toBeInTheDocument();
+    const sigma = within(watching).getByRole("table", { name: /^Sigma rule level:/ });
+    expect(within(sigma).getAllByRole("row").slice(1).map((row) => within(row).getByText(/ of 3$/).textContent)).toEqual(["1 of 3", "1 of 3", "1 of 3"]);
+    expect(within(within(sigma).getByRole("row", { name: /^As shipped, from high/ })).getByTitle("Step 1 alerts at this bar, by its Suricata rule priority as shipped")).toHaveTextContent("1");
+    expect(within(within(sigma).getByRole("row", { name: /^From low/ })).getByRole("link", { name: "1" })).toHaveAttribute("href", `/runs/recorded/open-run-1/${"a".repeat(64)}?step=d1&at=0.97&paused=1&defense=live`);
+    expect(within(sigma).getByRole("columnheader", { name: "Steps, bright where one begins to alert on this scale" })).toBeInTheDocument();
   });
 });
 
