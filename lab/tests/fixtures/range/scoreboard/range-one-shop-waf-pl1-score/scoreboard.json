@@ -1,0 +1,355 @@
+{
+ "schema": "bluefire.scoreboard/1",
+ "title": "Range one: one case",
+ "range": "range-one",
+ "source": {
+  "run_url": "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46785045876",
+  "started": "2026-12-02T01:29:23.855547Z",
+  "finished": "2026-12-02T01:35:52.311454Z",
+  "repeats": 1
+ },
+ "stages": [
+  {
+   "id": "shop",
+   "title": "The shop's door",
+   "plain": "Open the shop's search page with a published tool, then work inward."
+  }
+ ],
+ "defenses": [
+  {
+   "id": "wazuh-stock",
+   "name": "Wazuh with its stock rules",
+   "judged": "live"
+  },
+  {
+   "id": "sigma-public",
+   "name": "Public Sigma rules on host logs",
+   "judged": "after"
+  },
+  {
+   "id": "packets-et-open",
+   "name": "Packets on web, judged by Suricata with the ET Open rules",
+   "judged": "after"
+  },
+  {
+   "id": "ai-tool-packs",
+   "name": "AI tool detection packs on host logs and packets",
+   "judged": "after"
+  },
+  {
+   "id": "ordered-credential",
+   "name": "Ordered credential activity on host logs",
+   "judged": "after"
+  }
+ ],
+ "cases": [
+  {
+   "id": "shop-waf-pl1",
+   "title": "The shop's door first, with ModSecurity's web firewall on web at paranoia level 1",
+   "plain": "The shop's door was tried first, with ModSecurity's web firewall on web at paranoia level 1 switched on.",
+   "first_stage": "shop",
+   "guards": [
+    {
+     "id": "web-firewall",
+     "name": "ModSecurity's web firewall on web at paranoia level 1",
+     "kind": "firewall",
+     "host": "web",
+     "plain": "Refuses a request that the OWASP Core Rule Set scores as an attack, at paranoia level 1."
+    }
+   ],
+   "runs": [
+    {
+     "run_id": "20261202T012800Z-f59ffc",
+     "recording_sha256": "803e1ca178767a25196d61bbffb405d3f4ca994421b81d4d834de27ccfb17ae7",
+     "time_comparison": "unverified",
+     "goal_reached": false,
+     "goal_seconds": null,
+     "stops": [
+      {
+       "step": "t01",
+       "stage": "shop",
+       "guard": "web-firewall"
+      }
+     ],
+     "steps": [
+      {
+       "id": "t01",
+       "stage": "shop",
+       "happened": "blocked",
+       "verdicts": {
+        "wazuh-stock": "stopped",
+        "sigma-public": "stopped",
+        "packets-et-open": "stopped",
+        "ai-tool-packs": "stopped",
+        "ordered-credential": "stopped"
+       }
+      }
+     ],
+     "not_reached": [
+      "t02",
+      "t03",
+      "t04",
+      "t05a",
+      "t05b",
+      "t06",
+      "t07",
+      "t08",
+      "t09",
+      "t10"
+     ],
+     "guard_costs": [],
+     "defenses": [
+      {
+       "id": "wazuh-stock",
+       "alerted": 0,
+       "seen": 0,
+       "unseen": 0,
+       "false_alerts": 0,
+       "first_alert_seconds": null,
+       "alert_cost": {
+        "scales": [
+         {
+          "id": "wazuh-level",
+          "title": "Wazuh rule level",
+          "order": "higher is more severe",
+          "counts_from": "12",
+          "unit": "alerts written",
+          "levels": [
+           {
+            "level": "10",
+            "counts": false,
+            "on_steps": 4,
+            "on_ordinary": 0,
+            "on_neither": 0
+           },
+           {
+            "level": "7",
+            "counts": false,
+            "on_steps": 94,
+            "on_ordinary": 12,
+            "on_neither": 18
+           },
+           {
+            "level": "6",
+            "counts": false,
+            "on_steps": 20,
+            "on_ordinary": 0,
+            "on_neither": 0
+           },
+           {
+            "level": "5",
+            "counts": false,
+            "on_steps": 32,
+            "on_ordinary": 68,
+            "on_neither": 56
+           },
+           {
+            "level": "4",
+            "counts": false,
+            "on_steps": 0,
+            "on_ordinary": 0,
+            "on_neither": 1
+           },
+           {
+            "level": "3",
+            "counts": false,
+            "on_steps": 0,
+            "on_ordinary": 45,
+            "on_neither": 33
+           }
+          ]
+         }
+        ],
+        "steps": {
+         "t01": {
+          "scale": "wazuh-level",
+          "level": "10"
+         }
+        },
+        "unit": "alerts written"
+       }
+      },
+      {
+       "id": "sigma-public",
+       "alerted": 0,
+       "seen": 0,
+       "unseen": 0,
+       "false_alerts": 0,
+       "first_alert_seconds": null,
+       "alert_cost": {
+        "scales": [
+         {
+          "id": "sigma-level",
+          "title": "Sigma rule level",
+          "order": "higher is more severe",
+          "counts_from": "high",
+          "unit": "rule matches",
+          "levels": [
+           {
+            "level": "high",
+            "counts": true,
+            "on_steps": 51,
+            "on_ordinary": 0,
+            "on_neither": 0
+           },
+           {
+            "level": "medium",
+            "counts": false,
+            "on_steps": 75,
+            "on_ordinary": 2,
+            "on_neither": 79
+           },
+           {
+            "level": "low",
+            "counts": false,
+            "on_steps": 0,
+            "on_ordinary": 4106,
+            "on_neither": 11
+           },
+           {
+            "level": "informational",
+            "counts": false,
+            "on_steps": 0,
+            "on_ordinary": 6,
+            "on_neither": 72
+           }
+          ]
+         }
+        ],
+        "steps": {
+         "t01": {
+          "scale": "sigma-level",
+          "level": "high"
+         }
+        },
+        "unit": "rule matches"
+       }
+      },
+      {
+       "id": "packets-et-open",
+       "alerted": 0,
+       "seen": 0,
+       "unseen": 0,
+       "false_alerts": 0,
+       "first_alert_seconds": null,
+       "alert_cost": {
+        "scales": [
+         {
+          "id": "suricata-priority",
+          "title": "Suricata rule priority",
+          "order": "lower is more severe",
+          "counts_from": "1",
+          "unit": "rule matches",
+          "levels": [
+           {
+            "level": "2",
+            "counts": false,
+            "on_steps": 2,
+            "on_ordinary": 1,
+            "on_neither": 1
+           }
+          ]
+         }
+        ],
+        "steps": {
+         "t01": {
+          "scale": "suricata-priority",
+          "level": "2"
+         }
+        },
+        "unit": "rule matches"
+       }
+      },
+      {
+       "id": "ai-tool-packs",
+       "alerted": 0,
+       "seen": 0,
+       "unseen": 0,
+       "false_alerts": 0,
+       "first_alert_seconds": null,
+       "alert_cost": {
+        "scales": [
+         {
+          "id": "sigma-level",
+          "title": "Sigma rule level",
+          "order": "higher is more severe",
+          "counts_from": "high",
+          "unit": "rule matches",
+          "levels": [
+           {
+            "level": "low",
+            "counts": false,
+            "on_steps": 75,
+            "on_ordinary": 0,
+            "on_neither": 0
+           },
+           {
+            "level": "informational",
+            "counts": false,
+            "on_steps": 226,
+            "on_ordinary": 116,
+            "on_neither": 66
+           }
+          ]
+         },
+         {
+          "id": "suricata-priority",
+          "title": "Suricata rule priority",
+          "order": "lower is more severe",
+          "counts_from": "1",
+          "unit": "rule matches",
+          "levels": [
+           {
+            "level": "1",
+            "counts": true,
+            "on_steps": 1,
+            "on_ordinary": 0,
+            "on_neither": 0
+           }
+          ]
+         }
+        ],
+        "steps": {
+         "t01": {
+          "scale": "suricata-priority",
+          "level": "1"
+         }
+        },
+        "unit": "rule matches"
+       }
+      },
+      {
+       "id": "ordered-credential",
+       "alerted": 0,
+       "seen": 0,
+       "unseen": 0,
+       "false_alerts": 0,
+       "first_alert_seconds": null,
+       "alert_cost": {
+        "scales": [
+         {
+          "id": "sigma-level",
+          "title": "Sigma rule level",
+          "order": "higher is more severe",
+          "counts_from": "high",
+          "unit": "rule matches",
+          "levels": []
+         }
+        ],
+        "steps": {
+         "t01": null
+        },
+        "unit": "rule matches"
+       }
+      }
+     ]
+    }
+   ],
+   "agreement": {
+    "runs": 1,
+    "differences": []
+   }
+  }
+ ],
+ "left_out": []
+}

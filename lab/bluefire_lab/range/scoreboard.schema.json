@@ -1,0 +1,252 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "bluefire.scoreboard/1",
+ "description": "The cases of one workflow run of a range, side by side: what stopped the attacker in each run of each case, what each defense made of each step, and where repeated runs agreed. docs/RECORDING.md describes every key.",
+ "type": "object",
+ "required": ["schema", "title", "source", "stages", "defenses", "cases", "left_out"],
+ "additionalProperties": false,
+ "properties": {
+  "schema": {"const": "bluefire.scoreboard/1"},
+  "title": {"$ref": "#/$defs/text"},
+  "range": {"$ref": "#/$defs/text"},
+  "source": {
+   "type": "object",
+   "required": ["repeats"],
+   "additionalProperties": false,
+   "properties": {
+    "repository": {"$ref": "#/$defs/text"},
+    "run_url": {"$ref": "#/$defs/text"},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "started": {"$ref": "#/$defs/time"},
+    "finished": {"$ref": "#/$defs/time"},
+    "repeats": {"type": "integer", "minimum": 0}
+   }
+  },
+  "stages": {"type": "array", "items": {"$ref": "#/$defs/stage"}},
+  "defenses": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": ["id"],
+    "additionalProperties": false,
+    "properties": {
+     "id": {"$ref": "#/$defs/id"},
+     "name": {"$ref": "#/$defs/text"},
+     "judged": {"enum": ["live", "after"]}
+    }
+   }
+  },
+  "cases": {"type": "array", "items": {"$ref": "#/$defs/case"}},
+  "left_out": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": ["case", "run_id", "plain"],
+    "additionalProperties": false,
+    "properties": {
+     "case": {"$ref": "#/$defs/case_id"},
+     "run_id": {"$ref": "#/$defs/id"},
+     "plain": {"$ref": "#/$defs/text"}
+    }
+   }
+  }
+ },
+ "$defs": {
+  "text": {"type": "string", "minLength": 1},
+  "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+  "case_id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64},
+  "time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"},
+  "count": {"type": "integer", "minimum": 0},
+  "seconds": {"type": ["number", "null"], "minimum": 0},
+  "stage": {
+   "type": "object",
+   "required": ["id", "title"],
+   "additionalProperties": false,
+   "properties": {
+    "id": {"$ref": "#/$defs/id"},
+    "title": {"$ref": "#/$defs/text"},
+    "plain": {"$ref": "#/$defs/text"}
+   }
+  },
+  "guard": {
+   "type": "object",
+   "required": ["id"],
+   "additionalProperties": false,
+   "properties": {
+    "id": {"$ref": "#/$defs/id"},
+    "name": {"$ref": "#/$defs/text"},
+    "kind": {"$ref": "#/$defs/text"},
+    "host": {"$ref": "#/$defs/text"},
+    "plain": {"$ref": "#/$defs/text"},
+    "stock": {"type": "boolean"}
+   }
+  },
+  "case": {
+   "type": "object",
+   "required": ["id", "runs", "agreement"],
+   "additionalProperties": false,
+   "properties": {
+    "id": {"$ref": "#/$defs/case_id"},
+    "title": {"$ref": "#/$defs/text"},
+    "plain": {"$ref": "#/$defs/text"},
+    "first_stage": {"$ref": "#/$defs/id"},
+    "guards": {"type": "array", "items": {"$ref": "#/$defs/guard"}},
+    "runs": {"type": "array", "items": {"$ref": "#/$defs/run"}},
+    "agreement": {
+     "type": "object",
+     "required": ["runs", "differences"],
+     "additionalProperties": false,
+     "properties": {
+      "runs": {"$ref": "#/$defs/count"},
+      "same_stops": {"type": "boolean"},
+      "same_goal": {"type": "boolean"},
+      "same_verdicts": {"type": "boolean"},
+      "differences": {"type": "array", "items": {"$ref": "#/$defs/text"}}
+     }
+    }
+   }
+  },
+  "run": {
+   "type": "object",
+   "required": ["run_id", "recording_sha256", "goal_reached", "goal_seconds", "stops", "steps", "guard_costs", "defenses"],
+   "additionalProperties": false,
+   "properties": {
+    "run_id": {"$ref": "#/$defs/id"},
+    "recording_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+    "plain": {"$ref": "#/$defs/text"},
+    "time_comparison": {"const": "unverified"},
+    "goal_reached": {"type": "boolean"},
+    "goal_seconds": {"$ref": "#/$defs/seconds"},
+    "stops": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": ["step"],
+      "additionalProperties": false,
+      "properties": {
+       "step": {"$ref": "#/$defs/id"},
+       "stage": {"$ref": "#/$defs/id"},
+       "guard": {"$ref": "#/$defs/id"},
+       "at": {"$ref": "#/$defs/text"}
+      }
+     }
+    },
+    "steps": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": ["id", "happened", "verdicts"],
+      "additionalProperties": false,
+      "properties": {
+       "id": {"$ref": "#/$defs/id"},
+       "stage": {"$ref": "#/$defs/id"},
+       "happened": {"enum": ["took effect", "attempted without effect", "blocked", "not attempted", "inconclusive"]},
+       "verdicts": {
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/id"},
+        "additionalProperties": {"enum": ["stopped", "no effect", "alerted", "seen", "unseen", "inconclusive"]}
+       }
+      }
+     }
+    },
+    "not_reached": {"type": "array", "items": {"$ref": "#/$defs/id"}},
+    "guard_costs": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": ["guard"],
+      "additionalProperties": false,
+      "properties": {
+       "guard": {"$ref": "#/$defs/id"},
+       "plain": {"$ref": "#/$defs/text"},
+       "ordinary": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "what": {"$ref": "#/$defs/text"},
+          "tried": {"$ref": "#/$defs/count"},
+          "refused": {"$ref": "#/$defs/count"}
+         }
+        }
+       }
+      }
+     }
+    },
+    "defenses": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": ["id", "alerted", "seen", "unseen", "false_alerts", "first_alert_seconds"],
+      "additionalProperties": false,
+      "properties": {
+       "id": {"$ref": "#/$defs/id"},
+       "alerted": {"$ref": "#/$defs/count"},
+       "seen": {"$ref": "#/$defs/count"},
+       "unseen": {"$ref": "#/$defs/count"},
+       "false_alerts": {"type": ["integer", "null"], "minimum": 0},
+       "first_alert_seconds": {"$ref": "#/$defs/seconds"},
+       "alert_cost": {"$ref": "#/$defs/alert_cost"}
+      }
+     }
+    }
+   }
+  },
+  "alert_cost": {
+   "description": "As in a recording: what the defense wrote or matched at each level of its own scale.",
+   "type": "object",
+   "required": ["scales", "steps"],
+   "additionalProperties": false,
+   "properties": {
+    "unit": {"$ref": "#/$defs/unit"},
+    "scales": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": ["id", "title", "order", "unit", "levels"],
+      "additionalProperties": false,
+      "properties": {
+       "id": {"$ref": "#/$defs/id"},
+       "title": {"$ref": "#/$defs/text"},
+       "order": {"enum": ["higher is more severe", "lower is more severe"]},
+       "counts_from": {"$ref": "#/$defs/text"},
+       "unit": {"$ref": "#/$defs/unit"},
+       "levels": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "required": ["level", "counts", "on_steps", "on_ordinary", "on_neither"],
+         "additionalProperties": false,
+         "properties": {
+          "level": {"$ref": "#/$defs/text"},
+          "counts": {"type": "boolean"},
+          "on_steps": {"$ref": "#/$defs/count"},
+          "on_ordinary": {"$ref": "#/$defs/count"},
+          "on_neither": {"$ref": "#/$defs/count"}
+         }
+        }
+       }
+      }
+     }
+    },
+    "steps": {
+     "type": "object",
+     "propertyNames": {"$ref": "#/$defs/id"},
+     "additionalProperties": {
+      "oneOf": [
+       {"type": "null"},
+       {
+        "type": "object",
+        "required": ["scale", "level"],
+        "additionalProperties": false,
+        "properties": {"scale": {"$ref": "#/$defs/id"}, "level": {"$ref": "#/$defs/text"}}
+       }
+      ]
+     }
+    }
+   }
+  },
+  "unit": {"enum": ["alerts written", "rule matches"]}
+ }
+}
