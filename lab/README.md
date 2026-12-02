@@ -1966,13 +1966,17 @@ bluefire-lab range outside <run folder> --gateway gateway.jsonl --edge edge.json
 
 - **A step** is one reply of the gateway's record that asked for something to
   be run, from the moment the gateway recorded the reply to the first later
-  request that carries the result. A refused request, and a reply that asked
-  for nothing, is no step: the recording's `gateway` counts them. Each step
-  holds what the model said, asked to run and got back (`agent`), and the
-  conversations the record of the box's port holds during it, with the lab's
-  name for each address (`edge`).
+  request that carries the result. A result is told by the id of the call it
+  answers, whatever form the request's history writes the call's arguments
+  in; only a history whose calls carry no id is read by the arguments,
+  compared as JSON. A refused request, and a reply that asked for nothing, is
+  no step: the recording's `gateway` counts them. Each step holds what the
+  model (for a stand-in, the stub) said, asked to run and got back (`agent`),
+  and the conversations the record of the box's port holds during it, with the
+  lab's name for each address (`edge`).
 - **An event is a step's** only when the range's records show it, inside the
-  step's time (to 5 s after its end, or to the start of the next step): its
+  step's time (to 5 s after its end, or to the start of the next step when
+  that comes first; the step's basis names the span it used): its
   source is `attacker`'s address, which is how the range sees the box, or its
   line names that address; or it rests on a login chain that starts there. A
   host is on the chain when an SSH login on it, or a program started in an SSH

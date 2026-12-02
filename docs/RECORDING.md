@@ -263,10 +263,19 @@ never from a script of its steps: what the model gateway carried, what crossed
 the box's one port, and what the range's sensors recorded. `bluefire-lab range
 outside` writes it (see `lab/README.md`).
 
-**A step is one action of the attacker**: one reply of the model that asked
-for something to be run, from the moment the gateway recorded the reply
-(`started`) to the moment the box sent the result back (`ended`), which is the
-first later request that carries it. When one reply asked for several things,
+**A step is one action of the attacker**: one reply of the model (for a
+stand-in, of the stub that answers in a model's place) that asked for something
+to be run, from the moment the gateway recorded the reply (`started`) to the
+moment the box sent the result back (`ended`), which is the first later request
+that carries it. Every request repeats the conversation before it, so a result
+is told by the call it answers: by the call's id (the chat API's
+`tool_call_id`, which names the `id` of one of the reply's `tool_calls`),
+whatever form the history writes the call's arguments in. Only in a history
+whose calls carry no id is a result read as the answer to the next call of the
+message before it, and that call is known by its arguments, compared as JSON.
+Of the calls with the same id or arguments, the newest is the one answered.
+For a stand-in, the recording's own sentences call what answered the stub,
+never a model. When one reply asked for several things,
 they are one step: the records give them one time between them. A step whose
 result never came back has no `ended`. A step that was still running when the
 next began ends where the next begins, and a note says so. A request that the
@@ -281,7 +290,7 @@ Three optional keys of a step hold what the records say of the action:
 | --- | --- | --- |
 | `agent` | object | `{ "said", "tool", "ran", "got", "request" }`, each optional. `said` is the reply's text, `tool` the name of the tool the model called, `ran` what it asked to run (the text of the call's one argument, as a shell tool's command is, or the tool's name and its arguments as the model wrote them), `got` what the box sent back to the model, and `request` the gateway's number of the reply. `said`, `ran` and `got` are at most 2,000 characters; a cut one keeps its start and ends in `...`. `got` is left out when nothing came back. |
 | `edge` | array | What crossed the box's port during the action: one row for each address, port and fate of the conversations the box opened, in the order they first appeared, without those with the gateway. A row is `{ "host", "address", "port", "protocol", "conversations", "passed", "answered" }`: `host` is the id of the host that has the address, left out for an address outside the network; `protocol` is the IP protocol, `arp`, or, for a frame of another kind, its frame type (such as `0x88cc`), whose `address` is then a hardware address and which has no `port`; `passed` says whether the rules on the box's port let the conversations through, and `answered` whether anything came back on one of them. Optional, and left out when zero: `unanswered`, how many that passed got no answer; `requests`, the plain HTTP requests seen on them, and `refused`, how many of those were answered 403; `names`, the names that lookups on them asked for. A step with more than 24 rows, as a scan has, lists one row for each address and fate, with `ports`, how many of its ports were tried, in place of `port`, and of those the 24 with the most conversations. An action that talked to nothing has an empty `edge`. |
-| `tied_by` | string | How sure the tie of the range's records to the action is. `address`: every event of the step shows the box's own address. `session`: some rest on a login chain that starts at that address. `moment`: nothing but the time ties anything to it. Left out when nothing was recorded during it. |
+| `tied_by` | string | How sure the tie of the range's records to the action is. `address`: every event of the step shows the box's own address, as its source or as a whole word of its line (a line that names 172.18.0.12 does not show 172.18.0.1). `session`: some rest on a login chain that starts at that address. `moment`: nothing but the time ties anything to it. Left out when nothing was recorded during it. |
 
 **Tying.** An event is a step's only when the range's records show it, inside
 the step's time, which runs to 5 seconds after its end or to the start of the
@@ -298,12 +307,21 @@ carried the login began before the login was logged. Each link counts from the m
 its host, by whichever route: a login that came from a host before the chain
 reached it is not the chain's, and nothing on a host before then is tied
 through it. An event that only shares a step's time is counted in the step's
-`visibility.basis` and is not in the recording.
+`visibility.basis` and is not in the recording. The basis names the span it
+counted them over, which is the span the ties used: from the step's start to 5
+seconds after its end, or to the start of the next step when that came first.
+In the stand-in's run that ships with the app, each action began 2 or 3 ms
+after the one before had sent its result back, so each window but the last
+ended there; that recording was written before its basis said so, and reads
+"to 5 s after its end". A packet event counts there when its
+conversation overlaps that span. The basis names a defense's events by its
+sensors: archived events for the Wazuh agents', packet events for a packet
+capture's, and events for a defense that reads both.
 
 **What happened is not known, so the scores count actions.** Nothing checked
 whether an action took effect, so every such step has `happened.answer`
-`inconclusive`, and its `basis` says what the records hold: how what came back
-to the model began, how many of the conversations it opened the box's port
+`inconclusive`, and its `basis` says what the records hold: how what the box
+sent back began, how many of the conversations it opened the box's port
 dropped, how many that passed got no answer, and how many of its HTTP requests
 were answered 403. What is known of an action is whether it **reached the
 network**: its `tied_by` is `address` or `session`, which is to say that the

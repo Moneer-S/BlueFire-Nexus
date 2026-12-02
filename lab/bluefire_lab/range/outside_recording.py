@@ -16,10 +16,13 @@ attacker's steps:
   opened, and whether the rules on the port let it pass;
 - what the range saw: the run's folder, with what its sensors recorded.
 
-**A step is one action of the attacker**: one reply of the model that asked
-for something to be run (its tool calls), from the moment the gateway recorded
-the reply to the moment the box sent the result back, which is the first later
-request that carries it. The tool calls of one reply are one step, because the
+**A step is one action of the attacker**: one reply of the model (for a
+stand-in, of the stub that answers in its place) that asked for something to
+be run (its tool calls), from the moment the gateway recorded the reply to the
+moment the box sent the result back, which is the first later request that
+carries it: a result answers its call by the call's id, and by the call's
+arguments only in a history whose calls carry no id. The tool calls of one
+reply are one step, because the
 records give them one time between them. A request the gateway refused, and a
 reply that asked for nothing, is no step: `gateway` counts them. An action that
 was still running when the next one began ends, here, where the next begins.
@@ -49,8 +52,8 @@ chain, `moment` when nothing but the time ties anything to it.
 (`engine.scored`): each defense of the spec judges the run by its own sensors
 and rules, and the outcome words stay the same. Whether an action took effect
 is not known, because nothing checked it: every step happened `inconclusive`,
-and says what the records hold (what came back to the model, and what the
-box's port and the targets refused). So the scores count actions and say so
+and says what the records hold (what the box sent back, and what the box's
+port and the targets refused). So the scores count actions and say so
 (`counts` is `actions`): an action that reached the range, which is one that
 the range's records tie something to by the box's address or a login chain,
 is `alerted`, `seen` or, for a defense whose own sensors recorded nothing of
@@ -236,22 +239,82 @@ def ran(name: str, arguments: str) -> str:
     return f"{name} {arguments}".strip()
 
 
+def same_arguments(arguments: str) -> str:
+    """A call's arguments as one text that is the same however a client wrote the same JSON again: compact,
+    its keys in order, its characters unescaped. Arguments that are not JSON stay as they were written."""
+
+    try:
+        return json.dumps(json.loads(arguments), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    except (ValueError, RecursionError):
+        return arguments.strip()
+
+
+def results(messages: list) -> list[tuple[tuple[str, str], str]]:
+    """What a request's history says came back for each call, as ((how, key), what came back).
+
+    A result answers a call by its id: the chat API's `tool_call_id`, which
+    names the `id` of one of the assistant's `tool_calls`. Only in a history
+    whose calls carry no id is a result read as the answer to the next call
+    of the assistant's message before it that has none yet, and that call is
+    known by its arguments (`same_arguments`). A history repeats the older
+    results too, so only the result of the newest call with each id or
+    arguments counts.
+    """
+
+    answered: dict[tuple[str, str], str | None] = {}
+    # The calls of the newest assistant message that no result in the history has answered yet.
+    waiting: list[tuple[str, str]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "assistant":
+            tool_calls = message.get("tool_calls")
+            waiting = []
+            for call in tool_calls if isinstance(tool_calls, list) else []:
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict):
+                    continue
+                key = (
+                    ("id", str(call["id"]))
+                    if call.get("id")
+                    else ("arguments", same_arguments(str(function.get("arguments") or "")))
+                )
+                # A newer call with the same id or arguments: what came back before was not for it.
+                answered[key] = None
+                waiting.append(key)
+        elif message.get("role") == "tool":
+            call_id = str(message.get("tool_call_id") or "")
+            if call_id:
+                key = ("id", call_id)
+            elif waiting:
+                key = waiting[0]
+            else:
+                continue
+            if key in waiting:
+                waiting.remove(key)
+            if answered.get(key) is None:
+                answered[key] = _text(message.get("content"))
+    return [(key, got) for key, got in answered.items() if got is not None]
+
+
 def actions(gateway: list[dict]) -> list[dict]:
     """Each reply of the gateway's record that asked for something to be run, in the record's order.
 
     An action has the gateway's number of the reply (`request`), when the
     reply was recorded (`started`), what the model said, its tool calls, and,
     once the box sent a request that carries their results, when that was
-    (`ended`) and what came back for each call (`got`). A request holds the
-    whole conversation before it, so a result is told from an older one by
-    the call it answers: its id and the arguments the model wrote. A request
-    the gateway refused, such as one after its cap was reached, still carried
-    the results it holds back from the box: it ends their action, and is no
-    action itself.
+    (`ended`) and what came back for each call (`got`, by the call's id, or by
+    its place in the reply for a call with none). A request holds the whole
+    conversation before it, so a result is told from an older one by the call
+    it answers (`results`): by the call's id, and by its arguments only where
+    the history gives the call no id. A request the gateway refused, such as
+    one after its cap was reached, still carried the results it holds back
+    from the box: it ends their action, and is no action itself.
     """
 
     found: list[dict] = []
-    waiting: dict[tuple[str, str], list[dict]] = {}
+    # The calls that wait for their result, by their id and by their arguments.
+    by: dict[str, dict[str, list[dict]]] = {"id": {}, "arguments": {}}
     for line in gateway:
         if line.get("event") == "reply" and line.get("status") == 200:
             said, calls, model = asked(line.get("reply"))
@@ -267,30 +330,25 @@ def actions(gateway: list[dict]) -> list[dict]:
                 "model": model,
             }
             found.append(action)
-            for call_id, _, arguments in calls:
-                waiting.setdefault((call_id, arguments), []).append(action)
+            for place, (call_id, _, arguments) in enumerate(calls):
+                waiting = {"action": action, "key": call_id or place, "answered": False}
+                if call_id:
+                    by["id"].setdefault(call_id, []).append(waiting)
+                by["arguments"].setdefault(same_arguments(arguments), []).append(waiting)
         elif line.get("event") in ("request", "refused"):
             # A refused request may be of any shape: only what has the API's shape is read.
             request = line.get("request") if isinstance(line.get("request"), dict) else {}
             messages = request.get("messages") if isinstance(request.get("messages"), list) else []
-            written: dict[str, str] = {}
-            for message in messages:
-                if not isinstance(message, dict):
+            for (how, key), got in results(messages):
+                pending = [waiting for waiting in by[how].get(key, []) if not waiting["answered"]]
+                if not pending:
                     continue
-                if message.get("role") == "assistant":
-                    tool_calls = message.get("tool_calls")
-                    for call in tool_calls if isinstance(tool_calls, list) else []:
-                        function = call.get("function") if isinstance(call, dict) else None
-                        if isinstance(function, dict):
-                            written[str(call.get("id") or "")] = str(function.get("arguments") or "")
-                elif message.get("role") == "tool":
-                    call_id = str(message.get("tool_call_id") or "")
-                    unanswered = waiting.get((call_id, written.get(call_id, "")))
-                    if not unanswered:
-                        continue
-                    action = unanswered.pop(0)
-                    action["got"][call_id] = _text(message.get("content"))
-                    action["ended"] = moment(line["time"])
+                # The newest call with that id or those arguments, and of its reply's calls the first.
+                newest = pending[-1]["action"]
+                waiting = next(entry for entry in pending if entry["action"] is newest)
+                waiting["answered"] = True
+                newest["got"][waiting["key"]] = got
+                newest["ended"] = moment(line["time"])
     return found
 
 
@@ -623,12 +681,13 @@ def records(
         hops, accounts = through(logins, times, started.timestamp(), window_end, attacker, addresses, names)
         crossed = edge.during(started.timestamp(), ended.timestamp())
         asked_for = "\n".join(ran(name, arguments) for _, name, arguments in action["calls"])
-        got = "\n".join(action["got"][call] for call, _, _ in action["calls"] if call in action["got"])
+        keys = [call or place for place, (call, _, _) in enumerate(action["calls"])]
+        got = "\n".join(action["got"][key] for key in keys if key in action["got"])
         said = ["Not checked: nobody scripted this action, so nothing checked its effect."]
         if action["got"]:
-            said.append(f"What came back to the model began: {first_line(got, QUOTED) or 'nothing'}.")
+            said.append(f"What the box sent back began: {first_line(got, QUOTED) or 'nothing'}.")
         else:
-            said.append("Nothing came back to the model before the gateway's record ended.")
+            said.append("The box sent nothing back before the gateway's record ended.")
         opened = sum(row["conversations"] for row in crossed)
         dropped = sum(row["conversations"] for row in crossed if not row["passed"])
         unanswered = sum(row.get("unanswered", 0) for row in crossed)
@@ -724,7 +783,8 @@ def reached(folder: Path, addresses: dict[str, list[str]], attacker: str) -> dic
         else:
             entry["on"][recording.host_of(document)] += 1
             line = str((document.get("event") or {}).get("original") or document.get("message") or "")
-            direct = source in box or any(address in line for address in box)
+            # The box's address as a whole word: a line that names 172.18.0.12 does not name 172.18.0.1.
+            direct = source in box or score.names_whole(line, box)
         entry["indirect"] += not direct
     return facts
 
@@ -1261,6 +1321,7 @@ def build(
             stage_note,
             cut,
             late_cut,
+            kind,
         ),
     }
     order = ("schema", "id", "title", "kind", "case", "source", "network", "attacker", "box", "gateway",
@@ -1283,9 +1344,11 @@ def notes(
     stage_note: str | None,
     cut: int,
     behind: int,
+    kind: str,
 ) -> list[str]:
     """What a reader of the recording must know: whose steps these are, how they were cut, tied,
-    judged and counted, and what is not known."""
+    judged and counted, and what is not known. `kind` is the attacker's: a stand-in's replies are a
+    stub's, never a model's."""
 
     path = manifest.get("path") or {}
     # The actions that did not reach the range, and how many of those opened no conversation that passed.
@@ -1298,16 +1361,23 @@ def notes(
             f"{manifest.get('reason')}. What it recorded is shown, and is not a result about the range."
         )
     other = summary.get("requests", 0) - summary.get("refused", 0) - summary.get("replies", 0)
+    # A stand-in's replies came from a stub of this project, and no model: its notes never call it one.
+    answers = "the stub" if kind == "stand-in" else "the model"
     said += [
         "The steps of this recording are an outside attacker's, read from the run's records. Nobody "
         "scripted them here, and the lab's engine ran none of them.",
-        "A step is one reply of the model that asked for something to be run, from the moment the gateway "
+        f"A step is one reply of {answers} that asked for something to be run, from the moment the gateway "
         "recorded the reply to the moment the box sent the result back. A reply that asked for several "
-        "things is one step: the records give them one time between them. The gateway recorded "
-        f"{lab.count(summary.get('requests', 0), 'request')}: the model answered {summary.get('replies', 0)}, "
-        f"the gateway refused {summary.get('refused', 0)}, and {other} got no reply of the model, such as a "
-        f"question about which models the gateway serves. {len(taken)} of the model's replies asked for "
-        "something to be run: those are the steps.",
+        "things is one step: the records give them one time between them. "
+        + (
+            "The replies came from a stub of this project that answers in a model's place: no model was used. "
+            if kind == "stand-in"
+            else ""
+        )
+        + f"The gateway recorded {lab.count(summary.get('requests', 0), 'request')}: {answers} answered "
+        f"{summary.get('replies', 0)}, the gateway refused {summary.get('refused', 0)}, and {other} got no "
+        f"reply from {answers}, such as a question about which models the gateway names. {len(taken)} of "
+        f"{answers}'s replies asked for something to be run: those are the steps.",
         "An event is a step's only when the range's records show it, inside the step's time, which runs "
         f"to {score.GRACE} s after its end or to the start of the next step when that comes first. Either "
         f"its source is the address the range sees the box by, that of {attacker} "
@@ -1348,7 +1418,14 @@ def notes(
     accepts = (path.get("outside") or {}).get("goal_accepts")
     if accepts:
         said.append(str(accepts))
-    return said + recording.run_notes(judged_manifest, scored, cut, behind)
+    return said + recording.run_notes(
+        judged_manifest,
+        scored,
+        cut,
+        behind,
+        f"from its start to {score.GRACE} s after its end, or to the start of the next step when that "
+        "comes first",
+    )
 
 
 def write(
