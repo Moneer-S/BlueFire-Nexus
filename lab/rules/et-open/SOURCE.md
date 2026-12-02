@@ -71,4 +71,8 @@ the address above, compare the archive with the publisher's `.md5` file, write
 `SHA256SUMS` again from it, and update the SHA-256 of `SHA256SUMS`, the version
 and the day in `lab/range/range-one.yaml`, this file, `LICENSE` if it changed,
 the one accepted archive in `.github/scripts/privacy_scan.py` and
-`THIRD_PARTY_NOTICES.md`.
+`THIRD_PARTY_NOTICES.md`. Three more places state the set's facts and change
+with it: the counts and digests in `lab/tests/test_range_rulesets.py`,
+`SPEC_SHA256` in `lab/tests/range_waf_levels.py`, and the gate of
+`.github/workflows/range-one.yml` that names the packet rules with their
+version.

@@ -1850,7 +1850,9 @@ one run of each case:
 - Suricata 8.0.8 loaded all 53,116 enabled rules from the 54 files, with none
   failed and none skipped. It starts once for each of `web`'s three captures;
   the three passes together took 74 s in the case `shop-open` and 75 s in
-  `ssh-open`, against 23 s for the 8 files that the lab judged with before.
+  `ssh-open`, against 23 s for the 8 files that the lab judged with before
+  (`shop-open` of
+  [run 46715439541](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46715439541)).
 - On the route through the shop, 9 rules alerted at priority 1 on the sqlmap
   step `t01`, 22 alerts in all, the first 0.349 s after the step started
   ("ET WEB_SERVER Possible SQL Injection Attempt UNION SELECT in HTTP URI").
