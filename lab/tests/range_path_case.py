@@ -11,8 +11,10 @@ SHOP = ("t01", "t02", "t03", "t04", "t05a", "t05b", "t06", "t07", "t08", "t09", 
 TURN = {"from_step": "s02", "outcome": "blocked", "to_step": "t01", "from_route": "ssh", "to_route": "shop"}
 FAIL2BAN_CASES = {"ssh-fail2ban", "shop-fail2ban"}
 WAF_CASES = {"ssh-waf-pl1", "shop-waf-pl1", "ssh-waf-pl2", "shop-waf-pl2"}
-SHOP_CASES = {"shop-open", "shop-fail2ban", "shop-waf-pl1", "shop-waf-pl2"}
-CASES = {"ssh-open", "shop-open", "ssh-account", "both-guards"} | FAIL2BAN_CASES | WAF_CASES
+SHOP_CASES = {"shop-open", "shop-raised-rules", "shop-fail2ban", "shop-waf-pl1", "shop-waf-pl2"}
+# No guard is switched on: the path runs whole. One of them raises two Wazuh rules, which stops nothing.
+OPEN_CASES = {"ssh-open", "shop-open", "shop-raised-rules"}
+CASES = OPEN_CASES | {"ssh-account", "both-guards"} | FAIL2BAN_CASES | WAF_CASES
 
 
 def need(ok: bool, why: str) -> None:
@@ -286,8 +288,8 @@ def validate(case: str, manifest: dict) -> None:
         validate_waf(case, path, steps, goal)
         return
 
-    if case in {"ssh-open", "shop-open"}:
-        expected = list(SHOP if case == "shop-open" else SSH)
+    if case in OPEN_CASES:
+        expected = list(SHOP if case in SHOP_CASES else SSH)
         need(planned == expected and actual == expected, "the open route did not execute its full path")
         need(path.get("turns", []) == [], "an open route recorded a turn")
         need(steps[0].get("happened") == "took effect", "the open route did not enter its first door")

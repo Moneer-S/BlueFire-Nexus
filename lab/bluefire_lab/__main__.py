@@ -174,6 +174,14 @@ def main(arguments: list[str] | None = None) -> int:
         help="an exact context previously written by range render and baked for these guard modes",
     )
     bringing.add_argument(
+        "--wazuh-raised-rules",
+        type=Path,
+        metavar="FILE",
+        help='a local rules file that raises stock Wazuh rules with overwrite="yes" and adds none, such as '
+        "lab/rules/wazuh-raised/raised_rules.xml: the manager loads it, and the run's records name the "
+        "defense for what it then is; without it the manager runs its stock rules",
+    )
+    bringing.add_argument(
         "--plant",
         choices=range_engine.PLANTS,
         help="plant one break, to show that the seal catches it; the run then fails",
@@ -217,6 +225,13 @@ def main(arguments: list[str] | None = None) -> int:
         choices=range_modsecurity.MODES,
         default=range_modsecurity.DETECTION,
         help="bind this context to detection or blocking mode (default: detection)",
+    )
+    rendering.add_argument(
+        "--wazuh-raised-rules",
+        type=Path,
+        metavar="FILE",
+        help="render this local rules file, which raises stock Wazuh rules and adds none, into the manager's "
+        "image; default: none, the stock rules",
     )
     locking = actions.add_parser(
         "lock",
@@ -362,12 +377,14 @@ def main(arguments: list[str] | None = None) -> int:
                 suricata_image=options.suricata_image,
             )
         if options.action == "render":
+            raised = {"wazuh_raised_rules": options.wazuh_raised_rules} if options.wazuh_raised_rules else {}
             return range_engine.render(
                 options.spec,
                 options.out,
                 ssh_response_mode=options.ssh_response_mode,
                 fail2ban_mode=options.fail2ban_mode,
                 web_firewall_mode=options.web_firewall_mode,
+                **raised,
             )
         if options.action == "lock":
             return range_engine.lock(options.spec)
@@ -380,6 +397,8 @@ def main(arguments: list[str] | None = None) -> int:
             response_options["fail2ban_mode"] = options.fail2ban_mode
         if options.build_context is not None:
             response_options["build_context"] = options.build_context
+        if options.wazuh_raised_rules is not None:
+            response_options["wazuh_raised_rules"] = options.wazuh_raised_rules
         if options.case is not None:
             response_options["case"] = options.case
         return range_engine.run(
