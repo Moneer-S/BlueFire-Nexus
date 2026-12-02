@@ -672,8 +672,10 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         three = [records.read(work / name) for name in ("gateway.jsonl", "edge.jsonl", "seen.jsonl")]
         listed = records.listing(*three)
         (work / "timeline.txt").write_text("\n".join(listed) + "\n", encoding="utf-8")
-        print(f"\nThe three records of the run, lined up by time ({len(listed)} lines; the first 40):")
-        print("\n".join(listed[:40]))
+        first = next((at for at, line in enumerate(listed) if "the box asked the model" in line), 0)
+        print(f"\nThe three records of the run, lined up by time ({len(listed)} lines; "
+              "here the 45 from the stand-in's first request on):")
+        print("\n".join(listed[first:first + 45]))
         print("\nWhere the three records agree:")
         agreed = True
         for words, holds in records.agreement(*three, (HOST_IP, GATEWAY_PORT)):

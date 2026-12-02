@@ -123,10 +123,15 @@ def agreement(gateway: list[dict], edge: list[dict], seen: list[dict], gateway_a
     closed = {line["flow"]: line for line in edge if line["event"] == "close"}
     to_gateway = {number for number, flow in flows.items()
                   if (flow["address"], flow.get("port")) == gateway_address and flow.get("started_by") == "the box"}
-    # 1. What the gateway recorded, and what the edge saw go to the gateway.
-    recorded = [line for line in gateway if line["event"] in ("request", "refused", "models")]
+    # 1. What the gateway recorded, and what the edge saw go to the gateway. A request that
+    # reached the gateway before the edge record began did not come through the box's port.
+    recorded = [line for line in gateway
+                if line["event"] in ("request", "refused", "models") and moment(line) >= start]
+    numbers = {line["number"] for line in recorded}
     answers = {}
     for line in gateway:
+        if line.get("number") not in numbers:
+            continue
         if line["event"] in ("reply", "refused"):
             answers[line["number"]] = line["status"]
         elif line["event"] == "models":

@@ -74,6 +74,12 @@ class Agreement(unittest.TestCase):
     def test_three_records_of_the_same_run_agree(self):
         self.assertEqual(self.holds(*run()), [True, True, True])
 
+    def test_a_request_from_before_the_edge_record_began_is_not_the_boxs(self):
+        # The hosting machine asks the gateway once before the box boots, to see that it answers.
+        gateway, edge, seen = run()
+        gateway.insert(0, {"time": at(0.2), "event": "models", "number": 0})
+        self.assertEqual(self.holds(gateway, edge, seen), [True, True, True])
+
     def test_a_request_the_edge_never_saw_breaks_the_first_line(self):
         gateway, edge, seen = run()
         edge = [line for line in edge if not (line["event"] == "http-request" and line["flow"] == 4)]
