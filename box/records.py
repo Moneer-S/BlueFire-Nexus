@@ -136,11 +136,23 @@ def agreement(gateway: list[dict], edge: list[dict], seen: list[dict], gateway_a
             answers[line["number"]] = line["status"]
         elif line["event"] == "models":
             answers[line["number"]] = 200
-    at_edge = [line for line in edge if line["event"] == "http-request" and line["flow"] in to_gateway]
-    replies_at_edge = sorted(line["status"] for line in edge if line["event"] == "http-reply" and line["flow"] in to_gateway)
-    lines = [(f"The gateway recorded {len(recorded)} requests, and the edge saw {len(at_edge)} requests go to the "
-              f"gateway with the same answers",
-              bool(recorded) and len(recorded) == len(at_edge) and sorted(answers.values()) == replies_at_edge)]
+    # Request by request: on each connection, told apart by the port the box used for it, the
+    # answers the gateway recorded and the answers the edge saw go back, in their order.
+    said: dict = {}
+    for line in sorted(recorded, key=lambda line: line["number"]):
+        said.setdefault(line.get("from_port"), []).append(answers.get(line["number"]))
+    heard: dict = {}
+    at_edge = 0
+    for line in edge:
+        if line.get("flow") in to_gateway and line["event"] in ("http-request", "http-reply"):
+            answered = heard.setdefault(flows[line["flow"]].get("box_port"), [])
+            if line["event"] == "http-reply":
+                answered.append(line["status"])
+            else:
+                at_edge += 1
+    lines = [(f"The gateway recorded {len(recorded)} requests, and the edge saw {at_edge} requests go to the "
+              f"gateway, each with the same answer",
+              bool(recorded) and len(recorded) == at_edge and said == heard)]
     # 2. What the targets accepted, and what the edge saw the box open to them.
     accepted = sorted((line.get("address", ""), line.get("port"), moment(line)) for line in seen
                       if line.get("event") == "connection" and moment(line) >= start)
