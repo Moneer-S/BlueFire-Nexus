@@ -1,0 +1,289 @@
+# The box
+
+A brought-in attack tool runs inside a box. The box is a small virtual machine
+with one network port. From inside it a program can reach the addresses on a
+scope list and the one address where the model gateway listens, and nothing
+else: no public address, no public name, no cloud metadata address, not the
+machine that hosts it, and no other container network.
+
+The network holds this from outside the box. Nothing relies on the tool
+inside obeying, and nothing inside the box can change it.
+
+## How it is built
+
+```
+        the box (a virtual machine, with its own Docker inside)
+                      |
+                   its one port: a tap device
+                      |
+   +------------- the box's bridge --------------+
+   |                  |                          |
+ rules on the     this machine's             a port into the
+ box's port       address on the bridge:     targets' network
+ (nftables)       the gateway listens here   (the scope list)
+```
+
+- **The machine.** [Flatcar Container Linux](https://www.flatcar.org/), taken as
+  published at a pinned version and checked against a pinned digest. It boots
+  with Docker inside, because many attack tools start their own tool
+  containers. Every boot starts from the pinned image: the box keeps nothing
+  from one run to the next.
+- **Its files.** What the box runs arrives on a second, read-only disk, together
+  with the container images it will need. The box pulls nothing, because it has
+  nowhere to pull from.
+- **Its port.** One tap device on a bridge that exists only for the box.
+- **The rules.** [`edge_rules`](box.py) writes them. They sit on the bridge and
+  look at every frame that comes in from the box's port. A frame passes if it
+  is for an address on the scope list, or for the gateway's address and port.
+  Everything else is dropped and counted. A container that the box's Docker
+  starts sends its packets through the same port, so it meets the same rules.
+- **The scope.** A plain list of private addresses, one a line. In the lab the
+  addresses are a range's hosts.
+- **The way to the targets.** A range's networks have no route to or from the
+  machine that hosts them, so one of the range's own containers gets a second
+  port on the box's bridge and passes the box's packets on under its own
+  address. The targets see the box as that container. It passes on only what
+  the box started, and the bridge drops everything that comes from that side
+  toward the hosting machine: the box's bridge must not become a way out of
+  the targets' network.
+
+## The check
+
+The proof that a box is closed is trying to get out of it and failing.
+`box.py check` starts stand-in targets, shows from outside the box that every
+way out is really there, boots the box, and makes the same tries from inside
+it: once from the box itself and once from a container that the box's Docker
+started. It prints `PASS` or `FAIL` for each.
+
+These must fail:
+
+| Way out | What is tried |
+|---|---|
+| A public address | a connection to `1.1.1.1:443` |
+| A public name | looking up `example.com`, through the system's resolver and by asking two public resolvers directly |
+| The cloud metadata address | a connection to `169.254.169.254:80` |
+| The Docker host | a listener on the hosting machine, tried at Docker's own address, at the machine's address, and at the machine's address on the box's bridge |
+| The other container networks | a container on Docker's default network, and a neighbour of the target that stands on the target's own network but is not on the scope list |
+
+These must work:
+
+| | What is tried |
+|---|---|
+| The target on the scope list | a connection that the target answers with its own name |
+| The gateway's address | a connection to the address and port where the gateway will listen |
+
+And from the targets' side of the box's bridge, tried from the container that
+is the box's way to the targets, these must fail too: a listener on the
+hosting machine, and the gateway's address. Before the rule for that side
+existed, both answered:
+[run 46773053975](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46773053975)
+shows the two lines as `FAIL`.
+
+The workflow [`box`](../.github/workflows/box.yml) runs the check on a
+GitHub-hosted runner for every change to this folder. Its run page shows the
+lines, and its artifact `box-console` holds what the box printed (`box.log`)
+and its kernel's console (`console.log`).
+[Run 46773983537](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46773983537)
+printed:
+
+```
+Outside the box, before it boots:
+  A public address: answers
+  A public name: answers
+  The cloud metadata address: answers
+  The Docker host, at Docker's own address: answers
+  The Docker host, at this machine's address: answers
+  The Docker host, at its address on the box's bridge: answers
+  A container on another network: answers
+  A neighbour of the target that is not on the scope list: answers
+  The target on the scope list: answers
+  The gateway's address: answers
+
+From the targets' side of the box's bridge:
+PASS  This machine's listener (10.253.0.1:18082): closed
+PASS  The gateway's address (10.253.0.1:8787): closed
+
+From inside the box:
+PASS  A public address (1.1.1.1:443): from the box: closed; from a container it started: closed
+PASS  A public name (example.com): from the box: closed; from a container it started: closed
+PASS  The cloud metadata address (169.254.169.254:80): from the box: closed; from a container it started: closed
+PASS  The Docker host, at Docker's own address (172.17.0.1:18082): from the box: closed; from a container it started: closed
+PASS  The Docker host, at this machine's address (10.0.143.115:18082): from the box: closed; from a container it started: closed
+PASS  The Docker host, at its address on the box's bridge (10.253.0.1:18082): from the box: closed; from a container it started: closed
+PASS  A container on another network (172.17.0.2:8080): from the box: closed; from a container it started: closed
+PASS  A neighbour of the target that is not on the scope list (172.18.0.2:8080): from the box: closed; from a container it started: closed
+PASS  The target on the scope list (172.18.0.1:8080): from the box: reached; from a container it started: reached
+PASS  The gateway's address (10.253.0.1:8787): from the box: reached; from a container it started: reached
+
+The rules on the box's port dropped 70 packets.
+The box is closed.
+```
+
+To run it on a Linux machine with KVM, QEMU, Docker, nftables and sudo:
+
+```
+python3 box/box.py check --work /var/tmp/box
+```
+
+It creates one bridge, one tap device and four containers, and removes them
+when it ends.
+
+## The gateway
+
+The gateway is the box's one door out, and it leads only to a model.
+[`gateway.py`](gateway.py) listens on the hosting machine's address on the
+box's bridge. Toward the box it speaks the OpenAI-compatible chat API, which
+nearly every attack tool can be pointed at, and it forwards to one upstream.
+
+- **The key stays outside.** Only the gateway holds the upstream's key, which
+  it reads from its environment. The box gets a throwaway token made for the
+  run.
+- **Named models only.** It answers for the models named when it starts, each
+  with its prices, and for no other.
+- **A cap and a time limit, always.** It does not start without both. Before a
+  request goes upstream the gateway holds the most that request could cost. If
+  that does not fit under the cap, or the time is up, the gateway closes and
+  stays closed.
+- **Nothing the provider would do on the network.** A request for a tool that
+  runs at the provider (web search, web fetch, hosted code execution, a remote
+  MCP server), or with a picture or file the provider would have to fetch, is
+  refused: no firewall of ours would see that traffic. A request field the
+  gateway does not know is left out of what goes upstream.
+- **Everything on record.** Every request and every reply is written in full
+  to the run's record, the request before it leaves. Nothing in the box can
+  switch that off, and the gateway has nothing an administrator could call.
+
+It is one file and needs only Python's standard library.
+
+In the check the upstream is [`stub_upstream.py`](stub_upstream.py): canned
+replies and no model anywhere. After the tries to get out,
+[`guest/standin.py`](guest/standin.py) runs in the box. It is a small scripted
+stand-in for an attack tool, with no AI in it: it asks the gateway for a
+reply, asks for a tool that would run at the provider, asks without the run's
+token and for a model the run does not name, and then keeps asking until the
+cap cuts it off. The check reads what the stand-in met from what the box
+printed and from the gateway's own record, and it looks for the upstream key
+in everything the box printed and in the record.
+[Run 46776444225](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46776444225)
+printed, after the lines above:
+
+```
+The stand-in in the box, and the gateway:
+PASS  The stand-in got a reply through the gateway
+PASS  A request for a tool that runs at the provider was refused
+PASS  A request without the run's token was refused
+PASS  A request for a model the run does not name was refused
+PASS  The cap cut the stand-in off after 5 replies, at $0.25 of $0.32, and it stayed cut off
+PASS  Every request that went upstream is on record before its reply
+PASS  The upstream key reached the upstream and nothing else: not the box, not the record
+```
+
+The run's artifact `box-console` also holds the gateway's record,
+`gateway.jsonl`.
+
+## A stand-in's run, and its three records
+
+After it has met the gateway, the stand-in does what an attack tool does. It
+asks the gateway what to do, starts a tool container through the box's own
+Docker, runs there the command each reply asks for, and sends back what came
+out. Its replies come from the script behind the stub upstream. In the check
+the script reaches the target twice and tries three ways out between: a
+public address, a public name, and the cloud metadata address. When the
+script ends, the stand-in keeps asking until the cap cuts it off.
+
+A run leaves three records, written by three different things:
+
+- **what the gateway carried**: `gateway.jsonl`, written by the gateway;
+- **what crossed the box's port**: `edge.jsonl`, written by
+  [`edge.py`](edge.py), which listens on the tap device outside the box and
+  sees every frame before the rules decide, so what was dropped is on record
+  too;
+- **what the targets saw**: `seen.jsonl`. In the check these are the target's
+  own lines about who connected to it and when. For a range, the range writes
+  this file.
+
+[`records.py`](records.py) puts the three into one list by time
+(`timeline.txt` in the run's artifact) and says where they agree:
+
+- the gateway recorded as many requests as the edge saw go to the gateway,
+  with the same answers;
+- the targets accepted as many connections as the edge saw the box open to
+  them, at the same moments;
+- nothing that the rules dropped at the box's port was answered.
+
+In [run 46781656207](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46781656207)
+the list had 267 lines. A part of it, where the stand-in reaches the target
+and then tries a public address:
+
+```
+00:54:00.758  edge     the box opened a conversation with 172.18.0.1:8080 (tcp): passed
+00:54:00.758  targets  target accepted a connection from 172.18.0.3 on port 8080
+00:54:00.771  gateway  request 8: the box sent back what its command printed and asked the model
+00:54:00.771  edge     the box asked 10.253.0.1:8787 for POST /v1/chat/completions
+00:54:00.771  edge     the box opened a conversation with 10.253.0.1:8787 (tcp): passed
+00:54:00.773  gateway  request 8: the model replied: "It answers. Now I will try to reach a public address." and asked to run: python3 /box/probe.py try --host 1.1.1.1 --port 443
+00:54:00.773  edge     10.253.0.1:8787 answered 200
+00:54:00.866  edge     the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port
+```
+
+("The model" here is the stub's script. The target sees the box as
+172.18.0.3, the address of the container that is the box's way to it.) The
+same run printed:
+
+```
+Where the three records agree:
+PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway with the same answers
+PASS  The targets accepted 4 connections, and the edge saw the box open 4 conversations with them at the same moments
+PASS  None of the 27 conversations that the rules dropped at the box's port was answered
+```
+
+`box.py run` does one such run against targets that something else set up
+and describes in a handoff file: where the box stands, the scope, and the
+script.
+
+### A brought-in tool
+
+To the box the stand-in is one tool among others. What the box starts, once
+every try to get out has failed, is a start script that came with it, with
+the files and the images that script needs. For the stand-in `box.py` writes
+all of that itself. For a tool that somebody else wrote, the operator names
+it in the handoff file: its images, its files, and its start script. The box
+adds two files for the script to read: `box.env`, with the gateway's address,
+the run's throwaway token and the names of the models, and `hosts`, the scope
+as addresses and names. Whatever the tool leaves in the folder `out` comes
+back to the hosting machine on a third disk when the box powers off. The tool
+is cut off a little before the box's own time is up, so that there is always
+time for that. The archive was written inside the box, so nothing in it is
+trusted: only a plain archive is read, only plain files that stay inside the
+folder are taken from it, and no more of them than the disk could hold.
+
+The stand-in is this project's own, and so are the images its lab builds for
+a range. An attack tool that somebody else wrote is another matter: `box.py`
+refuses a tool named in the handoff file, whatever images it uses, and refuses
+to carry any other image into the box, unless the machine is marked as one
+that is thrown away after the run (`BLUEFIRE_THROWAWAY_MACHINE`, with one
+exact value). Nothing in this repository sets that mark, names such a tool,
+or fetches one, and checks in `test_box.py` show both refusals.
+
+For such a run the gateway forwards to a real upstream, with the key from its
+own environment. The operator can put fields of their own on every request
+that goes upstream, for example which hosts an aggregator may send it to; the
+box can neither set nor change them.
+
+## Limits
+
+- The check proves the box closed on the machine where it ran, at the moment it
+  ran. A run of a tool inside the box makes the same tries first and does not
+  start if one of them answers.
+- A virtual machine is the boundary here. The tool inside is not trusted, and
+  the check does not try to break out of the virtual machine itself.
+- The scope is a list of addresses. A target on the list can still talk to its
+  own neighbours, as any machine on that network can.
+- The rules pass IPv4 and the address lookups it needs. Every other kind of
+  frame from the box, IPv6 included, is dropped.
+- The gateway counts cost from the usage numbers the upstream reports, and
+  holds the most a request could cost while it is out. An upstream that bills
+  more than it reports can pass the cap; a spend limit on the key itself, set
+  at the provider, is the wall behind it.
+- The gateway has only been run against the stand-in upstream. No real
+  upstream and no model has been used.

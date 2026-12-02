@@ -1,0 +1,88 @@
+name: box
+
+# Boots the closed box beside stand-in targets and tries every way out from
+# inside it. Then a scripted stand-in in the box meets the model gateway, whose
+# upstream here is a stub with canned replies, and runs a few commands in a
+# tool container that the box's own Docker starts. The run's three records are
+# listed by time and compared. Nothing here is an attack tool or a model: the
+# tries and the commands are plain connections made by box/guest/probe.py.
+
+on:
+  pull_request:
+    paths:
+      - box/**
+      - .github/workflows/box.yml
+  push:
+    branches: [main]
+    paths:
+      - box/**
+      - .github/workflows/box.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  closed:
+    name: the box is closed, the gateway holds, three records agree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Checks that need no virtual machine
+        run: python3 -m unittest discover -s box
+
+      # The runner's package mirror is sometimes very slow (18 MB took five minutes, and
+      # once more than fifteen), so the downloaded packages are kept from week to week.
+      - name: Name this week's package cache
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the downloaded packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/box-packages/*.deb
+          key: box-packages-${{ steps.week.outputs.week }}
+          restore-keys: box-packages-
+
+      - name: Install QEMU and nftables
+        run: |
+          mkdir -p "$HOME/box-packages"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/box-packages" \
+            qemu-system-x86 qemu-utils nftables
+          sudo chmod -R a+rX "$HOME/box-packages"
+
+      - name: Let this user start virtual machines
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-box-kvm.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot the box, try every way out, and let the stand-in run
+        run: python3 box/box.py check --work "$RUNNER_TEMP/box"
+
+      - name: Keep what the box printed, and its console
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: box-console
+          path: |
+            ${{ runner.temp }}/box/box.log
+            ${{ runner.temp }}/box/console.log
+            ${{ runner.temp }}/box/gateway.jsonl
+            ${{ runner.temp }}/box/edge.jsonl
+            ${{ runner.temp }}/box/seen.jsonl
+            ${{ runner.temp }}/box/timeline.txt
+            ${{ runner.temp }}/box/out
+          retention-days: 30
+          if-no-files-found: warn

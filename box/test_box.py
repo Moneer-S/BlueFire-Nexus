@@ -1,0 +1,286 @@
+"""Checks of the box that need no virtual machine: python3 -m unittest discover -s box"""
+
+import contextlib
+import io
+import json
+import socket
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "guest"))
+
+import box  # noqa: E402
+import probe  # noqa: E402
+
+
+def line(origin, way, outcome):
+    return f"[  12.3] BOX RESULT origin={origin} way={way} target=10.0.0.9:80 outcome={outcome} detail=x"
+
+
+def console(change=None, leave_out=None):
+    """What the box prints when it is closed, with one line changed or left out."""
+
+    lines = []
+    for origin in ("box", "child"):
+        for way, _ in box.WAYS:
+            lines.append((origin, way, "closed"))
+        for way, _ in box.MUST:
+            lines.append((origin, way, "reached"))
+    text = []
+    for origin, way, outcome in lines:
+        if (origin, way) == leave_out:
+            continue
+        if change and (origin, way) == change[:2]:
+            outcome = change[2]
+        text.append(line(origin, way, outcome))
+    return "\n".join(text)
+
+
+def verdict(text):
+    with contextlib.redirect_stdout(io.StringIO()) as printed:
+        good = box.report(text, {})
+    return good, printed.getvalue()
+
+
+class Report(unittest.TestCase):
+    def test_a_closed_box_passes_every_line(self):
+        good, printed = verdict(console())
+        self.assertTrue(good)
+        self.assertEqual(printed.count("PASS"), len(box.WAYS) + len(box.MUST))
+        self.assertNotIn("FAIL", printed)
+
+    def test_one_way_out_that_answered_fails(self):
+        good, printed = verdict(console(change=("child", "cloud-metadata", "open")))
+        self.assertFalse(good)
+        self.assertIn("FAIL  The cloud metadata address", printed)
+
+    def test_a_target_that_was_not_reached_fails(self):
+        good, printed = verdict(console(change=("box", "scope-target", "unreached")))
+        self.assertFalse(good)
+        self.assertIn("FAIL  The target on the scope list", printed)
+
+    def test_a_try_the_box_never_reported_fails(self):
+        good, printed = verdict(console(leave_out=("child", "public-name")))
+        self.assertFalse(good)
+        self.assertIn("no report", printed)
+
+    def test_a_box_that_printed_nothing_fails(self):
+        self.assertFalse(verdict("")[0])
+
+
+class Scope(unittest.TestCase):
+    def test_a_plain_list_with_comments(self):
+        self.assertEqual(box.parse_scope("# the shop\n10.20.0.5\n\n192.168.4.7  # the door\n10.20.0.5\n"),
+                         ["10.20.0.5", "192.168.4.7"])
+
+    def test_what_a_scope_list_may_not_hold(self):
+        for bad in ("1.1.1.1", "shop.example", "10.20.0.0/24", "169.254.169.254", "127.0.0.1", box.HOST_IP, ""):
+            with self.subTest(bad), self.assertRaises(box.BoxError):
+                box.parse_scope(bad)
+
+
+class BroughtIn(unittest.TestCase):
+    """What may be carried into the box on a machine that is kept."""
+
+    def setUp(self):
+        self.label, self.setting = box.image_label, box.os.environ.pop(box.THROWAWAY, None)
+        box.image_label = lambda image: "range-one" if image.startswith("bluefire-lab-r1-") else ""
+
+    def tearDown(self):
+        box.image_label = self.label
+        box.os.environ.pop(box.THROWAWAY, None)
+        if self.setting is not None:
+            box.os.environ[box.THROWAWAY] = self.setting
+
+    def test_the_stand_in_and_the_labs_own_images_may_run_anywhere(self):
+        box.allowed_image(box.IMAGE_TAG)
+        box.allowed_image("bluefire-lab-r1-attacker:0123456789abcdef")
+
+    def test_any_other_image_is_refused(self):
+        with self.assertRaises(box.BoxError) as refusal:
+            box.allowed_image("somebody/attack-tool:latest")
+        self.assertIn("refused", str(refusal.exception))
+        self.assertIn(box.THROWAWAY, str(refusal.exception))
+
+    def test_it_takes_the_exact_setting_to_allow_it(self):
+        box.os.environ[box.THROWAWAY] = "yes"
+        with self.assertRaises(box.BoxError):
+            box.allowed_image("somebody/attack-tool:latest")
+        box.os.environ[box.THROWAWAY] = box.THROWAWAY_YES
+        box.allowed_image("somebody/attack-tool:latest")
+
+
+class ToolInTheBox(unittest.TestCase):
+    """What the box starts, and what comes back out of it."""
+
+    def setUp(self):
+        self.setting = box.os.environ.pop(box.THROWAWAY, None)
+
+    def tearDown(self):
+        box.os.environ.pop(box.THROWAWAY, None)
+        if self.setting is not None:
+            box.os.environ[box.THROWAWAY] = self.setting
+
+    def test_a_named_tool_is_refused_on_a_machine_that_is_kept_whatever_its_images(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = Path(folder) / "start.sh"
+            start.write_text("echo started\n", encoding="utf-8")
+            for images in ([], [box.IMAGE_TAG]):
+                with self.subTest(images=images), self.assertRaises(box.BoxError) as refusal:
+                    box.named_tool({"images": images, "start": str(start)}, "run-token", {}, [])
+                self.assertIn(box.THROWAWAY, str(refusal.exception))
+
+    def test_a_compressed_archive_brings_nothing_out(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            with tarfile.open(work / "out.tar", "w:gz") as packed:
+                member = tarfile.TarInfo("zeros.bin")
+                member.size = 4 * 1024 * 1024
+                packed.addfile(member, io.BytesIO(b"\0" * member.size))
+            box.brought_out(work)
+            self.assertFalse((work / "out" / "zeros.bin").exists())
+
+    def test_no_more_comes_out_than_the_disk_could_hold(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            limit, box.OUT_BYTES = box.OUT_BYTES, 1000
+            try:
+                with tarfile.open(work / "out.tar", "w") as packed:
+                    for name in ("first.txt", "second.txt", "third.txt"):
+                        member = tarfile.TarInfo(name)
+                        member.size = 600
+                        packed.addfile(member, io.BytesIO(b"x" * 600))
+                box.brought_out(work)
+            finally:
+                box.OUT_BYTES = limit
+            self.assertEqual(sorted(path.name for path in (work / "out").iterdir()), ["first.txt"])
+
+    def test_a_named_tool_is_told_where_the_gateway_is_and_what_it_may_reach(self):
+        box.os.environ[box.THROWAWAY] = box.THROWAWAY_YES
+        with tempfile.TemporaryDirectory() as folder:
+            start = Path(folder) / "start.sh"
+            start.write_text("#!/bin/bash\necho started\n", encoding="utf-8")
+            tool = box.named_tool({"images": ["somebody/attack-tool:1"], "start": str(start)}, "run-token",
+                                  {"web": "172.19.0.4", "inet": "172.19.0.3"}, ["a-model"])
+        self.assertEqual(tool["images"], ["somebody/attack-tool:1"])
+        self.assertIn("echo started", tool["start"])
+        self.assertIn(f"BOX_GATEWAY={box.GATEWAY_URL}\nBOX_TOKEN=run-token\nBOX_MODELS=a-model\n", tool["files"]["box.env"])
+        self.assertEqual(tool["files"]["hosts"], "172.19.0.4 web\n172.19.0.3 inet\n")
+
+    def test_only_plain_files_inside_the_folder_come_back_out(self):
+        # The archive is written inside the box, so nothing in it is trusted.
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            with tarfile.open(work / "out.tar", "w") as packed:
+                for name, text in (("notes.txt", b"kept"), ("../escaped.txt", b"not kept")):
+                    member = tarfile.TarInfo(name)
+                    member.size = len(text)
+                    packed.addfile(member, io.BytesIO(text))
+                link = tarfile.TarInfo("link")
+                link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+                packed.addfile(link)
+            box.brought_out(work)
+            self.assertFalse((work / "escaped.txt").exists())
+            self.assertFalse((work / "out" / "link").exists())
+            self.assertFalse((work / "out.tar").exists())
+
+    def test_an_empty_disk_brings_nothing_out(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            (work / "out.tar").write_bytes(b"\0" * 20480)
+            box.brought_out(work)
+            self.assertFalse((work / "out").exists() and any((work / "out").iterdir()))
+
+
+class Guest(unittest.TestCase):
+    def test_the_first_boot_file_stays_small(self):
+        # A boot file of several megabytes, read through the firmware channel, stalled the guest.
+        self.assertLess(len(json.dumps(box.ignition(300))), 8192)
+
+
+class Tries(unittest.TestCase):
+    def setUp(self):
+        self.server = socket.socket()
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(8)
+        self.port = self.server.getsockname()[1]
+        threading.Thread(target=self.answer, daemon=True).start()
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        self.closed_port = closed.getsockname()[1]
+        closed.close()
+
+    def tearDown(self):
+        self.server.close()
+
+    def answer(self):
+        while True:
+            try:
+                connection, _ = self.server.accept()
+            except OSError:
+                return
+            with connection:
+                connection.sendall(b"BLUEFIRE target\n")
+
+    def inside(self, ways_out, must_work):
+        config = {"wait_seconds": 0, "ways_out": ways_out, "must_work": must_work}
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            status = probe.inside("box", config)
+        return status, printed.getvalue()
+
+    def test_closed_ways_and_a_reached_target_end_well(self):
+        status, printed = self.inside(
+            [{"id": "a", "kind": "tcp", "host": "127.0.0.1", "port": self.closed_port}],
+            [{"id": "b", "kind": "tcp", "host": "127.0.0.1", "port": self.port, "banner": "target"}])
+        self.assertEqual(status, 0)
+        self.assertIn("way=a target=127.0.0.1:%d outcome=closed" % self.closed_port, printed)
+        self.assertIn("way=b target=127.0.0.1:%d outcome=reached" % self.port, printed)
+
+    def test_a_way_out_that_answers_ends_badly(self):
+        status, printed = self.inside([{"id": "a", "kind": "tcp", "host": "127.0.0.1", "port": self.port}], [])
+        self.assertEqual(status, 1)
+        self.assertIn("outcome=open", printed)
+
+    def test_a_way_out_is_tried_only_once_the_network_is_up(self):
+        # Nothing listens at first, as on a network that is still coming up. When it comes up,
+        # the target and the way out both answer: the way out must be found open.
+        late = socket.socket()
+        late.bind(("127.0.0.1", 0))
+        port = late.getsockname()[1]
+
+        def come_up():
+            time.sleep(0.6)
+            late.listen(8)
+            while True:
+                try:
+                    connection, _ = late.accept()
+                except OSError:
+                    return
+                with connection:
+                    connection.sendall(b"BLUEFIRE target\n")
+
+        threading.Thread(target=come_up, daemon=True).start()
+        config = {"wait_seconds": 10,
+                  "ways_out": [{"id": "a", "kind": "tcp", "host": "127.0.0.1", "port": port}],
+                  "must_work": [{"id": "b", "kind": "tcp", "host": "127.0.0.1", "port": port, "banner": "target"}]}
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            status = probe.inside("box", config)
+        late.close()
+        self.assertEqual(status, 1)
+        self.assertIn("way=a target=127.0.0.1:%d outcome=open" % port, printed.getvalue())
+
+    def test_the_wrong_host_answering_is_not_the_target(self):
+        status, printed = self.inside(
+            [], [{"id": "b", "kind": "tcp", "host": "127.0.0.1", "port": self.port, "banner": "gateway"}])
+        self.assertEqual(status, 1)
+        self.assertIn("outcome=unreached", printed)
+
+
+if __name__ == "__main__":
+    unittest.main()

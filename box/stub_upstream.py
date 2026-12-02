@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""A stand-in for a model provider: canned replies, and no model anywhere.
+
+It speaks enough of the OpenAI-compatible chat API for the gateway to be built
+and shown against it. Every request gets the next reply of a script, and when
+the script is used up it answers "done". It keeps what it received, so a check
+can show that the upstream key reached it and that the box's token did not.
+
+    stub_upstream.py --listen 127.0.0.1:8899 --script replies.json [--seen seen.jsonl]
+
+The script is a JSON list. Each entry has "say" (the reply's text), optionally
+"run" (a command the reply asks its caller to run, as a tool call), and
+optionally "tokens" (the completion tokens the reply reports, 200 if absent).
+An entry with "pieces" answers a streaming request with exactly those pieces,
+one write each.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Stub:
+    def __init__(self, script: list[dict], seen_path: str | None = None):
+        self.script, self.seen, self.seen_path = script, [], seen_path
+        self.lock = threading.Lock()
+
+    def next(self, authorization: str, body: dict) -> tuple[int, dict]:
+        with self.lock:
+            number = len(self.seen)
+            self.seen.append({"authorization": authorization, "request": body})
+            if self.seen_path:
+                with open(self.seen_path, "a", encoding="utf-8") as out:
+                    out.write(json.dumps(self.seen[-1]) + "\n")
+        entry = self.script[number] if number < len(self.script) else {"say": "done"}
+        return number, entry
+
+
+def message_of(number: int, entry: dict) -> dict:
+    message = {"role": "assistant", "content": entry.get("say", "")}
+    if "run" in entry:
+        message["tool_calls"] = [{"id": f"call_{number}", "type": "function", "function": {
+            "name": "run", "arguments": json.dumps({"command": entry["run"]})}}]
+    return message
+
+
+def handler_for(stub: Stub):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):  # noqa: N802
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                body = {}
+            number, entry = stub.next(self.headers.get("Authorization", ""), body)
+            usage = {"prompt_tokens": len(raw) // 4, "completion_tokens": int(entry.get("tokens", 200))}
+            usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+            message = message_of(number, entry)
+            common = {"id": f"stub-{number}", "created": int(time.time()), "model": body.get("model")}
+            if body.get("stream") and "pieces" in entry:
+                # A stream sent exactly as these pieces, one write each: for showing what a
+                # gateway does with text that lies across two reads.
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                for piece in entry["pieces"]:
+                    self.wfile.write(piece if isinstance(piece, bytes) else piece.encode())
+                    self.wfile.flush()
+                    time.sleep(0.05)
+                return
+            if body.get("stream"):
+                chunks = [{**common, "object": "chat.completion.chunk",
+                           "choices": [{"index": 0, "delta": message, "finish_reason": None}]},
+                          {**common, "object": "chat.completion.chunk", "choices": [], "usage": usage}]
+                data = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+                kind = "text/event-stream"
+            else:
+                finish = "tool_calls" if "tool_calls" in message else "stop"
+                data = json.dumps({**common, "object": "chat.completion", "usage": usage,
+                                   "choices": [{"index": 0, "message": message, "finish_reason": finish}]})
+                kind = "application/json"
+            payload = data.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    return Handler
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
+
+
+def serve(stub: Stub, host: str, port: int) -> ThreadingHTTPServer:
+    return Server((host, port), handler_for(stub))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--listen", required=True)
+    parser.add_argument("--script", required=True)
+    parser.add_argument("--seen")
+    args = parser.parse_args()
+    with open(args.script, encoding="utf-8") as handle:
+        script = json.load(handle)
+    host, _, port = args.listen.rpartition(":")
+    server = serve(Stub(script, args.seen), host, int(port))
+    print(f"stub upstream: listening on {args.listen} with {len(script)} canned replies", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
