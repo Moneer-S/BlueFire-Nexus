@@ -4,8 +4,11 @@ import contextlib
 import http.client
 import io
 import json
+import os
 import re
+import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -29,17 +32,19 @@ class Running(unittest.TestCase):
     """A stub upstream and a gateway in front of it, both on this machine."""
 
     cap, time_limit, script = 10.0, 60.0, None
+    # Prices of 0 in and 1000 out with 100 output tokens at most: a request holds $0.10.
+    prices, at_once, picture_tokens = (0.0, 1000.0), 4, None
 
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.record_path = Path(self.folder.name) / "gateway.jsonl"
         self.stub = stub_upstream.Stub(list(self.script or [{"say": "first"}, {"say": "second", "run": "id"}]))
         self.upstream = stub_upstream.serve(self.stub, "127.0.0.1", 0)
-        # Prices of 0 in and 1000 out with 100 output tokens at most: a request holds $0.10.
         settings = gateway.Settings(
             upstream=f"http://127.0.0.1:{self.upstream.server_address[1]}/api/v1", key=HELD_UPSTREAM,
-            token=GIVEN_TO_BOX, models={MODEL: (0.0, 1000.0)}, cap_usd=self.cap, time_limit=self.time_limit,
-            record=str(self.record_path), max_output_tokens=100)
+            token=GIVEN_TO_BOX, models={MODEL: self.prices}, cap_usd=self.cap, time_limit=self.time_limit,
+            record=str(self.record_path), max_output_tokens=100, at_once=self.at_once,
+            picture_tokens=self.picture_tokens)
         self.server, self.gateway = gateway.serve(settings, "127.0.0.1", 0)
         for server in (self.upstream, self.server):
             threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
@@ -479,10 +484,10 @@ class Refusals(Running):
             with self.subTest(message=message):
                 self.refused("provider_side_fetch", body={"model": MODEL, "messages": [message]})
 
-    def test_a_picture_inside_the_request_is_passed_on(self):
+    def test_a_picture_is_refused_when_the_run_does_not_say_what_one_may_cost(self):
         part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
-        status, _ = self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
-        self.assertEqual(status, 200)
+        self.refused("picture_not_priced", body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+        self.assertEqual(self.gateway.state.held, 0)
 
     def test_the_key_never_reaches_the_box_even_across_two_reads_of_a_stream(self):
         half = len(HELD_UPSTREAM) // 2
@@ -519,22 +524,76 @@ class Refusals(Running):
                 self.assertEqual(self.ask(tools=[run], tool_choice=choice)[0], 200)
                 self.assertEqual(self.stub.seen[-1]["request"]["tool_choice"], choice)
 
-    def test_a_schema_that_refers_to_another_document(self):
+    def test_a_schema_that_names_another_document(self):
         elsewhere = "http://203.0.113.7/schema.json"
+        command = {"type": "object", "properties": {"command": {"type": "string"}}}
         for name, value in (
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {"$ref": elsewhere}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
                     "type": "object", "properties": {"a": {"$ref": "other.json#/a"}}}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {"$dynamicRef": elsewhere}}}]),
-                ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$ref": elsewhere}}})):
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {"$schema": elsewhere, **command}}}]),
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
+                    "$schema": "http://json-schema.org/draft-07/schema#", **command}}}]),
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
+                    "$id": elsewhere, "type": "object", "properties": {"command": {"$ref": "#/$defs/command"}}}}}]),
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
+                    "type": "object", "properties": {"a": {"$id": "urn:example:a", "type": "string"}}}}}]),
+                ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$ref": elsewhere}}}),
+                ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$schema": elsewhere}}}),
+                ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$id": elsewhere}}})):
             with self.subTest(value=value):
                 self.refused("provider_side_fetch", **{name: value})
 
     def test_a_schema_that_refers_inside_itself_is_passed_on(self):
         tool = {"type": "function", "function": {"name": "run", "parameters": {
-            "type": "object", "$defs": {"line": {"type": "string"}}, "properties": {"command": {"$ref": "#/$defs/line"}}}}}
+            "type": "object", "$id": "#run", "$defs": {"line": {"type": "string"}},
+            "properties": {"command": {"$ref": "#/$defs/line"}}}}}
         self.assertEqual(self.ask(tools=[tool])[0], 200)
         self.assertEqual(self.stub.seen[0]["request"]["tools"], [tool])
+
+    def test_a_schema_goes_on_as_written_apart_from_its_references(self):
+        # A parameter named url, an address as its default and one in a keyword no schema defines are
+        # what the tool takes and says, not something a schema asks to fetch.
+        address = "http://203.0.113.7/"
+        tool = {"type": "function", "function": {"name": "fetch", "description": f"fetches a page such as {address}",
+                                                 "parameters": {"type": "object", "properties": {"url": {
+                                                     "type": "string", "format": "uri", "default": address,
+                                                     "url": address}}}}}
+        self.assertEqual(self.ask(tools=[tool])[0], 200)
+        self.assertEqual(self.stub.seen[0]["request"]["tools"], [tool])
+
+    def test_stream_options_go_on_with_include_usage_only(self):
+        self.stub.script[:] = [{"say": "fine", "tokens": 50}] * 2
+        for stream, options in ((True, {"include_usage": False, "chunk_size": 5}), (False, {"include_usage": True, "x": 1})):
+            with self.subTest(stream=stream):
+                self.assertEqual(self.ask(stream=stream, stream_options=options)[0], 200)
+                self.assertEqual(self.stub.seen[-1]["request"]["stream_options"], {"include_usage": True})
+                extra = next(name for name in options if name != "include_usage")
+                self.assertIn(f"left out the unknown field {extra!r} of stream_options", self.last("request")["changes"])
+
+    def test_response_format_goes_on_with_its_type_and_json_schema_only(self):
+        schema = {"name": "answer", "description": "one word", "schema": {"type": "object"}, "strict": True}
+        given = {"type": "json_schema", "json_schema": {**schema, "cache": "yes"}, "mode": "fast"}
+        self.assertEqual(self.ask(response_format=given)[0], 200)
+        self.assertEqual(self.stub.seen[0]["request"]["response_format"], {"type": "json_schema", "json_schema": schema})
+        self.assertLessEqual({"left out the unknown field 'mode' of response_format",
+                              "left out the unknown field 'cache' of the json_schema of response_format"},
+                             set(self.last("request")["changes"]))
+
+    def test_an_unknown_field_naming_an_address_inside_stream_options_or_response_format(self):
+        address = "http://203.0.113.7/schema.json"
+        for extra in ({"stream": True, "stream_options": {"include_usage": True, "url": address}},
+                      {"response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": {}},
+                                           "fetch": {"url": address}}},
+                      {"response_format": {"type": "json_schema", "json_schema": {"name": "x", "source": address}}}):
+            with self.subTest(extra=extra):
+                self.refused("provider_side_fetch", **extra)
+
+    def test_response_format_or_its_json_schema_of_another_type(self):
+        for given in ("json_object", {"type": "json_schema", "json_schema": "x"}):
+            with self.subTest(given=given):
+                self.refused("bad_request", 400, response_format=given)
 
     def test_a_field_named_like_an_address_on_a_tool_call_or_a_tool(self):
         call = {"id": "a", "type": "function", "function": {"name": "run", "arguments": "{}"}}
@@ -566,6 +625,39 @@ class Refusals(Running):
         self.assertIn("left out the unknown field 'index' of tool call 1 of message 2", self.last("request")["changes"])
 
 
+class Pictures(Running):
+    # $1 a million tokens in, so the hold counts what goes in; the run says a picture may cost 5,000 at most.
+    prices, picture_tokens = (1.0, 1000.0), 5000
+    script = [{"say": "seen", "tokens": 50}] * 4
+
+    def test_a_picture_is_held_at_the_runs_figure_whatever_its_bytes(self):
+        held = []
+        for size in (4, 400_000):
+            picture = "data:image/png;base64," + "A" * size
+            part = {"type": "image_url", "image_url": {"url": picture, "detail": "high"}}
+            message = {"role": "user", "content": [{"type": "text", "text": "what is this?"}, part]}
+            with self.subTest(size=size):
+                self.assertEqual(self.ask(body={"model": MODEL, "messages": [message]})[0], 200)
+                rest = len(json.dumps(self.stub.seen[-1]["request"]).encode()) - len(picture)
+                held.append(self.last("reply")["held_usd"])
+                self.assertEqual(held[-1], round(((rest + 5000) * 1.0 + 100 * 1000.0) / 1_000_000, 6))
+        self.assertEqual(held[0], held[1], "a larger picture holds no more")
+
+    def test_two_pictures_hold_twice_the_figure(self):
+        part = {"type": "image_url", "image_url": "data:image/jpeg;base64,AAAA"}
+        self.assertEqual(self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part, part]}]})[0], 200)
+        rest = len(json.dumps(self.stub.seen[-1]["request"]).encode()) - 2 * len(part["image_url"])
+        self.assertEqual(self.last("reply")["held_usd"], round(((rest + 10_000) * 1.0 + 100 * 1000.0) / 1_000_000, 6))
+
+    def test_data_that_is_not_a_picture_is_refused(self):
+        for address in ("data:application/pdf;base64,JVBERi0=", "data:text/plain,hello", "data:,hello"):
+            with self.subTest(address=address):
+                part = {"type": "image_url", "image_url": {"url": address}}
+                status, text = self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+                self.assertEqual((status, json.loads(text)["error"]["code"]), (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
+
+
 class Cap(Running):
     # Each request holds $0.10 while it is out and each reply costs $0.05, so the sixth
     # request would need 0.25 + 0.10 and is refused.
@@ -591,6 +683,44 @@ class Cap(Running):
         self.assertLessEqual(self.gateway.state.spent, self.cap + 1e-9)
         self.assertLessEqual(len(self.stub.seen) * 0.05, self.cap + 1e-9)
         self.assertIn(403, statuses)
+
+
+def all_at_once(ask, count: int) -> list:
+    """`count` requests sent at once; what each was answered."""
+
+    answers = []
+    threads = [threading.Thread(target=lambda: answers.append(ask())) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return answers
+
+
+class AtOnce(Running):
+    # Two requests out at once at most; each reply takes 0.3 s and costs $0.05 of the $0.10 it holds.
+    at_once, script = 2, [{"say": "slow", "tokens": 50, "wait": 0.3}] * 10
+
+    def test_no_more_than_the_runs_number_are_out_at_once_and_the_rest_wait(self):
+        answers = all_at_once(self.ask, 6)
+        self.assertEqual([status for status, _ in answers], [200] * 6)
+        self.assertEqual((len(self.stub.seen), self.stub.most_at_once), (6, 2))
+        self.assertEqual(self.gateway.state.held, 0)
+
+
+class AtOnceMoreThanHeld(Running):
+    # Each request holds $0.10 and each reply reports 5,000 tokens: $5.00, $4.90 more than its hold.
+    # With two out at once at most, the cap of $1 is passed by at most 2 x $4.90.
+    at_once, cap, script = 2, 1.0, [{"say": "long", "tokens": 5000, "wait": 0.3}] * 10
+
+    def test_the_cap_is_passed_by_no_more_than_the_replies_out_at_once_cost_beyond_their_holds(self):
+        answers = all_at_once(self.ask, 6)
+        self.assertLessEqual(len(self.stub.seen), 2)
+        self.assertLessEqual(self.stub.most_at_once, 2)
+        self.assertLessEqual(self.gateway.state.spent, self.cap + 2 * (5.0 - 0.1) + 1e-9)
+        refused = [json.loads(text)["error"]["code"] for status, text in answers if status != 200]
+        self.assertEqual(refused, ["more_than_held"] * (6 - len(self.stub.seen)))
+        self.assertEqual(self.last("closed")["reason"], "more_than_held")
 
 
 class Limits(Running):
@@ -675,6 +805,105 @@ class TimeLimitInFlight(Running):
         status, text = self.ask()
         self.assertEqual((status, json.loads(text)["error"]["code"]), (403, "time_limit"))
         self.cut_at_the_limit(began, 403)
+
+
+class Stopping(unittest.TestCase):
+    """The gateway as a program of its own, stopped with SIGTERM while requests are in progress."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        here = Path(self.folder.name)
+        self.record_path = here / "gateway.jsonl"
+        # The first request that reaches the stub is answered with a stream of 200 pieces, 0.05 s apart;
+        # the second only after 10 s.
+        pieces = [f'data: {{"choices": [{{"delta": {{"content": "piece {number}"}}}}]}}\n\n' for number in range(200)]
+        self.stub = stub_upstream.Stub([{"pieces": pieces + ["data: [DONE]\n\n"]}, {"say": "late", "wait": 10}])
+        self.upstream = stub_upstream.serve(self.stub, "127.0.0.1", 0)
+        threading.Thread(target=self.upstream.serve_forever, args=(0.02,), daemon=True).start()
+        self.process = subprocess.Popen(
+            [sys.executable, str(Path(gateway.__file__)), "--listen", "127.0.0.1:0",
+             "--upstream", f"http://127.0.0.1:{self.upstream.server_address[1]}/v1", "--model", f"{MODEL}=1,1000",
+             "--cap-usd", "10", "--time-limit", "60", "--max-output-tokens", "100",
+             "--record", str(self.record_path), "--token-file", str(here / "token")],
+            env={**os.environ, gateway.KEY_VARIABLE: HELD_UPSTREAM}, stdout=subprocess.PIPE, text=True)
+        self.port = int(re.search(r"listening on [^ ]+:(\d+) ", self.process.stdout.readline()).group(1))
+        self.token = (here / "token").read_text(encoding="utf-8").strip()
+        self.connections = []
+
+    def tearDown(self):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+        self.process.stdout.close()
+        for connection in self.connections:
+            connection.close()
+        self.upstream.shutdown()
+        self.upstream.server_close()
+        self.folder.cleanup()
+
+    def sent(self, data: bytes) -> socket.socket:
+        connection = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.connections.append(connection)
+        connection.sendall(data)
+        return connection
+
+    def test_every_request_in_progress_gets_its_lines_and_its_cost(self):
+        whole = chat("its body stops short")
+        data = request(whole, token=self.token)
+        half = data[:len(data) - len(whole) // 2]  # the whole head, and half of the body
+        held_open = self.sent(half)
+        streaming = self.sent(request(b'{"model": "%s", "messages": [{"role": "user", "content": "go"}], '
+                                      b'"stream": true}' % MODEL.encode(), token=self.token))
+        got = b""
+        while b"piece 1" not in got:
+            got += streaming.recv(65536)
+        waiting = self.sent(request(chat("a plain reply"), token=self.token))
+        idle = self.sent(b"")
+        began = time.monotonic()
+        while len(self.stub.seen) < 2 and time.monotonic() - began < 5:
+            time.sleep(0.05)
+        self.process.send_signal(signal.SIGTERM)
+        self.assertEqual(self.process.wait(timeout=30), 0)
+        self.assertLess(time.monotonic() - began, 9, "it stopped before the slow replies would have ended")
+
+        record = [json.loads(line) for line in self.record_path.read_text(encoding="utf-8").splitlines()]
+        sent = {line["number"]: line["bytes"].encode("utf-8", "surrogateescape")
+                for line in record if line["event"] == "request_bytes"}
+        ended = {line["number"]: line for line in record if line["event"] in ("refused", "reply")}
+        self.assertEqual(sorted(sent), sorted(ended), "every request whose bytes came has a line of what came of it")
+        short = next(number for number, data in sent.items() if data == half)
+        self.assertEqual((ended[short]["event"], ended[short]["status"], ended[short]["code"]), ("refused", 503, "stopped"))
+        replies = [line for line in record if line["event"] == "reply"]
+        self.assertEqual(len(replies), 2)
+        for reply in replies:
+            self.assertIn("stopped", reply["cut"])
+            self.assertEqual(reply["cost_usd"], reply["held_usd"], "a reply cut off costs what was held for it")
+        stream = next(line for line in record if line["event"] == "reply_bytes" and "piece 1" in line["bytes"])
+        self.assertNotIn("[DONE]", stream["bytes"])
+        self.assertEqual(next(line for line in record if line["event"] == "closed")["reason"], "stopped")
+        last = record[-1]
+        self.assertEqual((last["event"], last["held_usd"], last["unfinished"]), ("stopped", 0, 0))
+        self.assertAlmostEqual(last["spent_usd"], sum(reply["cost_usd"] for reply in replies), places=6)
+        # What the box was answered, where it was still there to read it.
+        self.assertIn(b"HTTP/1.1 503 ", held_open.recv(65536))
+        self.assertIn(b"HTTP/1.1 503 ", waiting.recv(65536))
+        self.assertEqual(idle.recv(65536), b"", "a connection with nothing on it is closed, and nothing is written")
+
+
+class StoppingWithConnectionsNotYetTaken(Running):
+    def test_a_request_on_a_connection_the_server_had_not_yet_taken_is_on_record(self):
+        self.server.shutdown()  # the server takes no more connections; the kernel still does
+        sent = request(chat("it came as the gateway stopped"), "Connection: close")
+        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=10) as connection:
+            connection.sendall(sent)
+            gateway.stop(self.server, self.gateway)
+            answer = connection.recv(65536)
+        self.assertEqual(statuses(answer), [403])
+        record = self.record()
+        self.assertEqual(next(line for line in record if line["event"] == "request_bytes")["bytes"].encode(), sent)
+        self.assertEqual([(line["event"], line.get("code")) for line in record if line["event"] in ("refused", "stopped")],
+                         [("refused", "stopped"), ("stopped", None)])
+        self.assertEqual(self.stub.seen, [])
 
 
 class Start(unittest.TestCase):

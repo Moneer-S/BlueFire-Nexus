@@ -237,33 +237,55 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   price of nothing the cap would not count what is sent or what comes back.
 - **A cap and a time limit, always.** It does not start without both, and
   each must be a finite number above nothing. Before a request goes upstream
-  the gateway holds the most that request could cost. The output limit that
-  this is worked out from goes upstream in both of the API's limit fields
-  (`max_tokens` and `max_completion_tokens`), as a whole number, whatever the
-  request asked. A reasoning budget (`reasoning.max_tokens`) goes upstream no
-  larger than that limit, and the hold counts it on top of the limit. If the
-  hold does not fit under the cap, or the time is up, the gateway closes and
-  stays closed. At the time limit a reply that is still coming is cut off: a
-  stream where it stands, a reply in one piece abandoned with an answer that
-  the time is up.
+  the gateway holds what it counts as the most that request could cost, at
+  the model's prices: one input token for each byte it sends, apart from the
+  bytes of its
+  pictures; for each picture, the most input tokens one picture may cost at
+  the provider, a figure the operator gives (`--picture-tokens`), since a
+  provider prices a picture by its size in pixels, not by its bytes; and the
+  output limit. The output limit goes upstream in both of the API's limit
+  fields (`max_tokens` and `max_completion_tokens`), as a whole number,
+  whatever the request asked. A reasoning budget (`reasoning.max_tokens`) goes
+  upstream no larger than that limit, and the hold counts it on top of the
+  limit. No more than 4 requests are out at the upstream at once
+  (`--at-once` sets another number); one more waits until one of them is
+  settled. If the hold does not fit under the cap, or the time is up, the
+  gateway closes and stays closed. At the time limit a reply that is still
+  coming is cut off: a stream where it stands, a reply in one piece abandoned
+  with an answer that the time is up. How far the cap can be passed is under
+  [Limits](#limits).
 - **Nothing the provider would do on the network.** A request for a tool that
   runs at the provider (web search, web fetch, hosted code execution, a remote
   MCP server), or with a picture, file or schema the provider would have to
   fetch, is refused: no firewall of ours would see that traffic. A tool goes
-  on only as a function (`name`, `description`, `parameters`, `strict`), a
-  `$ref` in its schema or in `response_format` only as a place in the same
-  schema (`#/...`), and `tool_choice` only as `none`, `auto`, `required` or
-  one of the request's own functions. Of each message only the fields the API
-  defines go on (`role`, `content`, `name`, `tool_calls`, `tool_call_id`), and
-  of each earlier tool call its `id`, `type` and its function's `name` and
-  `arguments`. The arguments go on as the model wrote them, addresses
-  included: they are what the box ran. A message's content is text or a list
-  of parts, and a part goes on only as text or as a picture inside the request
-  (a `data:` address). Anything else that could name an address is refused: a
-  part without a type, content that is one object, a field named like an
-  address (`url`, `uri`) or holding one anywhere in a message, a tool call or a
-  tool. Any other field the gateway does not know, at the top of a request or
-  inside it, is left out of what goes upstream, and the record says so.
+  on only as a function (`name`, `description`, `parameters`, `strict`), and
+  `tool_choice` only as `none`, `auto`, `required` or one of the request's own
+  functions. `response_format` goes on only with its `type` and its
+  `json_schema` (`name`, `description`, `schema`, `strict`), and
+  `stream_options` only with `include_usage`. Of each message only the fields
+  the API defines go on (`role`, `content`, `name`, `tool_calls`,
+  `tool_call_id`), and of each earlier tool call its `id`, `type` and its
+  function's `name` and `arguments`. The arguments go on as the model wrote
+  them, addresses included: they are what the box ran. A message's content is
+  text or a list of parts, and a part goes on only as text or as a picture
+  inside the request (a `data:image/` address), and a picture only when the
+  run says what one may cost (see the cap). Any other field the gateway does
+  not know, at the top of a request or inside one of the fields above, is left
+  out of what goes upstream, and the record says so. Inside them, such a field
+  that is named like an address (`url`, `uri`) or holds one is refused
+  instead, as is anything else in a message that could name an address: a
+  part without a type, content that is one object.
+- **A schema goes on as it is written, apart from what names another
+  document.** A tool's `parameters` and the `schema` of `response_format` are
+  JSON schemas, and what they hold is what the tool takes: a parameter called
+  `url`, an address as a default or in a description. The gateway does not
+  read them for addresses. It refuses a schema whose `$ref`, `$dynamicRef`,
+  `$recursiveRef`, `$schema` or `$id` is anything but a place in the same
+  schema (`#...`), anywhere in it: those are the keys by which a schema names
+  another document, which a provider that resolves them could fetch. The
+  `$schema` line that some schema writers add (such as
+  `http://json-schema.org/draft-07/schema#`) is refused too; a tool whose
+  schemas carry it must leave it out.
 - **One way to read a request.** The gateway finds requests in a
   connection's bytes the way the edge record does, and refuses (400) what the
   two could read apart, then closes the connection: a head whose lines do not
@@ -296,6 +318,21 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   left. A reply cut short, by the upstream or by the time limit, is written
   with what arrived and costs what was held for it. Nothing in the box can
   switch that off, and the gateway has nothing an administrator could call.
+- **Stopped with everything on record.** A request whose head has come and
+  whose body has not, on a connection the box keeps open, has its lines once
+  the rest comes or the connection ends, or else when the gateway is stopped.
+  SIGTERM (or SIGINT) stops it so that nothing that reached it is left off
+  the record: it closes for good, reads nothing more than has come on each
+  connection, and cuts off every reply still coming from the upstream. Each
+  request then gets its lines as on any other way out: one whose bytes stopped
+  short is refused (503, `stopped`) with the bytes that came, one still
+  waiting to go out is refused, and a reply cut off, streaming or not, is
+  written with what arrived and costs what was held for it. So are requests on
+  connections the kernel had taken and the gateway not yet. A handler still
+  writing to a box that does not read after 5 seconds is cut off from the box
+  too. The last line, `stopped`, says what was spent, what is still held
+  (nothing, when every handler finished) and how many handlers had not
+  finished.
 - **The operator's fields cannot undo a limit.** The fields the operator puts
   on every request (`--add`) may not be fields that a request carries or that
   the gateway refuses, nor have anywhere in them a field whose name says how
@@ -526,12 +563,33 @@ box can neither set nor change them.
 - The range's containers are started by the lab's engine with only the
   variables it names; that they hold no upstream key is from reading the
   engine, not from a run with a key.
-- The gateway counts cost from the usage numbers the upstream reports, and
-  holds the most a request could cost while it is out. A reply that reports
-  more than was held for it is charged in full, its line in the record says
-  so, and the gateway closes. So the cap can be passed by that one reply, and
-  by others only if they were already on their way when it came back. An
-  upstream that bills more than it reports can pass the cap too; a spend limit
-  on the key itself, set at the provider, is the wall behind both.
+- The gateway counts cost from the usage numbers the upstream reports. How
+  far the cap can be passed follows from three rules. A request goes out only
+  if what was spent, what the requests already out hold and what this one
+  holds fit under the cap together. A reply settles its request: what it cost
+  is counted and its hold given back, so a reply that costs no more than was
+  held for it leaves that sum no larger, and while every reply does so the
+  cap is never passed. A reply that costs more is charged in full, its line in
+  the record says so (`more_than_held`), and the gateway closes: nothing goes
+  out after it. At that moment at most N requests are out, that one among
+  them (N is `--at-once`, 4 unless the operator gives another number). So
+  what is spent at the end is at most the cap plus what those N replies cost
+  beyond their holds: `spent ≤ cap + (c1 − h1) + … + (cN − hN)`, where `ci` is
+  what reply i cost and `hi` what was held for it, each term counted only
+  where it is above nothing. A reply costs more than its hold only when the upstream
+  counts more than the hold did: more input tokens than one for each byte sent
+  besides the pictures and the operator's figure for each picture, or more
+  output tokens than the limit and the reasoning budget it was sent (for
+  instance for reasoning that it counts outside that limit). With the output
+  priced at $15 for a million tokens, a reply that reports 32,768 output
+  tokens beyond its hold passes it by 32,768 × 15 / 1,000,000 = $0.49; with
+  N = 4 and all four alike, the cap is passed by at most
+  4 × 32,768 × 15 / 1,000,000 = $1.97.
+  `test_gateway.py` shows the bound with N = 2: six requests at once against
+  a cap of $1, each holding $0.10 and each reply costing $5.00; no more than
+  two reach the upstream, and no more than $1 + 2 × $4.90 = $10.80 is spent.
+  An upstream that bills more than it reports can pass
+  the cap by what it leaves out; a spend limit on the key itself, set at the
+  provider, is the wall behind both.
 - The gateway has only been run against the stand-in upstream. No real
   upstream and no model has been used.
