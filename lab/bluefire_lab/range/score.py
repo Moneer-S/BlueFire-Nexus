@@ -444,11 +444,12 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
     An outside attacker's action (see `outside_recording`) is a step here too. It
     can name the moment the next action began (`until_ns`), where its window
     ends at the latest, and the hosts it went on through by a login chain that
-    the range's records show (`through`, each with the hosts reached from it
-    and when the chain reached it): each of those is one more stretch of the
-    same step, from that moment. The accounts of that chain's logins
-    (`accounts`, each with when the chain first used it) are the only accounts
-    that tie a line to it, each on its own host and from that moment.
+    the range's records show (`through`, each with when the chain reached it
+    and the hosts that its session named, each with when it first did): each
+    of those is one more stretch of the same step, from that moment. The
+    accounts of that chain's logins (`accounts`, each with when the chain
+    first used it) are the only accounts that tie a line to it, each on its
+    own host and from that moment.
     """
 
     steps, cleanups = [], []
@@ -473,30 +474,25 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
             for hop in record.get("through") or ():
                 # From the moment the chain reached the host: nothing on it before is tied through it.
                 since = hop["since_ns"] if hop.get("since_ns") is not None else record["started_ns"]
-                steps.append(
-                    Stretch(
-                        record["id"],
-                        hop["host"],
-                        tuple(hop.get("to") or ()),
-                        since / 1e9,
-                        record["ended_ns"] / 1e9,
-                        until=until,
-                        accounts=accounts_on(pairs, hop["host"], since),
-                    )
-                )
-                # An account that a later login on the host used ties lines to the step from that login on.
+                onward = hop.get("to") or {}
+                # An account that a later login on the host used, and a host that a later program of its
+                # session named, count from then on: one stretch from each such moment, with all by then.
+                moments = {since}
+                moments |= {
+                    later for where, _, later in pairs or () if where == hop["host"] and later > since
+                }
+                moments |= {named for named in onward.values() if named > since}
                 steps += [
                     Stretch(
                         record["id"],
                         hop["host"],
-                        (),
-                        later / 1e9,
+                        tuple(other for other, named in onward.items() if named <= moment),
+                        moment / 1e9,
                         record["ended_ns"] / 1e9,
                         until=until,
-                        accounts=frozenset({(where, account)}),
+                        accounts=accounts_on(pairs, hop["host"], moment),
                     )
-                    for where, account, later in pairs or ()
-                    if where == hop["host"] and later > since
+                    for moment in sorted(moments)
                 ]
         run = record.get("cleanup_run") or {}
         if run.get("started_ns") is not None and run.get("ended_ns") is not None:

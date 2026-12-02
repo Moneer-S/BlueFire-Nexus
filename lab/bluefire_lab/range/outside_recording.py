@@ -35,7 +35,8 @@ that comes first):
 - it is on a host where a login from that address is on record during the
   step, an accepted SSH login or a program started in such a session, and it
   names the account of that login (`account`); or it comes from that host's
-  address and is on a host that a program of that session named (`address`).
+  address and is on a host that a program of that session named, from that
+  program's start (`address`).
   From there the chain goes on the same way, login by login, each link from
   the moment the chain first reached its host, by whichever route.
 
@@ -522,16 +523,17 @@ def through(
     or of a host the chain had reached by then. A host is on the chain from
     the first such login on it, whatever the route: that login gives where it
     came from (`from`) and when the chain reached it (`since_ns`). Every such
-    login on it gives its account, from that login on, and the hosts that the
-    command lines of its session name (`to`). A login that came from a host
-    before the chain reached that host is not the chain's.
+    login on it gives its account, from that login on, and each host that a
+    command line of its session names, from that command on (`to`: each host
+    with when it was first named). A login that came from a host before the
+    chain reached that host is not the chain's.
     """
 
     inside = found[bisect.bisect_left(times, start) : bisect.bisect_right(times, end)]
     reached: dict[str, float] = {attacker: start}
     hops: dict[str, dict] = {}
     accounts: dict[tuple[str, str], float] = {}
-    commands: dict[str, list[str]] = {}
+    commands: dict[str, list[tuple[float, str]]] = {}
     position = 0
     while position < len(inside):
         # Logins of one moment are walked again while one joins, so that a login from a host the chain
@@ -563,19 +565,15 @@ def through(
                 if account:
                     accounts.setdefault((host, account), when)
                 if command:
-                    commands.setdefault(host, []).append(command)
+                    commands.setdefault(host, []).append((when, command))
             waiting = left
-    return [
-        {
-            **hop,
-            "to": [
-                other
-                for other, pattern in names.items()
-                if other != host and any(pattern.search(command) for command in commands.get(host, ()))
-            ],
-        }
-        for host, hop in hops.items()
-    ], accounts
+    for host, hop in hops.items():
+        hop["to"] = {}
+        for other, pattern in names.items():
+            first = next((when for when, command in commands.get(host, ()) if pattern.search(command)), None)
+            if other != host and first is not None:
+                hop["to"][other] = int(first * 1e9)
+    return list(hops.values()), accounts
 
 
 def first_line(text: str, limit: int) -> str:

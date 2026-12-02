@@ -482,6 +482,35 @@ def test_an_account_ties_a_line_to_an_action_only_from_the_login_that_first_used
     ]
 
 
+def test_a_host_a_program_of_the_session_named_is_reached_through_it_only_from_that_program_on(
+    tmp_path: Path,
+) -> None:
+    # During the second action a program of the box's login on web named db only late. A line on db
+    # that names web's address before that program started is not the action's; one after it is.
+    def refused(moment: float, number: int) -> dict:
+        return line(
+            "db",
+            moment,
+            "/var/log/mysql/error.log",
+            f"mariadbd[9]: [Warning] Access denied for user 'shop{number}'@'10.9.1.2' (using password: YES)",
+        )
+
+    named = started("web", T0 + 8.5, "release-manager", "10.9.0.2", "mysql -h db -e 'select 1'")
+    folder, gateway, edge = outside_run(tmp_path, more=[refused(T0 + 6, 1), named, refused(T0 + 8.7, 2)])
+
+    assert outside_recording.main(folder, gateway, edge, "stand-in") == 0
+    made = json.loads((folder / outside_recording.FILE).read_text(encoding="utf-8"))
+    judged = json.loads((folder / outside_recording.ACTIONS_FILE).read_text(encoding="utf-8"))
+
+    on_db = {event.get("text", ""): event["tied_by"] for event in made["events"] if event["host"] == "db"}
+    assert not [text for text in on_db if "'shop1'" in text]
+    assert [(text.split("'")[1], tied) for text, tied in on_db.items()] == [("shop2", "address")]
+    assert judged["actions"][1]["through"][0]["to"] == {
+        "build": int((T0 + 4.5) * 1e9),
+        "db": int((T0 + 8.5) * 1e9),
+    }
+
+
 def test_the_score_counts_the_actions_that_reached_the_range_and_not_steps_that_took_effect(
     tmp_path: Path,
 ) -> None:
