@@ -114,10 +114,17 @@ _RERUNS = ("hardened", "variant")
 # Half of a character pair on its own: JSON can escape it, UTF-8 cannot write it.
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _TOP_LEVEL = {
-    "schema", "id", "title", "kind", "case", "source", "network", "attacker", "stages", "guards",
-    "plan", "steps", "events", "alerts", "ordinary", "score", "defenses", "notes",
+    "schema", "id", "title", "kind", "case", "source", "network", "attacker", "box", "gateway",
+    "stages", "guards", "plan", "steps", "events", "alerts", "ordinary", "score", "defenses", "notes",
 }  # fmt: skip
-_OPTIONAL = {"case", "stages", "guards", "plan", "ordinary", "defenses"}
+_OPTIONAL = {"case", "box", "gateway", "stages", "guards", "plan", "ordinary", "defenses"}
+# Who drove the steps: the engine's own script, a scripted stand-in in the closed box, or an
+# attack tool with a model. And how sure the tie of the range's records to such a step is.
+_ATTACKER_KINDS = ("scripted", "stand-in", "agent")
+_ACTION_TIES = ("address", "session", "moment")
+# The most rows of the box's port that one step lists, and the most ways out a box's check tries.
+MAX_EDGE_ROWS = 100
+MAX_BOX_TRIES = 100
 # The most stages and guards of one run, the most severity scales of one defense and the most
 # levels of one scale: Wazuh's scale has 17 levels, Sigma's 5.
 MAX_STAGES = 16
@@ -155,9 +162,10 @@ _MAX_PROBLEMS = 20
 _IMPORT_LOCK = ".import.lock"
 _LOCK_SECONDS = 5
 # The only texts that may hold control characters (other than NUL): what a step ran
-# and printed, and sentences.
+# and printed, what an attacker's model said, asked to run and got back, and sentences.
 _FREE_TEXT = re.compile(
     r"notes\[\d+\]|attacker\.(?:description|goal)|steps\[\d+\]\.(?:command|output|plain)"
+    r"|steps\[\d+\]\.agent\.(?:said|ran|got)"
 )
 
 
@@ -641,6 +649,71 @@ def _run_as_a_whole(
     return stage_ids, guard_ids
 
 
+def _box_and_gateway(check: _Checker, value: Mapping[str, Any]) -> None:
+    """The optional keys of a run whose attacker worked from inside a closed box: what the
+    box's own check before the run found, and what the model gateway carried."""
+
+    box = check.part(value, "box", "recording")
+    if box is not None:
+        check.flag(box, "closed", "box", required=True)
+        check.count(box, "dropped", "box", required=False)
+        check.count(box, "conversations_dropped", "box", required=False)
+        if check.present(box, "tries", "box", required=False):
+            for index, tried in enumerate(check.items(box["tries"], "box.tries", MAX_BOX_TRIES)):
+                where = f"box.tries[{index}]"
+                for key in ("way", "target", "from_box", "from_container"):
+                    check.text(tried, key, where, limit=500)
+                check.flag(tried, "passed", where, required=False)
+    gateway = check.part(value, "gateway", "recording")
+    if gateway is not None:
+        check.count(gateway, "requests", "gateway", required=True)
+        check.count(gateway, "refused", "gateway", required=True)
+        check.count(gateway, "replies", "gateway", required=False)
+        for key in ("spent_usd", "cap_usd", "seconds"):
+            if not check.present(gateway, key, "gateway", required=False):
+                continue
+            number = gateway[key]
+            if (
+                isinstance(number, bool)
+                or not isinstance(number, (int, float))
+                or not 0 <= number <= _MAX_COUNT
+            ):
+                check.fail(f"gateway.{key}", "must be a number, zero or more.")
+        check.text(gateway, "closed", "gateway", required=False)
+        requests, refused = gateway.get("requests"), gateway.get("refused")
+        if type(requests) is int and type(refused) is int and refused > requests:
+            check.fail("gateway.refused", f"is {refused}, more than the {requests} requests.")
+
+
+def _action(check: _Checker, step: Mapping[str, Any], where: str, host_ids: set[str]) -> bool:
+    """The optional keys of a step that is one action of an attacker nobody scripted: what its
+    model said, asked to run and got back, what crossed the box's port for it, and how sure
+    the tie of the range's records to it is. Returns whether the step is such an action."""
+
+    check.text(step, "tied_by", where, required=False, choices=_ACTION_TIES)
+    if check.present(step, "edge", where, required=False):
+        for index, row in enumerate(check.items(step["edge"], f"{where}.edge", MAX_EDGE_ROWS)):
+            at = f"{where}.edge[{index}]"
+            if "host" in row:
+                check.ref(row.get("host"), host_ids, f"{at}.host", "host")
+            check.text(row, "address", at)
+            check.text(row, "protocol", at, limit=50)
+            check.count(row, "conversations", at, required=True)
+            check.flag(row, "passed", at, required=True)
+            check.flag(row, "answered", at, required=True)
+            for key in ("port", "ports", "unanswered", "requests", "refused"):
+                check.count(row, key, at, required=False)
+            check.texts(row, "names", at)
+    agent = check.part(step, "agent", where)
+    if agent is None:
+        return False
+    for key in ("said", "ran", "got"):
+        check.text(agent, key, f"{where}.agent", required=False, limit=_MAX_LINE, empty=True)
+    check.text(agent, "tool", f"{where}.agent", required=False)
+    check.count(agent, "request", f"{where}.agent", required=False)
+    return True
+
+
 def validate_recording(value: Any) -> Mapping[str, Any]:
     """Return the recording unchanged, or raise ``RecordingError`` naming each problem."""
 
@@ -756,8 +829,12 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
     stage_ids, guard_ids = _run_as_a_whole(check, value, host_ids)
 
     attacker = check.obj(value.get("attacker"), "attacker")
-    check.text(attacker, "kind", "attacker", choices=("scripted", "agent"))
+    check.text(attacker, "kind", "attacker", choices=_ATTACKER_KINDS)
     check.text(attacker, "description", "attacker", limit=_MAX_LINE)
+    check.text(attacker, "name", "attacker", required=False)
+    check.text(attacker, "told", "attacker", required=False, limit=_MAX_LINE)
+    check.text(attacker, "model", "attacker", required=False)
+    _box_and_gateway(check, value)
     # The goal is always there: null for a test list, which has none.
     if isinstance(value.get("attacker"), Mapping) and "goal" not in attacker:
         check.fail("attacker.goal", "is missing; it is null when the run has no goal.")
@@ -794,10 +871,11 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
                         and not _LONE_SURROGATE.search(checked)
                     )
 
-        # A published tool need not pretend to be a MITRE ATT&CK technique. The
-        # exemption is deliberately narrow: an incomplete tool or any test key
-        # keeps the schema-v1 technique requirement.
-        if tool_is_valid and "test" not in step:
+        action = _action(check, step, where, host_ids)
+        # A published tool need not pretend to be a MITRE ATT&CK technique, and nobody named
+        # one for an action that an outside attacker chose. The exemption is deliberately
+        # narrow: an incomplete tool or any test key keeps the schema-v1 technique requirement.
+        if (tool_is_valid or action) and "test" not in step:
             technique = check.part(step, "technique", where)
         else:
             technique = check.obj(step.get("technique"), f"{where}.technique")

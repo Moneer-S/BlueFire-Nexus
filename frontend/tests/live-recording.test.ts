@@ -294,6 +294,49 @@ describe("step provenance", () => {
   });
 });
 
+describe("a run whose steps are an attacker's own actions", () => {
+  function outside(): Record<string, unknown> {
+    const value = copy();
+    const attacker = value.attacker;
+    const steps = value.steps;
+    const first = Array.isArray(steps) ? steps[0] : undefined;
+    if (!isHolder(attacker) || !isHolder(first)) throw new Error("fixture has no attacker or first step");
+    Object.assign(attacker, { kind: "stand-in", name: "A scripted stand-in", told: "You stand on a machine on the internet.", model: "stand-in-model" });
+    value.box = { closed: true, tries: [{ way: "A public address", target: "1.1.1.1:443", from_box: "closed", from_container: "closed", passed: true }], dropped: 88 };
+    value.gateway = { requests: 47, refused: 5, replies: 40, spent_usd: 0.4, cap_usd: 0.5, seconds: 1500, closed: "spend_cap" };
+    delete first.technique;
+    Object.assign(first, {
+      agent: { said: "I will look at the shop.", tool: "run", ran: "curl -s http://web/\nexit", got: "exit code 0\n<html>\n", request: 3 },
+      edge: [{ host: "target", address: "10.0.0.5", port: 80, protocol: "tcp", conversations: 2, passed: true, answered: true, requests: 2 }],
+      tied_by: "address",
+    });
+    return value;
+  }
+
+  it("reads the attacker, the box, the gateway and a step with no technique, with the line breaks of what the model ran and got", () => {
+    const read = readRecording(outside());
+
+    expect(read.attacker.kind).toBe("stand-in");
+    expect(read.box?.closed).toBe(true);
+    expect(read.gateway?.requests).toBe(47);
+    expect(read.steps[0]?.technique).toBeUndefined();
+    expect(read.steps[0]?.agent?.ran).toBe("curl -s http://web/\nexit");
+    expect(read.steps[0]?.edge?.[0]?.conversations).toBe(2);
+    expect(read.steps[0]?.tied_by).toBe("address");
+  });
+
+  it("refuses a tie it does not know, and a row of the box's port that names no host of the network", () => {
+    const tie = outside();
+    const row = outside();
+    const steps = [tie.steps, row.steps].map((found) => (Array.isArray(found) && isHolder(found[0]) ? found[0] : {}));
+    Object.assign(steps[0] ?? {}, { tied_by: "guess" });
+    Object.assign(steps[1] ?? {}, { edge: [{ host: "nowhere", address: "10.0.0.9", protocol: "tcp", conversations: 1, passed: true, answered: false }] });
+
+    expect(refusal(tie)).toBe('How the range\'s records are tied to Step "1" is "guess", which is not one of: address, session, moment.');
+    expect(refusal(row)).toBe('The row 1 of the box\'s port in Step "1" names the host "nowhere", which is not in the recording.');
+  });
+});
+
 describe("refusing a wrong value in a field the view shows", () => {
   it("refuses an object where the basis of what happened should be text, with a plain message", () => {
     expect(refusal(changed(["steps", 0, "happened", "basis"], { text: "x" }))).toBe('The basis of what happened in Step "1" is not text.');
