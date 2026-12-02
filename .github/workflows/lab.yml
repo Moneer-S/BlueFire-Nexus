@@ -10,14 +10,20 @@ name: lab
 # no secrets and a read-only token.
 
 on:
+  # Markdown under lab/ is a document, except under lab/tests, where it is a fixture that the
+  # tests read. A change to nothing but documents starts no run.
   pull_request:
     paths:
       - lab/**
+      - "!lab/**/*.md"
+      - lab/tests/**
       - .github/workflows/lab.yml
   push:
     branches: [main]
     paths:
       - lab/**
+      - "!lab/**/*.md"
+      - lab/tests/**
       - .github/workflows/lab.yml
   schedule:
     # Weekly, so that a recent run always exists.
