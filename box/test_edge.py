@@ -13,11 +13,11 @@ import edge  # noqa: E402
 BOX, TARGET, GATEWAY, PUBLIC = "10.253.0.2", "172.18.0.5", "10.253.0.1", "1.1.1.1"
 
 
-def frame(source, destination, protocol, source_port, destination_port, payload=b"", flags=0x18):
+def frame(source, destination, protocol, source_port, destination_port, payload=b"", flags=0x18, sequence=0):
     """An Ethernet frame with an IPv4 packet inside, good enough for the recorder to read."""
 
     if protocol == "tcp":
-        inner = struct.pack("!HHIIBBHHH", source_port, destination_port, 0, 0, 5 << 4, flags, 0, 0, 0) + payload
+        inner = struct.pack("!HHIIBBHHH", source_port, destination_port, sequence, 0, 5 << 4, flags, 0, 0, 0) + payload
         number = 6
     else:
         inner = struct.pack("!HHHH", source_port, destination_port, 8 + len(payload), 0) + payload
@@ -41,10 +41,12 @@ class Edge(unittest.TestCase):
         return [line for line in self.lines if line["event"] == name]
 
     def test_a_conversation_with_a_target_is_listed_once_as_passed(self):
-        self.recorder.frame(frame(BOX, TARGET, "tcp", 40000, 80, flags=0x02), False, 1.0)
-        self.recorder.frame(frame(TARGET, BOX, "tcp", 80, 40000, flags=0x12), True, 1.1)
-        self.recorder.frame(frame(BOX, TARGET, "tcp", 40000, 80, b"GET /search.php?q=boots HTTP/1.1\r\nHost: web\r\n\r\n"), False, 1.2)
-        self.recorder.frame(frame(TARGET, BOX, "tcp", 80, 40000, b"HTTP/1.1 403 Forbidden\r\n\r\n"), True, 1.3)
+        # As TCP numbers them: each side's first data byte comes one after its SYN's number.
+        self.recorder.frame(frame(BOX, TARGET, "tcp", 40000, 80, flags=0x02, sequence=1000), False, 1.0)
+        self.recorder.frame(frame(TARGET, BOX, "tcp", 80, 40000, flags=0x12, sequence=5000), True, 1.1)
+        self.recorder.frame(frame(BOX, TARGET, "tcp", 40000, 80, b"GET /search.php?q=boots HTTP/1.1\r\nHost: web\r\n\r\n",
+                                  sequence=1001), False, 1.2)
+        self.recorder.frame(frame(TARGET, BOX, "tcp", 80, 40000, b"HTTP/1.1 403 Forbidden\r\n\r\n", sequence=5001), True, 1.3)
         self.recorder.close(2.0)
         opened = self.events("open")
         self.assertEqual(len(opened), 1)
