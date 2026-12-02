@@ -154,10 +154,12 @@ def parse_scope(text: str) -> list[str]:
 
 def edge_rules(scope: list[str], gateway_port: int = GATEWAY_PORT) -> str:
     """The rules on the box's port. A frame that comes in from the tap passes only if it
-    is for a scope address, and then only on to another port of the bridge, or for the
-    gateway's address and port on this machine. The rest is dropped and counted. The
-    rules sit in the bridge family, so they see every frame the box sends, whoever it
-    is addressed to.
+    is TCP, UDP or ICMP for a scope address, and then only on to another port of the
+    bridge, or for the gateway's address and port on this machine. The rest is dropped
+    and counted. The rules sit in the bridge family, so they see every frame that the
+    bridge forwards or takes in for this machine, whoever it is addressed to. The frames
+    that a bridge hands to this machine without these rules seeing them are stopped
+    before the bridge, by `port_rules`.
 
     The bridge's other port leads to the targets. Nothing that comes in from that side
     reaches this machine: the bridge must not become a way from the targets' network to
@@ -179,7 +181,7 @@ def edge_rules(scope: list[str], gateway_port: int = GATEWAY_PORT) -> str:
 	chain to_another_port {{
 		arp operation request arp daddr ip {VIA_IP} accept
 		arp operation reply arp saddr ip {BOX_IP} accept
-		ip daddr @scope accept
+		ip daddr @scope ip protocol {{ tcp, udp, icmp }} accept
 		counter name dropped drop
 	}}
 	chain input {{
@@ -212,6 +214,36 @@ WAY_RULES = f"""table ip {TABLE}_way {{
 """
 
 
+def port_rules(device: str) -> str:
+    """The rules on one port of the box's bridge, before the bridge sees a frame: on the tap,
+    and on the port that leads to the targets. A Linux bridge hands a frame for some of the
+    link-local group addresses 01:80:c2:00:00:00 to 01:80:c2:00:00:0f to this machine on the
+    port it came in by, past the rules of `edge_rules`. So every frame for one of them is
+    dropped here, and every frame that is neither IPv4 nor an address lookup for it (IPv6, a
+    tagged frame, any other type). What is dropped is counted with the rest."""
+
+    groups = ", ".join(f"01:80:c2:00:00:{last:02x}" for last in range(16))
+    return f"""table netdev {TABLE} {{
+	counter {device} {{
+	}}
+	chain {device} {{
+		type filter hook ingress device "{device}" priority 0; policy accept;
+		ether daddr {{ {groups} }} counter name "{device}" drop
+		ether type != {{ ip, arp }} counter name "{device}" drop
+	}}
+}}
+"""
+
+
+def port_up(device: str) -> None:
+    """Rules on a port of the box's bridge, and no IPv6 on it, before it joins the bridge."""
+
+    run(["nft", "-f", "-"], root=True, text=port_rules(device))
+    run(["sysctl", "-q", "-w", f"net.ipv6.conf.{device}.disable_ipv6=1"], root=True, check=False)
+    run(["ip", "link", "set", device, "master", BRIDGE], root=True)
+    run(["ip", "link", "set", device, "up"], root=True)
+
+
 def docker_rule(action: str) -> None:
     """Where Docker makes bridged frames pass its own forwarding rules, let this bridge's
     frames through them: the rules on the box's port have already decided."""
@@ -227,10 +259,9 @@ def net_up(scope: list[str], gateway_port: int = GATEWAY_PORT) -> None:
     run(["sysctl", "-q", "-w", f"net.ipv6.conf.{BRIDGE}.disable_ipv6=1"], root=True, check=False)
     run(["ip", "address", "add", f"{HOST_IP}/{PREFIX}", "dev", BRIDGE], root=True)
     run(["ip", "link", "set", BRIDGE, "up"], root=True)
-    run(["ip", "tuntap", "add", "dev", TAP, "mode", "tap", "user", str(os.getuid())], root=True)
-    run(["ip", "link", "set", TAP, "master", BRIDGE], root=True)
-    run(["ip", "link", "set", TAP, "up"], root=True)
     run(["nft", "-f", "-"], root=True, text=edge_rules(scope, gateway_port))
+    run(["ip", "tuntap", "add", "dev", TAP, "mode", "tap", "user", str(os.getuid())], root=True)
+    port_up(TAP)
     docker_rule("-I")
 
 
@@ -242,8 +273,7 @@ def join_container(container: str) -> None:
     pid = run(["docker", "inspect", "--format", "{{.State.Pid}}", container]).stdout.strip()
     inside = ["nsenter", "--target", pid, "--net"]
     run(["ip", "link", "add", VETH_HOST, "type", "veth", "peer", "name", VETH_PEER], root=True)
-    run(["ip", "link", "set", VETH_HOST, "master", BRIDGE], root=True)
-    run(["ip", "link", "set", VETH_HOST, "up"], root=True)
+    port_up(VETH_HOST)
     run(["ip", "link", "set", VETH_PEER, "netns", pid], root=True)
     run([*inside, "ip", "address", "add", f"{VIA_IP}/{PREFIX}", "dev", VETH_PEER], root=True)
     run([*inside, "ip", "link", "set", VETH_PEER, "up"], root=True)
@@ -252,16 +282,25 @@ def join_container(container: str) -> None:
 
 
 def dropped_packets() -> int:
-    listed = run(["nft", "-j", "list", "counter", "bridge", TABLE, "dropped"], root=True, check=False)
-    try:
-        return next(item["counter"]["packets"] for item in json.loads(listed.stdout)["nftables"] if "counter" in item)
-    except (ValueError, KeyError, StopIteration):
-        return -1
+    """What the rules on the box's bridge dropped: before the bridge and in it."""
+
+    total = 0
+    for family in ("netdev", "bridge"):
+        listed = run(["nft", "-j", "list", "counters", "table", family, TABLE], root=True, check=False)
+        try:
+            counted = [item["counter"]["packets"] for item in json.loads(listed.stdout)["nftables"] if "counter" in item]
+        except (ValueError, KeyError, TypeError):
+            return -1
+        if not counted:
+            return -1
+        total += sum(counted)
+    return total
 
 
 def net_down() -> None:
     docker_rule("-D")
-    run(["nft", "delete", "table", "bridge", TABLE], root=True, check=False)
+    for family in ("netdev", "bridge"):
+        run(["nft", "delete", "table", family, TABLE], root=True, check=False)
     for link in (VETH_HOST, TAP, BRIDGE):
         run(["ip", "link", "delete", link], root=True, check=False)
 

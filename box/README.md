@@ -32,11 +32,26 @@ inside obeying, and nothing inside the box can change it.
   with the container images it will need. The box pulls nothing, because it has
   nowhere to pull from.
 - **Its port.** One tap device on a bridge that exists only for the box.
-- **The rules.** [`edge_rules`](box.py) writes them. They sit on the bridge and
-  look at every frame that comes in from the box's port. A frame passes if it
-  is for an address on the scope list, or for the gateway's address and port.
-  Everything else is dropped and counted. A container that the box's Docker
-  starts sends its packets through the same port, so it meets the same rules.
+- **The rules.** They are in two places, and both count what they drop.
+  - *Before the bridge*, on the box's port and on the port that leads to the
+    targets, [`port_rules`](box.py) drops every frame for one of the 16
+    link-local group addresses (01:80:c2:00:00:00 to 01:80:c2:00:00:0f) and
+    every frame that is neither IPv4 nor an IPv4 address lookup: IPv6, a
+    tagged frame, any other type. A Linux bridge hands a frame for some of
+    those group addresses to the machine that hosts it on the port it came in
+    by, without its own rules seeing it. Both ports also have IPv6 switched
+    off.
+  - *On the bridge*, [`edge_rules`](box.py) looks at every frame that comes in
+    from the box's port and that the bridge passes on or takes in. A frame
+    passes if it is TCP, UDP or ICMP for an address on the scope list, or TCP
+    for the gateway's address and port, or one of the address lookups those
+    need. Everything else is dropped, another IP protocol to a target
+    included. From the targets' side, nothing at all reaches the hosting
+    machine.
+
+  A container that the box's Docker starts sends its packets through the same
+  port, so it meets the same rules. Nothing relies on the hosting machine's
+  reverse-path filter: the check switches it off while the box runs.
 - **The scope.** A plain list of private addresses, one a line. In the lab the
   addresses are a range's hosts.
 - **The way to the targets.** A range's networks have no route to or from the
@@ -279,8 +294,9 @@ box can neither set nor change them.
   the check does not try to break out of the virtual machine itself.
 - The scope is a list of addresses. A target on the list can still talk to its
   own neighbours, as any machine on that network can.
-- The rules pass IPv4 and the address lookups it needs. Every other kind of
-  frame from the box, IPv6 included, is dropped.
+- The rules pass TCP, UDP and ICMP over IPv4, and the address lookups they
+  need. Every other kind of frame from the box, IPv6 included, is dropped
+  before the bridge or on it.
 - The gateway counts cost from the usage numbers the upstream reports, and
   holds the most a request could cost while it is out. An upstream that bills
   more than it reports can pass the cap; a spend limit on the key itself, set
