@@ -225,7 +225,8 @@ class Cap(Running):
 
 
 class TimeLimit(Running):
-    time_limit = 0.3
+    # The reply reports 50 tokens, within the 100 the gateway holds for it.
+    time_limit, script = 0.3, [{"say": "first", "tokens": 50}]
 
     def test_after_the_time_limit_it_stops_answering(self):
         self.assertEqual(self.ask()[0], 200)
