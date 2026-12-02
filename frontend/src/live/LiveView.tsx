@@ -24,6 +24,8 @@ import { DefenseTable } from "./DefenseParts";
 import "./stops.css";
 import { guardsOf, timeUnverified } from "./stops";
 import { GuardsTable } from "./GuardsTable";
+import { ActionRail, SaidOnce } from "./ActionRail";
+import { actionTally, attackerName, countsSaid, isActionRun, reachedCount, reachedSoFar, unreachedSaid } from "./actions";
 
 export type LiveMode = "watch" | "analyse";
 
@@ -171,8 +173,11 @@ const Provenance = memo(function Provenance({ recording, origin, originKind }: {
   );
 });
 
-/** The wordmark, the run's title and where the recording comes from. */
-const Brand = memo(function Brand({ recording, origin, originKind, notice }: { recording: Recording; origin: string | undefined; originKind: OriginKind | undefined; notice: AddressNotice | null }) {
+/**
+ * The wordmark, the run's title and where the recording comes from; for a run of an attacker's own actions (`actions`),
+ * the box and the gateway said once, and what the attacker was told one click away.
+ */
+const Brand = memo(function Brand({ recording, origin, originKind, notice, actions = false }: { recording: Recording; origin: string | undefined; originKind: OriginKind | undefined; notice: AddressNotice | null; actions?: boolean }) {
   return (
     <div className="lv-brand">
       <div className="lv-brand-row">
@@ -188,6 +193,7 @@ const Brand = memo(function Brand({ recording, origin, originKind, notice }: { r
         </h1>
       </div>
       <Provenance recording={recording} origin={origin} originKind={originKind} />
+      {actions ? <SaidOnce recording={recording} /> : null}
       {notice === null ? null : <AddressLine notice={notice} />}
     </div>
   );
@@ -299,11 +305,12 @@ function useRoomPlan(view: HTMLElement | null, active: boolean, map: MapHeights 
     const measure = () => {
       const parent = view.parentElement;
       const main = view.querySelector<HTMLElement>(":scope > .lv-main");
+      // A run whose action stands open in a rail beside the map has no band of words under it.
       const band = view.querySelector<HTMLElement>(":scope > .lv-caption");
       const bar = view.querySelector<HTMLElement>(":scope > .lv-transport");
       const log = main?.querySelector<HTMLElement>(".lv-log");
       const lines = log?.querySelector<HTMLElement>(".lv-log-lines");
-      if (!parent || !main || !band || !bar || !log || !lines) return;
+      if (!parent || !main || !bar || !log || !lines) return;
       // The room is the box the view is given, and never more than the window: a page that grows with the view still has a fold.
       // Where the view grows with what it holds (live.css), its box grows with it and says nothing of the room: the room is then
       // what the window shows under the view's top at the top of the page, below any page head above the view.
@@ -320,7 +327,7 @@ function useRoomPlan(view: HTMLElement | null, active: boolean, map: MapHeights 
           room,
           above: main.offsetTop,
           // The band's own margin pulls it up into the log's empty lines: what it takes of the view is its height less that.
-          band: band.offsetHeight + (Number.parseFloat(getComputedStyle(band).marginTop) || 0),
+          band: band ? band.offsetHeight + (Number.parseFloat(getComputedStyle(band).marginTop) || 0) : 0,
           bar: bar.offsetHeight,
           logHead: alone ? head + LOG_UNDER : head,
           logHeadAlone: alone ? head : head - LOG_UNDER,
@@ -563,8 +570,17 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
   const logMost = network ? 3 : 4;
   const room = useRoomPlan(view, mode === "watch" && hasSteps, mapHeights, logMost);
 
+  // An attacker nobody scripted: its steps are its own actions, counted over those that reached the range.
+  const actions = useMemo(() => isActionRun(held), [held]);
   // What each defense has made of the run by this moment, each as its own view of the moment tells it.
-  const tallies = useMemo(() => judged.map((item) => tallyOf(item, item === chosen ? time : sameMoment(timeline, item.timeline, time), mode === "analyse")), [judged, chosen, timeline, time, mode]);
+  const tallies = useMemo(
+    () =>
+      judged.map((item) => {
+        const tally = tallyOf(item, item === chosen ? time : sameMoment(timeline, item.timeline, time), mode === "analyse");
+        return actions ? actionTally(tally, held) : tally;
+      }),
+    [judged, chosen, timeline, time, mode, actions, held],
+  );
   const multi = chosen !== null && tallies.length > 1;
   // What Analyse leads with on an attack path that has a goal: the outcome of the whole run, as watch mode says it at the end.
   const wholeOutcome = useMemo(() => {
@@ -575,7 +591,23 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
   const scrubRows = useMemo(() => judged.reduce((most, item) => Math.max(most, quietRows(item.timeline)), 0), [judged]);
   // The network the map lays out: every sensor of the run, so that no host moves when another defense is chosen.
   const stage = useMemo(() => (chosen ? { network: chosen.stage, alerts: held.alerts } : undefined), [chosen, held]);
-  const mapJudges = useMemo(() => (multi && chosen ? { tallies, chosen: chosen.defense.id, onChoose: chooseDefense, goalTold, current: frame.segment?.index ?? -1 } : undefined), [multi, chosen, tallies, chooseDefense, goalTold, frame.segment]);
+  // Of a run of an attacker's own actions, the list of defenses is led by the chosen one on the action on screen.
+  const mapJudges = useMemo(() => (multi && chosen ? { tallies, chosen: chosen.defense.id, onChoose: chooseDefense, goalTold, current: frame.segment?.index ?? -1, ...(actions ? { actions: held } : {}) } : undefined), [multi, chosen, tallies, chooseDefense, goalTold, frame.segment, actions, held]);
+  // Of an attacker nobody scripted: what kind it was, named wherever the run appears, and the chosen defense's counts over
+  // the actions that reached the range, so far while watching and of the whole run once it is over.
+  const who = actions ? attackerName(held) : undefined;
+  const chosenTally = chosen ? tallies.find((item) => item.id === chosen.defense.id) : undefined;
+  const overOnScreen = mode === "analyse" || frame.ended;
+  const unreachedWords = actions && overOnScreen ? unreachedSaid(held) : null;
+  const actionDetail = actions && chosen && chosenTally ? `${countsSaid(chosen.defense.name, chosenTally, overOnScreen ? reachedCount(held) : reachedSoFar(recording, chosenTally.steps), overOnScreen, unverified)}${unreachedWords ? ` ${unreachedWords}` : ""}` : undefined;
+  const goToAction = (id: string) => {
+    if (mode === "analyse") {
+      setSelect(id);
+      return;
+    }
+    const at = seekStep(timeline, id, 0);
+    if (at !== null) jump(at);
+  };
 
   // One rule for entering watch mode, however the page was opened: playback
   // starts from where the clock stands, and plays unless it is at the end.
@@ -633,9 +665,9 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
 
   return (
     // In a window shorter than the watch view needs, the whole view is drawn smaller, at one size (room.ts).
-    <div className={`lv lv--${mode}${hasSteps ? "" : " lv--plan"}${playing ? "" : " is-paused"}`} ref={setView} style={room && room.zoom < 1 ? { zoom: room.zoom } : undefined}>
+    <div className={`lv lv--${mode}${hasSteps ? "" : " lv--plan"}${playing ? "" : " is-paused"}${actions && hasSteps ? " has-actions" : ""}`} ref={setView} style={room && room.zoom < 1 ? { zoom: room.zoom } : undefined}>
       <header className="lv-top">
-        <Brand recording={recording} origin={origin} originKind={originKind} notice={notice} />
+        <Brand recording={recording} origin={origin} originKind={originKind} notice={notice} actions={actions && hasSteps} />
         {multi && chosen && recording.kind === "attack path" ? (
           // Judged by several defenses: the outcome leads under the head, in the race line's place while watching and over
           // the tables in analyse mode, and each defense's counts are in the list of defenses.
@@ -712,10 +744,14 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
             ended={moment?.ended ?? false}
             judge={multi && chosen ? chosen.defense.name : undefined}
             unverified={unverified}
+            who={who}
+            detail={actionDetail}
           />
+          {actions ? <ActionRail recording={recording} tallies={tallies} chosen={chosen?.defense.id} open={frame.segment?.index ?? -1} start={facts.start} unverified={unverified} onStep={goToAction} onChoose={chooseDefense} /> : null}
           <div className="lv-main">
             <NetworkMap
               recording={recording}
+              oneHop={actions}
               moment={moment}
               speed={speed}
               seek={seek}
@@ -737,7 +773,8 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
             <EventLog recording={recording} moment={moment} total={total} colours={colours} onOpen={openStep} lines={room?.lines ?? logMost} />
           </div>
           {/* Without the app, "Fix this" opens the step's detail, which says where the gap is. */}
-          <StepCaption recording={recording} moment={moment} total={total} onFix={onFix ?? openInAnalyse} quiet={playing && speed >= 4} onLoseFocus={focusPlay} late={late} />
+          {/* An outside attacker's action is open in the rail beside the map: what the model said, ran and got back, and each defense's verdict. */}
+          {actions ? null : <StepCaption recording={recording} moment={moment} total={total} onFix={onFix ?? openInAnalyse} quiet={playing && speed >= 4} onLoseFocus={focusPlay} late={late} />}
           <footer className={`lv-transport${stuck ? " is-stuck" : ""}`} ref={setTransport}>
             <div className="lv-controls">
               <button type="button" className="lv-play" ref={playButton} aria-label={playing ? "Pause" : "Play"} onClick={togglePlay} disabled={timeline.duration <= 0}>
@@ -766,18 +803,31 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
               </b>
               <span title={`Counted from ${facts.startWords}, ${clockTime(facts.start)} UTC`}>{elapsed((frame.real - facts.start) / 1000)} into the run</span>
             </div>
-            <Scrubber recording={recording} timeline={timeline} time={time} real={frame.real} revealed={moment?.revealed ?? false} ended={moment?.ended ?? false} onSeek={jump} rows={scrubRows} unverified={unverified} />
+            <Scrubber recording={recording} timeline={timeline} time={time} real={frame.real} revealed={moment?.revealed ?? false} ended={moment?.ended ?? false} onSeek={jump} rows={scrubRows} unverified={unverified} stagesElsewhere={actions} />
             <div className="lv-stepno">
-              {/* On an attack path a step's name is its place on the path: one line says both, "Step 9 of 11". */}
-              <b>{segment ? (unit === "step" ? `${capital(stepLabel(recording, segment.step))} of ${recording.steps.length}` : capital(stepLabel(recording, segment.step))) : ""}</b>
+              {/* On an attack path a step's name is its place on the path: one line says both, "Step 9 of 11", or "Action 9 of 14". */}
+              <b>{segment ? (unit !== "test" ? `${capital(stepLabel(recording, segment.step))} of ${recording.steps.length}` : capital(stepLabel(recording, segment.step))) : ""}</b>
               {/* Holds the column at the width of the longest name, so the scrubber beside it does not move under the pointer. */}
               <b className="lv-stepno-sizer" aria-hidden="true">
-                {unit === "step" ? `${widestName} of ${recording.steps.length}` : widestName}
+                {unit !== "test" ? `${widestName} of ${recording.steps.length}` : widestName}
               </b>
-              {unit === "step" && segment ? null : <span>{segment ? `${segment.index + 1} of ${plural(recording.steps.length, "step")}` : allSteps}</span>}
+              {unit !== "test" && segment ? null : <span>{segment ? `${segment.index + 1} of ${plural(recording.steps.length, "step")}` : allSteps}</span>}
             </div>
           </footer>
         </>
+      ) : actions ? (
+        // An attacker nobody scripted: the outcome first, every defense side by side over its actions, then the run in its
+        // stages across the width, every action a row with each defense's mark, and the chosen action open beside them.
+        <section className="lv-analyse is-actions" aria-label="Analyse">
+          <div className="lv-an-defenses">
+            {wholeOutcome ? <PathOutcome recording={recording} said={{ ...wholeOutcome, lead: wholeOutcome.lead.replace(/^The attacker/, who ?? "The attacker") }} /> : null}
+            {multi && chosen ? <DefenseTable recording={recording} tallies={tallies} chosen={chosen.defense.id} onChoose={chooseDefense} goalTold /> : null}
+            <p className="lv-an-said">
+              Counted over the {plural(reachedCount(held), "action")} that reached the range. {unreachedSaid(held) ?? ""}
+            </p>
+          </div>
+          <ActionRail wide recording={recording} tallies={tallies} chosen={chosen?.defense.id} open={recording.steps.findIndex((step) => step.id === select)} start={facts.start} unverified={unverified} onStep={goToAction} onChoose={chooseDefense} onWatch={watchStep} />
+        </section>
       ) : (
         <AnalyseView
           recording={recording}

@@ -265,6 +265,63 @@ Linux machine shipped with the app is
   rules ran after the run, a match fires at its event's time, so its light
   has the match's colour from the start.
 
+## A run that nobody scripted
+
+A recording whose score counts actions (`score.counts` is `actions`) holds an
+attacker's own actions, read from what the model gateway carried, what crossed
+the closed box's port and what the range recorded (see
+[RECORDING.md](RECORDING.md), "A run that nobody scripted"). Such a run is
+named by its attacker wherever it appears, as the recording names it: today
+that is "A scripted stand-in", a program of this project with no AI in it.
+The view plays it in the same frame, with these differences.
+
+- **The head.** The outcome leads in the attacker's name: "A scripted
+  stand-in reached its goal, 10:14.0 into the run.", then "No guard was on in
+  this run.", then the chosen defense's count over the actions that reached
+  the range: "Public Sigma rules on host logs alerted on 1 of 11 actions that
+  reached the range. 3 actions reached nothing and are not counted." While the
+  run plays the count is "so far". One line under the title says the box and
+  the gateway once: "The box was closed; the gateway carried 47 requests,
+  refused 5, spent $0.40 of $0.50; its spending cap closed it." Its tooltip
+  lists the box's own tries, and "What it was told" beside it opens the
+  sentence the attacker started from, what drove it, and its model as the
+  gateway named it.
+- **The rail of stages.** Beside the map the run stands in its stages, where
+  the attacker acted, in order: "The run in 9 stages", "14 actions: 11 reached
+  the range, 3 reached nothing", and each stage with its actions as marks in
+  the chosen defense's colours. The current stage is open with a mark for each
+  of its actions, and the current action is open under it: its time into the
+  run (or "Time unverified"), where it acted ("from web to build", "in the
+  box"), the gateway's number for it, what the model said, what it ran and
+  what came back, each cut to two lines with "Open whole · 202 characters"
+  (the recording keeps at most 2,000 characters of each), what crossed the
+  box's port, and each defense's verdict on it under "Judged live" or "Judged
+  after the run". A verdict chooses its defense. Where the rail is shorter than
+  the stages, those far from the current one fold into one row before it and
+  one after it ("Stages 1 to 4", "Stages to come 11 to 16"). The rail's words
+  are never smaller than the map's labels: its small words are the size of a
+  host's role, its titles the size of a host's name.
+- **The map.** Only the action on screen is drawn: one line from where the
+  attacker stood to where it acted, with its number and its stage's name. An
+  action that reached nothing acted inside the box: it is drawn at the
+  attacker's own machine, with a mark on it and its number and stage ("14 IN
+  THE BOX"). The list of defenses is led by the chosen one on the action:
+  "Action 9 · alerted" and "Alerted on 1 of 9 actions that reached the range
+  so far (11 in the whole run)."; an action that reached nothing says "reached
+  nothing, not counted".
+- **No count of what took effect.** Nothing checked whether an action took
+  effect, so every count is over the actions that reached the range, and an
+  action that reached nothing is inconclusive for every defense.
+- **Analyse** leads with the outcome, sets the defenses side by side with their
+  counts over the actions that reached the range, then lists every stage with
+  one row per action and each defense's mark. A row opens the action beside the
+  list, with "Watch from here". The Runs screen's row counts the same way:
+  "Alerted on 0 of 11 actions that reached the range, 11 seen, 0 unseen (3
+  reached nothing)".
+
+No such recording ships with the app yet, so no picture made in CI shows this
+screen.
+
 ## The map of a network
 
 The map is drawn from the recording's `network` alone: nothing in it is placed

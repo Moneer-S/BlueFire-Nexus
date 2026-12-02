@@ -138,3 +138,79 @@
   .lv-ds-row { grid-template-columns: 15px minmax(0, 1fr) repeat(3, 28px) 44px; gap: 3px; }
   .lv-ds-head small { display: none; }
 }
+
+/* Of a run of an attacker's own actions: the chosen defense on the action on screen, over the list, in room the layout
+   keeps for it (ACTION_VERDICT_TALL in defenses.ts). */
+.lv-ds-verdict {
+  display: grid;
+  gap: 3px;
+  margin: 0 0 6px;
+  padding: 6px 8px 7px;
+  border-radius: 6px;
+  background: rgba(17, 43, 64, 0.72);
+  box-shadow: inset 0 0 0 1px var(--lv-line);
+}
+
+.lv-ds-verdict-line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.lv-ds-verdict-n {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--lv-muted-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.lv-ds-verdict-word {
+  padding: 1px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--lv-muted-strong);
+  box-shadow: inset 0 0 0 1px rgba(180, 197, 214, 0.45);
+}
+
+.lv-ds-verdict-word.is-alerted {
+  color: #2a0b02;
+  background: var(--lv-flame);
+  box-shadow: 0 0 18px rgba(255, 112, 69, 0.4);
+}
+
+.lv-ds-verdict-word.is-unseen {
+  color: var(--lv-red);
+  box-shadow: inset 0 0 0 1.5px rgba(255, 110, 121, 0.85);
+}
+
+.lv-ds-verdict-word.is-inconclusive {
+  color: var(--lv-muted);
+  box-shadow: inset 0 0 0 1px rgba(144, 166, 188, 0.5);
+}
+
+.lv-ds-verdict-word.is-running {
+  color: var(--lv-text);
+  box-shadow: inset 0 0 0 1px rgba(238, 247, 255, 0.6);
+}
+
+.lv-ds-verdict small {
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--lv-muted);
+  text-overflow: ellipsis;
+}
+
+.lv-ds-verdict-counts {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--lv-text-soft);
+}

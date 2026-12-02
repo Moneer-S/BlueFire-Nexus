@@ -542,6 +542,8 @@ export interface StageHints {
   list: string[];
   /** Words that go with the list and stand under it, in room the layout keeps for them. */
   note?: string;
+  /** Pixels over the list's heads kept for the words that lead it: the chosen defense on the action on screen. */
+  lead?: number;
 }
 
 const STAGE = new WeakMap<Network, StageHints>();
@@ -636,7 +638,7 @@ export function layoutNetwork(network: Network, width: number, height: number, s
   const top = 64;
   const stage = STAGE.get(network);
   const listed = stage?.list ?? [];
-  const listTall = listed.length > 0 ? LIST_HEADS + LIST_ROW * listed.length : 0;
+  const listTall = listed.length > 0 ? (stage?.lead ?? 0) + LIST_HEADS + LIST_ROW * listed.length : 0;
   const footRoom = listTall > 0 ? listTall + 6 + DEFENSE_NOTE + 2 : 0;
   const bottom = 14;
   // The columns of defense hosts and of rule engines each fit the map's height; one that needs more makes the map taller.
@@ -1819,7 +1821,8 @@ function placeMany(network: Network, width: number, height: number, extra: numbe
   // one line each: a name too long for the room its line has beside its key and counts is cut, whole in the line's tooltip.
   const stage = STAGE.get(network);
   const listed = stage?.list ?? [];
-  const listTall = listed.length > 0 ? LIST_HEADS + LIST_ROW * listed.length : 0;
+  // Over the list, the words that lead it, where the run asks for them: the chosen defense on the action on screen.
+  const listTall = listed.length > 0 ? (stage?.lead ?? 0) + LIST_HEADS + LIST_ROW * listed.length : 0;
   const footRoom = listTall > 0 ? listTall + 6 + DEFENSE_NOTE + 2 : 0;
   const top = listTall > 0;
   // Every column fits: the hosts' rows, the defense hosts and the rule engines. The one that needs the most room sets the least height.
@@ -2610,6 +2613,13 @@ export interface StopAsk {
   guards: { id: string; host: string; words: string }[];
   /** The largest card a stop at each host shows. */
   cards: { host: string; width: number; height: number }[];
+  /**
+   * True for a run the map draws one step at a time, as it draws an attacker's own actions: only the door on screen
+   * is drawn, so the doors' words never stand together, and each door's stage name always stands by its line.
+   */
+  alone?: boolean;
+  /** The hosts where steps stay without a hop, as an attacker's action inside the box does: the widest number and longest stage name each shows. */
+  stays?: { host: string; title: string | null; numbers: string }[];
 }
 
 export interface DoorPlace {
@@ -2637,6 +2647,8 @@ export interface StopPlaces {
   guards: Map<string, GuardPlace>;
   /** The box of the card of a stop at each host. */
   cards: Map<string, Box>;
+  /** By host, the middle of the words of a step that stays there (`StopAsk.stays`): its number and its stage's name. */
+  stays: Map<string, Point>;
 }
 
 const STOPS = new WeakMap<Network, { ask: StopAsk; key: string }>();
@@ -2775,8 +2787,9 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
     const first = group[0];
     const base = first ? linkBetween(layout, first.from, first.to) : null;
     if (!first || !base) continue;
-    const count = group.length;
-    const centred = group.map((_, index) => (index - (count - 1) / 2) * DOOR_GAP);
+    // Doors drawn one at a time never stand together: each takes the link's own line.
+    const count = ask.alone ? 1 : group.length;
+    const centred = group.map((_, index) => (ask.alone ? 0 : (index - (count - 1) / 2) * DOOR_GAP));
     const shifts = count === 1 ? [0] : [0, DOOR_GAP / 2, -DOOR_GAP / 2, DOOR_GAP, -DOOR_GAP];
     const ends = [nodes.get(first.from), nodes.get(first.to)];
     let best: { score: number; curves: Curve[] } | null = null;
@@ -2901,11 +2914,13 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
   // The doors' words: the numbers of a door's steps near the host they lead to, its stage's name near where they set out, each beside its line.
   const doors = new Map<string, DoorPlace>();
   const placedWords: Box[] = [];
-  // `clear` says whether the place found covers no word, host, badge, card or tag and lies inside the map.
-  const beside = (curve: Curve, size: { w: number; h: number }, wanted: number): { point: Point; box: Box; clear: boolean } | null => {
+  // `clear` says whether the place found covers no word, host, badge, card or tag and lies inside the map. `words` are
+  // the doors' words placed before, and `lines` the doors' lines, that it keeps clear of: of a run drawn one step at a
+  // time, only the door's own.
+  const beside = (curve: Curve, size: { w: number; h: number }, wanted: number, words: readonly Box[] = placedWords, lines: readonly Point[] = doorPoints): { point: Point; box: Box; clear: boolean } | null => {
     let best: { score: number; point: Point; box: Box; clear: boolean } | null = null;
     const own = Array.from({ length: 101 }, (_, index) => pointOn(curve, index / 100));
-    const taken = [...things.words, ...things.hosts, ...things.badges, ...cards.values(), ...placedTags, ...placedWords];
+    const taken = [...things.words, ...things.hosts, ...things.badges, ...cards.values(), ...placedTags, ...words];
     for (let u = 0.12; u <= 0.881; u += 0.04) {
       const on = pointOn(curve, u);
       const ahead = pointOn(curve, Math.min(1, u + 0.02));
@@ -2925,20 +2940,23 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
         // The place asked for is the best, above the line reads first; covering a word or a line costs far more than standing further along.
         let score = Math.abs(u - wanted) * 12 + (box[1] > on.y ? 0.5 : 0) + (off(box) ? 100_000 : 0);
         for (const other of taken) score += overlap(near, other) * 10;
-        for (const point of doorPoints) score += Math.max(0, 6 - awayFrom(point, box)) * 30;
+        for (const point of lines) score += Math.max(0, 6 - awayFrom(point, box)) * 30;
         for (const point of things.wires) if (inBox(point, box, 2)) score += 2;
         if (!best || score < best.score) best = { score, point: { x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2 }, box, clear: !off(box) && taken.every((other) => overlap(box, other) === 0) };
       }
     }
     return best;
   };
-  // The numbers of every door first: they stand where the steps arrive. Then the stages' names.
+  // The numbers of every door first: they stand where the steps arrive. Then the stages' names. A door drawn alone keeps
+  // clear only of its own words and line: no other door's stand with it.
   const numbersAt = new Map<string, Point>();
+  const ownWords = new Map<string, Box[]>();
   for (const door of ask.doors) {
     const curve = lanes.get(door.key);
-    const found = curve ? beside(curve, numbersSize(door.numbers), 0.72) : null;
     if (!curve) continue;
-    if (found) placedWords.push(found.box);
+    const found = ask.alone ? beside(curve, numbersSize(door.numbers), 0.72, [], samples(curve, 60)) : beside(curve, numbersSize(door.numbers), 0.72);
+    if (found && ask.alone) ownWords.set(door.key, [found.box]);
+    else if (found) placedWords.push(found.box);
     numbersAt.set(door.key, found?.point ?? pointOn(curve, 0.72));
   }
   for (const door of ask.doors) {
@@ -2955,10 +2973,48 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
         break;
       }
     }
+    if (ask.alone) {
+      // Drawn alone, a door always names its stage, best by the middle of its line: at the best place beside it, also
+      // where none is quite free.
+      const name = door.title === null ? null : beside(curve, titleSize(door.title), 0.5, ownWords.get(door.key) ?? [], samples(curve, 60));
+      doors.set(door.key, { curve, gate, numbers, title: name?.point ?? null });
+      continue;
+    }
     // A stage's name that finds no free place beside its line is left out: the timeline and the step's words name the stage too.
     const name = door.title === null ? null : beside(curve, titleSize(door.title), 0.28);
     if (name?.clear) placedWords.push(name.box);
     doors.set(door.key, { curve, gate, numbers, title: name?.clear ? name.point : null });
   }
-  return { doors, guards, cards };
+
+  // A step that stays on its host: its number and its stage's name in one line beside the host, where they cover nothing.
+  const stays = new Map<string, Point>();
+  for (const stay of ask.stays ?? []) {
+    const node = nodes.get(stay.host);
+    if (!node) continue;
+    const size = staySize(stay.numbers, stay.title);
+    const taken = [...things.words, ...things.badges, ...cards.values(), ...placedTags, ...things.hosts.filter((_, index) => layout.hosts[index] !== node)];
+    let best: { score: number; point: Point } | null = null;
+    // Round the host from its upper left, where the mark of a step that stays on it stands, and further out where that is taken.
+    const turns = [-135, -150, -120, -165, -105, 180, -90, 165, 150, -75, 135, -60, 120];
+    [0, 14, 30, 50].forEach((further, ring) => {
+      turns.forEach((turn, order) => {
+        const angle = (turn * Math.PI) / 180;
+        const reach = node.r + BADGE.ring + 4 + further + Math.abs(Math.cos(angle)) * (size.w / 2) + Math.abs(Math.sin(angle)) * (size.h / 2);
+        const point = { x: node.x + reach * Math.cos(angle), y: node.y + reach * Math.sin(angle) };
+        const box: Box = [point.x - size.w / 2, point.y - size.h / 2, point.x + size.w / 2, point.y + size.h / 2];
+        let score = order * 0.6 + ring * 3 + (off(box) ? 100_000 : 0);
+        for (const other of taken) score += overlap([box[0] - 4, box[1] - 3, box[2] + 4, box[3] + 3], other) * 10;
+        for (const point of things.wires) if (inBox(point, box, 2)) score += 2;
+        if (!best || score < best.score) best = { score, point };
+      });
+    });
+    const found = (best as { score: number; point: Point } | null)?.point;
+    if (found) stays.set(stay.host, { x: Math.round(found.x), y: Math.round(found.y) });
+  }
+  return { doors, guards, cards, stays };
+}
+
+/** The words of a step that stays on its host: its number, a gap, and its stage's name in a door title's capitals. */
+function staySize(numbers: string, title: string | null): { w: number; h: number } {
+  return { w: numbersSize(numbers).w + (title === null ? 0 : 10 + titleSize(title).w), h: 14 };
 }

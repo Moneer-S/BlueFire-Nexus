@@ -194,7 +194,7 @@ const ROLE_PLURAL: Record<StepRole, [string, string]> = {
 };
 
 /** "60 tests", "12 hardened reruns"; the steps of an attack path, whose word `unit` is (`unitWord`), are "11 steps". */
-export function roleCount(role: StepRole, count: number, unit: "step" | "test" = "test"): string {
+export function roleCount(role: StepRole, count: number, unit: "step" | "test" | "action" = "test"): string {
   if (role === "test") return plural(count, unit);
   const [one, many] = ROLE_PLURAL[role];
   return plural(count, one, many);

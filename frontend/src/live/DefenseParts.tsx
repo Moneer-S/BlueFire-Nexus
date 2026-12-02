@@ -67,7 +67,7 @@ export function DefenseTable({ recording, tallies, chosen, onChoose, goalTold }:
     <div className="lv-dtab" role="group" aria-label="The defenses side by side">
       <div className="lv-dtab-head" aria-hidden="true">
         <span /><span>Judged by</span><span>{`${capital(unit)}s 1 to ${recording.steps.length}`}</span>
-        <span className="is-num" title={`${capital(unit)}s that took effect and raised an alert. A ${unit} that a guard stopped counts as stopped, also when a rule alerted on it.`}>Alerted</span><span className="is-num">Seen, no alert</span><span className="is-num">Unseen</span>
+        <span className="is-num" title={unit === "action" ? "Actions that reached the range and raised an alert. An action that reached nothing is not counted." : `${capital(unit)}s that took effect and raised an alert. A ${unit} that a guard stopped counts as stopped, also when a rule alerted on it.`}>Alerted</span><span className="is-num">Seen, no alert</span><span className="is-num">Unseen</span>
         <span title={unverified ? TIME_UNVERIFIED_WORDS : undefined}>{unverified ? "First alert · time unverified" : "First alert"}</span><span className="is-num">False alerts</span>
       </div>
       {tallies.map((tally) => {

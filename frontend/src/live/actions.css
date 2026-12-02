@@ -1,0 +1,845 @@
+/* The run of an attacker nobody scripted: the stages rail beside the map, and the same stages across the width in
+   analyse mode. In the live view's own palette and type. No word on the rail is smaller than the map's labels at any
+   width: its small words are the size of a host's role under it (--lv-sm), its titles the size of a host's name. */
+
+.lv.has-actions,
+.lv-analyse.is-actions {
+  --lv-ar-small: var(--lv-sm);
+  --lv-ar-big: clamp(14px, 7px + 0.5vw, 17px);
+}
+
+/* ---------- the head: the box and the gateway, said once ---------- */
+
+.lv-said-once {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  font-size: var(--lv-sm);
+  color: var(--lv-muted-strong);
+  white-space: nowrap;
+}
+
+.lv-said-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lv-told {
+  position: relative;
+  flex: none;
+}
+
+.lv-told-button {
+  all: unset;
+  color: var(--lv-blue-soft);
+  border-bottom: 1px dotted rgba(123, 202, 255, 0.55);
+  cursor: pointer;
+}
+
+.lv-told-button:hover,
+.lv-told-button:focus-visible,
+.lv-told-button[aria-expanded="true"] {
+  color: var(--lv-text);
+}
+
+.lv-told-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  width: min(540px, 80vw);
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--lv-ink-875);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55), inset 0 0 0 1px var(--lv-line-strong);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--lv-muted-strong);
+  white-space: normal;
+}
+
+.lv-told-pop h3 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--lv-muted);
+}
+
+.lv-told-pop blockquote {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--lv-flame);
+  font-size: 15px;
+  color: var(--lv-text);
+}
+
+.lv-told-pop p {
+  margin: 0;
+}
+
+.lv-told-model {
+  color: var(--lv-muted);
+}
+
+/* ---------- watch: the rail beside the map ---------- */
+
+/* The outcome leads across the width; under it the rail and the map stand side by side; the transport spans both. */
+/* The rail's width is a share of the view's own, so a view drawn smaller in a short window keeps the rail's words whole. */
+.lv.has-actions.lv--watch {
+  grid-template-columns: clamp(340px, 26%, 470px) minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.lv.has-actions.lv--watch > .lv-top {
+  grid-column: 1 / -1;
+}
+
+/* The race line and the outcome stand over the map; the rail beside them both, from the attacker's counter down. */
+.lv.has-actions.lv--watch > .lv-race {
+  grid-column: 2;
+  grid-row: 2;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.lv.has-actions.lv--watch > .lv-ar {
+  grid-column: 1;
+  grid-row: 2 / span 2;
+}
+
+.lv.has-actions.lv--watch > .lv-main {
+  grid-column: 2;
+  grid-row: 3;
+}
+
+.lv.has-actions.lv--watch > .lv-transport {
+  grid-column: 1 / -1;
+  grid-row: 4;
+}
+
+/* The race line starts where the map does; its counter stands at the top of the rail. */
+.lv.has-actions.lv--watch .lv-race-side {
+  display: none;
+}
+
+.lv-ar-counter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 0 4px;
+  white-space: nowrap;
+}
+
+.lv-ar-counter .lv-race-key {
+  font-size: var(--lv-ar-small);
+}
+
+.lv-ar {
+  position: relative;
+  z-index: 5;
+  min-height: 0;
+  margin: 6px 0 6px var(--lv-gutter);
+  border-right: 1px solid var(--lv-line);
+}
+
+/* The rail takes the height of the map beside it and scrolls inside: a long run never makes the view taller. */
+.lv-ar-in {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 16px 8px 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.lv-ar-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.lv-ar-head b {
+  font-size: var(--lv-ar-small);
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--lv-muted-strong);
+}
+
+.lv-ar-head span {
+  font-size: var(--lv-ar-small);
+  color: var(--lv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.lv-ar-stages {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A stage: a number on the rail's line, its title, its actions as small marks, and how many. */
+.lv-ar-stage {
+  position: relative;
+  padding: 0 0 2px;
+}
+
+.lv-ar-stage::before {
+  content: "";
+  position: absolute;
+  top: 26px;
+  bottom: -2px;
+  left: 11.5px;
+  width: 1px;
+  background: var(--lv-line-strong);
+}
+
+.lv-ar-stage:last-child::before {
+  display: none;
+}
+
+.lv-ar-row {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 24px auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 9px;
+  width: 100%;
+  min-height: 30px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.lv-ar-row:focus-visible {
+  border-radius: 6px;
+  outline: 2px solid var(--lv-blue-soft);
+  outline-offset: 1px;
+}
+
+/* Stages far from the one on screen, folded into one row. */
+.lv-ar-stage.is-fold .lv-ar-row > i {
+  box-shadow: inset 0 0 0 1px var(--lv-line);
+  color: var(--lv-muted);
+}
+
+.lv-ar-stage.is-fold .lv-ar-row > b {
+  font-weight: 500;
+  color: var(--lv-muted);
+}
+
+.lv-ar-row.is-static {
+  cursor: default;
+}
+
+.lv-ar-row:hover b {
+  color: var(--lv-text);
+}
+
+.lv-ar-row > i {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: var(--lv-ar-small);
+  font-style: normal;
+  font-weight: 700;
+  color: var(--lv-muted-strong);
+  background: var(--lv-ink-950);
+  box-shadow: inset 0 0 0 1px var(--lv-line-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.lv-ar-row > b {
+  overflow: hidden;
+  font-size: var(--lv-ar-big);
+  font-weight: 600;
+  color: var(--lv-muted-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lv-ar-count {
+  grid-column: 4;
+  font-size: var(--lv-ar-small);
+  color: var(--lv-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A closed stage's actions: one thin mark each, in the chosen defense's colours, packed tighter as a stage grows. */
+.lv-ar-ticks {
+  grid-column: 3;
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  height: 12px;
+  overflow: hidden;
+}
+
+.lv-ar-ticks i {
+  flex: 0 1 6px;
+  min-width: 1px;
+  height: 12px;
+  border-radius: 1.5px;
+  background: rgba(144, 166, 188, 0.2);
+}
+
+.lv-ar-ticks i.is-alerted { background: var(--lv-flame); }
+.lv-ar-ticks i.is-seen { background: rgba(180, 197, 214, 0.55); }
+.lv-ar-ticks i.is-unseen { background: rgba(255, 110, 121, 0.2); box-shadow: inset 0 0 0 1px var(--lv-red); }
+.lv-ar-ticks i.is-inconclusive { background: transparent; box-shadow: inset 0 0 0 1px rgba(144, 166, 188, 0.55); }
+.lv-ar-ticks i.is-future { background: transparent; box-shadow: inset 0 0 0 1px rgba(101, 163, 212, 0.3); }
+
+.lv-ar-stage.is-future .lv-ar-row {
+  opacity: 0.55;
+}
+
+.lv-ar-stage.is-current .lv-ar-row > i {
+  color: #2a0b02;
+  background: var(--lv-flame);
+  box-shadow: 0 0 12px rgba(255, 112, 69, 0.55);
+}
+
+.lv-ar-stage.is-current .lv-ar-row > b {
+  color: var(--lv-text);
+}
+
+.lv-ar-stage.is-over .lv-ar-row > b {
+  color: var(--lv-text-soft);
+}
+
+/* The open stage's actions as marks to go to. */
+.lv-ar-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin: 2px 0 8px 33px;
+}
+
+.lv-ar-marks .lv-smark {
+  all: unset;
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.lv-ar-marks .lv-smark:focus-visible {
+  outline: 2px solid var(--lv-blue-soft);
+  outline-offset: 2px;
+}
+
+.lv-ar-marks .lv-smark.is-alerted { background: var(--lv-flame); }
+.lv-ar-marks .lv-smark.is-seen { background: rgba(180, 197, 214, 0.55); }
+.lv-ar-marks .lv-smark.is-unseen { background: rgba(255, 110, 121, 0.16); box-shadow: inset 0 0 0 1.5px var(--lv-red); }
+.lv-ar-marks .lv-smark.is-inconclusive { border: 1.5px dotted var(--lv-muted); }
+.lv-ar-marks .lv-smark.is-future { border: 1px dashed rgba(101, 163, 212, 0.4); }
+.lv-ar-marks .lv-smark.is-running { border: 1px solid rgba(238, 247, 255, 0.85); background: rgba(255, 112, 69, 0.18); }
+
+.lv-ar-marks .lv-smark.is-now {
+  outline: 1.5px solid rgba(238, 247, 255, 0.85);
+  outline-offset: 2px;
+}
+
+/* A stage of many actions keeps one mark each, smaller, so it stays a few rows. */
+.lv-ar-marks.is-dense {
+  gap: 2px;
+}
+
+.lv-ar-marks.is-dense .lv-smark {
+  width: 8px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.lv-ar-marks.is-dense .lv-smark.is-now {
+  outline-offset: 1px;
+}
+
+/* ---------- the action open ---------- */
+
+.lv-ar-open {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 8px 33px;
+  padding: 10px 12px 9px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(17, 43, 64, 0.72), rgba(9, 26, 42, 0.72));
+  box-shadow: inset 0 0 0 1px var(--lv-line-strong);
+}
+
+.lv-ar-open-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  row-gap: 2px;
+}
+
+.lv-ar-open-head b {
+  font-size: var(--lv-ar-small);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #ffb59c;
+}
+
+.lv-ar-open-head span {
+  font-size: var(--lv-ar-small);
+  color: var(--lv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* What the model said: the action's own words, the largest on the rail. */
+.lv-ar-said {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  margin: 0;
+  padding-left: 11px;
+  border-left: 2px solid var(--lv-flame);
+  font-size: var(--lv-ar-big);
+  font-weight: 560;
+  line-height: 1.32;
+  color: var(--lv-text);
+}
+
+.lv-ar-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+/* Each fact: its name in a narrow column, what it is beside it. */
+.lv-ar-facts > div {
+  display: grid;
+  grid-template-columns: 6.2em minmax(0, 1fr);
+  column-gap: 10px;
+  font-size: var(--lv-ar-small);
+}
+
+.lv-ar-facts dt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding-top: 1px;
+  font-size: var(--lv-ar-small);
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--lv-muted);
+}
+
+.lv-ar-tool {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--lv-mono);
+  font-size: var(--lv-ar-small);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--lv-blue-soft);
+  box-shadow: inset 0 0 0 1px var(--lv-line-strong);
+}
+
+.lv-ar-facts dd {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--lv-ar-small);
+  line-height: 1.4;
+  color: var(--lv-muted-strong);
+}
+
+/* What it ran and what came back: the record's own text, cut to two lines here and opened whole beside the rail. */
+.lv-ar-code {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-family: var(--lv-mono);
+  font-size: var(--lv-ar-small);
+  line-height: 1.42;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--lv-text-soft);
+}
+
+.lv-ar-whole {
+  all: unset;
+  margin-top: 2px;
+  font-size: var(--lv-ar-small);
+  color: var(--lv-blue-soft);
+  border-bottom: 1px dotted rgba(123, 202, 255, 0.55);
+  cursor: pointer;
+}
+
+.lv-ar-whole:hover,
+.lv-ar-whole:focus-visible {
+  color: var(--lv-text);
+}
+
+.lv-ar-none {
+  color: var(--lv-muted);
+}
+
+.lv-ar-edge {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lv-ar-edge code {
+  font-family: var(--lv-mono);
+  font-size: var(--lv-ar-small);
+  color: var(--lv-blue-soft);
+}
+
+.lv-ar-edge .is-dropped code {
+  color: var(--lv-green-soft);
+}
+
+.lv-ar-verdicts {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 7px;
+  border-top: 1px solid var(--lv-line);
+}
+
+.lv-ar-verdicts-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  margin-bottom: 3px;
+}
+
+.lv-ar-verdicts-head b {
+  font-size: var(--lv-ar-small);
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--lv-muted);
+}
+
+.lv-ar-verdicts-head span {
+  font-size: var(--lv-ar-small);
+  color: var(--lv-muted);
+}
+
+/* Over the defenses that judged one way, the way: "Judged live", "Judged after the run". */
+.lv-ar-judged {
+  margin: 4px 0 1px 30px;
+  font-size: var(--lv-ar-small);
+  color: var(--lv-muted);
+}
+
+/* A defense's verdict on the action: its key, its name and the verdict. */
+.lv-ar-verdict {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  padding: 2px 6px 2px 2px;
+  border-radius: 5px;
+  font-size: var(--lv-ar-small);
+  color: var(--lv-muted-strong);
+  cursor: pointer;
+}
+
+.lv-ar-verdict:hover {
+  background: rgba(123, 202, 255, 0.06);
+}
+
+.lv-ar-verdict:focus-visible {
+  outline: 2px solid var(--lv-blue-soft);
+  outline-offset: 1px;
+}
+
+.lv-ar-verdict.is-chosen {
+  color: var(--lv-text);
+  background: rgba(123, 202, 255, 0.09);
+  box-shadow: inset 0 0 0 1px var(--lv-line-strong);
+}
+
+.lv-ar-verdict kbd {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  font: 600 var(--lv-ar-small) / 1 Inter, system-ui, sans-serif;
+  color: var(--lv-muted);
+  box-shadow: inset 0 0 0 1px var(--lv-line-strong);
+}
+
+.lv-ar-vname {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lv-ar-v {
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--lv-muted-strong);
+}
+
+.lv-ar-v.is-alerted { color: var(--lv-flame); }
+.lv-ar-v.is-unseen { color: var(--lv-red); }
+.lv-ar-v.is-inconclusive,
+.lv-ar-v.is-future { color: var(--lv-muted); }
+.lv-ar-v.is-running { color: #ffb59c; }
+
+/* A text open whole: over the map, beside the rail, as tall as the rail, scrolling inside. */
+.lv-ar-sheet {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 12px);
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 46vw);
+  max-height: 100%;
+  border-radius: 10px;
+  background: var(--lv-ink-875);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55), inset 0 0 0 1px var(--lv-line-strong);
+}
+
+.lv-ar-sheet-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  row-gap: 4px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--lv-line);
+}
+
+.lv-ar-sheet-head b {
+  font-size: var(--lv-ar-small);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #ffb59c;
+}
+
+.lv-ar-sheet-head span {
+  flex: 1;
+  font-size: var(--lv-ar-small);
+  color: var(--lv-muted);
+}
+
+.lv-ar-sheet pre {
+  flex: 1;
+  margin: 0;
+  padding: 12px 14px 14px;
+  overflow: auto;
+  font-family: var(--lv-mono);
+  font-size: var(--lv-ar-small);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--lv-text-soft);
+}
+
+/* ---------- analyse: the stages across the width ---------- */
+
+.lv-analyse.is-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.lv-an-said {
+  margin: -4px 0 0;
+  font-size: var(--lv-sm);
+  color: var(--lv-muted);
+}
+
+.lv-ar.is-wide {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(380px, 1fr);
+  gap: 22px;
+  margin: 0;
+  border-right: 0;
+}
+
+.lv-ar-list-wide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lv-ar.is-wide .lv-ar-stage::before {
+  display: none;
+}
+
+.lv-ar-actions {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 6px 33px;
+  padding: 0;
+  list-style: none;
+}
+
+.lv-ar-action {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  width: 100%;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: var(--lv-sm);
+  color: var(--lv-muted-strong);
+  cursor: pointer;
+}
+
+.lv-ar-action:hover {
+  background: rgba(123, 202, 255, 0.06);
+}
+
+.lv-ar-action:focus-visible {
+  outline: 2px solid var(--lv-blue-soft);
+  outline-offset: 1px;
+}
+
+.lv-ar-action.is-open {
+  color: var(--lv-text);
+  background: rgba(123, 202, 255, 0.09);
+  box-shadow: inset 0 0 0 1px var(--lv-line-strong);
+}
+
+.lv-ar-n {
+  color: var(--lv-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.lv-ar-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Each defense's mark for the action, in the defenses' order, under their numbers. */
+.lv-ar-five {
+  display: flex;
+  gap: 6px;
+}
+
+.lv-ar-five .lv-smark {
+  width: 12px;
+  height: 12px;
+}
+
+.lv-ar-wide-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.lv-ar-five-head {
+  display: flex;
+  gap: 6px;
+  padding-right: 8px;
+}
+
+.lv-ar-five-head kbd {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  font: 600 11px/1 Inter, system-ui, sans-serif;
+  color: var(--lv-muted);
+}
+
+.lv-ar-five-head kbd.is-chosen {
+  color: var(--lv-text);
+}
+
+.lv-ar-side {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.lv-ar-open.is-wide .lv-ar-code {
+  -webkit-line-clamp: 4;
+}
+
+.lv-ar-open.is-wide .lv-ar-said {
+  -webkit-line-clamp: 6;
+  font-size: 17px;
+}
+
+.lv-ar.is-wide .lv-ar-open {
+  margin: 0;
+}
+
+/* Beside the chosen action in analyse mode, the whole text stands over it. */
+.lv-ar-side .lv-ar-sheet {
+  top: 0;
+  left: 0;
+  width: 100%;
+  max-height: min(70vh, 640px);
+}
+
+.lv-ar-watch {
+  all: unset;
+  margin-left: auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: var(--lv-sm);
+  color: var(--lv-blue-soft);
+  box-shadow: inset 0 0 0 1px var(--lv-line-strong);
+  cursor: pointer;
+}
+
+.lv-ar-watch:hover,
+.lv-ar-watch:focus-visible {
+  background: rgba(123, 202, 255, 0.08);
+}
+
+.lv-ar-pick {
+  margin: 0;
+  font-size: var(--lv-sm);
+  color: var(--lv-muted);
+}
