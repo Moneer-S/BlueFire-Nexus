@@ -4,7 +4,9 @@
 It speaks enough of the OpenAI-compatible chat API for the gateway to be built
 and shown against it. Every request gets the next reply of a script, and when
 the script is used up it answers "done". It keeps what it received, so a check
-can show that the upstream key reached it and that the box's token did not.
+can show that the upstream key reached it and that the box's token did not,
+and it counts the most requests it was answering at once (`most_at_once`), so
+a check can show how many a gateway let out together.
 
     stub_upstream.py --listen 127.0.0.1:8899 --script replies.json [--seen seen.jsonl]
 
