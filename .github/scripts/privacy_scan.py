@@ -81,6 +81,11 @@ RANGE_ONE_WEB_HOME = b"/home" b"/webadmin"
 # full, the two files of it that its steps read.
 RANGE_ONE_WEB_KEY = RANGE_ONE_WEB_HOME + b"/.ssh/id_rsa"
 RANGE_ONE_WEB_KNOWN_HOSTS = RANGE_ONE_WEB_HOME + b"/.ssh/known_hosts"
+# The web host's second account, which the path through the shop's door logs in as and
+# searches: the shipped runs that took that door name its home folder and the same two files.
+RANGE_ONE_SHOP_HOME = b"/home" b"/release-manager"
+RANGE_ONE_SHOP_KEY = RANGE_ONE_SHOP_HOME + b"/.ssh/id_rsa"
+RANGE_ONE_SHOP_KNOWN_HOSTS = RANGE_ONE_SHOP_HOME + b"/.ssh/known_hosts"
 # Range one's build host has an account of its own, whose files the ordinary activity writes.
 RANGE_ONE_CI_FILES = b"/home" b"/ci/*"
 # Range one's administrator account, whose logins to web the activity count's fixtures hold.
@@ -90,13 +95,23 @@ ACCEPTED_PATHS = {
     "bluefire/prepared_lab_install.py": (APP_LAB_HOME,),
     "bluefire/prepared_lab_runtime.py": (APP_LAB_HOME,),
     "docs/PREPARED_LINUX_LAB.md": (APP_LAB_HOME + b"/lab-isolation.json",),
-    "bluefire/data/recordings/lab-range-one-path.json": (
+    "bluefire/data/recordings/range-one-ssh-open.json": (
         RANGE_ONE_WEB_HOME, RANGE_ONE_WEB_KEY, RANGE_ONE_WEB_KNOWN_HOSTS,
     ),  # fmt: skip
-    # The path's single page holds that recording.
+    "bluefire/data/recordings/range-one-shop-open.json": (
+        RANGE_ONE_SHOP_HOME, RANGE_ONE_SHOP_KEY, RANGE_ONE_SHOP_KNOWN_HOSTS,
+    ),  # fmt: skip
+    "bluefire/data/recordings/range-one-shop-raised-rules.json": (
+        RANGE_ONE_SHOP_HOME, RANGE_ONE_SHOP_KEY, RANGE_ONE_SHOP_KNOWN_HOSTS,
+    ),  # fmt: skip
+    # The run stopped at the SSH door turned to the shop's door and was stopped there before
+    # any step searched that home folder: it names the folder only as the account's HOME.
+    "bluefire/data/recordings/range-one-ssh-account.json": (RANGE_ONE_SHOP_HOME,),
+    # The single page of a recording holds that recording.
     "docs/live-view/attack-path.html": (
         RANGE_ONE_WEB_HOME, RANGE_ONE_WEB_KEY, RANGE_ONE_WEB_KNOWN_HOSTS,
     ),  # fmt: skip
+    "docs/live-view/stopped-and-turned.html": (RANGE_ONE_SHOP_HOME,),
     "lab/range/range-one.yaml": (RANGE_ONE_WEB_HOME, RANGE_ONE_CI_FILES),
     "lab/tests/test_range_path.py": (RANGE_ONE_WEB_HOME,),
     "lab/tests/fixtures/range/activity/archive.ndjson": (RANGE_ONE_OPS_HOME,),

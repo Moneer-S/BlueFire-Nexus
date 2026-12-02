@@ -1,20 +1,23 @@
 The live view's pictures in this folder (live-view-path-goal.png and
 live-view-first-alert.png), the picture of the Overview (app-overview.png)
-and the pages docs/live-view/attack-path.html and
-docs/live-view/replay.html are copied unchanged from the artifact
-live-view-pictures of the CI run
-https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46266355186
-(artifact 15312661855; ZIP SHA-256
-107eb6368274e02f78f4547add06171f5d466ee0dae1192c1155c350a9d0bb27).
+and the pages docs/live-view/attack-path.html,
+docs/live-view/stopped-and-turned.html and docs/live-view/replay.html are
+copied unchanged from the artifact live-view-pictures of the CI run
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46890592644
+(artifact 15608873404; ZIP SHA-256
+857bafa0b3371878ea05d63b3dbb4dd29a933f2749f8f8b39426836d764a3343).
 The workflow checked out the GitHub merge commit
-f6313b2b2ff49ce0bcf9b66cdac3ef8274dfd7dc, whose second parent is the
-pull-request head 0764f1b3c5a43ae89123322236058c3eefb050e9.
+2b369edcf3ef376d49f4362d3dd2814aeb5938ce, whose second parent is the
+pull-request head f7e7b86b5360bea566ccdab5ba8b0746e64cdd69.
 
-They show the two recordings shipped with BlueFire:
-20261127T192853Z-addfb8 (bluefire/data/recordings/lab-range-one-path.json),
-the attack path, which the range one workflow (.github/workflows/range-one.yml)
+They show three recordings shipped with BlueFire:
+20261202T100413Z-91bdd8 (bluefire/data/recordings/range-one-ssh-open.json),
+the attack path through range one's SSH door with no guard, and
+20261202T101610Z-b6770c (bluefire/data/recordings/range-one-ssh-account.json),
+the run that Wazuh's account lock stopped at the SSH door and again at the
+shop's door, which the range one workflow (.github/workflows/range-one.yml)
 recorded in the CI run
-https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46056792800
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793
 and 175a3a26 (bluefire/data/recordings/lab-linux-host.json), the run on one
 Linux machine, which the lab workflow (.github/workflows/lab.yml) recorded in
 the CI run
@@ -25,4 +28,5 @@ live-view-path-goal.png    path-goal-wide.png
 live-view-first-alert.png  wide-first-alert.png
 app-overview.png           app-overview.png
 attack-path.html           attack-path.html
+stopped-and-turned.html    stopped-and-turned.html
 replay.html                replay.html

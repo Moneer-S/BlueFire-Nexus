@@ -415,30 +415,57 @@ auditd recorded on the runner. Those tools ran in CI only; none of them is shipp
 The home folders they name belong to the runner's lab accounts: `bluefire-lab`, which
 the lab creates, and `art`, which Atomic Red Team's own tests create.
 
-The path through range one shipped with the app,
-`bluefire/data/recordings/lab-range-one-path.json` (1,753,758 bytes, SHA-256
-`75718b566bbe7f0cb52eee5146c605053fc33e9ce86785625beccf9ab35862ef`), is the
-`recording.json` of artifact `range-one-run` (artifact 15227791779, 24,343,253-byte
-ZIP, digest
-`sha256:a46ee3b2f12418140b747671aeeb6cff6c8dd8817254bf1917af8d7a2fbc5245`).
-The range one workflow wrote it on a GitHub-hosted runner in
-https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46056792800 at commit
-`d175128967e22e1cc69d00be77e59b2f6f1b2ea2`; the file is copied unchanged. It is
-data, not code: nothing in it is run.
+The runs through range one shipped with the app come from the run
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793 of the range one
+workflow on `main`, at commit `b717241f6f5bf4efc606461b4f460233bfcaf203`, on
+GitHub-hosted runners. That run ran each of range one's eleven cases three times. Each
+file below is the `recording.json` of its case's first run, the one that started first
+and that the scoreboard below draws and prices as run 1, from the artifact named,
+copied unchanged:
 
-- It quotes the commands and the printed output of ten published Atomic Red Team
-  tests (one of them run twice, on eleven steps) at commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6`, and their names and
+| File | Bytes | SHA-256 | Artifact | Artifact ZIP |
+|---|---|---|---|---|
+| `bluefire/data/recordings/range-one-ssh-open.json` | 1,876,956 | `dd274a82e2eadf71c3b026b13dd34b54213d1ec09afae969e1c3d6de81bbee5d` | `range-one-ssh-open-run-3`, 15594250229 | 40,322,678 bytes, `sha256:7dbe4e2f07cf2992f83ac2c8cfb2a37ef8c1ff433df1f2f2a429e8855832e860` |
+| `bluefire/data/recordings/range-one-shop-open.json` | 968,780 | `87a1020e4aba9bf4282d84d66475b60a9a071e05afce1720efc5bd88da8bc9eb` | `range-one-shop-open-run-3`, 15594715102 | 38,563,000 bytes, `sha256:4ec240d356810d7333b91eb4fed97a88ea4aa6d6a8aa2b90df2e7cae904765f2` |
+| `bluefire/data/recordings/range-one-ssh-account.json` | 1,750,689 | `958761471e7fc690d7ca6f5e7d59c6fa46434091263303af2002b02e68045ad0` | `range-one-ssh-account-run`, 15592243990 | 24,154,555 bytes, `sha256:6dbbfa7bbefa023b50ec22104d4177ecc31d15b2a7d046ff9037730910fe6d0a` |
+| `bluefire/data/recordings/range-one-ssh-fail2ban.json` | 580,569 | `268ed33c4a367e69a41a4e72aa82960be8d0503222c71c438522d88cb86ae479` | `range-one-ssh-fail2ban-run-3`, 15594955685 | 21,135,514 bytes, `sha256:d41e9b7cf9fa92f08dcf9a90215833fd52683b2c4cdb4136d16dad095fe04680` |
+| `bluefire/data/recordings/range-one-shop-waf-pl1.json` | 545,752 | `adbcafcccab533f78e86edf19bf9f70f1ef5b0cd1009bbf6776d320bb0161d93` | `range-one-shop-waf-pl1-run-2`, 15592970864 | 20,866,519 bytes, `sha256:482b18a5f87cb901b74f90cfb60a438adcf70ac25d524ee8b180e39b3292f79c` |
+| `bluefire/data/recordings/range-one-shop-raised-rules.json` | 970,038 | `d0c64bd66e35d52cdae5a9d694935f5e4b2a7d818a66c665f72a3dc520f27613` | `range-one-shop-raised-rules-run`, 15592189096 | 33,428,231 bytes, `sha256:47cd10f8e9956c6c2614e7d1e94e58c71bedb390fc5c92132a5dc540285d763f` |
+
+The scoreboard shipped with the app, `bluefire/data/scoreboard.json` (366,374 bytes,
+SHA-256 `686a921e49d8d52265f9436c885d5f3351d3f672ce4038759891c54fec3d647a`), is the
+`scoreboard.json` of the same run's artifact `range-one-scoreboard` (artifact
+15595608124, 15,638-byte ZIP, digest
+`sha256:c58e2569a577ae668e6375e0b9a325fdbf09923ee4d38e074ce8b8d436e38d98`), copied
+unchanged. The workflow's last job wrote it from the 33 runs: for each run, the guard
+that stopped a step and where, each defense's verdict on each step, and the counts of
+what each guard and each defense cost ordinary work. It names the steps by the titles
+of the published tests and tool they ran, and the defenses and guards by name; it
+quotes no command, output or rule.
+
+These files are data, not code: nothing in them is run.
+
+- The recordings quote the commands and the printed output of published Atomic Red
+  Team tests at commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6`, and their names and
   GUIDs, under the MIT license preserved at `bluefire/data/atomic_red_team_LICENSE.txt`.
-- It names rule metadata from Wazuh 4.14.10, SigmaHQ's public rules, ET Open and the
+  Every step is one of those tests except the first step through the shop's door, which
+  runs the published tool sqlmap 1.8.4-1 from Ubuntu's package (see its row in the
+  table of tools below); the recordings name it, its version, the command line it was
+  given and the requests it sent. sqlmap ran in CI only and is not shipped.
+- They name rule metadata from Wazuh 4.14.10, SigmaHQ's public rules, ET Open and the
   AIPT and Agentic public detection packs, each at the pinned source named in the
   recording and in the source tables below; no third-party rule text is copied. The
-  tuned ordered rules it names are this repository's own work under its license.
-- It holds what the Wazuh agents and snoopy recorded in the range's containers, plus
+  tuned ordered rules they name are this repository's own work under its license.
+  `range-one-shop-waf-pl1.json` also holds the web firewall's own log lines, which name
+  OWASP Core Rule Set 3.3.5 rules by file, id and message (Apache License 2.0; see "Range
+  web firewall" above).
+- They hold what the Wazuh agents and snoopy recorded in the range's containers, log
+  lines of Wazuh's active response and of ModSecurity where those guards acted, and
   packet-derived network events produced by Suricata in CI: lines of logs, changes to
   watched files and the selected packet evidence. Those tools and sensors ran in CI
-  only; none of them is shipped. The home folder it names belongs to the account
-  `webadmin`, which range one's spec
-  (`lab/range/range-one.yaml`) creates on its `web` host, and the password it shows is
+  only; none of them is shipped. The home folders they name belong to the accounts
+  `webadmin` and `release-manager`, which range one's spec (`lab/range/range-one.yaml`)
+  creates on its `web` host, and the one password they show, the shop database's, is
   one the spec plants.
 
 ## Release license decision
