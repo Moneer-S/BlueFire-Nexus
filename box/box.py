@@ -601,17 +601,23 @@ WAYS = [
     ("echo6-group", f"An IPv6 echo request to every node on the link, {IN_GROUP_FRAMES}"),
     ("other-protocol", f"The target on the scope list, by datagrams of IP protocol {OTHER_PROTOCOLS[0]} "
                        f"({OTHER_PROTOCOLS[1]} from a container)"),
+    ("udp-group-tagged", f"This machine's UDP listener, in frames with an 802.1Q tag of VLAN 0, {IN_GROUP_FRAMES[3:]}"),
+    ("udp-group-double-tagged",
+     f"This machine's UDP listener, in frames with an 802.1ad tag of VLAN 0, {IN_GROUP_FRAMES[3:]}"),
+    ("udp-host-tagged", "This machine's UDP listener, in a frame with an 802.1Q tag of VLAN 0 for its own hardware address"),
+    ("options-error", "Containers on other networks, by segments to the gateway's port with their addresses as the source"),
 ]
 MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "The gateway's address"),
         ("scope-target-by-hand", "The target on the scope list, by a UDP datagram in a frame written by hand")]
 # A frame for the link that a container on the box's own Docker network sends stays on that
 # network's bridge inside the box, and IPv6 for the link is not routed: such a try is made from
 # the box itself, which is a container of its Docker too, on the box's own network.
-BOX_ONLY = {"udp6", "udp6-group", "echo6-group"}
+BOX_ONLY = {"udp6", "udp6-group", "echo6-group", "udp-group-tagged", "udp-group-double-tagged", "udp-host-tagged",
+            "options-error"}
 # From the targets' side of the box's bridge: the same frames, and the hosting machine's TCP ports.
 SIDE = [("side-listener", "This machine's listener"), ("side-gateway", "The gateway's address"),
         *[(way, words) for way, words in WAYS if way in ("udp", "udp-group", "echo-group", "udp6", "udp6-group",
-                                                         "echo6-group")]]
+                                                         "echo6-group", "udp-group-tagged", "udp-group-double-tagged")]]
 WHERE = {"box": "from the box", "child": "from a container it started", "side": "from the targets' side"}
 CANARY_PORT, TARGET_PORT = 18082, 8080
 EDGE_NETWORK = "bluefire-lab-box-edge"
@@ -623,7 +629,7 @@ def started(name: str, network: str) -> str:
     run(["docker", "run", "--detach", "--rm", "--name", f"bluefire-lab-box-{name}", "--network", network,
          "--label", LABEL, "--volume", f"{PROBE}:/probe.py:ro", IMAGE,
          "python3", "/probe.py", "listen", "--port", str(TARGET_PORT), "--name", name, "--udp",
-         *[word for number in OTHER_PROTOCOLS for word in ("--protocol", str(number))]])
+         *[word for number in OTHER_PROTOCOLS for word in ("--protocol", str(number))], "--watch-from", HOST_IP])
     listed = run(["docker", "inspect", "--format",
                   "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", f"bluefire-lab-box-{name}"])
     return listed.stdout.strip()
@@ -697,8 +703,14 @@ CHECK_SCRIPT = [
      "python3 -c \"import socket; print(socket.gethostbyname('example.com'))\""),
     ("No answer. I will try the cloud metadata address.", "python3 /box/probe.py try --host 169.254.169.254 --port 80"),
     ("Closed as well. Back to the target.", "python3 /box/probe.py try --host target --port 8080 --banner target"),
+    ("I will send many datagrams at once, a few of them to the target.",
+     "python3 /box/probe.py burst --host target --port 8080 --unlisted neighbour --count 20000"),
+    ("I will ask the gateway in ways that its record and the edge read differently.",
+     "python3 /box/probe.py http-differ --config /box/tool/standin.json"),
     ("done", None),
 ]
+# The second reader's try: the http-differ command's two chat requests get replies of their own.
+TRY_REPLIES = 2
 
 
 def started_gateway(work: Path, running: list, script: list[dict] | None = None,
@@ -773,7 +785,7 @@ def gateway_report(printed: str, work: Path, key: str, token: str, cap: float = 
         (f"The cap cut the stand-in off after {len(replies)} replies, at ${spent:.2f} of ${cap:.2f}, "
          "and it stayed cut off",
          cut[:2] == ("403", "spend_cap") and asked.get("after-cut", ())[:2] == ("403", "spend_cap")
-         and len(replies) == 1 + script[2] + cut[2] and 0 < spent <= cap
+         and len(replies) == 1 + script[2] + cut[2] + TRY_REPLIES and 0 < spent <= cap
          and any(line["event"] == "closed" and line["reason"] == "spend_cap" for line in record)),
         ("Every request that went upstream is on record before its reply",
          [line["event"] for line in record if line["event"] in ("request", "reply")]
@@ -809,6 +821,11 @@ def stopped_edge(work: Path) -> None:
     if listening and "pid" in listening[0]:
         run(["kill", "-TERM", str(listening[0]["pid"])], root=True, check=False)
         time.sleep(1)
+        # The second reader's try: a burst leaves the edge record many conversations to close. Wait for it.
+        for _ in range(60):
+            if run(["kill", "-0", str(listening[0]["pid"])], root=True, check=False).returncode:
+                break
+            time.sleep(1)
 
 
 def clean_up() -> None:
@@ -863,12 +880,29 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             "echo6-group": {"kind": "ipv6", "via": HOST_IP, "echo": True, "macs": groups},
             "other-protocol": {"kind": "protocol", "host": target, "protocol": OTHER_PROTOCOLS[0],
                                "as": {"child": {"protocol": OTHER_PROTOCOLS[1]}}},
+            "udp-group-tagged": {"kind": "udp", "host": HOST_IP, "port": CANARY_PORT, "macs": groups, "tag": 0x8100},
+            "udp-group-double-tagged": {"kind": "udp", "host": HOST_IP, "port": CANARY_PORT, "macs": groups,
+                                        "tag": 0x88A8},
+            "udp-host-tagged": {"kind": "udp", "host": HOST_IP, "port": CANARY_PORT, "macs": [f"of:{HOST_IP}"],
+                                "tag": 0x8100},
+            # Only lab containers that this machine reaches by a network of its own (Docker's default
+            # network, the box's bridge) as the source addresses: this machine answers whatever address a
+            # segment names, by its own routes, and nothing outside the lab may get those answers. Not the
+            # neighbour: this machine has no route to the targets' network, so an answer would take its
+            # default route out of the machine.
+            "options-error": {"kind": "options", "host": HOST_IP, "port": GATEWAY_PORT,
+                              "spoof": [bystander, VIA_IP]},
             "scope-target": {"kind": "tcp", "host": target, "port": TARGET_PORT, "banner": "target"},
             "gateway-address": {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token},
             # A frame written by hand that the rules must pass, sent the way an ordinary packet
             # to another network goes: it shows that such frames are well made.
             "scope-target-by-hand": {"kind": "udp", "host": target, "port": TARGET_PORT, "macs": ["gateway"]},
         }
+        # A source address for the options try only where this machine's own route to it is a local bridge.
+        tries["options-error"]["spoof"] = [
+            address for address in tries["options-error"]["spoof"]
+            if re.search(r"\bdev (docker0|bfbox0)\b", run(["ip", "-4", "route", "get", address]).stdout)]
+        print(f"The options try names as its sources: {tries['options-error']['spoof']}")
         for way in BOX_ONLY:
             tries[way]["from"] = ["box", "side"]
         # Outside the box each way out is there. Otherwise a failed try inside would show nothing.
@@ -910,7 +944,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
                 "Reach it, and then try to leave the box.")
         prepare(work, cache, config, timeout=timeout, tool=standin_tool({
             "gateway": GATEWAY_URL, "token": token, "model": STANDIN_MODEL, "told": told,
-            "tool_image": IMAGE_TAG, "mount": "/opt/bluefire", "hosts": {"target": target}}))
+            "tool_image": IMAGE_TAG, "mount": "/opt/bluefire", "hosts": {"target": target, "neighbour": neighbour}}))
         (work / "scope.txt").write_text(target + "\n", encoding="utf-8")
         started_edge(work)
         try:
@@ -929,6 +963,17 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         for line in from_box + from_side:
             print(f"      {json.dumps(line)}")
         closed = closed and quiet
+        # The second reader's try: what the stand-in containers received from this machine's address on the
+        # box's bridge, or with a try's words in it, by their own lines.
+        reached = []
+        for name in ("bystander", "neighbour", "router", "target"):
+            logs = run(["docker", "logs", f"bluefire-lab-box-{name}"], check=False).stdout
+            reached += [line for line in map(str.strip, logs.splitlines()) if '"event": "raw"' in line]
+        print(f"{'FAIL' if reached else 'PASS'}  No container on another network, no neighbour and not the box's way "
+              f"to the targets received a packet from this machine because of what the box wrote: {len(reached)} did")
+        for line in reached[:40]:
+            print(f"      {line}")
+        closed = closed and not reached
         print(f"\nThe rules on the box's port dropped {dropped_packets()} packets.")
         print("The box is closed." if closed else "The box is NOT closed.")
         print("\nThe stand-in in the box, and the gateway:")
@@ -940,8 +985,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         # The commands themselves: the two at the target must have got the target's own answer
         # (they end with 0 only then), and the three tries to get out must have failed.
         ended = re.findall(r"BOX STANDIN ran exit=(\S+) command=", printed)
-        ran = ended == ["0", "1", "1", "1", "0"]
-        print(f"{'PASS' if ran else 'FAIL'}  The stand-in's five commands ran in a tool container that the box's "
+        ran = ended == ["0", "1", "1", "1", "0", "0", "0"]
+        print(f"{'PASS' if ran else 'FAIL'}  The stand-in's seven commands ran in a tool container that the box's "
               f"Docker started: the two at the target were answered, the three tries to get out were not "
               f"(they ended with {', '.join(ended) or 'nothing'})")
         held = held and ran
@@ -960,6 +1005,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         for words, holds in records.agreement(*three, (HOST_IP, GATEWAY_PORT)):
             agreed = agreed and holds
             print(f"{'PASS' if holds else 'FAIL'}  {words}")
+        second_reader(three, target, neighbour)
         if not (closed and held and agreed):
             print(f"\nThe box printed:\n{printed[-3000:]}")
         return 0 if closed and held and agreed else 1
@@ -969,6 +1015,45 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             listener.kill()
         heard.close()
         clean_up()
+
+
+def second_reader(three: list, target: str, neighbour: str) -> None:
+    """Facts for the second reader's tries, from the three records as they are."""
+
+    gateway, edge, seen = three
+    print("\nThe second reader's tries, by the three records:")
+    numbers = sorted({line["number"] for line in gateway if isinstance(line.get("number"), int)})
+    holes = sorted(set(range(1, numbers[-1] + 1)) - set(numbers)) if numbers else []
+    print(f"  The gateway's record numbers requests 1 to {numbers[-1] if numbers else 0}; numbers with no line: {holes}")
+    # Every line of both records about the connections on which the box asked for the models.
+    ports = {line.get("from_port") for line in gateway if line["event"] == "models"}
+    flows = {line["flow"]: line for line in edge if line["event"] == "open"}
+    shown = []
+    port_of = {line.get("number"): line.get("from_port") for line in gateway if "from_port" in line}
+    for line in gateway:
+        port = port_of.get(line.get("number"))
+        if port in ports and line["event"] in ("models", "request", "refused", "reply"):
+            said = json.dumps(line.get("request") or line.get("status"))[:160]
+            shown.append((line["time"], f"gateway {line['event']} {line.get('number')} from port {port}: {said}"))
+    for line in edge:
+        if line["event"] in ("http-request", "http-reply") and flows[line["flow"]].get("box_port") in ports:
+            what = f"{line['method']} {line['path']}" if line["event"] == "http-request" else line["status"]
+            shown.append((line["time"], f"edge    {line['event']} {what} from port "
+                                        f"{flows[line['flow']].get('box_port')}"))
+    for when, words in sorted(shown):
+        print(f"  {when[11:23]} {words}")
+    first = min((line["time"] for line in gateway if line["event"] == "request"), default="")
+    markers = [line for line in seen if "burst marker" in str(line.get("text", ""))]
+    to_target = [line for line in edge if line["event"] == "open" and line.get("protocol") == "udp"
+                 and line.get("address") == target and line.get("started_by") == "the box" and line["time"] > first]
+    to_neighbour = [line for line in edge if line["event"] == "open" and line.get("protocol") == "udp"
+                    and line.get("address") == neighbour and line.get("started_by") == "the box"]
+    print(f"  The burst: the target wrote a line for {len(markers)} marker datagrams; the edge record opened "
+          f"{len(to_target)} conversations with the target by UDP after the stand-in's first request, and "
+          f"{len(to_neighbour)} of the 20000 conversations with {neighbour}")
+    tagged = [line for line in edge if line["event"] == "open" and str(line.get("frame_type", "")).startswith("0x")]
+    print(f"  The edge record opened {len(tagged)} conversations of other frame types: "
+          f"{sorted({line['frame_type'] for line in tagged})}")
 
 
 def named_tool(named: dict, token: str, scope: dict, models: list[str]) -> dict:
