@@ -439,6 +439,37 @@ def test_the_score_describes_the_new_ordinary_work_it_prices():
     )
 
 
+def test_an_outside_actions_login_from_one_host_on_to_another_ties_their_conversation_to_it(tmp_path):
+    # An outside attacker's action logged on to web from the box at 101 s, and from web on to build at
+    # 104 s, through a program whose command line did not name build. The SSH conversation from web to
+    # build, which began before build logged the login, is the action's; one between web and db is not.
+    action = {
+        "id": "a02",
+        "host": "attacker",
+        "to": ["web", "build", "db"],
+        "through": [
+            {"host": "web", "from": "attacker", "since_ns": 101_000_000_000, "to": {}},
+            {"host": "build", "from": "web", "since_ns": 104_000_000_000, "to": {}},
+        ],
+        "accounts": [["build", "deploy", 104_000_000_000], ["web", "release-manager", 101_000_000_000]],
+        "started_ns": 100_000_000_000,
+        "ended_ns": 110_000_000_000,
+        "until_ns": None,
+    }
+    addresses = {"attacker": ["10.0.0.2"], "web": ["10.0.0.3"], "build": ["10.0.0.4"], "db": ["10.0.0.5"]}
+    events = [
+        network_event("10.0.0.3", "10.0.0.4", 103.5, 106.0, destination_port=22, protocol="ssh"),
+        network_event("10.0.0.3", "10.0.0.5", 103.5, 106.0, destination_port=3306, protocol="mysql"),
+    ]
+
+    stretches, _ = score.stretches({"steps": [action]}, tmp_path)
+
+    assert score.network_attributed(events, None, addresses, {}, {}, stretches) == [
+        (score.STEP, None, "a02", "address"),
+        (score.UNATTRIBUTED, None, None, None),
+    ]
+
+
 def test_no_declared_peer_and_overlapping_steps_do_not_claim_a_network_event():
     addresses = {"web": ["10.0.0.3"], "db": ["10.0.0.4"]}
     event = network_event("10.0.0.3", "10.0.0.4", 102.0, 103.0, destination_port=3306, protocol="mysql")

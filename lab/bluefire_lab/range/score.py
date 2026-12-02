@@ -446,10 +446,11 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
     ends at the latest, and the hosts it went on through by a login chain that
     the range's records show (`through`, each with when the chain reached it
     and the hosts that its session named, each with when it first did): each
-    of those is one more stretch of the same step, from that moment. The
-    accounts of that chain's logins (`accounts`, each with when the chain
-    first used it) are the only accounts that tie a line to it, each on its
-    own host and from that moment.
+    of those is one more stretch of the same step, from that moment, and the
+    packets between it and a host the chain logged on to from it are the
+    step's. The accounts of that chain's logins (`accounts`, each with when
+    the chain first used it) are the only accounts that tie a line to it,
+    each on its own host and from that moment.
     """
 
     steps, cleanups = [], []
@@ -471,7 +472,14 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
                     accounts_on(pairs, record["host"]),
                 )
             )
-            for hop in record.get("through") or ():
+            hops = record.get("through") or ()
+            # The hosts the chain logged on to from each host. Their conversations with it are the step's
+            # from when the chain reached it: the conversation that carried a login began before the
+            # login was logged, and nothing in the records says how long before.
+            logged_on: dict[str, list[str]] = {}
+            for hop in hops:
+                logged_on.setdefault(hop["from"], []).append(hop["host"])
+            for hop in hops:
                 # From the moment the chain reached the host: nothing on it before is tied through it.
                 since = hop["since_ns"] if hop.get("since_ns") is not None else record["started_ns"]
                 onward = hop.get("to") or {}
@@ -489,6 +497,7 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
                         tuple(other for other, named in onward.items() if named <= moment),
                         moment / 1e9,
                         record["ended_ns"] / 1e9,
+                        peers=tuple(logged_on.get(hop["host"], ())),
                         until=until,
                         accounts=accounts_on(pairs, hop["host"], moment),
                     )
