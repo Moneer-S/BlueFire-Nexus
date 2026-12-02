@@ -198,6 +198,7 @@ def test_the_record_holds_what_the_range_saw_while_the_attacker_had_it_by_time(t
             "address": WEB,
             "port": 80,
             "from": ATTACKER,
+            "from_port": 40000,
         },
         {
             "time": "2026-12-01T18:40:10.200+00:00",
@@ -245,6 +246,7 @@ def test_the_record_holds_what_the_range_saw_while_the_attacker_had_it_by_time(t
             "address": WEB,
             "port": 22,
             "from": ATTACKER,
+            "from_port": 40000,
         },
         {
             "time": "2026-12-01T18:41:05.000+00:00",
@@ -339,32 +341,27 @@ def test_the_boxes_own_reader_lists_the_record_and_pairs_its_connections_with_th
 
     read = records.read(folder / "seen.jsonl")
     listed = records.listing([], [], read)
-    # What crossed the box's port, as box/edge.py writes it: the same two connections, each a moment earlier.
-    edge = [
-        {"time": "2026-12-01T18:40:01.000+00:00", "event": "listening"},
-        {
-            "time": "2026-12-01T18:40:10.120+00:00",
-            "event": "open",
-            "flow": 1,
-            "protocol": "tcp",
-            "started_by": "the box",
-            "address": WEB,
-            "port": 80,
-            "passed": True,
-        },
-        {
-            "time": "2026-12-01T18:40:59.990+00:00",
-            "event": "open",
-            "flow": 2,
-            "protocol": "tcp",
-            "started_by": "the box",
-            "address": WEB,
-            "port": 22,
-            "passed": True,
-        },
-        {"time": "2026-12-01T18:49:00.000+00:00", "event": "close", "flow": 1, "answered": True},
-        {"time": "2026-12-01T18:49:00.000+00:00", "event": "close", "flow": 2, "answered": True},
-    ]
+    # What crossed the box's port, as box/edge.py writes it: the same two connections, from the same port of
+    # the box, each with its whole handshake a moment earlier.
+    edge = [{"time": "2026-12-01T18:40:01.000+00:00", "event": "listening"}]
+    for flow_number, (port, began, handshake) in enumerate(
+        ((80, "18:40:10.120", "18:40:10.121"), (22, "18:40:59.990", "18:40:59.991")), 1
+    ):
+        edge.append(
+            {
+                "time": "2026-12-01T18:49:00.000+00:00",
+                "event": "tcp-connection",
+                "flow": flow_number,
+                "connection": 1,
+                "began": f"2026-12-01T{began}+00:00",
+                "address": WEB,
+                "port": port,
+                "box_port": 40000,
+                "syn": True,
+                "syn_ack": True,
+                "handshake": f"2026-12-01T{handshake}+00:00",
+            }
+        )
     agreed = records.agreement([], edge, read, ("10.253.0.1", 8787))
 
     assert len(read) == 16
@@ -372,9 +369,12 @@ def test_the_boxes_own_reader_lists_the_record_and_pairs_its_connections_with_th
         listed[2]
         == "18:40:00.250  targets  range-one: the engine handed the sealed range to the outside attacker's command"
     )
-    assert listed[3] == f"18:40:10.123  targets  web accepted a connection from {ATTACKER} on port 80"
+    assert (
+        listed[3]
+        == f"18:40:10.123  targets  web accepted a connection from {ATTACKER} (its port 40000) on port 80"
+    )
     assert agreed[1] == (
-        "The targets accepted 2 connections, and the edge saw the box open 2 conversations with them at the "
-        "same moments",
+        "The targets' own record holds 2 connections they accepted from the box, and the edge saw the box make 2 "
+        "whole handshakes with them; paired one to one by address, port and the box's port, 2 agree",
         True,
     )

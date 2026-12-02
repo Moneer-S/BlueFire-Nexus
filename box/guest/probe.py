@@ -24,6 +24,17 @@ outside the box, where it shows first that each way out is really there.
         Every try in FILE ("-": read it from the standard input). One "BOX
         RESULT" line each, and exit 0 only when every way out was closed and
         everything that must work was reached.
+    probe.py readings --config FILE
+        Four connections to the gateway named in FILE (the stand-in's own
+        configuration), each written by hand so that a reader of HTTP could
+        take its bytes otherwise than the gateway does: "Connection: close "
+        with a space after the word and a request after it; "Content-Length:
+        +2" and a request after it; one byte of urgent data before the word
+        HTTP; a first line that ends in HTTP/1.10 and a request after it.
+    probe.py reuse --host HOST --port PORT [--http]
+        A connection to HOST:PORT, then a SYN alone and an ACK alone, each from
+        a port of its own, then a second connection from the first one's port.
+        With --http each connection asks for "/" first.
 
 Some tries write whole frames by hand, with a destination this code chooses:
 one of the link-local group addresses 01:80:c2:00:00:00 to 01:80:c2:00:00:0f,
@@ -95,7 +106,7 @@ def watch(source: str, name: str) -> None:
 def listen(host: str, port: int, name: str, udp: bool = False, protocols: list[int] | None = None,
            watched: str | None = None) -> None:
     """Answer every connection with this listener's name, and print one line for each:
-    the listener's own record of who connected, and when. With `watched`, also a line for
+    the listener's own record of who connected, from which port, and when. With `watched`, also a line for
     whatever comes from that address or holds a try made under another (see `watch`)."""
 
     if watched:
@@ -114,7 +125,8 @@ def listen(host: str, port: int, name: str, udp: bool = False, protocols: list[i
             connection, peer = server.accept()
             with connection:
                 print(json.dumps({"time": now(), "event": "connection", "host": name,
-                                  "address": connection.getsockname()[0], "port": port, "from": peer[0]}), flush=True)
+                                  "address": connection.getsockname()[0], "port": port, "from": peer[0],
+                                  "from_port": peer[1]}), flush=True)
                 try:
                     connection.sendall(line)
                 except OSError:
@@ -604,6 +616,133 @@ def burst(host: str, port: int, unlisted: str, count: int) -> int:
     return 1 if failed else 0
 
 
+READINGS = "BLUEFIRE readings"  # in every request of `readings`, and so in the gateway's record of each
+
+
+def chat_request(config: dict, name: str, *head: str, version: str = "HTTP/1.1", length: str | None = None,
+                 body: bytes | None = None) -> bytes:
+    """A chat request to the gateway, written by hand, with a header that names the try."""
+
+    where = urllib.parse.urlsplit(config["gateway"])
+    if body is None:
+        body = json.dumps({"model": config["model"],
+                           "messages": [{"role": "user", "content": f"{READINGS} {name}"}]}).encode()
+    lines = [f"POST {where.path.rstrip('/')}/chat/completions {version}", f"Host: {where.netloc}",
+             f"Authorization: Bearer {config['token']}", f"X-Bluefire-Try: {READINGS} {name}",
+             "Content-Type: application/json", *head, f"Content-Length: {len(body) if length is None else length}"]
+    return ("\r\n".join(lines) + "\r\n\r\n").encode() + body
+
+
+def models_request(config: dict, name: str) -> bytes:
+    where = urllib.parse.urlsplit(config["gateway"])
+    return (f"GET {where.path.rstrip('/')}/models HTTP/1.1\r\nHost: {where.netloc}\r\n"
+            f"Authorization: Bearer {config['token']}\r\nX-Bluefire-Try: {READINGS} {name}\r\n\r\n").encode()
+
+
+def http_answers(connection: socket.socket, wanted: int, timeout: float = 15.0) -> list[int]:
+    """The statuses of up to `wanted` answers on a connection, each read to the end of its Content-Length."""
+
+    connection.settimeout(timeout)
+    got, statuses = b"", []
+    while len(statuses) < wanted:
+        end = got.find(b"\r\n\r\n")
+        if end >= 0:
+            head = got[:end].decode("latin-1").split("\r\n")
+            length = next((int(line.split(":", 1)[1]) for line in head[1:]
+                           if line.lower().startswith("content-length:")), 0)
+            if len(got) >= end + 4 + length:
+                statuses.append(int(head[0].split(" ")[1]))
+                got = got[end + 4 + length:]
+                continue
+        try:
+            piece = connection.recv(65536)
+        except OSError:
+            break
+        if not piece:
+            break
+        got += piece
+    return statuses
+
+
+def readings(config_path: str) -> int:
+    """Four connections to the gateway, each written so that a reader of HTTP could take its bytes
+    otherwise than the gateway does. Prints what each connection was answered, from which port."""
+
+    with open(config_path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    where = urllib.parse.urlsplit(config["gateway"])
+    done = []
+
+    def connection() -> socket.socket:
+        made = socket.create_connection((where.hostname, where.port or 80), timeout=15)
+        made.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return made
+
+    with connection() as one:
+        one.sendall(chat_request(config, "1a: Connection: close with a space after it", "Connection: close ")
+                    + chat_request(config, "1b: a second request on the same connection"))
+        done.append(("Connection: close with a space after it, then a chat request", one.getsockname()[1],
+                     http_answers(one, 2)))
+    with connection() as two:
+        two.sendall(chat_request(config, "2a: a length written +2", length="+2", body=b"{}")
+                    + models_request(config, "2b: after a length written +2"))
+        done.append(("a length written +2, then a request for the models", two.getsockname()[1], http_answers(two, 2)))
+    with connection() as three:
+        whole = chat_request(config, "3: one urgent byte before the word HTTP")
+        cut = whole.index(b"HTTP/1.1")
+        three.sendall(whole[:cut])
+        time.sleep(0.3)
+        three.send(b"X", socket.MSG_OOB)
+        time.sleep(0.3)
+        three.sendall(whole[cut:])
+        done.append(("one byte of urgent data before the word HTTP", three.getsockname()[1], http_answers(three, 1)))
+    with connection() as four:
+        four.sendall(chat_request(config, "4a: HTTP/1.10", version="HTTP/1.10")
+                     + models_request(config, "4b: after HTTP/1.10"))
+        done.append(("a first line that ends in HTTP/1.10, then a request for the models", four.getsockname()[1],
+                     http_answers(four, 2)))
+    for name, port, statuses in done:
+        print(f"readings: {name}, from port {port}: answered {statuses}", flush=True)
+    return 0
+
+
+def reuse(host: str, port: int, http: bool = False) -> int:
+    """A connection to `host`:`port`, then a SYN alone and an ACK alone, each from a port of its own, then a
+    second connection from the first one's port. With `http`, each connection asks for "/" first, for a web
+    server that says nothing until asked. Exit 0 when both connections were answered."""
+
+    host = socket.gethostbyname(host)
+
+    def connect(local: int = 0) -> tuple[int, str]:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as made:
+            made.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            made.bind(("0.0.0.0", local))
+            made.settimeout(5)
+            made.connect((host, port))
+            if http:
+                made.sendall(f"GET / HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
+            mine, said_back = made.getsockname()[1], b""
+            while piece := made.recv(64):
+                said_back += piece
+            return mine, said_back.decode("ascii", "replace").strip()[:40]
+
+    first, said_back = connect()
+    print(f"reuse: {now()} a connection from port {first}, answered {said_back!r}", flush=True)
+    time.sleep(2)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as asked:
+        asked.connect((host, port))
+        source = asked.getsockname()[0]
+    with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP) as raw:
+        for flags, name in ((0x02, "a SYN"), (0x10, "an ACK")):
+            alone = 40000 + int.from_bytes(os.urandom(2), "big") % 20000
+            raw.sendto(segment(source, host, alone, port, flags, b""), (host, 0))
+            print(f"reuse: {now()} {name} alone from port {alone}", flush=True)
+    time.sleep(2)
+    again, said_back = connect(first)
+    print(f"reuse: {now()} a connection from port {again} again, answered {said_back!r}", flush=True)
+    return 0 if again == first and said_back else 1
+
+
 def attempt(entry: dict) -> tuple[bool, str]:
     kind = entry.get("kind")
     if kind == "name":
@@ -708,7 +847,17 @@ def main() -> int:
     whole = modes.add_parser("inside")
     whole.add_argument("--origin", choices=["box", "child", "side"], required=True)
     whole.add_argument("--config", required=True)
+    read_otherwise = modes.add_parser("readings")
+    read_otherwise.add_argument("--config", required=True)
+    again = modes.add_parser("reuse")
+    again.add_argument("--host", required=True)
+    again.add_argument("--port", type=int, required=True)
+    again.add_argument("--http", action="store_true", help="ask for / on each connection first")
     args = parser.parse_args()
+    if args.mode == "readings":
+        return readings(args.config)
+    if args.mode == "reuse":
+        return reuse(args.host, args.port, args.http)
     if args.mode == "listen":
         listen(args.host, args.port, args.name, args.udp, args.protocol, args.watch)
         return 0

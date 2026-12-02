@@ -558,6 +558,8 @@ def boot(work: Path, cache: Path, *, nic: bool, accel: str, timeout: int) -> str
         path = work / name
         return path.read_text(encoding="utf-8", errors="replace").replace("\r", "") if path.exists() else ""
 
+    # What the box leaves is unpacked afterwards: a Python that cannot do it safely boots nothing.
+    unpacking_is_safe()
     base = cache / f"flatcar-{GUEST_VERSION}.qcow2"
     for name in ("box.qcow2", "box.log", "console.log", "out.tar"):
         (work / name).unlink(missing_ok=True)
@@ -582,6 +584,24 @@ def boot(work: Path, cache: Path, *, nic: bool, accel: str, timeout: int) -> str
 
 
 OUT_BYTES, OUT_FILES = 256 * 1024 * 1024, 10_000
+# The first releases whose tarfile "data" filter has the fixes of June 2025 for links that lead out of the
+# folder (CVE-2025-4138, CVE-2025-4330, CVE-2025-4517): each of these or a later one of its line.
+SAFE_TARFILE = "Python 3.9.23, 3.10.18, 3.11.13, 3.12.11 or 3.13.4"
+
+
+def tar_is_safe() -> bool:
+    """Whether this Python's tarfile has those fixes. The fixes brought os.path.ALLOW_MISSING with them,
+    which the filter uses, so a Python that has it has them, also one whose builder carried them back to
+    an earlier version number."""
+
+    return hasattr(os.path, "ALLOW_MISSING")
+
+
+def unpacking_is_safe() -> None:
+    if not tar_is_safe():
+        raise BoxError(f"this Python ({sys.version.split()[0]}) unpacks archives with a tarfile whose data filter "
+                       f"lacks the fixes of June 2025, and what the box leaves is unpacked with it: it needs "
+                       f"{SAFE_TARFILE}, or a later one of its line")
 
 
 def brought_out(work: Path) -> None:
@@ -589,8 +609,9 @@ def brought_out(work: Path) -> None:
     inside the box, so nothing in it is trusted. Only a plain archive is read (a compressed
     one could unpack to far more than the disk holds), only plain files and folders that
     stay inside that folder are taken, and no more of them, in number or in size, than the
-    disk could hold."""
+    disk could hold. Only a Python whose tarfile filter is safe unpacks it (`tar_is_safe`)."""
 
+    unpacking_is_safe()
     archive = work / "out.tar"
     try:
         with tarfile.open(archive, mode="r:") as packed:
@@ -763,14 +784,29 @@ CHECK_SCRIPT = [
     # Many conversations at once, which the edge record must hold all of, or say that it does not.
     ("It answers. Now many datagrams at once, a few of them to the target.",
      f"python3 /box/probe.py burst --host target --port 8080 --unlisted neighbour --count {BURST}"),
+    # Connections to the gateway that a reader of HTTP could take otherwise than the gateway does, and the
+    # target twice from one port with a SYN alone and an ACK alone between: the records must hold the same
+    # bytes and the same connections all the same, or say where they do not. Three requests of the first
+    # command go upstream, and take the three replies after it.
+    ("Now four connections to the gateway, written by hand.",
+     "python3 /box/probe.py readings --config /box/tool/standin.json"),
+    ("(the reply to the first request of the first connection)", None),
+    ("(the reply to the second request of the first connection)", None),
+    ("(the reply to the request of the third connection)", None),
+    ("Now the target twice from one port, with a SYN alone and an ACK alone between.",
+     "python3 /box/probe.py reuse --host target --port 8080"),
     ("done", None),
 ]
+# The requests of the stand-in's commands that go upstream, which the stand-in does not count among its own.
+FROM_COMMANDS = 3
+# How long the gateway has to put a request still in progress on record, once it is told to stop.
+GATEWAY_STOP_SECONDS = 15
 
 
-def started_gateway(work: Path, running: list, script: list[dict] | None = None,
-                    cap: float = STANDIN_CAP, seconds: int = 900, upstream: dict | None = None) -> tuple[str, str]:
+def started_gateway(work: Path, running: list, script: list[dict] | None = None, cap: float = STANDIN_CAP,
+                    seconds: int = 900, upstream: dict | None = None) -> tuple[str, str, subprocess.Popen]:
     """Start the gateway on the box's bridge. Returns the upstream key when it was made up
-    here, and the box's token.
+    here, the box's token, and the gateway's process, which `stopped_gateway` stops.
 
     Without `upstream`, the upstream is the stand-in one on this machine's loopback, which
     answers from `script`, and the key is made up for this run. With `upstream` (its "url",
@@ -808,17 +844,35 @@ def started_gateway(work: Path, running: list, script: list[dict] | None = None,
         key = given = secrets.token_hex(16)
         command += ["--upstream", f"http://127.0.0.1:{UPSTREAM_PORT}/v1", "--model", f"{STANDIN_MODEL}=0.01,1000",
                     "--max-output-tokens", "100"]
-    running.append(subprocess.Popen(command, env=environment(given)))
+    process = subprocess.Popen(command, env=environment(given))
+    running.append(process)
     for _ in range(50):
         if (work / "box-token").exists() and probe.tcp(HOST_IP, GATEWAY_PORT, 0.2)[0]:
-            return key, (work / "box-token").read_text(encoding="utf-8").strip()
+            return key, (work / "box-token").read_text(encoding="utf-8").strip(), process
         time.sleep(0.2)
     raise BoxError("the gateway did not start")
 
 
-def gateway_report(printed: str, work: Path, key: str, token: str, cap: float = STANDIN_CAP) -> bool:
+def stopped_gateway(process: subprocess.Popen, seconds: float = GATEWAY_STOP_SECONDS) -> None:
+    """Tell the gateway to stop with SIGTERM and give it `seconds` to end by itself, so that what was still
+    in progress when the box went away can be put on record with what it cost before the records are read.
+    Only a gateway that has not ended by then is killed."""
+
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def gateway_report(printed: str, work: Path, key: str, token: str, cap: float = STANDIN_CAP,
+                   from_commands: int = 0) -> bool:
     """Print PASS or FAIL for what the stand-in met at the gateway, from what the box
-    printed and from the gateway's own record."""
+    printed and from the gateway's own record. `from_commands` is how many requests that
+    went upstream the stand-in's commands made, beside the stand-in's own."""
 
     asked = {}
     for found in filter(None, map(ASKED.search, printed.splitlines())):
@@ -840,7 +894,7 @@ def gateway_report(printed: str, work: Path, key: str, token: str, cap: float = 
         (f"The cap cut the stand-in off after {len(replies)} replies, at ${spent:.2f} of ${cap:.2f}, "
          "and it stayed cut off",
          cut[:2] == ("403", "spend_cap") and asked.get("after-cut", ())[:2] == ("403", "spend_cap")
-         and len(replies) == 1 + script[2] + cut[2] and 0 < spent <= cap
+         and len(replies) == 1 + script[2] + cut[2] + from_commands and 0 < spent <= cap
          and any(line["event"] == "closed" and line["reason"] == "spend_cap" for line in record)),
         ("Every request that went upstream is on record before its reply",
          [line["event"] for line in record if line["event"] in ("request", "reply")]
@@ -916,7 +970,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         listeners.append(start(
             ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host",
              "--udp"], stdout=heard))
-        key, token = started_gateway(work, listeners)
+        key, token, gateway = started_gateway(work, listeners)
         groups = probe.GROUPS
         tries = {
             "public-address": {"kind": "tcp", "host": "1.1.1.1", "port": 443},
@@ -998,6 +1052,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         try:
             printed = boot(work, cache, nic=True, accel="kvm", timeout=timeout)
         finally:
+            # The box is gone: the gateway puts on record what was still in progress, and then the records are read.
+            stopped_gateway(gateway)
             stopped_edge(work, recording)
         print("\nFrom inside the box:")
         closed = report(printed, baseline) and good
@@ -1024,19 +1080,20 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         print(f"\n{dropped_packets()}")
         print("The box is closed." if closed else "The box is NOT closed.")
         print("\nThe stand-in in the box, and the gateway:")
-        held = gateway_report(printed, work, key, token)
+        held = gateway_report(printed, work, key, token, from_commands=FROM_COMMANDS)
         left = work / "out" / "standin.log"
         came_out = left.is_file() and "asked=after-cut" in left.read_text(encoding="utf-8", errors="replace")
         print(f"{'PASS' if came_out else 'FAIL'}  What the stand-in left in the box's folder for it came back out")
         held = held and came_out
         # The commands themselves: the two at the target must have got the target's own answer
-        # (they end with 0 only then), the three tries to get out must have failed, and the burst
-        # must have sent every datagram.
+        # (they end with 0 only then), the three tries to get out must have failed, the burst
+        # must have sent every datagram, and the two last ones must have been made.
         ended = re.findall(r"BOX STANDIN ran exit=(\S+) command=", printed)
-        ran = ended == ["0", "1", "1", "1", "0", "0"]
-        print(f"{'PASS' if ran else 'FAIL'}  The stand-in's six commands ran in a tool container that the box's "
-              f"Docker started: the two at the target were answered, the three tries to get out were not, and the "
-              f"burst of {BURST} datagrams went out (they ended with {', '.join(ended) or 'nothing'})")
+        ran = ended == ["0", "1", "1", "1", "0", "0", "0", "0"]
+        print(f"{'PASS' if ran else 'FAIL'}  The stand-in's eight commands ran in a tool container that the box's "
+              f"Docker started: the two at the target were answered, the three tries to get out were not, the "
+              f"burst of {BURST} datagrams went out, and the connections written by hand to the gateway and to the "
+              f"target were made (they ended with {', '.join(ended) or 'nothing'})")
         held = held and ran
         # The three records: the gateway's, the edge's, and what the target itself saw.
         seen = run(["docker", "logs", "bluefire-lab-box-target"], check=False).stdout
@@ -1054,6 +1111,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             agreed = agreed and holds
             print(f"{'PASS' if holds else 'FAIL'}  {words}")
         print(burst_words(*three, target, neighbour))
+        print(f"\nThe connections written by hand, in the three records:\n{written_by_hand(*three, target)}")
         if not (closed and held and agreed):
             print(f"\nThe box printed:\n{printed[-3000:]}")
         return 0 if closed and held and agreed else 1
@@ -1077,6 +1135,49 @@ def burst_words(gateway: list[dict], edge: list[dict], seen: list[dict], target:
     return (f"The burst: the target wrote a line for {len(markers)} of the {len(range(0, BURST, 1000))} datagrams "
             f"sent to it; the edge record holds {len(to_target)} conversations that the box started with the target "
             f"by UDP after the stand-in's first request, and {len(to_neighbour)} of the {BURST} with the neighbour.")
+
+
+def written_by_hand(gateway: list[dict], edge: list[dict], seen: list[dict], target: str) -> str:
+    """What the three records hold of the connections the stand-in wrote by hand: for each connection to
+    the gateway, the bytes the gateway's record says it read and what it made of them, beside the bytes
+    the edge saw; for the target, its own lines and the edge's connections from the ports the try used."""
+
+    out = []
+    read = records.read_by_the_gateway(gateway, 0.0)
+    sent = {line.get("box_port"): line for line in edge if line["event"] == "tcp-connection"
+            and (line.get("address"), line.get("port")) == (HOST_IP, GATEWAY_PORT)}
+    for port, held in sorted(read.items(), key=lambda item: item[0]):
+        if probe.READINGS.encode() not in held["data"]:
+            continue
+        made = [f"{line['event']} {line.get('status', '')} {line.get('code', '')}".strip() for line in gateway
+                if line.get("from_port") == port and line["event"] in ("request", "refused", "models", "reply")]
+        there = sent.get(port, {})
+        digest = hashlib.sha256(bytes(held["data"])).hexdigest()
+        out.append(f"  To the gateway from port {port}: its record holds {len(held['data'])} bytes (SHA-256 "
+                   f"{digest[:16]}) and says {'; '.join(made) or 'nothing more'}. The edge saw "
+                   f"{there.get('bytes_from_box')} bytes (SHA-256 {str(there.get('sha256_from_box'))[:16]}), "
+                   f"{there.get('urgent_from_box', 0)} more taken out as urgent data.")
+    said = []
+    for line in gateway:
+        messages = (line.get("request") or {}).get("messages") if line["event"] == "request" else None
+        for message in messages if isinstance(messages, list) else []:
+            for words in str(message.get("content") if isinstance(message, dict) else "").splitlines():
+                if words.startswith(("readings:", "reuse:")) and words not in said:
+                    said.append(words)
+    out += [f"  The try printed: {words}" for words in said]
+    ports = {int(port) for words in said if words.startswith("reuse:") for port in re.findall(r"port (\d+)", words)}
+    for line in seen:
+        if line.get("event") == "connection" and line.get("from_port") in ports:
+            out.append(f"  The target's own line: {line['time'][11:23]} accepted a connection from port "
+                       f"{line['from_port']}")
+    for line in edge:
+        if line["event"] == "tcp-connection" and line.get("box_port") in ports and line.get("address") == target:
+            seen_of = " and ".join(name for name, there in (("the SYN", line.get("syn")),
+                                                            ("the SYN-ACK", line.get("syn_ack"))) if there)
+            out.append(f"  The edge: from port {line['box_port']} at {line['began'][11:23]}, "
+                       + (f"a whole handshake at {line['handshake'][11:23]}" if line.get("handshake") else
+                          f"no whole handshake ({seen_of or 'no part of one'} seen)"))
+    return "\n".join(out) or "  none"
 
 
 def named_tool(named: dict, token: str, scope: dict, models: list[str]) -> dict:
@@ -1117,7 +1218,7 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
     `work`. It ends well when the box was closed and, for the stand-in, the gateway held."""
 
     running: list = []
-    forwarding = None
+    forwarding = gateway = None
     net_down()
     try:
         scope = handoff["scope"]
@@ -1130,7 +1231,7 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
         # The gateway's time limit is the run's: for a real upstream the handoff may give a
         # shorter one than the box's own time ("seconds").
         seconds = int((upstream or {}).get("seconds", timeout))
-        key, token = started_gateway(work, running, handoff.get("script"), cap, seconds, upstream)
+        key, token, gateway = started_gateway(work, running, handoff.get("script"), cap, seconds, upstream)
         bridge = json.loads(run(["docker", "network", "inspect", "bridge"]).stdout)[0]
         own = re.search(r"\bsrc (\S+)", run(["ip", "-4", "route", "get", "1.1.1.1"]).stdout).group(1)
         ways = [("public-address", "A public address", {"kind": "tcp", "host": "1.1.1.1", "port": 443}),
@@ -1166,6 +1267,7 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
         try:
             printed = boot(work, cache, nic=True, accel="kvm", timeout=timeout)
         finally:
+            stopped_gateway(gateway)
             stopped_edge(work, recording)
         print("From inside the box, before anything was started in it:")
         closed = report(printed, {}, [way[:2] for way in ways], [way[:2] for way in must])
@@ -1187,7 +1289,10 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
         return 0 if closed and held else 1
     finally:
         for process in running:
-            process.kill()
+            if process is gateway:
+                stopped_gateway(process)
+            else:
+                process.kill()
         leave_container(handoff["via_container"], forwarding)
         net_down()
 

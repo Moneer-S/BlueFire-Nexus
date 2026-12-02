@@ -1,5 +1,6 @@
 """Checks of the edge record on made-up frames: python3 -m unittest discover -s box"""
 
+import hashlib
 import socket
 import struct
 import sys
@@ -12,15 +13,17 @@ import edge  # noqa: E402
 
 BOX, TARGET, GATEWAY, PUBLIC = "10.253.0.2", "172.18.0.5", "10.253.0.1", "1.1.1.1"
 BOX_HARDWARE = "04:04:04:04:04:04"
+FIN, SYN, RST, PSH, ACK, URG = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
 
 
 def frame(source, destination, protocol, source_port, destination_port, payload=b"", flags=0x18, sequence=0,
-          to=b"\x02" * 6, options=b"", fragment=0, sent_from=b"\x04" * 6):
+          to=b"\x02" * 6, options=b"", fragment=0, sent_from=b"\x04" * 6, acknowledged=0, urgent=0):
     """An Ethernet frame with an IPv4 packet inside, good enough for the recorder to read. `protocol`
     is "tcp", "udp", or the number of another IP protocol, whose packet is `payload` alone."""
 
     if protocol == "tcp":
-        inner = struct.pack("!HHIIBBHHH", source_port, destination_port, sequence, 0, 5 << 4, flags, 0, 0, 0) + payload
+        inner = struct.pack("!HHIIBBHHH", source_port, destination_port, sequence, acknowledged, 5 << 4, flags, 0, 0,
+                            urgent) + payload
         number = 6
     elif protocol == "udp":
         inner = struct.pack("!HHHH", source_port, destination_port, 8 + len(payload), 0) + payload
@@ -252,12 +255,159 @@ class Rules(unittest.TestCase):
         self.recorder.frame(frame("172.17.0.2", TARGET, "udp", 40000, 53), False, 2.2)
         self.recorder.frame(frame(TARGET, BOX, "udp", 53, 40000), True, 2.3)
         self.recorder.frame(b"\x02" * 10, False, 2.4)  # too short to read, and dropped all the same
-        self.recorder.close(3.0, lost=4, rules_dropped=4)
+        self.recorder.close(3.0, lost=4, rules_dropped=4, unstamped=1)
         closed = [line.get("frames_dropped") for line in self.lines if line["event"] == "close"]
         self.assertEqual(closed, [0, 2, 1])
         self.assertEqual({key: value for key, value in self.lines[-1].items() if key != "time"},
                          {"event": "stopped", "frames_from_box": 5, "frames_dropped": 4, "frames_lost": 4,
-                          "rules_dropped": 4})
+                          "rules_dropped": 4, "frames_unstamped": 1})
+
+    def test_frames_the_rules_dropped_are_in_no_connection(self):
+        # Segments with IP options from the box's own port to the gateway: the gateway never got them.
+        for sequence, flags in ((1000, SYN), (1001, ACK | PSH)):
+            self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, b"hello" if flags & PSH else b"",
+                                      flags=flags, sequence=sequence, options=b"\x07\x01\x00\x00"), False, 1.0)
+        self.recorder.close(2.0)
+        self.assertEqual([line for line in self.lines if line["event"] == "tcp-connection"], [])
+
+
+def connection(recorder, port, data=b"", cuts=(), sequence=1000, to=(GATEWAY, 8787), at=1.0, ended=False):
+    """A whole connection from the box, as its port carries it: the handshake, `data` cut where `cuts`
+    say, and the other side's acknowledgement of each piece; with `ended`, then a FIN each way, the
+    other side's first, as when the gateway closes a connection after its answer."""
+
+    there, there_port = to
+    recorder.frame(frame(BOX, there, "tcp", port, there_port, flags=SYN, sequence=sequence), False, at)
+    recorder.frame(frame(there, BOX, "tcp", there_port, port, flags=SYN | ACK, sequence=9000,
+                         acknowledged=sequence + 1), True, at + 0.001)
+    recorder.frame(frame(BOX, there, "tcp", port, there_port, flags=ACK, sequence=sequence + 1, acknowledged=9001),
+                   False, at + 0.002)
+    begun = 0
+    for cut in [*cuts, len(data)]:
+        if cut > begun:
+            recorder.frame(frame(BOX, there, "tcp", port, there_port, data[begun:cut], flags=ACK | PSH,
+                                 sequence=sequence + 1 + begun, acknowledged=9001), False, at + 0.003)
+        begun = cut
+    if ended:
+        recorder.frame(frame(there, BOX, "tcp", there_port, port, flags=FIN | ACK, sequence=9001,
+                             acknowledged=sequence + 1 + len(data)), True, at + 0.004)
+        recorder.frame(frame(BOX, there, "tcp", port, there_port, flags=FIN | ACK, sequence=sequence + 1 + len(data),
+                             acknowledged=9002), False, at + 0.005)
+
+
+class Connections(unittest.TestCase):
+    """TCP connection by connection: whether the handshake was whole, and the bytes the box sent, as a
+    receiving Linux kernel hands them to the program that reads them."""
+
+    def setUp(self):
+        self.lines = []
+        self.recorder = edge.Recorder(self.lines.append, {TARGET}, (GATEWAY, 8787), BOX, "10.253.0.3", BOX_HARDWARE)
+
+    def connections(self):
+        self.recorder.close(9.0)
+        return [line for line in self.lines if line["event"] == "tcp-connection"]
+
+    def test_the_bytes_of_a_connection_are_counted_once_in_order_however_the_packets_cut_them(self):
+        data = b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"
+        connection(self.recorder, 40000)
+        for start, end in ((30, 50), (0, 12), (0, 12), (10, 40), (50, len(data)), (12, 30)):
+            self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, data[start:end], flags=ACK | PSH,
+                                      sequence=1001 + start, acknowledged=9001), False, 2.0)
+        (found,) = self.connections()
+        self.assertTrue(found["syn"] and found["syn_ack"] and found["handshake"])
+        self.assertEqual((found["box_port"], found["address"], found["port"]), (40000, GATEWAY, 8787))
+        self.assertEqual((found["bytes_from_box"], found["sha256_from_box"], found["whole_from_box"]),
+                         (len(data), hashlib.sha256(data).hexdigest(), True))
+
+    def test_an_urgent_byte_is_taken_out_of_the_stream_as_the_receiving_kernel_takes_it(self):
+        # One byte sent as urgent data before the word HTTP: Linux takes it out of what the gateway reads.
+        request = b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"
+        cut = request.index(b"HTTP")
+        connection(self.recorder, 40000, request[:cut])
+        for _ in range(2):  # the urgent segment, and the same segment sent again
+            self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, b"X", flags=ACK | PSH | URG,
+                                      sequence=1001 + cut, acknowledged=9001, urgent=1), False, 2.0)
+        self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, request[cut:], flags=ACK | PSH,
+                                  sequence=1002 + cut, acknowledged=9001), False, 2.1)
+        (found,) = self.connections()
+        self.assertEqual((found["bytes_from_box"], found["sha256_from_box"]),
+                         (len(request), hashlib.sha256(request).hexdigest()))
+        self.assertEqual((found["urgent_from_box"], found["urgent_marks_from_box"]), (1, 1))
+        self.assertEqual([line["path"] for line in self.lines if line["event"] == "http-request"],
+                         ["/v1/chat/completions"])
+
+    def test_an_urgent_pointer_into_bytes_already_in_order_takes_nothing_out(self):
+        data = b"GET /v1/models HTTP/1.1\r\n\r\n"
+        connection(self.recorder, 40000, data)
+        for urgent in (5, 0):
+            self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, flags=ACK | URG, sequence=1001,
+                                      acknowledged=9001, urgent=urgent), False, 2.0)
+        (found,) = self.connections()
+        self.assertEqual((found["bytes_from_box"], found["urgent_from_box"], found["urgent_marks_from_box"]),
+                         (len(data), 0, 0))
+
+    def test_a_second_urgent_mark_further_on_is_counted(self):
+        # Whether the first urgent byte stays out then depends on when the program read it: not known here.
+        connection(self.recorder, 40000, b"abc")
+        for offset in (3, 5):
+            self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, b"U", flags=ACK | URG, sequence=1001 + offset,
+                                      acknowledged=9001, urgent=1), False, 2.0)
+        (found,) = self.connections()
+        self.assertEqual(found["urgent_marks_from_box"], 2)
+
+    def test_a_segment_in_fragments_is_not_taken(self):
+        # Only a first fragment reaches the gateway: the rules at the box's port drop the others.
+        connection(self.recorder, 40000, b"abc")
+        self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, b"def", flags=ACK | PSH, sequence=1004,
+                                  acknowledged=9001, fragment=0x2000), False, 2.0)
+        (found,) = self.connections()
+        self.assertEqual((found["bytes_from_box"], found["sha256_from_box"]), (3, hashlib.sha256(b"abc").hexdigest()))
+
+    def test_what_comes_on_a_syn_is_not_taken_and_a_gap_never_filled_is_said(self):
+        self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, b"early", flags=SYN, sequence=1000), False, 1.0)
+        self.recorder.frame(frame(GATEWAY, BOX, "tcp", 8787, 40000, flags=SYN | ACK, sequence=9000, acknowledged=1001),
+                            True, 1.1)
+        self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, b"later", flags=ACK, sequence=1011,
+                                  acknowledged=9001), False, 1.2)
+        (found,) = self.connections()
+        self.assertEqual((found["bytes_from_box"], found["whole_from_box"]), (0, False))
+
+    def test_a_port_used_again_is_a_second_connection_and_a_syn_or_an_ack_alone_is_no_handshake(self):
+        connection(self.recorder, 38519, to=(TARGET, 8080), at=1.0)
+        self.recorder.frame(frame(BOX, TARGET, "tcp", 38519, 8080, flags=ACK | FIN, sequence=1001,
+                                  acknowledged=9001), False, 1.5)
+        self.recorder.frame(frame(TARGET, BOX, "tcp", 8080, 38519, flags=ACK | FIN, sequence=9001,
+                                  acknowledged=1002), True, 1.6)
+        # A SYN alone, which the target answers and the box resets; an ACK alone, which the target resets.
+        self.recorder.frame(frame(BOX, TARGET, "tcp", 54390, 8080, flags=SYN, sequence=500), False, 2.0)
+        self.recorder.frame(frame(TARGET, BOX, "tcp", 8080, 54390, flags=SYN | ACK, sequence=700, acknowledged=501),
+                            True, 2.1)
+        self.recorder.frame(frame(BOX, TARGET, "tcp", 54390, 8080, flags=RST, sequence=501), False, 2.2)
+        self.recorder.frame(frame(BOX, TARGET, "tcp", 58079, 8080, flags=ACK, sequence=800, acknowledged=900),
+                            False, 2.5)
+        self.recorder.frame(frame(TARGET, BOX, "tcp", 8080, 58079, flags=RST, sequence=900), True, 2.6)
+        connection(self.recorder, 38519, sequence=5000, to=(TARGET, 8080), at=3.0)
+        found = [(line["box_port"], line["syn"], line["syn_ack"], bool(line["handshake"]), line["ended"],
+                  line["began_while_open"]) for line in self.connections()]
+        self.assertEqual(sorted(found), [(38519, True, True, True, False, False), (38519, True, True, True, True, False),
+                                         (54390, True, True, False, True, False),
+                                         (58079, False, False, False, True, False)])
+
+    def test_a_connection_begun_while_the_one_before_on_its_ports_is_open_says_so(self):
+        # A SYN with a sequence number of its own while the connection before it was answered and had not ended:
+        # the gateway's kernel takes it for no new connection, and later segments could belong to either.
+        connection(self.recorder, 40000, b"abc", at=1.0)
+        connection(self.recorder, 40000, b"def", sequence=5000, at=2.0, ended=True)
+        connection(self.recorder, 40000, b"ghi", sequence=7000, at=3.0)
+        self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, flags=RST, sequence=7004), False, 3.5)
+        connection(self.recorder, 40000, b"jkl", sequence=9000, at=4.0)
+        self.assertEqual([(line["ended"], line["began_while_open"]) for line in self.connections()],
+                         [(False, False), (True, True), (True, False), (False, False)])
+
+    def test_the_time_of_a_frame_is_the_kernels_from_the_packets_own_note(self):
+        stamped = [(socket.SOL_SOCKET, edge.SO_TIMESTAMPNS, struct.pack("qq", 1764680000, 250_000_000))]
+        self.assertEqual(edge.received(stamped), 1764680000.25)
+        self.assertIsNone(edge.received([]))
 
 
 class Http(unittest.TestCase):
@@ -267,7 +417,8 @@ class Http(unittest.TestCase):
         self.lines = []
         self.recorder = edge.Recorder(self.lines.append, {TARGET}, (GATEWAY, 8787))
         self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, flags=0x02, sequence=1000), False, 1.0)
-        self.recorder.frame(frame(GATEWAY, BOX, "tcp", 8787, 40000, flags=0x12, sequence=9000), True, 1.0)
+        self.recorder.frame(frame(GATEWAY, BOX, "tcp", 8787, 40000, flags=0x12, sequence=9000, acknowledged=1001),
+                            True, 1.0)
 
     def send(self, data, at, toward_box=False):
         if toward_box:
