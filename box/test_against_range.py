@@ -5,6 +5,7 @@ import contextlib
 import io
 import itertools
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -267,6 +268,42 @@ class Ready(StoodIn):
         self.assertIn("wait at least that long", said)
 
 
+class Key(StoodIn):
+    """The upstream's key goes to the lab's engine, which starts box.py and so the gateway, under its one
+    name, and to no other command that this one starts, under any name."""
+
+    KEY = "upstream-key-of-this-check"
+    NAMES = (against_range.box.KEY_VARIABLE, "ANOTHER_NAME_FOR_IT", "AN_ADDRESS_WITH_IT")
+
+    def setUp(self):
+        super().setUp()
+        self.was = {name: os.environ.get(name) for name in self.NAMES}
+        os.environ.update(dict(zip(self.NAMES, (self.KEY, self.KEY, f"https://upstream.example/?key={self.KEY}"))))
+        self.holding, stood_in = [], self.start
+
+        def start(command, **options):
+            given = options.get("env", os.environ)
+            self.holding.append((str(command[1]) + " " + str(command[2]),
+                                 sorted(name for name, value in given.items() if self.KEY in value)))
+            return stood_in(command, **options)
+
+        against_range.subprocess.run = start
+
+    def tearDown(self):
+        for name, value in self.was.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+        super().tearDown()
+
+    def test_the_engine_alone_gets_the_key_under_its_one_name(self):
+        self.main()
+        self.assertIn(("range run", [against_range.box.KEY_VARIABLE]), self.holding)
+        others = [(words, names) for words, names in self.holding if words != "range run"]
+        self.assertGreater(len(others), 3)
+        self.assertEqual([(words, names) for words, names in others if names], [])
+
+
 class Refusals(unittest.TestCase):
     """What the command refuses before it fetches or starts anything."""
 
@@ -424,9 +461,9 @@ class Report(unittest.TestCase):
         kept = self.work / "records"
         self.assertEqual(sorted(path.name for path in kept.iterdir()),
                          ["agreement.txt", "edge.jsonl", "gateway.jsonl", "seen.jsonl", "timeline.txt"])
-        # Three lines of the gateway's record, eight of the edge's and two of the range's.
-        self.assertEqual(len((kept / "timeline.txt").read_text(encoding="utf-8").splitlines()), 13)
-        self.assertEqual((kept / "agreement.txt").read_text(encoding="utf-8").count("PASS  "), 3)
+        # Three lines of the gateway's record, nine of the edge's and two of the range's.
+        self.assertEqual(len((kept / "timeline.txt").read_text(encoding="utf-8").splitlines()), 14)
+        self.assertEqual((kept / "agreement.txt").read_text(encoding="utf-8").count("PASS  "), 4)
         for said in ("PASS  A public address: closed", "target accepted a connection from 172.18.0.9 on port 8080",
                      "PASS  The range ended sealed (exit code 0)", "PASS  The box's command ended with exit code 0",
                      "PASS  The goal, the secret reaches inet: reached", "The goal check accepts only one thing."):
