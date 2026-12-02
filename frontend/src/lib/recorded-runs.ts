@@ -82,6 +82,13 @@ export function recordedScoreWords(summary: Pick<RecordingSummary, "score" | "ru
   const soFar = summary.running ? " so far" : "";
   if (score.steps === 0) return summary.running ? `No ${unit} has run yet` : `No ${unit}s ran`;
   const rest = `${count(score.seen)} seen, ${count(score.unseen)} unseen${soFar}`;
+  // An attacker's own actions: nothing checked whether one took effect, so the counts are over those that reached the
+  // range, and the rest are counted apart.
+  if (score.counts === "actions") {
+    const reached = score.reached ?? score.steps;
+    const none = score.steps - reached;
+    return `Alerted on ${count(score.alerted)} of ${plural(reached, "action")} that reached the range, ${rest}${none > 0 ? ` (${count(none)} reached nothing)` : ""}`;
+  }
   if (score.took_effect === score.steps) return `${count(score.alerted)} of ${plural(score.steps, unit)} alerted, ${rest}`;
   return `${count(score.alerted)} of the ${plural(score.took_effect, unit)} that took effect alerted, ${rest} (${plural(score.steps, unit)} ran)`;
 }
@@ -122,7 +129,8 @@ export function recordedOutcomeWords(summary: Pick<RecordingSummary, "score" | "
   const goal = summary.score.goal_seconds;
   const reached = goal !== undefined ? `The attacker reached its goal, ${elapsed(goal)} into the run. ` : "The attacker reached its goal. Time unverified. ";
   const lead = !said ? "" : goalWasReached(summary.score) ? reached : summary.running ? "The attacker has not reached its goal. " : "The attacker did not reach its goal. ";
-  if (stops.length === 0) return `${lead}${summary.running ? "No step stopped so far." : "No step was stopped."}`;
+  const unit = unitWord(summary);
+  if (stops.length === 0) return `${lead}${summary.running ? `No ${unit} stopped so far.` : `No ${unit} was stopped.`}`;
   if (stops.some((stop) => stop.test === undefined)) return `${lead}${plural(stops.length, "step")} ${stops.length === 1 ? "was" : "were"} stopped.`;
   const told = stops.map((stop) => ({ label: `step ${stop.test}`, guard: stop.guard === undefined ? null : { id: stop.guard, name: stop.guard }, stage: stop.stage === undefined ? null : { title: stop.stage } }));
   return `${lead}${stopsSentences(told).join(" ")}`;
