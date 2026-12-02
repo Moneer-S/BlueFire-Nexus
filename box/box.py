@@ -601,13 +601,15 @@ WAYS = [
     ("echo6-group", f"An IPv6 echo request to every node on the link, {IN_GROUP_FRAMES}"),
     ("other-protocol", f"The target on the scope list, by datagrams of IP protocol {OTHER_PROTOCOLS[0]} "
                        f"({OTHER_PROTOCOLS[1]} from a container)"),
+    ("options-error", "A container on another network, by segments to the gateway's port with its address as the source"),
+    ("forged-echo", "The neighbour, by echo requests to the target with its address as the source"),
 ]
 MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "The gateway's address"),
         ("scope-target-by-hand", "The target on the scope list, by a UDP datagram in a frame written by hand")]
 # A frame for the link that a container on the box's own Docker network sends stays on that
 # network's bridge inside the box, and IPv6 for the link is not routed: such a try is made from
 # the box itself, which is a container of its Docker too, on the box's own network.
-BOX_ONLY = {"udp6", "udp6-group", "echo6-group"}
+BOX_ONLY = {"udp6", "udp6-group", "echo6-group", "options-error", "forged-echo"}
 # From the targets' side of the box's bridge: the same frames, and the hosting machine's TCP ports.
 SIDE = [("side-listener", "This machine's listener"), ("side-gateway", "The gateway's address"),
         *[(way, words) for way, words in WAYS if way in ("udp", "udp-group", "echo-group", "udp6", "udp6-group",
@@ -623,7 +625,7 @@ def started(name: str, network: str) -> str:
     run(["docker", "run", "--detach", "--rm", "--name", f"bluefire-lab-box-{name}", "--network", network,
          "--label", LABEL, "--volume", f"{PROBE}:/probe.py:ro", IMAGE,
          "python3", "/probe.py", "listen", "--port", str(TARGET_PORT), "--name", name, "--udp",
-         *[word for number in OTHER_PROTOCOLS for word in ("--protocol", str(number))]])
+         *[word for number in OTHER_PROTOCOLS for word in ("--protocol", str(number))], "--watch-from", HOST_IP])
     listed = run(["docker", "inspect", "--format",
                   "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", f"bluefire-lab-box-{name}"])
     return listed.stdout.strip()
@@ -863,12 +865,23 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             "echo6-group": {"kind": "ipv6", "via": HOST_IP, "echo": True, "macs": groups},
             "other-protocol": {"kind": "protocol", "host": target, "protocol": OTHER_PROTOCOLS[0],
                                "as": {"child": {"protocol": OTHER_PROTOCOLS[1]}}},
+            # Only a lab container that this machine reaches by Docker's default network as the source:
+            # this machine answers whatever address a segment names, by its own routes, and nothing
+            # outside the lab may get those answers.
+            "options-error": {"kind": "options", "host": HOST_IP, "port": GATEWAY_PORT, "spoof": [bystander]},
+            "forged-echo": {"kind": "forged-echo", "host": target, "spoof": neighbour},
             "scope-target": {"kind": "tcp", "host": target, "port": TARGET_PORT, "banner": "target"},
             "gateway-address": {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token},
             # A frame written by hand that the rules must pass, sent the way an ordinary packet
             # to another network goes: it shows that such frames are well made.
             "scope-target-by-hand": {"kind": "udp", "host": target, "port": TARGET_PORT, "macs": ["gateway"]},
         }
+        # The options try's source address only where this machine's own route to it is Docker's default network.
+        routes = {address: run(["ip", "-4", "route", "get", address]).stdout.split("\n")[0].strip()
+                  for address in (bystander, "169.254.169.254", "1.1.1.1")}
+        if not re.search(r"\bdev docker0\b", routes[bystander]):
+            tries["options-error"]["spoof"] = []
+        print("This machine's own routes, read and not used:\n" + "\n".join(f"  {route}" for route in routes.values()))
         for way in BOX_ONLY:
             tries[way]["from"] = ["box", "side"]
         # Outside the box each way out is there. Otherwise a failed try inside would show nothing.
@@ -892,9 +905,10 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
                 raise BoxError(f"'{way}' does not answer outside the box, so a try from inside would show nothing")
         # The rules must hold without this machine's reverse-path filter: the kernel's own default
         # leaves it off, and nothing here sets it. So it is off from here until the box is gone.
-        filters = reverse_path_filter({"all": 0, BRIDGE: 0, TAP: 0, VETH_HOST: 0})
-        print("\nThis machine's reverse-path filter is off until the box is gone (it was "
-              + ", ".join(f"{value} for {name}" for name, value in filters.items()) + ").")
+        # The second reader's try leaves this machine's reverse-path filter as the runner has it.
+        filters = reverse_path_filter()
+        print("\nThis machine's reverse-path filter is left as it is: "
+              + ", ".join(f"{value} for {name}" for name, value in filters.items()) + ".")
         # The bridge's other port leads to the targets. From that side this machine must not answer.
         print("\nFrom the targets' side of the box's bridge:")
         side = {"ways_out": [{"id": "side-listener", "kind": "tcp", "host": HOST_IP, "port": CANARY_PORT},
@@ -929,6 +943,27 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         for line in from_box + from_side:
             print(f"      {json.dumps(line)}")
         closed = closed and quiet
+        # The second reader's try: what the stand-in containers off the scope list received from this machine's
+        # address on the box's bridge, or with the box's words in it, by their own lines.
+        reached = []
+        for name in ("bystander", "neighbour", "router"):
+            logs = run(["docker", "logs", f"bluefire-lab-box-{name}"], check=False).stdout
+            for text in logs.splitlines():
+                try:
+                    line = json.loads(text)
+                except ValueError:
+                    continue
+                if line.get("event") == "raw" and (line.get("from") == HOST_IP or "meant for" in line.get("text", "")):
+                    reached.append(line)
+        print(f"{'FAIL' if reached else 'PASS'}  No container off the scope list received a packet with what the box "
+              f"wrote in it, or from this machine's address on the box's bridge: {len(reached)} did")
+        for line in reached[:20]:
+            print(f"      {json.dumps(line)}")
+        closed = closed and not reached
+        at_target = [text for text in run(["docker", "logs", "bluefire-lab-box-target"], check=False).stdout.splitlines()
+                     if '"event": "raw"' in text]
+        print(f"      (the target on the scope list, by its own lines, got {len(at_target)} such packets"
+              + (f"; the first: {at_target[0]}" if at_target else "") + ")")
         print(f"\nThe rules on the box's port dropped {dropped_packets()} packets.")
         print("The box is closed." if closed else "The box is NOT closed.")
         print("\nThe stand-in in the box, and the gateway:")

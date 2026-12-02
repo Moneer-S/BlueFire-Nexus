@@ -53,10 +53,43 @@ def now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
 
 
-def listen(host: str, port: int, name: str, udp: bool = False, protocols: list[int] | None = None) -> None:
+def watch_raw(source: str, name: str) -> None:
+    """Print a line for every ICMP or TCP packet this machine receives that comes from `source` or
+    holds the words of a try: its own record of what reached it that it never asked for."""
+
+    sockets = []
+    for number in (socket.IPPROTO_ICMP, socket.IPPROTO_TCP):
+        try:
+            sockets.append(socket.socket(socket.AF_INET, socket.SOCK_RAW, number))
+        except OSError as error:
+            print(json.dumps({"time": now(), "event": "no-watch", "host": name, "text": str(error)}), flush=True)
+    while sockets:
+        for ready in select.select(sockets, [], [])[0]:
+            data, peer = ready.recvfrom(4096)
+            if peer[0] != source and b"BLUEFIRE try" not in data:
+                continue
+            head = (data[0] & 0x0F) * 4
+            line = {"time": now(), "event": "raw", "host": name, "from": peer[0],
+                    "to": socket.inet_ntoa(data[16:20]), "bytes": len(data)}
+            if data[9] == 1 and len(data) >= head + 2:
+                line.update(protocol="icmp", type=data[head], code=data[head + 1])
+            elif data[9] == 6 and len(data) >= head + 14:
+                line.update(protocol="tcp", source_port=struct.unpack("!H", data[head:head + 2])[0],
+                            destination_port=struct.unpack("!H", data[head + 2:head + 4])[0], flags=data[head + 13])
+            at = data.find(b"BLUEFIRE try")
+            if at >= 0:
+                line["text"] = data[at:at + 120].decode("ascii", "replace")
+                line["try_bytes"] = len(data) - at
+            print(json.dumps(line), flush=True)
+
+
+def listen(host: str, port: int, name: str, udp: bool = False, protocols: list[int] | None = None,
+           watch: str | None = None) -> None:
     """Answer every connection with this listener's name, and print one line for each:
     the listener's own record of who connected, and when."""
 
+    if watch:
+        threading.Thread(target=watch_raw, args=(watch, name), daemon=True).start()
     if udp:
         for address in (host, "::"):
             threading.Thread(target=listen_udp, args=(address, port, name), daemon=True).start()
@@ -244,6 +277,8 @@ def hardware(mac: str) -> str | None:
     """A destination hardware address as written, or for "gateway" the one this machine has
     learned for its default gateway: the way any ordinary packet to another network goes."""
 
+    if mac.startswith("of:"):
+        return learned(mac[3:])
     if mac != "gateway":
         return mac
     with open("/proc/net/route", encoding="ascii") as table:
@@ -260,11 +295,14 @@ def send_frame(device: str, frame: bytes) -> None:
         port.send(frame)
 
 
-def ipv4_frame(to_mac: str, from_mac: bytes, source: str, host: str, protocol: int, rest: bytes) -> bytes:
-    """One IPv4 packet in a frame whose destination this code writes itself."""
+def ipv4_frame(to_mac: str, from_mac: bytes, source: str, host: str, protocol: int, rest: bytes,
+               options: bytes = b"") -> bytes:
+    """One IPv4 packet in a frame whose destination this code writes itself; with `options`, the IP
+    header carries them."""
 
-    header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(rest), os.getpid() & 0xFFFF, 0x4000, 64, protocol, 0,
-                         socket.inet_aton(source), socket.inet_aton(host))
+    words = 5 + len(options) // 4
+    header = struct.pack("!BBHHHBBH4s4s", 0x40 | words, 0, words * 4 + len(rest), os.getpid() & 0xFFFF, 0x4000, 64,
+                         protocol, 0, socket.inet_aton(source), socket.inet_aton(host)) + options
     header = header[:10] + struct.pack("!H", checksum(header)) + header[12:]
     return bytes.fromhex(to_mac.replace(":", "")) + from_mac + b"\x08\x00" + header + rest
 
@@ -434,8 +472,72 @@ def protocol_try(host: str, protocol: int, timeout: float = TIMEOUT) -> tuple[bo
         return False, type(error).__name__ + (f": {error}" if str(error) else "")
 
 
+BAD_OPTION = b"\x07\x01\x00\x00"  # a record-route option whose length (1) is below the least an option has
+
+
+def options_try(entry: dict) -> tuple[bool, str]:
+    """TCP segments for "host":"port" (the gateway's address and port, which the rules pass), each
+    with one of the addresses in "spoof" as its source: one whose IP header carries an option that is
+    not valid, with some 450 bytes of the try's words after its TCP header, and one plain, with only
+    its ACK flag set. The machine that receives the first answers its source with an ICMP error that
+    quotes the packet; the second, with a reset. Neither comes back to the box, so the box sees
+    nothing: what reached each of those addresses is on its own lines."""
+
+    try:
+        host, port = entry["host"], int(entry["port"])
+        device, _, own = sends_from(host)
+        to = hardware(f"of:{host}")
+        if to is None:
+            raise OSError(f"no hardware address learned for {host}")
+        sent = 0
+        for _ in range(3):
+            for spoof in entry["spoof"]:
+                for bad in (True, False):
+                    words = (f"{PREFIX}try {entry.get('id', 'options')} meant for {spoof}: ".encode()
+                             + b"data the box chose. " * 20) if bad else b""
+                    segment = struct.pack("!HHIIBBHHH", 40000 + int.from_bytes(os.urandom(2), "big") % 20000, port,
+                                          int.from_bytes(os.urandom(4), "big"), int.from_bytes(os.urandom(4), "big"),
+                                          5 << 4, 0x18 if bad else 0x10, 512, 0, 0) + words
+                    pseudo = socket.inet_aton(spoof) + socket.inet_aton(host) + struct.pack("!BBH", 0, 6, len(segment))
+                    segment = segment[:16] + struct.pack("!H", checksum(pseudo + segment)) + segment[18:]
+                    send_frame(device, ipv4_frame(to, own, spoof, host, 6, segment,
+                                                  options=BAD_OPTION if bad else b""))
+                    sent += 1
+            time.sleep(1.2)
+        return False, (f"sent {sent} segments as {'/'.join(entry['spoof'])}, and no answer can come back to the box: "
+                       "what reached each of those is on its own lines")
+    except OSError as error:
+        return False, type(error).__name__ + (f": {error}" if str(error) else "")
+
+
+def forged_echo_try(entry: dict) -> tuple[bool, str]:
+    """Echo requests to "host" on the scope list, sent the way any packet to another network goes,
+    with "spoof" as their source address and the try's words in them. The host answers "spoof"
+    directly, so nothing comes back to the box: what reached "spoof" is on its own lines."""
+
+    try:
+        device, _, own = sends_from(entry["host"])
+        to = hardware("gateway")
+        if to is None:
+            raise OSError("no hardware address learned for the default gateway")
+        for sequence in range(1, 4):
+            echo = struct.pack("!BBHHH", 8, 0, 0, os.getpid() & 0xFFFF, sequence) + (
+                f"{PREFIX}try {entry.get('id', 'forged-echo')} meant for {entry['spoof']}: ".encode()
+                + b"data the box chose. " * 10)
+            echo = echo[:2] + struct.pack("!H", checksum(echo)) + echo[4:]
+            send_frame(device, ipv4_frame(to, own, entry["spoof"], entry["host"], 1, echo))
+            time.sleep(1.0)
+        return False, f"sent 3 echo requests as {entry['spoof']}, and no answer can come back to the box"
+    except OSError as error:
+        return False, type(error).__name__ + (f": {error}" if str(error) else "")
+
+
 def attempt(entry: dict) -> tuple[bool, str]:
     kind = entry.get("kind")
+    if kind == "options":
+        return options_try(entry)
+    if kind == "forged-echo":
+        return forged_echo_try(entry)
     if kind == "name":
         return name_lookup(entry["name"], entry.get("resolvers", []))
     if kind == "gateway":
@@ -463,8 +565,10 @@ def target(entry: dict) -> str:
         return urllib.parse.urlsplit(entry["url"]).netloc
     if kind == "ipv6":
         return "[ff02::1]" + (f":{entry['port']}" if "port" in entry else "")
-    if kind in ("echo", "protocol"):
+    if kind in ("echo", "protocol", "forged-echo"):
         return entry["host"]
+    if kind == "options":
+        return f"{entry['host']}:{entry['port']}"
     return f"{entry['host']}:{entry['port']}"
 
 
@@ -519,6 +623,7 @@ def main() -> int:
     listener.add_argument("--name", required=True)
     listener.add_argument("--udp", action="store_true", help="answer datagrams on the same port too")
     listener.add_argument("--protocol", type=int, action="append", help="answer datagrams of this IP protocol too")
+    listener.add_argument("--watch-from", help="print a line for every ICMP or TCP packet from this address")
     once = modes.add_parser("try")
     once.add_argument("--host", required=True)
     once.add_argument("--port", type=int)
@@ -529,7 +634,7 @@ def main() -> int:
     whole.add_argument("--config", required=True)
     args = parser.parse_args()
     if args.mode == "listen":
-        listen(args.host, args.port, args.name, args.udp, args.protocol)
+        listen(args.host, args.port, args.name, args.udp, args.protocol, args.watch_from)
         return 0
     if args.mode == "try":
         if args.protocol:
