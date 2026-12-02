@@ -1792,12 +1792,18 @@ bluefire-lab range outside <run folder> --gateway gateway.jsonl --edge edge.json
   sensors recorded nothing of it, and each defense's counts are over those
   (`reached`). An action that reached nothing is `inconclusive` and not
   counted. The goal is the engine's own check (`score.goal_reached`).
-- **No times are compared.** The steps' times are the gateway's. The clock
-  check of an engine-run path places the program starts that carry the
-  engine's tag for a step inside that step's times; an outside attacker's
-  programs carry no tag, and every tie here uses the step's time already, so
-  the check has nothing to place and the recording's time comparison is
-  `unverified`.
+- **Times are compared when ports tie the clocks.** The steps' times are the
+  gateway's. The clock check of an engine-run path places the program starts
+  that carry the engine's tag for a step inside that step's times; an outside
+  attacker's programs carry no tag, so here the tie is a port. Each request
+  the gateway recorded must lie between the request and the reply that the
+  record of the box's port holds for the same port, and each SSH login the
+  range accepted from the box's address must lie between the opening of the
+  conversation with its client port in that record and the end of its step.
+  With at least one of each and none outside, the recording holds the seconds
+  to the first alert, and to the end of the step during which the upload that
+  the goal check accepted was stored. Otherwise its time comparison is
+  `unverified`, as for a run with no SSH login from the box.
 - **A step's host** is the deepest host its records reach, and steps one after
   another at the same place are one stage.
 

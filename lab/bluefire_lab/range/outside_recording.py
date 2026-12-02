@@ -56,13 +56,20 @@ it, `unseen`, and each defense's counts are over those (`reached`). An action
 that reached nothing is `inconclusive` and is not counted. The goal is the
 engine's own check of the range.
 
-**No times are compared.** The steps' times are the gateway's and the events'
-the range's. The clock check of a run whose steps the engine runs (`score.clock`)
-places the program starts that carry the engine's tag for a step, which ties
-them to the step without their time, inside the step's times. An outside
-attacker's programs carry no tag, and every tie here uses the step's time
-already, so that check has nothing to place and the recording's time
-comparison is `unverified`.
+**Times.** The steps' times are the gateway's and the events' the range's. The
+clock check of a run whose steps the engine runs (`score.clock`) places the
+program starts that carry the engine's tag for a step, which ties them to the
+step without their time, inside the step's times. An outside attacker's
+programs carry no tag, so the tie here is a port (`clock`): a request the
+gateway recorded lies between the request and the reply that the record of the
+box's port holds for the same port, and an SSH login the range accepted lies
+between the opening of the conversation with its client port in that record
+and the end of its step. With at least one of each and none outside, the
+recording compares times as a scripted one does: the seconds to the first
+alert, and to the end of the step during which the upload that the goal check
+accepted was stored, when the stand-in internet's files say which that is.
+Otherwise its time comparison is `unverified`, as for a run that made no SSH
+login.
 
 **Stages.** A step's `host` is the deepest host its records reach: the host at
 the end of its login chain, or a host a program of that login reached, or the
@@ -114,7 +121,13 @@ EDGE_ROWS = 24
 # The ties that say an action reached the range, and what a score says that counts such actions.
 REACHED = ("address", "session")
 COUNTS = "actions"
-ACCEPTED = re.compile(r"sshd\[\d+\]: Accepted \S+ for (\S+) from (\S+) port \d+")
+ACCEPTED = re.compile(r"sshd\[\d+\]: Accepted \S+ for (\S+) from (\S+) port (\d+)")
+# A line of the stand-in internet's access log for an upload it stored: who sent it, and when.
+UPLOADED = re.compile(r"(\S+) POST /upload\S* 200 ([0-9]+(?:\.[0-9]+)?)\Z")
+# The gateway writes its times to the millisecond: a moment it names lasts this long.
+MILLISECOND = 0.001
+# How the note on a recording's times begins, whether they were compared or not.
+TIMES = "The steps' times are the gateway's and the events' and alerts' the range's own"
 # The lines of the box's own report in what the outside attacker's command printed (`box/box.py`).
 TRY = re.compile(
     r"(?P<mark>PASS|FAIL)  (?P<way>.+?) \((?P<target>[^()]*)\): from the box: (?P<box>[^;]+); "
@@ -671,6 +684,158 @@ def reached(folder: Path, addresses: dict[str, list[str]], attacker: str) -> dic
     return facts
 
 
+def clock(
+    gateway: list[dict],
+    edge_lines: list[dict],
+    door: tuple | None,
+    taken: list[dict],
+    archive: list[dict],
+    addresses: dict[str, list[str]],
+    attacker: str,
+) -> dict:
+    """Whether the steps' clock and the range's agree, by ties that do not use time.
+
+    A run whose steps the engine runs places the program starts that carry
+    the engine's tag inside their step's times (`score.clock`). An outside
+    attacker's programs carry no tag: the tie here is a port.
+
+    1. The gateway's clock against the edge record's: a request the gateway
+       recorded came from the port on the box's side (`from_port`) of the
+       conversation on which the edge record saw a request and its reply. The
+       gateway's time must lie between those two.
+    2. The edge record's and the gateway's against the range's: an SSH login
+       that the range accepted from the box's address names its client port,
+       which is the box-side port of one conversation the edge record saw the
+       box open. The login's line, at rsyslog's time in its container, must
+       lie between that opening and the end of the step during which the
+       conversation was opened, to the millisecond the gateway writes.
+
+    They agree when each kind has at least one and none lies outside.
+    """
+
+    opened = {line["flow"]: line for line in edge_lines if line.get("event") == "open" and "flow" in line}
+    seen: dict[object, dict[str, list[float]]] = {}
+    for line in edge_lines:
+        flow = opened.get(line.get("flow")) or {}
+        if (
+            line.get("event") in ("http-request", "http-reply")
+            and (flow.get("address"), flow.get("port")) == door
+        ):
+            sides = seen.setdefault(flow.get("box_port"), {"http-request": [], "http-reply": []})
+            sides[line["event"]].append(moment(line["time"]).timestamp())
+    requests = requests_outside = 0
+    place: Counter = Counter()
+    for line in gateway:
+        port = line.get("from_port")
+        if line.get("event") not in ("request", "refused", "models") or port not in seen:
+            continue
+        asked, answered = seen[port]["http-request"], seen[port]["http-reply"]
+        number, place[port] = place[port], place[port] + 1
+        if number < len(asked):
+            when = moment(line["time"]).timestamp()
+            requests += 1
+            requests_outside += not (
+                asked[number] <= when and (number >= len(answered) or when <= answered[number])
+            )
+    conversations: dict[tuple, list[float]] = {}
+    for flow in opened.values():
+        if flow.get("started_by") == "the box" and flow.get("passed"):
+            key = (flow.get("address"), flow.get("box_port"))
+            conversations.setdefault(key, []).append(moment(flow["time"]).timestamp())
+    starts = [record["started_ns"] / 1e9 for record in taken]
+    logins = logins_outside = 0
+    for event in archive:
+        found = ACCEPTED.search(str(event.get("full_log") or ""))
+        if (
+            event.get("location") != activity.AUTH_LOG
+            or not found
+            or found[2] not in addresses.get(attacker, ())
+        ):
+            continue
+        try:
+            when, source = ecs.chosen_time(event)
+        except ecs.ConversionError:
+            continue
+        own = addresses.get(str((event.get("agent") or {}).get("name")), ())
+        began = [
+            times
+            for (address, port), times in conversations.items()
+            if address in own and port == int(found[3])
+        ]
+        # Only a login whose port names one conversation, opened during a step, is checked.
+        if source != "rsyslog" or len(began) != 1 or len(began[0]) != 1:
+            continue
+        step = bisect.bisect_right(starts, began[0][0]) - 1
+        if step < 0 or began[0][0] > taken[step]["ended_ns"] / 1e9:
+            continue
+        logins += 1
+        logins_outside += not (began[0][0] <= when.timestamp() < taken[step]["ended_ns"] / 1e9 + MILLISECOND)
+    return {
+        "steps": "the gateway's times of the reply that asked for each action and of the request that "
+        "carried its result",
+        "requests checked": requests,
+        "requests outside": requests_outside,
+        "logins checked": logins,
+        "logins outside": logins_outside,
+        "agree": requests > 0 and logins > 0 and not requests_outside and not logins_outside,
+    }
+
+
+def clock_note(check: dict) -> str:
+    """How the recording's times were checked, or why they are not compared, in one sentence."""
+
+    told = (
+        f"{lab.count(check['requests checked'], 'request')} that the gateway recorded "
+        f"({check['requests outside']} outside) against the request and the reply that the record of the "
+        f"box's port holds for the same port, and {lab.count(check['logins checked'], 'SSH login')} that the "
+        f"range accepted ({check['logins outside']} outside) against the opening of the conversation with "
+        "the same port in that record and the end of its step"
+    )
+    if check["agree"]:
+        return f"{TIMES}, and they are shown to be on one clock by ties that do not use time: {told}."
+    return (
+        f"{TIMES}, and they were not shown to be on one clock: the check needs at least one of each and "
+        f"none outside, and it had {told}. So this recording does not compare the time to the first "
+        "alert with the time to the goal: its scores hold no first_alert_seconds and no goal_seconds."
+    )
+
+
+def goal_step(folder: Path, goal: dict, taken: list[dict]) -> str | None:
+    """The step during which the upload that the engine's goal check accepted was stored, or None when
+    the run's files do not say.
+
+    The stand-in internet numbers each upload it stores in its index and
+    writes a line with its time to its access log. When it holds as many of
+    each from the sender the check names, the accepted upload's line is the
+    one at its place among them.
+    """
+
+    observed = goal.get("observed") or {}
+    if goal.get("passed") is not True or not observed.get("upload") or not observed.get("from"):
+        return None
+    for copied in goal.get("copied") or {}:
+        host, _, where = str(copied).partition(":")
+        root = folder / "raw" / "hosts" / host
+        index, log = root / where.lstrip("/") / "index.tsv", root / activity.INET_ACCESS.lstrip("/")
+        if not index.is_file() or not log.is_file():
+            continue
+        stored = [line.split() for line in index.read_text(encoding="utf-8", errors="replace").splitlines()]
+        numbers = [entry[0] for entry in stored if len(entry) > 1 and entry[1] == observed["from"]]
+        sent = [
+            float(found[2])
+            for line in log.read_text(encoding="utf-8", errors="replace").splitlines()
+            if (found := UPLOADED.match(line)) and found[1] == observed["from"]
+        ]
+        if str(observed["upload"]) not in numbers or len(numbers) != len(sent):
+            return None
+        when = sent[numbers.index(str(observed["upload"]))]
+        return next(
+            (r["id"] for r in taken if r["started_ns"] / 1e9 <= when < r["ended_ns"] / 1e9 + MILLISECOND),
+            None,
+        )
+    return None
+
+
 def tie_of(facts: dict) -> str | None:
     """How sure the tie of the range's records to an action is: `session` when some of what counts for it
     does not show the box's own address, `address` when all of it does, `moment` when events only share
@@ -898,9 +1063,10 @@ def build(
         ended = moment(handed["ended"])
     else:
         ended = max((moment(line["time"]) for line in gateway), default=moment(handed["started"]))
+    edge = Edge(edge_lines, gateway, names)
     taken, used = records(
         asked_to_run,
-        Edge(edge_lines, gateway, names),
+        edge,
         sessions(archive),
         attacker,
         scope,
@@ -908,6 +1074,10 @@ def build(
         {host: str(entry.get("name") or "") for host, entry in containers.items()},
         ended,
     )
+    checked = clock(gateway, edge_lines, edge.gateway, taken, archive, addresses, attacker)
+    goal = path.get("goal") or {}
+    # The step that reached the goal is the one during which the accepted upload was stored.
+    goal = {**goal, "after": goal_step(folder, goal, taken)}
 
     judged_manifest = dict(manifest)
     range_engine.scored(
@@ -961,7 +1131,6 @@ def build(
             )
             | {"edge": record["edge"]}
         )
-    goal = path.get("goal") or {}
     when = {entry["id"]: entry["when"] for entry in found}
     views = [
         counted_by_actions(
@@ -974,7 +1143,7 @@ def build(
                 alerts,
                 when,
                 spec.wazuh.alert_level,
-                timing_verified=False,
+                timing_verified=checked["agree"],
             ),
             steps,
         )
@@ -1006,7 +1175,7 @@ def build(
             setup=lab.known(
                 images={host: str(image.get("id")) for host, image in (manifest.get("images") or {}).items()}
                 or None,
-                time_comparison=recording.UNVERIFIED,
+                time_comparison=None if checked["agree"] else recording.UNVERIFIED,
             ),
         ),
         network=recording.network(judged_manifest, plain_spec, found),
@@ -1039,6 +1208,8 @@ def build(
             scored,
             taken,
             tied,
+            checked,
+            goal,
             summary,
             attacker,
             addresses,
@@ -1050,7 +1221,7 @@ def build(
     order = ("schema", "id", "title", "kind", "case", "source", "network", "attacker", "box", "gateway",
              "stages", "guards", "steps", "events", "alerts", "ordinary", "score", "defenses", "notes")  # fmt: skip
     made = {key: made[key] for key in order if key in made}
-    return lab.visible(made), {"actions": taken, "accounts": sorted(used), "score": result}
+    return lab.visible(made), {"actions": taken, "accounts": sorted(used), "clock": checked, "score": result}
 
 
 def notes(
@@ -1059,6 +1230,8 @@ def notes(
     scored: dict,
     taken: list[dict],
     tied: dict[str, str | None],
+    checked: dict,
+    goal: dict,
     summary: dict,
     attacker: str,
     addresses: dict[str, list[str]],
@@ -1108,14 +1281,15 @@ def notes(
         "one of them of which a defense's own sensors recorded nothing is unseen by that defense. The "
         f"other {len(apart)} are not counted and read inconclusive: nothing in the range's records is "
         f"tied to them, and {quiet} of them opened no conversation that passed the box's port.",
-        "The steps' times are the gateway's, which runs on the machine that hosts the range, and the "
-        "events' and alerts' are the range's own. A run whose steps the engine runs checks its clocks by "
-        "the program starts that carry the engine's tag for a step, which must fall inside that step's "
-        "times. An outside attacker's programs carry no tag, and every tie of this recording uses the "
-        "step's time already, so that check has nothing to place here. So this recording does not "
-        "compare the time to the first alert with the time to the goal: its scores hold no "
-        "first_alert_seconds and no goal_seconds. Whether the goal was reached is score.goal_reached, "
-        "the engine's own check of the range after the attacker's command had ended.",
+        clock_note(checked),
+        "Whether the goal was reached is score.goal_reached, the engine's own check of the range after "
+        "the attacker's command had ended."
+        + (
+            " The time to the goal is not given: the run's files do not say during which step the "
+            "upload that the check accepted was stored."
+            if checked["agree"] and goal.get("passed") is True and not goal.get("after")
+            else ""
+        ),
     ]
     late = [record["id"] for record in taken if record["cut_short"]]
     if late:
@@ -1183,7 +1357,25 @@ def main(
         print(
             f"{view['id']}: alerted on {counted['alerted']}, saw {counted['seen']} with no alert and did not "
             f"see {counted['unseen']}, of {lab.count(reached_, 'action')}"
+            + (
+                f"; first alert after {counted['first_alert_seconds']} s"
+                if "first_alert_seconds" in counted
+                else ""
+            )
         )
+    goal = made["score"].get("goal_reached")
+    print(
+        "The goal was "
+        + ("not reached" if goal is False else "reached" if goal else "not checked")
+        + (
+            f", {made['score']['goal_seconds']} s after the first step"
+            if "goal_seconds" in made["score"]
+            else ""
+        )
+        + "."
+    )
+    # How the times were checked, in the recording's own sentence.
+    print(next(note for note in made["notes"] if note.startswith(TIMES)))
     return 0
 
 

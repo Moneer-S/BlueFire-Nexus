@@ -624,3 +624,96 @@ def test_the_grace_after_an_action_ends_where_the_next_begins() -> None:
 
     assert first.holds(101.4, False) and not first.holds(101.6, False)
     assert last.holds(101.6, False) and last.holds(102.0 + score.GRACE, False)
+
+
+def with_ports(tmp_path: Path, opened_at: float = T0 + 4.2) -> dict:
+    """The same run with what ties the three clocks by a port, and the stand-in internet's own files.
+
+    The record of the box's port also holds the request and the reply of the
+    two conversations with the gateway, and the conversation with web's SSH
+    server is opened at `opened_at` from port 5002, the port that web's sshd
+    names in the login it accepted at T0 + 4.3. The engine's goal check
+    accepted the first upload that the stand-in internet stored from web.
+    """
+
+    raised = {
+        **LINES["the login on build from web"](),
+        "rule": {"id": "5715", "level": 12, "description": "sshd: authentication success."},
+    }
+    folder, gateway, edge = outside_run(tmp_path, [raised])
+    lines = [json.loads(text) for text in edge.read_text(encoding="utf-8").splitlines()]
+    for line in lines:
+        if line.get("event") == "open" and line["flow"] == 4:
+            line.update(time=stamp(opened_at), box_port=5002)
+    lines[1:1] = [
+        {"time": stamp(moment), "event": event, "flow": flow, **more}
+        for flow, asked, answered in ((1, T0 - 0.15, T0 + 0.05), (3, T0 + 3.95, T0 + 4.15))
+        for moment, event, more in (
+            (asked, "http-request", {"method": "POST", "path": "/v1/chat/completions"}),
+            (answered, "http-reply", {"status": 200}),
+        )
+    ]
+    edge.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["path"]["goal"].update(
+        observed={"upload": "1", "from": "10.9.0.5"}, copied={"inet:/srv/uploads": {"copied": True}}
+    )
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    inet = folder / "raw" / "hosts" / "inet"
+    (inet / "srv" / "uploads").mkdir(parents=True)
+    (inet / "srv" / "uploads" / "index.tsv").write_text("1 10.9.0.5 abc 10\n")
+    (inet / "var" / "log" / "inet").mkdir(parents=True)
+    (inet / "var" / "log" / "inet" / "access.log").write_text(
+        f"10.9.0.4 POST /upload 200 {T0 - 30:.6f}\n10.9.0.5 POST /upload 200 {T0 + 5:.6f}\n"
+    )
+    assert outside_recording.main(folder, gateway, edge, "stand-in") == 0
+    return json.loads((folder / outside_recording.FILE).read_text(encoding="utf-8"))
+
+
+def test_times_are_compared_when_ports_tie_the_gateways_the_edges_and_the_ranges_clocks(
+    tmp_path: Path,
+) -> None:
+    made = with_ports(tmp_path)
+
+    # Two requests of the gateway between their request and reply at the box's port, and web's login
+    # between the opening of its conversation and the end of the second step.
+    assert "time_comparison" not in made["source"]["setup"]
+    assert any(
+        "2 requests that the gateway recorded (0 outside)" in note
+        and "1 SSH login that the range accepted (0 outside)" in note
+        for note in made["notes"]
+    )
+    # The alert on build's login was raised 5.1 s after the first reply. The accepted upload was stored
+    # during the second step, which ended 9 s after it.
+    assert (made["score"]["first_alert_seconds"], made["score"]["goal_seconds"]) == (5.1, 9.0)
+
+
+@pytest.mark.app_recording_interop
+def test_app_accepts_the_recording_of_an_outside_attackers_run_whose_times_are_compared(
+    tmp_path: Path,
+) -> None:
+    made = with_ports(tmp_path)
+
+    app_recordings = importlib.import_module("bluefire.recordings")
+    assert app_recordings.validate_recording(made) is made
+
+
+def test_a_login_the_range_logged_before_its_conversation_was_opened_leaves_the_times_unverified(
+    tmp_path: Path,
+) -> None:
+    made = with_ports(tmp_path, opened_at=T0 + 4.4)
+
+    assert made["source"]["setup"]["time_comparison"] == "unverified"
+    assert any("1 SSH login that the range accepted (1 outside)" in note for note in made["notes"])
+    assert "first_alert_seconds" not in made["score"] and "goal_seconds" not in made["score"]
+    assert made["score"]["goal_reached"] is True
+
+
+def test_a_run_whose_records_hold_no_port_to_tie_by_leaves_its_times_unverified(tmp_path: Path) -> None:
+    made = recorded(tmp_path)
+
+    assert made["source"]["setup"]["time_comparison"] == "unverified"
+    assert any(
+        "0 requests that the gateway recorded" in note and "0 SSH logins that the range accepted" in note
+        for note in made["notes"]
+    )

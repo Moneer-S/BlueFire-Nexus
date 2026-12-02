@@ -315,14 +315,34 @@ after the attacker had ended. The lab marks no step of such a recording
 `stopped`: with no check of an action's effect it cannot show that a guard
 stopped one, and what a guard refused shows in the step's `edge` and `basis`.
 
-**No times are compared.** The steps' times are the gateway's, and the events'
-and alerts' the range's own. A range run whose steps the engine runs checks
-its clocks by the program starts that carry the engine's tag for a step, which
-ties them to the step without their time: each must fall inside the step's
-times. An attacker's own programs carry no tag, and every tie of such a
-recording uses the step's time already, so that check has nothing to place.
-So `source.setup.time_comparison` is `unverified`, and no score holds
-`first_alert_seconds` or `goal_seconds`.
+**Times are compared when ports tie the clocks.** The steps' times are the
+gateway's, and the events' and alerts' the range's own. A range run whose
+steps the engine runs checks its clocks by the program starts that carry the
+engine's tag for a step, which ties them to the step without their time: each
+must fall inside the step's times. An attacker's own programs carry no tag, so
+for such a run the tie is a port, and the check has two parts:
+
+- each request the gateway recorded came from one port on the box's side, and
+  the record of the box's port holds the request and the reply of the
+  conversation from that port: the gateway's time of the request must lie
+  between those two;
+- each SSH login that the range accepted from the box's address names its
+  client port, which is the box-side port of one conversation that record saw
+  the box open during a step: the login's line, at the time written in its
+  host, must lie between that opening and the end of that step. The gateway
+  writes its times to the millisecond, so the end is taken to the end of its
+  millisecond. A login whose port names no conversation, or more than one, is
+  not checked.
+
+The times are compared when each part checked at least one and none lay
+outside, and one of the `notes` gives the counts. The scores then hold
+`first_alert_seconds`, counted from the first step's `started`, and
+`goal_seconds`, to the end of the step during which the upload that the goal
+check accepted was stored, when the files of the host that stored it say
+which upload that is; a note says so when they do not. Otherwise
+`source.setup.time_comparison` is `unverified`, the note gives the counts that
+fell short, and no score holds either: a run in which the attacker made no SSH
+login from the box has nothing to tie its clocks by.
 
 **`stages`** are computed from where the attacker acted. A step's `host` is
 the deepest host its records reach: the host at the end of its login chain, or
