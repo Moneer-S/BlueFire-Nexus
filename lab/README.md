@@ -1843,6 +1843,26 @@ when it ships enabled: none is left out, switched on or switched off. A run
 records the set's digest and source. Rescoring checks the held folder against
 the recorded closure before Suricata sees it, and fetches nothing.
 
+What the complete set did in
+[run 46776381724](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46776381724),
+one run of each case:
+
+- Suricata 8.0.8 loaded all 53,116 enabled rules from the 54 files, with none
+  failed and none skipped. It starts once for each of `web`'s three captures;
+  the three passes together took 74 s in the case `shop-open` and 75 s in
+  `ssh-open`, against 23 s for the 8 files that the lab judged with before.
+- On the route through the shop, 9 rules alerted at priority 1 on the sqlmap
+  step `t01`, 22 alerts in all, the first 0.349 s after the step started
+  ("ET WEB_SERVER Possible SQL Injection Attempt UNION SELECT in HTTP URI").
+  All 9 are in `emerging-web_server.rules`, which the 8 files left out. Two
+  more rules matched `t01` at priority 2. The other 10 steps raised no alert.
+- On the SSH route no rule alerted at priority 1. "ET SCAN Potential SSH
+  Scan" matched the password guessing `s01` once, at priority 2.
+- On ordinary traffic that same rule matched twice at priority 2 on each
+  route, and no rule matched at priority 1, so the set raised no false alert.
+  It matched three more times on traffic that the lab ties to no job and no
+  step.
+
 **The AI-tool rule sets, selected file by file.** At
 `theori-io/aipt-detections` at commit chunks
 `["9e4653db", "4d9c9aaa", "64383543", "48953dbe", "89322848"]`,

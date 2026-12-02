@@ -849,7 +849,7 @@ def test_range_ones_rule_set_and_defenses_are_those_its_spec_and_lock_give(tmp_p
         "suricata",
         "lab/rules/et-open/SHA256SUMS",
         et_manifest_digest,
-        "11346, the complete set of 1 December 2026",
+        "11346",
         "emerging.rules.tar.gz",
     )
     assert et_open.repository_authored is False
