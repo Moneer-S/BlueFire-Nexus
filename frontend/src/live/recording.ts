@@ -317,8 +317,20 @@ export interface Score {
   alerted_with_lab_rules?: number;
   stopped: number;
   first_alert_seconds?: number;
+  /** Whether the attacker reached its goal. A recording written before this key says it by `goal_seconds` alone. */
+  goal_reached?: boolean;
+  /** The time to the goal. A reached goal has none when the recording's time comparison is unverified. */
   goal_seconds?: number;
   false_alerts?: number;
+}
+
+/**
+ * Whether the score says the attacker reached its goal: `goal_reached` where the
+ * recording carries it, and otherwise whether it gives a time to the goal, the
+ * one way an older recording says so. `goal_seconds` gives only the time.
+ */
+export function goalWasReached(score: Score): boolean {
+  return score.goal_reached ?? score.goal_seconds !== undefined;
 }
 
 /**
@@ -827,6 +839,8 @@ function ordinaryAndScore(holder: Fields, of = ""): void {
   const named = (key: string) => (of ? `The ${key} in the score${of}` : `The score's ${key}`);
   for (const key of ["steps", "took_effect", "alerted", "seen", "unseen", "stopped"]) number(score[key], named(key));
   for (const key of ["alerted_with_lab_rules", "first_alert_seconds", "goal_seconds", "false_alerts"]) optionalNumber(score[key], named(key));
+  if (score.goal_reached !== undefined) bool(score.goal_reached, named("goal_reached"));
+  if (score.goal_reached === false && score.goal_seconds !== undefined) fail(`${named("goal_seconds")} is set, but goal_reached says the goal was not reached.`);
 }
 
 /**

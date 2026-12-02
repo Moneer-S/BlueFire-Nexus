@@ -2,21 +2,30 @@
 
 import "./defenses.css";
 import type { Recording } from "./recording";
-import { timeOf } from "./recording";
+import { goalWasReached, timeOf } from "./recording";
 import type { Tally } from "./defenses";
 import { firstAlertWords } from "./defenses";
 import { capital, elapsed, plainMarks, plural, stepLabel, unitWord } from "./format";
 
+/**
+ * The outcome of an attack path in a line and its detail. Whether the goal was
+ * reached is the score's own answer (`goalWasReached`); `goal_seconds` gives
+ * only the time. A goal with a time is told when the screen tells it
+ * (`goalTold`). A goal reached without one, as in a recording whose time
+ * comparison is unverified, has no moment on the clock: it is told once every
+ * step has ended, and its time is said to be unverified.
+ */
 export function runOutcome(recording: Recording, real: number, goalTold: boolean, whole: boolean): { reached: boolean; lead: string; detail: string } {
   const goal = recording.score.goal_seconds;
   const final = whole && recording.source.finished !== undefined;
-  const reached = goal !== undefined && (goalTold || whole);
+  const over = recording.steps.every((step) => step.ended !== undefined && timeOf(step.ended) <= real);
+  const reached = goalWasReached(recording.score) && (whole || (goal !== undefined ? goalTold : over));
   const stopped = recording.steps.filter((step) => step.outcome === "stopped" && (whole || (step.ended !== undefined && timeOf(step.ended) <= real)));
   const stops = stopped.length === 0 ? (reached || final ? "no step stopped" : "no step stopped so far") : `${plural(stopped.length, "step")} stopped: ${stopped.map((step) => stepLabel(recording, step)).join(", ")}`;
   return {
     reached,
     lead: reached ? "The attacker reached its goal" : final ? "The attacker did not reach its goal" : "The attacker has not reached its goal",
-    detail: reached && goal !== undefined ? `${elapsed(goal)} into the run, with ${stops}` : capital(stops),
+    detail: reached ? `${goal !== undefined ? `${elapsed(goal)} into the run` : "Time unverified"}, with ${stops}` : capital(stops),
   };
 }
 

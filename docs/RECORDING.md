@@ -786,7 +786,10 @@ follows this format and its parts agree with each other:
   only on an attack path with a goal, never false beside a `goal_seconds`, and
   the same in every defense's score. A recording whose
   `source.setup.time_comparison` is `unverified`, the only value the key takes,
-  holds no `first_alert_seconds` and no `goal_seconds` in any score.
+  holds no `first_alert_seconds` and no `goal_seconds` in any score. The live
+  view takes `goal_reached` as the answer where a recording has it, and
+  `goal_seconds` only as the time: a goal reached without a time is told as
+  reached, with "Time unverified" where the time would stand.
 - What the recording says of its run as a whole holds together. A `case` has
   an id, a title and a sentence. There are at most 16 `stages` and 16 `guards`,
   each with an id of its own and a title or a name; a guard's `host` is a host
