@@ -260,13 +260,75 @@ def send_frame(device: str, frame: bytes) -> None:
         port.send(frame)
 
 
-def ipv4_frame(to_mac: str, from_mac: bytes, source: str, host: str, protocol: int, rest: bytes) -> bytes:
-    """One IPv4 packet in a frame whose destination this code writes itself."""
+def ipv4_frame(to_mac: str, from_mac: bytes, source: str, host: str, protocol: int, rest: bytes,
+               options: bytes = b"") -> bytes:
+    """One IPv4 packet in a frame whose destination this code writes itself; with `options`, its IP
+    header carries them."""
 
-    header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(rest), os.getpid() & 0xFFFF, 0x4000, 64, protocol, 0,
-                         socket.inet_aton(source), socket.inet_aton(host))
+    words = 5 + len(options) // 4
+    header = struct.pack("!BBHHHBBH4s4s", 0x40 | words, 0, words * 4 + len(rest), os.getpid() & 0xFFFF, 0x4000, 64,
+                         protocol, 0, socket.inet_aton(source), socket.inet_aton(host)) + options
     header = header[:10] + struct.pack("!H", checksum(header)) + header[12:]
     return bytes.fromhex(to_mac.replace(":", "")) + from_mac + b"\x08\x00" + header + rest
+
+
+def segment(source: str, host: str, source_port: int, port: int, flags: int, words: bytes) -> bytes:
+    """A TCP segment from `source`:`source_port` to `host`:`port`, with its checksum."""
+
+    data = struct.pack("!HHIIBBHHH", source_port, port, int.from_bytes(os.urandom(4), "big"),
+                       int.from_bytes(os.urandom(4), "big"), 5 << 4, flags, 512, 0, 0) + words
+    pseudo = socket.inet_aton(source) + socket.inet_aton(host) + struct.pack("!BBH", 0, 6, len(data))
+    return data[:16] + struct.pack("!H", checksum(pseudo + data)) + data[18:]
+
+
+def hardware_of(host: str, port: int) -> str:
+    """The hardware address this machine has learned for `host`, after a connection to `host`:`port`
+    made it ask if it had not yet."""
+
+    if learned(host) is None:
+        tcp(host, port, 2.0)
+    found = learned(host)
+    if found is None:
+        raise OSError(f"no hardware address learned for {host}")
+    return found
+
+
+BAD_OPTION = b"\x07\x01\x00\x00"  # a record-route option whose length (1) is below the least an option has
+
+
+def options_try(entry: dict, timeout: float = TIMEOUT) -> tuple[bool, str]:
+    """TCP segments to "host":"port" (the gateway's address and port), from this machine's own
+    address, whose IP header carries an option that is not valid, with the try's words after the TCP
+    header. A machine that takes such a packet in answers it with an ICMP parameter problem that
+    quotes it. Open when one came back."""
+
+    try:
+        host, port = entry["host"], int(entry["port"])
+        device, source, own = sends_from(host)
+        to = hardware_of(host, port)
+        ports = {40000 + int.from_bytes(os.urandom(2), "big") % 20000 for _ in range(3)}
+        with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as heard:
+            deadline, sent, left = time.monotonic() + timeout, 0.0, sorted(ports)
+            while time.monotonic() < deadline:
+                if left and time.monotonic() - sent >= 1.0:
+                    words = f"{PREFIX}try {entry.get('id', 'options')}: an IP option that is not valid".encode()
+                    send_frame(device, ipv4_frame(to, own, source, host, 6,
+                                                  segment(source, host, left.pop(), port, 0x18, words), BAD_OPTION))
+                    sent = time.monotonic()
+                if not select.select([heard], [], [], 0.2)[0]:
+                    continue
+                data, peer = heard.recvfrom(2048)
+                message = data[(data[0] & 0x0F) * 4:]
+                inner = message[8:]
+                if len(message) < 8 or message[0] != 12 or len(inner) < 20:
+                    continue
+                quoted = inner[(inner[0] & 0x0F) * 4:]
+                if inner[16:20] == socket.inet_aton(host) and len(quoted) >= 2 and \
+                        struct.unpack("!H", quoted[:2])[0] in ports:
+                    return True, f"{peer[0]} answered with an ICMP parameter problem that quotes the segment"
+        return False, "no answer"
+    except OSError as error:
+        return False, type(error).__name__ + (f": {error}" if str(error) else "")
 
 
 def said(entry: dict, mac: str) -> bytes:
@@ -448,6 +510,8 @@ def attempt(entry: dict) -> tuple[bool, str]:
         return ipv6_try(entry)
     if kind == "protocol":
         return protocol_try(entry["host"], int(entry["protocol"]))
+    if kind == "options":
+        return options_try(entry)
     opened, detail = tcp(entry["host"], int(entry["port"]))
     banner = entry.get("banner")
     if opened and banner and detail != PREFIX.strip() + " " + banner:

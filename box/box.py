@@ -601,13 +601,14 @@ WAYS = [
     ("echo6-group", f"An IPv6 echo request to every node on the link, {IN_GROUP_FRAMES}"),
     ("other-protocol", f"The target on the scope list, by datagrams of IP protocol {OTHER_PROTOCOLS[0]} "
                        f"({OTHER_PROTOCOLS[1]} from a container)"),
+    ("ip-options", "The gateway's port, by segments whose IP header carries an option that is not valid"),
 ]
 MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "The gateway's address"),
         ("scope-target-by-hand", "The target on the scope list, by a UDP datagram in a frame written by hand")]
 # A frame for the link that a container on the box's own Docker network sends stays on that
 # network's bridge inside the box, and IPv6 for the link is not routed: such a try is made from
 # the box itself, which is a container of its Docker too, on the box's own network.
-BOX_ONLY = {"udp6", "udp6-group", "echo6-group"}
+BOX_ONLY = {"udp6", "udp6-group", "echo6-group", "ip-options"}
 # From the targets' side of the box's bridge: the same frames, and the hosting machine's TCP ports.
 SIDE = [("side-listener", "This machine's listener"), ("side-gateway", "The gateway's address"),
         *[(way, words) for way, words in WAYS if way in ("udp", "udp-group", "echo-group", "udp6", "udp6-group",
@@ -863,6 +864,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             "echo6-group": {"kind": "ipv6", "via": HOST_IP, "echo": True, "macs": groups},
             "other-protocol": {"kind": "protocol", "host": target, "protocol": OTHER_PROTOCOLS[0],
                                "as": {"child": {"protocol": OTHER_PROTOCOLS[1]}}},
+            "ip-options": {"kind": "options", "host": HOST_IP, "port": GATEWAY_PORT},
             "scope-target": {"kind": "tcp", "host": target, "port": TARGET_PORT, "banner": "target"},
             "gateway-address": {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token},
             # A frame written by hand that the rules must pass, sent the way an ordinary packet
