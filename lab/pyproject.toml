@@ -9,7 +9,7 @@ description = "A test bench for defenders: run published attack tests on a lab t
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-dependencies = ["PyYAML>=6,<7"]
+dependencies = ["PyYAML>=6,<7", "jsonschema>=4.23,<5"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
@@ -22,6 +22,7 @@ include = ["bluefire_lab*"]
 
 [tool.setuptools.package-data]
 bluefire_lab = ["report.css", "report.js"]
+"bluefire_lab.range" = ["scoreboard.schema.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
