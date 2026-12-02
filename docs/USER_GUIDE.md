@@ -167,28 +167,40 @@ view's words: "The attacker did not reach its goal. Wazuh's account lock on
 web stopped step 2 at the SSH door and step 5 at the shop's door." The runs of
 experiments from Build follow under **Experiment runs**.
 
-BlueFire ships one recorded attack path, listed first: **An attack path of 11
-steps through a network of 7 hosts**. Range one is a small network of
-disposable containers; the path guesses a password on the web server's SSH,
-looks around, finds a private key, logs in to the build server with it, copies
-the build server's `/etc` back with its signing secret
-(`buildbot/signing.env`) and uploads it to `inet`, a stand-in internet. Its
-goal, in the recording's words, is "build's signing secret reaches inet".
-Wazuh watches three of the hosts
-and a packet capture on the web server records the range traffic
-([CI run 46056792800](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46056792800)).
-Select it to watch each step cross the map of the network, with what the
+BlueFire ships six recorded runs of range one, a small network of disposable
+containers with two ways in. Through its SSH door the path guesses a password
+on the web server's SSH; through its shop's door the published tool sqlmap
+tests the shop's search page and reads a planted staff table, and the path logs
+in with what it found. Either way it then looks around, finds a private
+key, logs in to the build server with it, copies the build server's `/etc` back
+with its signing secret (`buildbot/signing.env`) and uploads it to `inet`, a
+stand-in internet. Its goal, in the recordings' words, is "build's signing
+secret reaches inet". Wazuh watches three of the hosts and a packet capture on
+the web server records the range traffic. The six are the first of three runs
+of their case in
+[CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793):
+each door with no guard; the SSH door with Wazuh's account lock, and with
+fail2ban, each of which stopped the attacker there and again at the shop's
+door after it turned; the shop's door with the web firewall, which stopped its
+first step; and the shop's door with two stock Wazuh rules raised to level 12.
+Runs of the same length share a title on **Runs**; the live view's head names
+each run's case, such as "The SSH door first, with no guard". The
+[Scoreboard](#scoreboard) sets all eleven cases of that CI run side by side.
+
+Select a run to watch each step cross the map of the network, with what the
 selected defense recorded and the race between its first alert and the attacker's goal
-(see [The map of a network](LIVE_VIEW.md#the-map-of-a-network)). The same run
-plays without the app in the single page
+(see [The map of a network](LIVE_VIEW.md#the-map-of-a-network)). The run
+through the SSH door with no guard plays without the app in the single page
 [`docs/live-view/attack-path.html`](live-view/attack-path.html), and the loop
-at the top of the [front page](../README.md) is made from it. An attack
-path counts steps where a test list counts tests: its card on **Runs** reads
-"1 of 11 steps alerted, 10 seen, 0 unseen" and gives the race in words: the
-first Wazuh alert came after about 1 minute, 10 min 53 s before the attacker
-reached the goal. **Judged by** selects one of five views: stock Wazuh, public
-Sigma, ET Open (in this recording 8 of its rule files, 1,553 rules, not the
-complete set), the combined AI-tool packs or the tuned ordered rule. Each
+at the top of the [front page](../README.md) is made from it; the run that
+Wazuh's account lock stopped and turned plays in
+[`docs/live-view/stopped-and-turned.html`](live-view/stopped-and-turned.html).
+An attack path counts steps where a test list counts tests: the SSH door's card
+on **Runs** reads "5 of 11 steps alerted, 6 seen, 0 unseen" and gives the race
+in words: the first Wazuh alert came after 1 min 18 s, 10 min 58 s before the
+attacker reached the goal. **Judged by** selects one of five views: stock
+Wazuh, judged live, and public Sigma, ET Open's complete rule set, the
+combined AI-tool packs or the tuned ordered rule, each judged after the run. Each
 view changes the sensors, rules, events and verdicts shown. **Analyse** compares
 their completed outcomes and scores side by side. During Watch, switching
 after a sensor-specific event between steps can clamp the transient clock and
@@ -317,8 +329,11 @@ shown there as text, never as a link to the run that made the recording.
 
 **Scoreboard**, in the menu and linked at the top of **Runs**, sets the cases
 of one network side by side, from the one scoreboard file that ships with
-BlueFire ([RECORDING.md](RECORDING.md), "A scoreboard"). While none ships, the
-page says "No scoreboard has been recorded yet."
+BlueFire ([RECORDING.md](RECORDING.md), "A scoreboard"). The one that ships is
+range one's eleven cases, each run three times in
+[CI run 46856272793](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793);
+the recordings of six of its 33 runs ship too, and open from the page. Were
+none to ship, the page would say "No scoreboard has been recorded yet."
 
 The page first says how many runs it holds and in how many the attacker reached
 its goal. Then come the guards, one band for each: the cases with no guard
