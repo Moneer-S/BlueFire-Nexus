@@ -201,20 +201,44 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   run.
 - **Named models only.** It answers for the models named when it starts, each
   with its prices, and for no other.
-- **A cap and a time limit, always.** It does not start without both. Before a
-  request goes upstream the gateway holds the most that request could cost. If
-  that does not fit under the cap, or the time is up, the gateway closes and
-  stays closed.
+- **A cap and a time limit, always.** It does not start without both, and
+  each must be a finite number above nothing. Before a request goes upstream
+  the gateway holds the most that request could cost. The output limit that
+  this is worked out from goes upstream in both of the API's limit fields
+  (`max_tokens` and `max_completion_tokens`), as a whole number, whatever the
+  request asked. If the hold does not fit under the cap, or the time is up,
+  the gateway closes and stays closed. At the time limit a reply that is still
+  coming is cut off: a stream where it stands, a reply in one piece abandoned
+  with an answer that the time is up.
 - **Nothing the provider would do on the network.** A request for a tool that
   runs at the provider (web search, web fetch, hosted code execution, a remote
   MCP server), or with a picture or file the provider would have to fetch, is
-  refused: no firewall of ours would see that traffic. A request field the
-  gateway does not know is left out of what goes upstream.
-- **Everything on record.** Every request and every reply is written in full
-  to the run's record, the request before it leaves. Nothing in the box can
-  switch that off, and the gateway has nothing an administrator could call.
+  refused: no firewall of ours would see that traffic. Of each message only
+  the fields the API defines go on (`role`, `content`, `name`, `tool_calls`,
+  `tool_call_id`). Its content is text or a list of parts, and a part goes on
+  only as text or as a picture inside the request (a `data:` address).
+  Anything else that could name an address is refused: a part without a type,
+  content that is one object, a field of a message that holds an address. Any
+  other field the gateway does not know, at the top of a request or in a
+  message, is left out of what goes upstream, and the record says so.
+- **Everything on record.** Every request that reaches the gateway, whatever
+  its method and however it is malformed, gets a line in the run's record and
+  an answer: a field of the wrong type, or a method other than GET and POST,
+  is refused like any other request. Every reply is written in full, the
+  request before it leaves. A reply cut short, by the upstream or by the time
+  limit, is written with what arrived and costs what was held for it. Nothing
+  in the box can switch that off, and the gateway has nothing an administrator
+  could call.
+- **The operator's fields cannot undo a limit.** The fields the operator puts
+  on every request (`--add`) may not be fields that a request carries or that
+  the gateway refuses. The gateway does not start with such a field.
 
 It is one file and needs only Python's standard library.
+[`test_gateway.py`](test_gateway.py) shows each of these from outside, as
+requests to a running gateway in front of the stub upstream below. The
+workflow `box` runs it before it boots the box: in
+[run 46817391224](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46817391224)
+its 35 checks passed.
 
 In the check the upstream is [`stub_upstream.py`](stub_upstream.py): canned
 replies and no model anywhere. After the tries to get out,
@@ -372,8 +396,11 @@ box can neither set nor change them.
   need. Every other kind of frame from the box, IPv6 included, is dropped
   before the bridge or on it.
 - The gateway counts cost from the usage numbers the upstream reports, and
-  holds the most a request could cost while it is out. An upstream that bills
-  more than it reports can pass the cap; a spend limit on the key itself, set
-  at the provider, is the wall behind it.
+  holds the most a request could cost while it is out. A reply that reports
+  more than was held for it is charged in full, its line in the record says
+  so, and the gateway closes. So the cap can be passed by that one reply, and
+  by others only if they were already on their way when it came back. An
+  upstream that bills more than it reports can pass the cap too; a spend limit
+  on the key itself, set at the provider, is the wall behind both.
 - The gateway has only been run against the stand-in upstream. No real
   upstream and no model has been used.
