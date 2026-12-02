@@ -57,7 +57,9 @@ jobs:
   handed-over:
     name: range one, handed to the stand-in in the box
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # Building the range's images with no cached layers took 13 minutes, the run 20 and writing
+    # its recording 5 more: 40 minutes did not cover the three.
+    timeout-minutes: 55
     env:
       SPEC: lab/range/range-one.yaml
       ROUTE: ${{ inputs.route || 'shop' }}
