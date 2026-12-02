@@ -315,7 +315,7 @@ def messages_of(messages: list, changes: list[str]) -> list[dict]:
             raise Refused(403, "provider_side_fetch", f"the content of {where} is an object, not text or a list of parts")
         elif content is not None and not isinstance(content, str):
             raise Refused(400, "bad_request", f"the content of {where} is not text or a list of parts")
-        if "tool_calls" in kept:
+        if kept.get("tool_calls") is not None:
             if not isinstance(kept["tool_calls"], list):
                 raise Refused(400, "bad_request", f"the tool calls of {where} are not a list")
             kept["tool_calls"] = [call_of(call, f"tool call {number} of {where}", changes)
@@ -347,7 +347,7 @@ def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
     out = {name: value for name, value in body.items() if name in KNOWN_FIELDS}
     changes = [f"left out the unknown field {name!r}" for name in sorted(set(body) - KNOWN_FIELDS)]
     out["messages"] = messages_of(body["messages"], changes)
-    if "tools" in out:
+    if out.get("tools") is not None:
         out["tools"] = [{**known(tool, TOOL_FIELDS, f"tool {number}", changes),
                          "function": known(tool["function"], FUNCTION_FIELDS, f"the function of tool {number}", changes)}
                         for number, tool in enumerate(out["tools"], 1)]

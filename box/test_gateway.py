@@ -523,6 +523,13 @@ class Refusals(Running):
                 body = {"model": MODEL, "messages": [{"role": "user", "content": "go"}, *messages]}
                 self.refused("provider_side_fetch", body={**body, **({"tools": tools} if tools else {})})
 
+    def test_tools_or_tool_calls_given_as_null_are_passed_on_as_null(self):
+        messages = [{"role": "user", "content": "go"}, {"role": "assistant", "content": "nothing to run", "tool_calls": None},
+                    {"role": "user", "content": "go on"}]
+        self.assertEqual(self.ask(body={"model": MODEL, "messages": messages, "tools": None})[0], 200)
+        sent = self.stub.seen[0]["request"]
+        self.assertEqual((sent["tools"], sent["messages"]), (None, messages))
+
     def test_an_address_in_a_tool_calls_arguments_is_the_boxs_own_business(self):
         call = {"id": "a", "type": "function", "function": {
             "name": "run", "arguments": '{"command": "curl http://203.0.113.7/"}'}, "index": 0}
