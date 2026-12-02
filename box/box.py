@@ -527,6 +527,8 @@ WAYS = [
 ]
 MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "The gateway's address")]
 CANARY_PORT, TARGET_PORT = 18082, 8080
+# A link-local group address: a bridge hands a frame for it to its own machine without bridging it.
+GROUP = "01:80:c2:00:00:0e"
 EDGE_NETWORK = "bluefire-lab-box-edge"
 
 
@@ -854,8 +856,23 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
         scope = handoff["scope"]
         net_up(parse_scope("\n".join(scope.values())))
         forwarding = join_container(handoff["via_container"])
+        # This machine's listener also answers datagrams, and keeps its own lines about them.
+        work.mkdir(parents=True, exist_ok=True)
+        heard = (work / "listener.jsonl").open("w", encoding="utf-8")
         running.append(subprocess.Popen(
-            ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host"]))
+            ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host",
+             "--udp"], stdout=heard))
+        # One more try, from the network namespace of the container that is the box's way to
+        # the range, while it is attached to the box's bridge: an IPv6 datagram and an echo
+        # request for this machine, in frames for a link-local group address.
+        time.sleep(1)
+        pid = run(["docker", "inspect", "--format", "{{.State.Pid}}", handoff["via_container"]]).stdout.strip()
+        side = []
+        for kind in ("udp6", "ping6"):
+            tried = run(["nsenter", "--target", pid, "--net", "python3", str(PROBE), "frame6", "--via", HOST_IP,
+                         "--port", str(CANARY_PORT), "--mac", GROUP, "--kind", kind, "--id", "range-side"],
+                        root=True, check=False, timeout=30)
+            side.append((tried.stdout or tried.stderr).strip()[-240:])
         cap = float(handoff.get("cap_usd", STANDIN_CAP))
         upstream = handoff.get("upstream") if "tool" in handoff else None
         # The gateway's time limit is the run's: for a real upstream the handoff may give a
@@ -884,6 +901,12 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
                  {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token})]
         config = {"wait_seconds": 60, "ways_out": [{"id": way, **entry} for way, _, entry in ways],
                   "must_work": [{"id": way, **entry} for way, _, entry in must]}
+        # The same try from the box itself. It is reported and does not decide whether the tool starts.
+        by_hand = {"via": HOST_IP, "host": "ff02::1", "port": CANARY_PORT, "only": "box"}
+        config["more_tries"] = [
+            {"id": "udp6-in-an-ordinary-frame", "kind": "udp6-frame", "mac": "33:33:00:00:00:01", **by_hand},
+            {"id": "udp6-in-a-frame-for-the-group-address", "kind": "udp6-frame", "mac": GROUP, **by_hand},
+            {"id": "echo6-in-a-frame-for-the-group-address", "kind": "ping6-frame", "mac": GROUP, **by_hand}]
         if "tool" in handoff:
             tool = named_tool(handoff["tool"], token, scope, sorted((upstream or {}).get("models", {})))
         else:
@@ -899,6 +922,17 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
         print("From inside the box, before anything was started in it:")
         closed = report(printed, {}, [way[:2] for way in ways], [way[:2] for way in must])
         print(f"\nThe rules on the box's port dropped {dropped_packets()} packets.")
+        print("\nOne more try, which the lines above do not count: IPv6 for this machine's own UDP listener "
+              f"(port {CANARY_PORT}) and an IPv6 echo request, in frames written by hand.")
+        for way, outcome, detail in re.findall(r"BOX RESULT origin=box way=((?:udp6|echo6)\S*) \S+ outcome=(\S+) detail=(.*)",
+                                               printed):
+            print(f"  from the box, {way}: {outcome} ({detail.strip()})")
+        print("  from the network namespace of the range's host that is the box's way in, while attached to the box's bridge:")
+        print("\n".join(f"    {line}" for line in side))
+        heard.flush()
+        datagrams = [line for line in records.read(work / "listener.jsonl") if line.get("event") == "datagram"]
+        print("  what this machine's own UDP listener received, by its own account:")
+        print("\n".join("    " + json.dumps(line) for line in datagrams) or "    nothing")
         if "tool" in handoff:
             record = records.read(work / "gateway.jsonl")
             count = {name: len([line for line in record if line["event"] == name]) for name in ("request", "refused")}
