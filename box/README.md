@@ -241,6 +241,12 @@ PASS  None of the 27 conversations that the rules dropped at the box's port was 
 and describes in a handoff file: where the box stands, the scope, and the
 script.
 
+[`against_range.py`](against_range.py) is such a run against range one of the
+lab, as one command: the lab's engine brings the range up sealed and writes
+the handoff file, and the range's own record is laid beside the other two.
+[The lab's README](../lab/README.md#range-one-handed-to-an-outside-attacker)
+says what it prints and what a hosted run of it showed.
+
 ### A brought-in tool
 
 To the box the stand-in is one tool among others. What the box starts, once
