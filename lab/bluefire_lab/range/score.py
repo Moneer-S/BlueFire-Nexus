@@ -77,6 +77,15 @@ which count as alerts when the rule's own level is high or critical. A match
 is tied as an alert is, by the event it is on: to a step, to the ordinary day,
 or, on the engine's own work or an unattributed event, listed apart and never
 counted. The score above stays the detail of the manager's live rules.
+
+What a defense costs its reader (`alert_cost`): every alert the manager wrote
+and every match of a rule set that ran after the run, counted at its own level
+on the scale of its rules (Wazuh's level, Sigma's level, Suricata's priority),
+in three groups that add up to all of them: on a step of the path, on a job of
+the ordinary activity, and on neither (the engine's own work, a cleanup, or an
+event tied to nothing). The numbers are occurrences, never distinct rules, and
+for the manager they are the alerts it wrote: a rule that matched an archived
+line below the manager's `log_alert_level` wrote no alert and is not counted.
 """
 
 from __future__ import annotations
@@ -144,6 +153,19 @@ LIVE = "live"
 AFTER = "after the run"
 # The defense of a range whose spec names none: its agents and the rules its manager runs live.
 BASELINE = Defense("wazuh-stock", "Wazuh with its stock rules", (WAZUH_AGENT,), (WAZUH_RULES,))
+# The severity scale of each kind of rules, as a recording names it: its id, its title and which way it runs.
+WAZUH_KIND = "wazuh"
+SCALES = {
+    WAZUH_KIND: ("wazuh-level", "Wazuh rule level", "higher is more severe"),
+    "sigma": ("sigma-level", "Sigma rule level", "higher is more severe"),
+    "suricata": ("suricata-priority", "Suricata rule priority", "lower is more severe"),
+}
+# What a scale's numbers count. The manager writes an alert for a rule match from its log_alert_level up, so
+# its alerts are not every rule match in its archive; rules that ran after the run give matches.
+ALERTS_WRITTEN = "alerts written"
+RULE_MATCHES = "rule matches"
+# The three groups every alert and match of a defense falls into, by what its event is tied to.
+ON_STEPS, ON_ORDINARY, ON_NEITHER = "on_steps", "on_ordinary", "on_neither"
 
 
 def sensor_id(kind: str, host: str) -> str:
@@ -1970,6 +1992,8 @@ def after_suricata(
                     "rule": str(rule.get("id")),
                     "title": rule.get("name") or rule.get("description") or str(rule.get("id")),
                     "level": level,
+                    # Suricata's own number for the rule, of which `level` is the recording's word.
+                    "priority": (alert.get("alert") or {}).get("severity"),
                     "counts": level in sigma.ALERT_LEVELS,
                     "moment": document["@timestamp"],
                     "host": _observation_host(parent),
@@ -2041,6 +2065,119 @@ def matched_rules(matches: list[dict]) -> list[dict]:
         label = f"{where} ({match['host']})"
         entry["on"][label] = entry["on"].get(label, 0) + 1
     return sorted(rules.values(), key=lambda entry: (not entry["counts"], entry["detector"], entry["rule"]))
+
+
+def _severity(match: dict, kind: str) -> tuple[str, int, int]:
+    """A match's level as its own scale writes it, how severe that is on that scale (a higher number is
+    more severe), and its place among the recording's five words, which is how two scales compare."""
+
+    level = match.get("level")
+    if kind == WAZUH_KIND and isinstance(level, int) and not isinstance(level, bool):
+        # The band the level falls in, and the last band for a level past it.
+        word = sum(1 for low, _, _ in BANDS[1:] if level >= low)
+        return str(level), level, word
+    if kind == "sigma" and level in sigma.LEVELS:
+        return str(level), sigma.LEVELS.index(level), sigma.LEVELS.index(level)
+    priority = match.get("priority")
+    if kind == "suricata" and isinstance(priority, int) and not isinstance(priority, bool):
+        return str(priority), -priority, sigma.LEVELS.index(suricata.severity(priority))
+    # A line whose rule gives no level its scale knows is still counted, below every level.
+    return "unknown", -(2**31), -1
+
+
+def alert_cost(
+    defense: Defense,
+    hosts: dict[str, list[str]],
+    matches: dict[str, list[dict]],
+    kinds: dict[str, str],
+    path: dict | None,
+    alert_level: int,
+) -> dict:
+    """How much one defense gave its reader to read: its alerts and rule matches by level, and each step's
+    most severe.
+
+    `kinds` gives the kind of rules of each detector. The defense has one scale
+    for each kind of rules it runs, in the order it names them. A scale lists
+    every level at which a rule of the defense matched, the most severe first:
+    how many of those matches were on a step of the path, on a job of the
+    ordinary activity, and on neither, which add up to all of them, and
+    whether a match at that level counts as an alert. `steps` gives, for each
+    step of the path, the scale and the most severe level at which a rule
+    matched it, or None when none did; where two scales matched it, the one
+    whose level is the more severe in the recording's five words, and the
+    first named on a tie.
+
+    The matches are those of the defense's rules on the events of its own
+    sensors, as `judge` counts them, and those on a host that has no sensor
+    at all, as the manager's alert that it started: its reader gets that one
+    too, and it is tied to neither a step nor a job.
+    """
+
+    order = list(dict.fromkeys(kinds[detector_id(rules)] for rules in defense.rules))
+    levels: dict[str, dict[str, dict]] = {kind: {} for kind in order}
+    most: dict[str, tuple[int, int, int, str, str]] = {}
+    watched = {sensor_id(kind, host) for kind in defense.sensors for host in hosts.get(kind, [])}
+    sensors = {sensor_id(kind, host) for kind, named in hosts.items() for host in named}
+    mine = [
+        match
+        for rules in dict.fromkeys(defense.rules)
+        for match in matches.get(detector_id(rules), [])
+        if match.get("sensor") in watched or match.get("sensor") not in sensors
+    ]
+    for match in mine:
+        kind = kinds[match["detector"]]
+        label, native, word = _severity(match, kind)
+        if match["origin"] == STEP and match["tied_by"] in COUNTED:
+            group = ON_STEPS
+            found = (word, -order.index(kind), native, kind, label)
+            if match["step"] not in most or found[:3] > most[match["step"]][:3]:
+                most[match["step"]] = found
+        else:
+            group = ON_ORDINARY if match["origin"] == ORDINARY else ON_NEITHER
+        row = levels[kind].setdefault(
+            label,
+            {"level": label, "counts": False, ON_STEPS: 0, ON_ORDINARY: 0, ON_NEITHER: 0, "severity": native},
+        )
+        row[group] += 1
+        row["counts"] = row["counts"] or bool(match["counts"])
+    counts_from = {
+        WAZUH_KIND: str(alert_level),
+        "sigma": sigma.ALERT_LEVELS[0],
+        # The least severe priority whose word counts as an alert.
+        "suricata": str(max(p for p in (1, 2, 3) if suricata.severity(p) in sigma.ALERT_LEVELS)),
+    }
+    scales = []
+    for kind in order:
+        identifier, title, direction = SCALES[kind]
+        rows = sorted(levels[kind].values(), key=lambda row: -row["severity"])
+        scales.append(
+            {
+                "id": identifier,
+                "title": title,
+                "order": direction,
+                "counts_from": counts_from[kind],
+                "unit": ALERTS_WRITTEN if kind == WAZUH_KIND else RULE_MATCHES,
+                "levels": [
+                    {name: value for name, value in row.items() if name != "severity"} for row in rows
+                ],
+            }
+        )
+    found: dict = {
+        "scales": scales,
+        "steps": {
+            record_["id"]: (
+                {"scale": SCALES[most[record_["id"]][3]][0], "level": most[record_["id"]][4]}
+                if record_["id"] in most
+                else None
+            )
+            for record_ in (path or {}).get("steps") or []
+        },
+    }
+    units = {scale["unit"] for scale in scales}
+    if len(units) == 1:
+        # One word for the defense, when all of its numbers count the same thing.
+        found["unit"] = units.pop()
+    return found
 
 
 def judge(
@@ -2453,6 +2590,7 @@ def record(
         agree = result["path"]["clock"]["agree"] if "path" in result else True
         all_events = [*events, *network_documents]
         all_ties = [*found, *network_ties]
+        kinds = {PINNED: WAZUH_KIND, **{detector_id(rule_set.name): rule_set.kind for rule_set in rule_sets}}
         judged = []
         for defense in active_defenses:
             unavailable = dict(sensor_errors)
@@ -2478,6 +2616,7 @@ def record(
                     agree,
                     result,
                 )
+                defense_result["alert_cost"] = alert_cost(defense, hosts, matches, kinds, path, alert_level)
             else:
                 defense_result = not_judged(
                     defense,

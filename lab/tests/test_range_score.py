@@ -339,7 +339,7 @@ def scored(folder: Path) -> dict:
 def score_of(folder: Path) -> dict:
     """The manifest after scoring, for a run folder whose few lines give the clock check nothing to check.
 
-    Such a run's race is not a result, so it has no recording, and `range score` exits 1 for that.
+    Such a run's race is not a result, and its recording says that its time comparison is unverified.
     """
 
     engine.rescore(folder)
@@ -662,6 +662,31 @@ def test_the_recording_holds_the_network_the_steps_their_events_and_the_race(tmp
     assert made["score"]["false_alerts"] == 0
 
 
+def test_a_run_that_crossed_midnight_reads_its_rule_count_from_the_log_the_manager_moved(
+    tmp_path: Path,
+) -> None:
+    folder = small_run(tmp_path)
+    logs = folder / "raw" / "hosts" / "manager" / "var" / "ossec" / "logs"
+    started = (logs / "ossec.log").read_text()
+    # At midnight UTC the manager moves its log away, gzips it and starts a new one with this line alone.
+    (logs / "ossec.log").write_text(
+        "2026/11/02 00:00:10 wazuh-monitord: INFO: Starting new log after rotation.\n"
+    )
+
+    assert engine.rescore(folder) == 1
+    error = json.loads((folder / "manifest.json").read_text())["recording"]["error"]
+    assert "says how many rules it loaded" in error
+
+    moved = logs / "wazuh" / "2026" / "Nov" / "ossec-01.log.gz"
+    moved.parent.mkdir(parents=True)
+    with gzip.open(moved, "wt", encoding="utf-8") as target:
+        target.write(started)
+    scored(folder)
+
+    made = json.loads((folder / recording.FILE).read_text())
+    assert made["network"]["detectors"][0]["rules"] == 100
+
+
 def test_named_recording_uses_only_the_selected_routes_ordered_step_ids() -> None:
     spec = {
         "path": {
@@ -912,37 +937,72 @@ def test_a_first_step_timed_by_the_engines_clock_gives_no_race_and_no_recording(
     assert not (folder / recording.FILE).exists()
 
 
-def test_a_goal_step_timed_by_the_engines_clock_gives_no_goal_time_and_no_recording(tmp_path: Path) -> None:
+def unverified(folder: Path) -> tuple[dict, dict]:
+    """The manifest and the recording of a run whose race the clock check does not back as a result."""
+
+    manifest = scored(folder)
+    made = json.loads((folder / recording.FILE).read_text())
+    assert manifest["recording"] == {
+        "file": recording.FILE,
+        "error": None,
+        "steps": len(made["steps"]),
+        "events": len(made["events"]),
+        "alerts": len(made["alerts"]),
+        "time_comparison": "unverified",
+    }
+    assert made["source"]["setup"]["time_comparison"] == "unverified"
+    # No time to the first alert and none to the goal, in the top level's score or in any defense's.
+    for view in (made, *made["defenses"]):
+        assert not {"first_alert_seconds", "goal_seconds"} & set(view["score"])
+    return manifest, made
+
+
+def test_a_goal_step_timed_by_the_engines_clock_gives_no_goal_time_and_an_unverified_recording(
+    tmp_path: Path,
+) -> None:
     folder = small_run(tmp_path)
     rewrite(folder, lambda m: m["path"]["steps"][1].update(time_source="engine clock (not matched)"))
 
-    assert engine.rescore(folder) == 1
-    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest, made = unverified(folder)
 
     race = manifest["score"]["path"]["race"]
     assert "goal_seconds" not in race
     assert race["says"].startswith("not a result, the clocks are not shown to agree: first alert after")
     assert race["says"].endswith("the goal's step s03 has no times on the Docker daemon's clock")
-    assert "not a result" in manifest["recording"]["error"]
-    assert not (folder / recording.FILE).exists()
+    # The goal check passed all the same, and the recording says so without a time.
+    assert made["score"]["goal_reached"] is True
+    assert not {"started", "ended"} & set(made["steps"][1])
+    assert any(
+        "1 step (s03) had no start and end in order on the Docker daemon's clock" in note
+        for note in made["notes"]
+    )
 
 
-def test_a_race_the_clock_check_does_not_back_is_labelled_and_has_no_recording(tmp_path: Path) -> None:
+def test_a_race_the_clock_check_does_not_back_is_labelled_and_its_recording_is_unverified(
+    tmp_path: Path,
+) -> None:
     # Without its session's program start, s03 gives the clock check nothing to check.
     archive = [make() for name, (make, _) in LINES.items() if name != "a program the test started"]
     named = dict(zip([n for n in LINES if n != "a program the test started"], archive, strict=True))
     alerts = [alert_on(named["webadmin's login"], "40112", 12, "Multiple authentication failures.")]
     folder = small_run(tmp_path, archive, alerts)
 
-    assert engine.rescore(folder) == 1
-    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest, made = unverified(folder)
 
     race = manifest["score"]["path"]["race"]
     assert manifest["score"]["path"]["clock"]["agree"] is False
     assert race["result"] is False
     assert race["says"] == "not a result, the clocks are not shown to agree: alert before goal by 10.8 s"
     assert (folder / "score.md").read_text().startswith("### Path of range-one: not a result")
-    assert not (folder / recording.FILE).exists()
+    # Each step keeps its own first alert; only the comparison of the two clocks is left out.
+    assert made["steps"][0]["outcome"] == "alerted" and "first_alert" in made["steps"][0]
+    assert any(
+        note.startswith(
+            "The steps' times and the alerts' times were not shown to be on one clock: the run "
+            "holds no program start in a step's session"
+        )
+        for note in made["notes"]
+    )
 
 
 def test_a_counting_alert_whose_archived_line_is_missing_gives_no_recording(tmp_path: Path) -> None:
@@ -992,8 +1052,7 @@ def test_a_step_recorded_with_its_daemon_end_before_its_start_is_never_told_so(t
         ),
     )
 
-    assert engine.rescore(folder) == 1
-    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest, made = unverified(folder)
 
     found = manifest["score"]["path"]
     assert found["clock"]["steps on the engine's clock"] == ["s03"] and found["clock"]["agree"] is False
@@ -1002,7 +1061,7 @@ def test_a_step_recorded_with_its_daemon_end_before_its_start_is_never_told_so(t
     s03 = ecs_lines(folder, score.STEPS_FILE)[1]
     assert "start" not in s03["event"] and "end" not in s03["event"] and "duration" not in s03["event"]
     assert s03["labels"]["time_source"] == "daemon, its end before its start"
-    assert not (folder / recording.FILE).exists()
+    assert not {"started", "ended"} & set(made["steps"][1])
 
 
 def test_an_alert_the_managers_time_puts_before_its_line_counts_from_its_line(tmp_path: Path) -> None:
@@ -1661,6 +1720,8 @@ def test_the_recording_holds_each_defense_and_its_top_level_is_the_first(tmp_pat
     assert public["steps"]["s03"]["first_alert"] == match["time"]
     assert public["steps"]["s01"]["outcome"] == "seen" and "first_alert" not in public["steps"]["s01"]
     assert public["steps"]["s03"]["visibility"]["events"] == made["steps"][1]["visibility"]["events"] == 2
+    # Each says how it judged: the manager's rules ran live, the rule set over the kept events afterwards.
+    assert (stock["judged"], public["judged"]) == ("live", "after")
     assert public["score"] == {
         "steps": 2,
         "took_effect": 2,
@@ -1668,6 +1729,7 @@ def test_the_recording_holds_each_defense_and_its_top_level_is_the_first(tmp_pat
         "seen": 1,
         "unseen": 0,
         "stopped": 0,
+        "goal_reached": True,
         "first_alert_seconds": pytest.approx(20.05, abs=0.002),
         "goal_seconds": pytest.approx(20.2, abs=0.002),
         "false_alerts": 1,
@@ -1817,6 +1879,376 @@ def test_a_defense_with_live_rules_and_a_rule_set_tells_each_alert_and_match_as_
         },
     ]
     assert view["score"]["false_alerts"] == 1
+
+
+def counted(cost: dict) -> int:
+    """Every alert and match of a defense's alert cost: the three groups, over every level of every scale."""
+
+    return sum(
+        level[group]
+        for scale in cost["scales"]
+        for level in scale["levels"]
+        for group in ("on_steps", "on_ordinary", "on_neither")
+    )
+
+
+def test_each_defenses_alerts_are_counted_by_level_in_three_groups_that_add_up_to_all_of_them(
+    tmp_path: Path, monkeypatch
+) -> None:
+    archive = [make() for make, _ in LINES.values()]
+    named = dict(zip(LINES, archive, strict=True))
+    started = line("manager", T0 - 30, "wazuh-monitord", "ossec: Manager started.")
+    alerts = [
+        alert_on(
+            named["webadmin's login"], "40112", 12, "Multiple authentication failures followed by a success."
+        ),
+        alert_on(named["a failed login from attacker's address"], "5710", 5, "sshd: non-existent user"),
+        alert_on(named["the test's output file, owned by root"], "554", 5, "File added to the system."),
+        alert_on(named["a program of the cache job"], "100", 3, "A stand-in rule on the cache job."),
+        # On the engine's own check, on a line tied to nothing, and on the manager's own start, which no
+        # agent recorded: none is a step's or a job's, and each is still an alert the manager wrote.
+        alert_on(named["the engine's effect check"], "201", 3, "A stand-in rule on the engine's check."),
+        alert_on(named["a line on db long after the path"], "202", 7, "A stand-in rule on a late line."),
+        alert_on(started, "502", 3, "Wazuh server started."),
+    ]
+    folder = small_run(tmp_path, archive, alerts)
+    with_rules(folder)
+    program = matching(
+        monkeypatch,
+        [
+            ("a program the test started", HIGH),
+            ("a program of the cache job", HIGH),
+            ("a program of the cache job", LOW),
+            ("the engine's effect check", HIGH),
+            ("cron's session on web during s03", LOW),
+        ],
+    )
+
+    stock, public, *_ = judged(folder, program)["score"]["defenses"]
+
+    assert stock["alert_cost"] == {
+        "scales": [
+            {
+                "id": "wazuh-level",
+                "title": "Wazuh rule level",
+                "order": "higher is more severe",
+                "counts_from": "12",
+                "unit": "alerts written",
+                "levels": [
+                    {"level": "12", "counts": True, "on_steps": 1, "on_ordinary": 0, "on_neither": 0},
+                    {"level": "7", "counts": False, "on_steps": 0, "on_ordinary": 0, "on_neither": 1},
+                    {"level": "5", "counts": False, "on_steps": 2, "on_ordinary": 0, "on_neither": 0},
+                    {"level": "3", "counts": False, "on_steps": 0, "on_ordinary": 1, "on_neither": 2},
+                ],
+            }
+        ],
+        # The most severe level at which a rule matched each step.
+        "steps": {
+            "s01": {"scale": "wazuh-level", "level": "12"},
+            "s03": {"scale": "wazuh-level", "level": "5"},
+        },
+        "unit": "alerts written",
+    }
+    assert public["alert_cost"] == {
+        "scales": [
+            {
+                "id": "sigma-level",
+                "title": "Sigma rule level",
+                "order": "higher is more severe",
+                "counts_from": "high",
+                "unit": "rule matches",
+                "levels": [
+                    {"level": "high", "counts": True, "on_steps": 1, "on_ordinary": 1, "on_neither": 1},
+                    # A match that only falls inside a step's time span is not the step's.
+                    {"level": "low", "counts": False, "on_steps": 0, "on_ordinary": 1, "on_neither": 1},
+                ],
+            }
+        ],
+        "steps": {"s01": None, "s03": {"scale": "sigma-level", "level": "high"}},
+        "unit": "rule matches",
+    }
+    # Nothing is dropped: the groups add up to every line of the defense's alert file.
+    assert counted(stock["alert_cost"]) == len(ecs_lines(folder, score.ALERTS_FILE)) == 7
+    assert counted(public["alert_cost"]) == len(ecs_lines(folder, "alerts.sigma.ecs.ndjson")) == 5
+    # The recording carries each defense's counts as the score made them.
+    made = json.loads((folder / recording.FILE).read_text())
+    assert [view["alert_cost"] for view in made["defenses"]] == [stock["alert_cost"], public["alert_cost"]]
+
+
+def test_a_defense_with_two_kinds_of_rules_has_a_scale_for_each_and_one_most_severe_level_for_a_step() -> (
+    None
+):
+    def match(detector: str, step: str | None, **severity) -> dict:
+        return {
+            "detector": detector,
+            "sensor": "wazuh-agent-web" if detector == "host-rules" else "packet-capture-web",
+            "origin": score.STEP if step else score.ORDINARY,
+            "step": step,
+            "tied_by": "session" if step else None,
+            "counts": severity.get("level") == "high",
+            **severity,
+        }
+
+    found = score.alert_cost(
+        range_spec.Defense("both", "Both", ("wazuh-agent", "packet-capture"), ("host-rules", "packet-rules")),
+        {"wazuh-agent": ["web"], "packet-capture": ["web"]},
+        {
+            "host-rules": [
+                match("host-rules", "s01", level="medium"),
+                match("host-rules", "s02", level="low"),
+                match("host-rules", None, level="informational"),
+            ],
+            "packet-rules": [
+                match("packet-rules", "s01", level="high", priority=1),
+                match("packet-rules", "s02", level="low", priority=3),
+                match("packet-rules", None, level="medium", priority=2),
+            ],
+        },
+        {"host-rules": "sigma", "packet-rules": "suricata"},
+        {"steps": [{"id": "s01"}, {"id": "s02"}, {"id": "s03"}]},
+        12,
+    )
+
+    assert [(scale["id"], scale["order"], scale["counts_from"]) for scale in found["scales"]] == [
+        ("sigma-level", "higher is more severe", "high"),
+        ("suricata-priority", "lower is more severe", "1"),
+    ]
+    # Suricata's levels are its own priorities, the most severe first: 1, then 2, then 3.
+    assert [(level["level"], level["counts"]) for level in found["scales"][1]["levels"]] == [
+        ("1", True),
+        ("2", False),
+        ("3", False),
+    ]
+    assert found["steps"] == {
+        # Priority 1 is the recording's "high", above Sigma's medium.
+        "s01": {"scale": "suricata-priority", "level": "1"},
+        # Sigma's low and priority 3 are the same word: the scale the defense names first has it.
+        "s02": {"scale": "sigma-level", "level": "low"},
+        "s03": None,
+    }
+    assert found["unit"] == "rule matches"
+
+
+def test_a_defense_with_live_rules_and_a_rule_set_counts_each_on_its_own_scale_in_its_own_unit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    folder = small_run(tmp_path)
+    with_rules(folder)
+    text = small_spec_text()
+    both = (
+        "defenses:\n"
+        "  - {id: both, name: The stock rules and the public Sigma rules, sensors: [wazuh-agent],\n"
+        "     rules: [wazuh, sigma]}\n"
+    )
+    text = text[: text.index("  et-open:\n")] + both + text[text.index("networks:") :]
+    rewrite(folder, lambda m: m["spec"].update(text=text))
+
+    judged(folder, matching(monkeypatch, [("a program the test started", HIGH)]))
+
+    view = json.loads((folder / recording.FILE).read_text())["defenses"][0]
+    assert [(scale["id"], scale["unit"]) for scale in view["alert_cost"]["scales"]] == [
+        ("wazuh-level", "alerts written"),
+        ("sigma-level", "rule matches"),
+    ]
+    # Alerts the manager wrote and matches of rules that ran afterwards are not one kind of number, and
+    # the defense ran neither only live nor only after the run: it says neither.
+    assert "unit" not in view["alert_cost"] and "judged" not in view
+    # s03 has a Wazuh alert at level 5, which is "low", and a Sigma match at high.
+    assert view["alert_cost"]["steps"] == {
+        "s01": {"scale": "wazuh-level", "level": "12"},
+        "s03": {"scale": "sigma-level", "level": "high"},
+    }
+
+
+def turned_run(tmp_path: Path) -> Path:
+    """The small run as a case: fail2ban on web stops the SSH door at its first step, the path turns to the
+    shop's door, and both of its steps take effect."""
+
+    document = range_spec.read(turned_spec_text())
+    ssh, shop = document["path"]["routes"]
+    full = range_spec.read(RANGE_ONE.read_text(encoding="utf-8"))["path"]["routes"]
+    by_id = {step["id"]: step for step in full[0]["steps"]}
+    ssh.update(title=full[0]["title"], plain=full[0]["plain"])
+    # The SSH door had a second step planned, which the run never reached.
+    ssh["steps"].append(by_id["s03"])
+    shop.update(title=full[1]["title"], plain=full[1]["plain"])
+    folder = small_run(
+        tmp_path, [snoopy("web", T0 + 17.6, "step:t02", "uname -a", login="release-manager")], []
+    )
+    entry = {
+        "account": "root",
+        "technique": "T1110.004",
+        "guid": "4f08197a-2a8a-472d-9589-cd2895ef22ad",
+        "name": "SSH Credential Stuffing From Linux",
+    }
+    basis = "fail2ban had banned the attacker's address"
+
+    def turn(manifest: dict) -> None:
+        s01 = step_record(
+            "s01",
+            "attacker",
+            T0,
+            T0 + 1,
+            to=["web"],
+            **entry,
+            happened="blocked",
+            why=basis,
+            exit_code=255,
+            check={"result": "fail", "parts": []},
+            block={
+                "response": "fail2ban-sshd",
+                "result": "pass",
+                "basis": basis,
+                "evidence": [{"target_host": "web"}],
+                "at": "web",
+            },
+            turn={"outcome": "blocked", "to_step": "t01"},
+        )
+        t01 = step_record("t01", "attacker", T0 + 10, T0 + 12, to=["web"], **entry)
+        t02 = step_record("t02", "web", T0 + 17.5, T0 + 17.7, account="release-manager")
+        manifest["case"] = "ssh-fail2ban"
+        manifest["spec"]["text"] = yaml.safe_dump(document, sort_keys=False)
+        manifest["fail2ban"] = {
+            "id": "fail2ban-sshd",
+            "host": "web",
+            "jail": {"maxretry": 5, "findtime_seconds": 600, "bantime_seconds": 600},
+            "stock_configuration": True,
+        }
+        manifest["path"] = {
+            "route": "ssh",
+            "planned": ["s01", "t01", "t02"],
+            "steps": [s01, t01, t02],
+            "turns": [
+                {
+                    "from_step": "s01",
+                    "outcome": "blocked",
+                    "to_step": "t01",
+                    "from_route": "ssh",
+                    "to_route": "shop",
+                }
+            ],
+            "goal": {"plain": "the system's name is written down", "after": "t02", "passed": True},
+            "notes": [],
+        }
+
+    rewrite(folder, turn)
+    return folder
+
+
+def test_the_recording_says_its_case_its_stages_its_plan_its_guards_and_what_stopped_a_step(
+    tmp_path: Path,
+) -> None:
+    folder = turned_run(tmp_path)
+
+    scored(folder)
+    made = json.loads((folder / recording.FILE).read_text())
+
+    assert made["case"] == {
+        "id": "ssh-fail2ban",
+        "title": "The SSH door first, with fail2ban on web's SSH server",
+        "plain": "The SSH door was tried first, with fail2ban on web's SSH server switched on.",
+    }
+    # The stages in the order they began: the route the run started on, then the one it turned to.
+    assert made["stages"] == [
+        {
+            "id": "ssh",
+            "title": "The SSH door",
+            "plain": "Guess a password on web's SSH server, then work inward.",
+        },
+        {
+            "id": "shop",
+            "title": "The shop's door",
+            "plain": "Open the shop's search page with a published tool, then work inward.",
+        },
+    ]
+    assert made["guards"] == [
+        {
+            "id": "fail2ban-sshd",
+            "name": "fail2ban on web's SSH server",
+            "kind": "ban",
+            "host": "web",
+            "plain": "Bans an address for 10 minutes after 5 failed logins within 10 minutes. Stock settings.",
+            "stock": True,
+        }
+    ]
+    assert [(step["id"], step["stage"]) for step in made["steps"]] == [
+        ("s01", "ssh"),
+        ("t01", "shop"),
+        ("t02", "shop"),
+    ]
+    # Every step the entered stages had planned, so the one with no entry in steps was never reached.
+    assert made["plan"] == [
+        {"id": "s01", "stage": "ssh", "title": "SSH Credential Stuffing From Linux"},
+        {"id": "s03", "stage": "ssh", "title": "List OS Information"},
+        {"id": "t01", "stage": "shop", "title": "SSH Credential Stuffing From Linux"},
+        {"id": "t02", "stage": "shop", "title": "List OS Information"},
+    ]
+    assert [entry["id"] for entry in made["plan"] if entry["id"] not in {s["id"] for s in made["steps"]}] == [
+        "s03"
+    ]
+    assert made["steps"][0]["stopped_by"] == {
+        "guard": "fail2ban-sshd",
+        "at": "web",
+        "plain": "fail2ban had banned the attacker's address, and web refused the connection.",
+    }
+    assert all("stopped_by" not in step for step in made["steps"][1:])
+    assert made["score"]["goal_reached"] is True and "goal_seconds" in made["score"]
+
+
+def test_the_recording_takes_the_guards_and_their_costs_that_the_manifest_lists(tmp_path: Path) -> None:
+    folder = turned_run(tmp_path)
+    listed = {
+        "id": "fail2ban-sshd",
+        "name": "fail2ban on web's SSH server",
+        "kind": "ban",
+        "host": "web",
+        "plain": "Bans an address for ten minutes after five failed logins within ten minutes.",
+        "stock": True,
+        "cost": {
+            "plain": "5 of 23 ordinary SSH logins were refused.",
+            "ordinary": [{"what": "SSH logins from the staff machine", "tried": 23, "refused": 5}],
+        },
+    }
+    rewrite(folder, lambda m: m.update(guards=[{**listed, "engine detail": "not a recording's"}]))
+
+    scored(folder)
+    made = json.loads((folder / recording.FILE).read_text())
+
+    assert made["guards"] == [listed]
+    assert made["steps"][0]["stopped_by"]["guard"] == "fail2ban-sshd"
+
+
+@pytest.mark.app_recording_interop
+def test_app_accepts_a_recording_with_its_case_stages_plan_guards_stop_and_alert_counts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    folder = turned_run(tmp_path)
+    with_rules(folder)
+    # The one archive line of this run is t02's program start: the rule set matches it at a counting level.
+    monkeypatch.setitem(PLACE, "t02's program start", 0)
+
+    judged(folder, matching(monkeypatch, [("t02's program start", HIGH)]))
+    made = json.loads((folder / recording.FILE).read_text())
+
+    assert {"case", "stages", "guards", "plan"} <= set(made)
+    assert [view["alert_cost"]["steps"]["t02"] for view in made["defenses"]] == [
+        None,
+        {"scale": "sigma-level", "level": "high"},
+    ]
+    app_recordings = importlib.import_module("bluefire.recordings")
+    assert app_recordings.validate_recording(made) is made
+
+
+def test_range_score_names_the_case_of_a_folder_whose_run_was_given_none(tmp_path: Path) -> None:
+    folder = small_run(tmp_path)
+
+    assert engine.rescore(folder, case="Not a case") == 2
+    assert engine.rescore(folder, case="ssh-open") == 0
+
+    made = json.loads((folder / recording.FILE).read_text())
+    assert made["case"]["id"] == "ssh-open"
+    assert made["case"]["title"] == "small first, with no guard"
+    assert made["guards"] == []
 
 
 def test_without_the_rule_engine_a_defense_that_needs_it_is_not_judged_and_the_run_is_still_scored(

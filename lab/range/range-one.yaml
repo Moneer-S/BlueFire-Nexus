@@ -300,6 +300,8 @@ path:
     - {from_step: s10, outcome: blocked, to_step: t01}
   routes:
     - name: ssh
+      title: The SSH door
+      plain: "Guess a password on web's SSH server, then work inward."
       goal:
         plain: "build's signing secret reaches inet"
         after: s10
@@ -390,6 +392,8 @@ path:
            check: {upload: matching, from: "{ip:web@edge}", sha256_equals: "web:/tmp/loot.tar.gz"},
            expect: []}
     - name: shop
+      title: The shop's door
+      plain: "Open the shop's search page with a published tool, then work inward."
       goal:
         plain: "build's signing secret reaches inet"
         after: t10
