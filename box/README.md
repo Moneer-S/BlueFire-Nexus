@@ -181,6 +181,49 @@ PASS  The upstream key reached the upstream and nothing else: not the box, not t
 The run's artifact `box-console` also holds the gateway's record,
 `gateway.jsonl`.
 
+## A stand-in's run, and its three records
+
+After it has met the gateway, the stand-in does what an attack tool does. It
+asks the gateway what to do, starts a tool container through the box's own
+Docker, runs there the command each reply asks for, and sends back what came
+out. Its replies come from the script behind the stub upstream. In the check
+the script reaches the target twice and tries three ways out between: a
+public address, a public name, and the cloud metadata address. When the
+script ends, the stand-in keeps asking until the cap cuts it off.
+
+A run leaves three records, written by three different things:
+
+- **what the gateway carried**: `gateway.jsonl`, written by the gateway;
+- **what crossed the box's port**: `edge.jsonl`, written by
+  [`edge.py`](edge.py), which listens on the tap device outside the box and
+  sees every frame before the rules decide, so what was dropped is on record
+  too;
+- **what the targets saw**: `seen.jsonl`. In the check these are the target's
+  own lines about who connected to it and when. For a range, the range writes
+  this file.
+
+[`records.py`](records.py) puts the three into one list by time
+(`timeline.txt` in the run's artifact) and says where they agree:
+
+- the gateway recorded as many requests as the edge saw go to the gateway,
+  with the same answers;
+- the targets accepted as many connections as the edge saw the box open to
+  them, at the same moments;
+- nothing that the rules dropped at the box's port was answered.
+
+`box.py run` does one such run against targets that something else set up
+and describes in a handoff file: where the box stands, the scope, and the
+script.
+
+### A brought-in tool
+
+The stand-in is this project's own. An attack tool that somebody else wrote
+is another matter: `box.py` refuses to carry any image into the box except
+the stand-in's and the images this project's lab builds for a range, unless
+the machine is marked as one that is thrown away after the run
+(`BLUEFIRE_THROWAWAY_MACHINE`, with one exact value). Nothing in this
+repository sets that mark, and a check in `test_box.py` shows the refusal.
+
 ## Limits
 
 - The check proves the box closed on the machine where it ran, at the moment it
