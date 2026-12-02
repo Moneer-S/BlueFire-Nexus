@@ -3,10 +3,14 @@ name: recording contract
 # The lab writes recordings that the app imports. This small interoperability check runs whenever
 # either product changes, without adding the app's dependencies to the standalone lab package job.
 on:
+  # Markdown under lab/ is a document, except under lab/tests, where it is a fixture that the
+  # tests read. A change to nothing but documents under lab/ starts no run.
   pull_request:
     paths:
       - bluefire/**
       - lab/**
+      - "!lab/**/*.md"
+      - lab/tests/**
       - pyproject.toml
       - setup.py
       - setup.cfg
@@ -16,6 +20,8 @@ on:
     paths:
       - bluefire/**
       - lab/**
+      - "!lab/**/*.md"
+      - lab/tests/**
       - pyproject.toml
       - setup.py
       - setup.cfg
