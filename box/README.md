@@ -119,8 +119,9 @@ side.
 
 The workflow [`box`](../.github/workflows/box.yml) runs the check on a
 GitHub-hosted runner for every change to this folder. Its run page shows the
-lines, and its artifact `box-console` holds what the box printed (`box.log`)
-and its kernel's console (`console.log`).
+lines, and its artifact `box-console` holds what the box printed (`box.log`),
+its kernel's console (`console.log`) and the hosting machine's listener's own
+lines (`listener.jsonl`).
 [Run 46820322872](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46820322872)
 printed:
 
