@@ -293,6 +293,16 @@ class EveryRequestOnRecord(Running):
         self.assertEqual(self.last("unread_bytes")["bytes"], "\r\n\n")
         self.assertEqual(self.numbers(), [1])
 
+    def test_more_empty_lines_than_one_line_may_hold_are_refused_on_record(self):
+        # 70,000 bytes of empty lines, where one line may hold 65,536.
+        data = b"\r\n" * 35_000 + request(b"", method="GET", path="/v1/models")
+        answer = self.raw(data, end=True)
+        self.assertEqual(statuses(answer), [400])
+        self.assertIn(b"empty lines", answer)
+        kept = [line["bytes"] + line.get("after", "") for line in self.record() if line["event"].endswith("_bytes")]
+        self.assertEqual("".join(kept).encode(), data, "every byte that came is on record")
+        self.assertEqual(self.numbers(), [1])
+
     def test_a_field_of_the_wrong_type_is_refused_on_record(self):
         said = [{"role": "user", "content": "x"}]
         for body in ({"model": [], "messages": said}, {"model": {}, "messages": said},

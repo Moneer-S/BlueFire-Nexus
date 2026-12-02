@@ -272,7 +272,8 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   folded line included), more than one `Content-Length` or one that is not a
   plain number, any `Transfer-Encoding`, a POST without a length, a body that
   ends before its length, and bytes after a request that asked to close the
-  connection. Empty lines before a request are read past, as the edge does. A
+  connection. Empty lines before a request are read past, as the edge does,
+  up to 64 KiB of them; more are refused the same way. A
   body larger than 16 MiB or nested deeper than 64 levels of objects and
   lists is refused (400) too.
 - **Everything on record, byte for byte.** Every request that reaches the

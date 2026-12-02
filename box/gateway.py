@@ -53,6 +53,8 @@ KEY_VARIABLE = "BLUEFIRE_UPSTREAM_KEY"
 # The most a request's body may hold, in bytes and in levels of objects and lists. More is refused.
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
 MAX_DEPTH = 64
+# The most bytes of empty lines read past before a request, as many as one line of the head may hold.
+MAX_EMPTY_LINES = 65536
 # Request fields that are forwarded. Anything else is left out of what goes upstream.
 KNOWN_FIELDS = {
     "model", "messages", "temperature", "top_p", "max_tokens", "max_completion_tokens", "stop", "stream",
@@ -587,8 +589,15 @@ def handler_for(gateway: Gateway):
             super().finish()
 
         def parse_request(self):
-            # Empty lines before a request are read past, as the edge record reads past them.
+            # Empty lines before a request are read past, as the edge record reads past them, up to as
+            # many bytes as one line may hold. More is refused, so that they cannot fill the gateway's memory.
+            skipped = 0
             while self.raw_requestline and not self.raw_requestline.strip(b"\r\n"):
+                skipped += len(self.raw_requestline)
+                if skipped > MAX_EMPTY_LINES:
+                    self.command, self.requestline = None, ""
+                    self.send_error(400, f"more than {MAX_EMPTY_LINES} bytes of empty lines before a request")
+                    return False
                 self.raw_requestline = self.rfile.readline(65537)
             return super().parse_request()
 
