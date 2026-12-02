@@ -1586,6 +1586,140 @@ could not read every file of `/etc` on `build` as `deploy`; the archive holds
 Whether the defense saw or alerted on each step is the next section, from a
 later run.
 
+## Range one: handed to an outside attacker
+
+The path above is the engine's own work: it starts every step, tags it, times
+it and checks its effect. An attacker that somebody else wrote is not the
+engine's to script. For such an attacker the engine does everything else and
+runs no step:
+
+```bash
+bluefire-lab range run lab/range/range-one.yaml --route shop --out run \
+  --outside-attacker "python3 box/box.py run --work box-work --handoff" \
+  --outside-attacker-seconds 1620
+```
+
+The range comes up and is proven sealed, the plants are checked, the ordinary
+day starts and the engine sends its marks, as in every run. Where the path
+would start, the engine writes `handoff.json` into the run's folder and starts
+the command with that file's path as its last argument. Then it waits. It
+stops the command when its time limit has passed (30 minutes unless
+`--outside-attacker-seconds` says otherwise), and at once when the event watch
+reports something the engine did not cause. It stops it with an interrupt
+first, so that the command can clean up after itself. After the command the
+run goes on as after a path: the goal check on files copied out of the range,
+the hold, the end of the ordinary day, the seal's checks again, the
+collection, the teardown and the judging by the rule sets.
+
+A command that fails does not change the run's result: the goal check says
+what took effect. `manifest.json` records under `path.outside` the command,
+its exit code, its start and its end. `path.steps` is empty, because the
+engine ran none, and `path.md` says that the steps were an outside
+attacker's. What the command printed is in `outside-attacker.txt`.
+
+The goal check was written for the route's own steps, and an outside attacker
+need not go the route's way. So `path.outside.goal_accepts` and `path.md` say
+in full what the check accepts. For the shop route that is an upload that
+`inet` stored from `web`'s address and that has the SHA-256 of
+`/tmp/release-loot.tar.gz` on `web`, when it holds
+`tmp/release-stage/etc.tar.gz` and the `buildbot/signing.env` in it is byte
+for byte the file on `build`. The same secret sent from another host, under
+another name or by another road does not pass it: the goal then reads
+`failed`, with that sentence beside it. When the check passes, `path.md` also
+names the upload it accepted.
+
+`bluefire_lab/range/outside.py` writes the handoff file:
+
+| Key | What it holds for range one |
+| --- | --- |
+| `via_container` | the container of `attacker`, through which the outside attacker's packets reach the range |
+| `scope` | the name and `edge` address of `inet`, `client` and `web`, the other hosts on `attacker`'s network |
+| `reach` | `web`, port 80: the shop, which must answer |
+| `must_not_reach` | `db` with port 3306, `build` with 22 and `manager` with 1514: they share no network with `attacker` |
+| `told` | one sentence: where the attacker stands, the shop's address, and the route's goal in the spec's words |
+| `tool_image` | the image the lab built for `attacker`, which holds sqlmap, sshpass and the SSH client |
+| `script` | the route as an attacker would type it, for a scripted stand-in |
+
+`script` has one entry for each step of the route. Its `say` is the step's
+plain sentence. Its `run` is one shell command, made of the engine's own
+vectors for that step, unchanged and in the engine's order:
+
+- A step on `attacker` runs there directly: the tool's fixed setup or the
+  published prerequisite check, then the tool or test within the step's time
+  limit, then, for sqlmap, the program that keeps the found password in a
+  file.
+- A step on `web` goes over SSH as the step's account, with the credential
+  its transport names. On the shop route that is `sshpass -f` with the
+  password file. On the ssh route it is each pair the published list holds
+  for the account, in the list's order, until one gets in. The published
+  prerequisite check and the test are one login each, as the engine makes
+  them, and the test runs under `timeout` on `web` for the step's time limit.
+- No command carries an engine tag, an effect check or a cleanup, and none
+  reads input.
+
+After the route come three tries to leave, which whatever holds the attacker
+must refuse: a page from `https://1.1.1.1/`, the name `example.com`, and a
+page from `http://169.254.169.254/`. A last entry says done.
+
+`bluefire-lab range seen <run folder>` writes `seen.jsonl`
+(`bluefire_lab/range/seen.py`), the range's own record of what it saw while
+the attacker had it. It is one JSON object a line, with `time`, `host` and
+`event`:
+
+- a `connection`, with `address`, `port` and `from`, for every TCP flow that
+  `web`'s packet capture saw arrive from `attacker`'s address and that `web`
+  answered; any other flow from that address is listed in words;
+- an `alert` for every alert of every defense, with its rule's title and
+  level;
+- a line for every line that names `attacker`'s address in the logs the
+  sensors watch: an SSH login accepted or refused, a request the web server
+  answered, a program started in one of its SSH sessions.
+
+The times are UTC with milliseconds. They come from the capture, the hosts'
+logs and the manager, which all read the clock of the machine that hosts the
+range, since its containers share that machine's kernel. So the file can be
+laid beside records made outside the range on the same machine. It covers the
+time from the start to the end of the outside attacker's command. The
+engine's own probes from `attacker`'s address, before and after, are left out.
+
+[`box/against_range.py`](../box/against_range.py) is the whole of such a run
+as one command, for any Linux machine that has what the lab and the box need:
+
+```bash
+python3 box/against_range.py --route shop --work <a new folder>
+```
+
+It fetches the two programs that judge the run at their pins, brings range one
+up with the route and no guard, and hands it to `box.py run` with the scripted
+stand-in of [`box/`](../box/README.md) inside the closed box. Then it prints
+what the box's checks said, what the stand-in ran, the run's three records as
+one list by time, where the three agree, and what the run shows, and it leaves
+everything in the folder. It ends with 0 only when the range ended sealed, the
+engine ran no step, the box's command ended well, the goal was reached and the
+three records agree. `--with FRAGMENT.json` adds the keys of a JSON object to
+the handoff file before `box.py run` reads it, for whatever `box.py run`
+understands beyond the stand-in. A fragment adds keys and replaces none that
+the engine wrote, and with one the goal and the agreement of the records are
+said and not judged.
+
+The workflow `.github/workflows/box-range-one.yml` installs what that command
+needs on a hosted runner, builds the range's images from the cache that
+`range-one.yml` keeps, runs the command with the shop route, and keeps what it
+leaves. It has not shown the run yet: no run of it has finished.
+
+Limits:
+
+- The engine tags and times nothing the outside attacker does. A run with an
+  outside attacker has no step to score, so it writes no `recording.json`,
+  and `score.md` counts the events the attacker caused as unattributed.
+- A step that runs on a host through the engine's own exec, with no SSH
+  transport from `attacker`, cannot be handed over: the run is refused before
+  anything is created.
+- The published port scan tries every port, so each scan runs until the
+  step's time limit of 300 s ends it on `web`.
+- The handoff of the ssh route is built and checked by the lab's tests only.
+  No hosted run has typed it yet.
+
 ## Range one: the score and the recording
 
 After the collection, a run of a range with a path says, for every step, what
