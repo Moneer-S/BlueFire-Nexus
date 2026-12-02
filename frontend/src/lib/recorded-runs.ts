@@ -3,7 +3,9 @@
 
 import type { LiveMoment, LiveViewProps } from "../live/LiveView";
 import type { Recording } from "../live/recording";
-import { count, day, onEnvironment, plural, span, unitWord } from "../live/format";
+import { goalWasReached } from "../live/recording";
+import { count, day, elapsed, onEnvironment, plural, span, unitWord } from "../live/format";
+import { stopsSentences } from "../live/stops";
 import type { DeltaSummary, RecordingList, RecordingOrigin, RecordingSummary } from "./api";
 
 /** How often a recording that is still running is asked for again, by every page that shows one. */
@@ -106,6 +108,27 @@ export function recordedRaceWords(summary: Pick<RecordingSummary, "score" | "kin
 }
 
 /**
+ * For an attack path that says whether its attacker reached the goal, or that
+ * a guard stopped a step of: the outcome in the live view's words. "The
+ * attacker did not reach its goal. fail2ban on web's SSH server stopped step 5
+ * at the SSH door." A stop is told by its step where every stopped step is one
+ * of the path's tests, and by their number otherwise. Null for any other run.
+ */
+export function recordedOutcomeWords(summary: Pick<RecordingSummary, "score" | "kind" | "running" | "stops">): string | null {
+  if (summary.kind !== "attack path") return null;
+  const stops = summary.stops ?? [];
+  const said = summary.score.goal_reached !== undefined;
+  if (!said && stops.length === 0) return null;
+  const goal = summary.score.goal_seconds;
+  const reached = goal !== undefined ? `The attacker reached its goal, ${elapsed(goal)} into the run. ` : "The attacker reached its goal. Time unverified. ";
+  const lead = !said ? "" : goalWasReached(summary.score) ? reached : summary.running ? "The attacker has not reached its goal. " : "The attacker did not reach its goal. ";
+  if (stops.length === 0) return `${lead}${summary.running ? "No step stopped so far." : "No step was stopped."}`;
+  if (stops.some((stop) => stop.test === undefined)) return `${lead}${plural(stops.length, "step")} ${stops.length === 1 ? "was" : "were"} stopped.`;
+  const told = stops.map((stop) => ({ label: `step ${stop.test}`, guard: stop.guard === undefined ? null : { id: stop.guard, name: stop.guard }, stage: stop.stage === undefined ? null : { title: stop.stage } }));
+  return `${lead}${stopsSentences(told).join(" ")}`;
+}
+
+/**
  * The list with this recording's entry as `summary` gives it, or null when the
  * list does not hold it. A recorded run's page that has a newer answer about
  * its run puts it in the list, so the list does not show an older version.
@@ -149,9 +172,15 @@ export function loopTurns(pairs: readonly DeltaSummary[]): DeltaSummary[] {
  * addresses after the `#`. A page someone has just left keeps its old location
  * from the router until the next page has rendered, which takes a while on a
  * busy machine, so a page that writes its address later asks the browser.
+ * With `search`, the address must also still hold that query, as
+ * URLSearchParams writes one: an address someone set since holds another, and
+ * the router may not have told the page of it yet.
  */
-export function addressShows(pathname: string): boolean {
-  return (window.location.hash.slice(1).split("?")[0] ?? "") === pathname;
+export function addressShows(pathname: string, search?: string): boolean {
+  const address = window.location.hash.slice(1);
+  const mark = address.indexOf("?");
+  if ((mark < 0 ? address : address.slice(0, mark)) !== pathname) return false;
+  return search === undefined || new URLSearchParams(mark < 0 ? "" : address.slice(mark + 1)).toString() === search;
 }
 
 /** Where to open the live view, from the page's address: ?step=<id>&at=<0..1>&paused=1&mode=watch|analyse&select=<id>. */

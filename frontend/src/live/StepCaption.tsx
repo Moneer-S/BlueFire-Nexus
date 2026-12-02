@@ -8,6 +8,7 @@ import { FreeText } from "./FreeText";
 import type { StepMoment } from "./moment";
 import { refusalOf } from "./EventLog";
 import { fixHint, groupMatches } from "./analyse";
+import { guardOf, inSentence, stageOf, turnedFrom, turnSentence } from "./stops";
 
 interface StepCaptionProps {
   recording: Recording;
@@ -38,8 +39,18 @@ function Kicker({ recording, step }: { recording: Recording; step: Step }) {
   const hint = step.role === "canary" ? "a step the defenses are known to catch" : step.role === "control" ? "a step that must raise no alert" : "";
   // A step that is not a test says first what it is, by its name; a test's name is in the chip at the end.
   const progress = `${recording.steps.indexOf(step) + 1} of ${recording.steps.length} steps`;
+  // The stage the step belongs to and, on the first step after a turn, the stop the attacker turned away from.
+  const stage = stageOf(recording, step.stage);
+  const from = turnedFrom(recording, step);
   return (
     <div className="lv-kicker">
+      {stage ? (
+        <span className="lv-stage-chip" title={stage.plain}>
+          {stage.title}
+        </span>
+      ) : null}
+      {from ? <span className="lv-kicker-turn">{`The attacker turned here after ${from.label} was stopped${from.stage ? ` at ${inSentence(from.stage.title)}` : ""}.`}</span> : null}
+      {stage ? <i className="lv-sep" /> : null}
       {step.role === "test" ? null : (
         <>
           <span className="lv-role" title={progress}>
@@ -81,7 +92,7 @@ function noAlertYet(step: Step, stood: Outcome, total: number): string | null {
  * the alert it is told by: the step's first counting alert in playback's
  * firing order, once it has fired.
  */
-function why(step: Step, stood: Outcome, first: Alert | null, heard: readonly Alert[], total: number, now: Outcome = stood) {
+function why(recording: Recording, step: Step, stood: Outcome, first: Alert | null, heard: readonly Alert[], total: number, now: Outcome = stood) {
   // Once the alert raised after the step has fired, the sentence names it, as the engine, the log and the score do.
   if (now === "alerted" && stood !== "alerted" && first) {
     return (
@@ -104,18 +115,22 @@ function why(step: Step, stood: Outcome, first: Alert | null, heard: readonly Al
   if (step.outcome === "seen") return <>{seenWords(step.visibility.events ?? total, heard)}</>;
   if (step.outcome === "unseen") return <>{capital(unseenWords(step))}.</>;
   if (step.outcome === "stopped") {
-    return (
-      <>
-        {step.defense ? <>Hardening change: <b>{step.defense.title}</b>.</> : <>{sentence(step.happened.basis)}.</>}
-        {step.turn ? <> The path continued at <code>{step.turn.to_step}</code>.</> : null}
-      </>
-    );
+    const guard = guardOf(recording, step);
+    // The guard is named first, then what it did in its own plain words; a recording that names no guard gives its basis.
+    if (guard && step.stopped_by) {
+      return (
+        <>
+          <b>{guard.name}</b> stopped this step. {step.stopped_by.plain}
+        </>
+      );
+    }
+    return <>{step.defense ? <>Hardening change: <b>{step.defense.title}</b>.</> : <>{sentence(step.happened.basis)}.</>}</>;
   }
   return <>{sentence(step.happened.basis)}.</>;
 }
 
 /** The same reason as `why`, as plain text for a screen reader. */
-function whyText(step: Step, stood: Outcome, first: Alert | null, heard: readonly Alert[], total: number, now: Outcome = stood): string {
+function whyText(recording: Recording, step: Step, stood: Outcome, first: Alert | null, heard: readonly Alert[], total: number, now: Outcome = stood): string {
   if (now === "alerted" && stood !== "alerted" && first) return `${titleInSentence(first.rule.title)} (${first.rule.level}) matched an event of this step, ${raisedAfterStep(first, step) ?? "raised after the step ended"}.`;
   const yet = noAlertYet(step, stood, total);
   if (yet !== null) return yet;
@@ -125,8 +140,10 @@ function whyText(step: Step, stood: Outcome, first: Alert | null, heard: readonl
   if (step.outcome === "seen") return seenWords(step.visibility.events ?? total, heard);
   if (step.outcome === "unseen") return `${capital(unseenWords(step))}.`;
   if (step.outcome === "stopped") {
-    const stopped = step.defense ? `Hardening change: ${step.defense.title}.` : `${sentence(step.happened.basis)}.`;
-    return step.turn ? `${stopped} The path continued at ${step.turn.to_step}.` : stopped;
+    const guard = guardOf(recording, step);
+    const stopped = guard && step.stopped_by ? `${guard.name} stopped this step.${step.stopped_by.plain ? ` ${step.stopped_by.plain}` : ""}` : step.defense ? `Hardening change: ${step.defense.title}.` : `${sentence(step.happened.basis)}.`;
+    const turn = turnSentence(recording, step);
+    return turn ? `${stopped} ${turn}` : stopped;
   }
   return `${sentence(step.happened.basis)}.`;
 }
@@ -195,7 +212,7 @@ function StepCaptionView({ recording, moment, total, onFix, quiet, onLoseFocus, 
   // One live region for the whole life of the caption: a region that is added already filled is often not read.
   // A hardened rerun the change did not stop is told with its change too, as the pair on screen names it.
   const change = step ? changeNotStopped(step) : null;
-  const announcement = !moment || !step || !outcome ? "" : revealed ? `${capital(outcomeWords(outcome))}: ${whyText(step, moment.stood, moment.named, moment.heard, total, outcome)}${change !== null ? ` Hardening change: ${change}.` : ""}` : quiet ? "" : `${capital(stepLabel(recording, step))}: ${plainMarks(step.plain ?? step.title)}`;
+  const announcement = !moment || !step || !outcome ? "" : revealed ? `${capital(outcomeWords(outcome))}: ${whyText(recording, step, moment.stood, moment.named, moment.heard, total, outcome)}${change !== null ? ` Hardening change: ${change}.` : ""}` : quiet ? "" : `${capital(stepLabel(recording, step))}: ${plainMarks(step.plain ?? step.title)}`;
   const live = (
     <div className="lv-sr" aria-live="polite" aria-atomic="true">
       {announcement}
@@ -223,6 +240,7 @@ function StepCaptionView({ recording, moment, total, onFix, quiet, onLoseFocus, 
   const labAlert = step.outcome !== "alerted" && step.outcome_with_lab_rules === "alerted" ? moment.namedLab : null;
   const first = outcome === "alerted" ? moment.named : null;
   const falseAlerts = first ? ordinaryAlertEvents(recording, first.rule.title) : 0;
+  const turn = step.outcome === "stopped" ? turnSentence(recording, step) : null;
   return (
     <section
       className="lv-caption"
@@ -247,7 +265,7 @@ function StepCaptionView({ recording, moment, total, onFix, quiet, onLoseFocus, 
       <div className="lv-caption-out">
         <div className={`lv-verdict${moment.revealed ? "" : " is-hidden"}`}>
           <span className={`lv-word is-${outcomeClass(outcome)}`}>{outcome}</span>
-          <span className="lv-why">{why(step, moment.stood, moment.named, moment.heard, total, outcome)}</span>
+          <span className="lv-why">{why(recording, step, moment.stood, moment.named, moment.heard, total, outcome)}</span>
           {fixable ? (
             <button
               type="button"
@@ -265,6 +283,8 @@ function StepCaptionView({ recording, moment, total, onFix, quiet, onLoseFocus, 
           ) : null}
         </div>
         <div className={`lv-after${moment.revealed ? "" : " is-hidden"}`}>
+          {/* A stop that turned the run says where the attacker went next, by the next stage's name. */}
+          {turn ? <div className="lv-turnnote">{turn}</div> : null}
           {first && falseAlerts > 0 ? (
             <div className="lv-falsenote">
               The same rule also alerted on {plural(falseAlerts, "event")} of ordinary activity, outside every step.

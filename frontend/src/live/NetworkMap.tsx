@@ -4,12 +4,14 @@
 import { memo, useEffect, useId, useMemo } from "react";
 import type { ReactNode } from "react";
 import { useSize } from "./useSize";
-import type { Alert, Host, Network, Recording, Sensor } from "./recording";
+import type { Alert, Guard, Host, Network, Recording, Sensor, Stage, Step } from "./recording";
+import { costSaid, guardKind, guardsOf, hopInto, stageOf, stoppedAt, stopsOf } from "./stops";
+import type { Stop } from "./stops";
 import { DefenseSideHead, DefenseSideRows } from "./DefenseSide";
 import type { MapJudges } from "./DefenseSide";
 import { alertMoment, eventsByStep } from "./recording";
-import { badgeBoxOf, curvePath, ENGINE_EDGE, layoutNetwork, leastHeights, linkBetween, markAlertedHosts, markBadgedHosts, markGoalHost, pointOn, roleParts, SENSOR_NAME_LARGE, sharedSensorName, SILENCE_WORDS, travelPath, ZONE_RADIUS, zoneSaid } from "./networkLayout";
-import type { Box, Curve, HostNode, LinkLine, NetworkLayout, Point } from "./networkLayout";
+import { curvePath, ENGINE_EDGE, hintStops, layoutNetwork, leastHeights, linkBetween, markAlertedHosts, markBadgedHosts, markGoalHost, pointOn, roleParts, SENSOR_NAME_LARGE, sharedSensorName, SILENCE_WORDS, stopPlaces, travelPath, ZONE_RADIUS, zoneSaid } from "./networkLayout";
+import type { Box, Curve, DoorPlace, GuardPlace, HostNode, NetworkLayout, Point, StopAsk, StopPlaces } from "./networkLayout";
 import { capital, detectorParts, elapsed, kindRank, matchKind, plainMarks, plural, raisedAfterStep, sensorShortName, stepLabel, testNumbers, unseenWords } from "./format";
 import type { MatchKind } from "./format";
 import { FreeText } from "./FreeText";
@@ -60,6 +62,8 @@ interface NetworkMapProps {
   stage?: { network: Network; alerts: readonly Alert[] };
   /** The defenses as the map's defense side lists them (the design round's direction c). */
   judges?: MapJudges;
+  /** True once the run has ended on screen: what a guard cost ordinary work, measured over the whole run, is told from then. */
+  runOver?: boolean;
 }
 
 /** The tints of the networks a map tells as zones, in the order their names first appear. */
@@ -387,14 +391,16 @@ interface MapViewProps extends NetworkMapProps {
   scale: number;
 }
 
-function MapView({ recording, layout, moment, speed, seek, colours, labDetectors, arrival, box, scale, goalHost = null, raised = [], firstAlert = null, goalTime = null, runStart, stage, judges }: MapViewProps) {
+function MapView({ recording, layout, moment, speed, seek, colours, labDetectors, arrival, box, scale, goalHost = null, raised = [], firstAlert = null, goalTime = null, runStart, stage, judges, runOver = false }: MapViewProps) {
   const step = moment?.step ?? null;
   // Of a run judged by several defenses, the sensors the chosen one records with: any other on the map is drawn unlit.
   const lit = useMemo(() => (stage ? new Set(recording.network.sensors.map((sensor) => sensor.id)) : null), [stage, recording]);
   const isOff = (sensorId: string): boolean => lit !== null && !lit.has(sensorId);
   const unseen = moment !== null && moment.revealed && moment.outcome === "unseen";
   const stopped = moment !== null && moment.revealed && moment.outcome === "stopped";
-  const currentHost = step?.host ?? null;
+  // A step a guard stopped is told at the host it was stopped at: it never reached its own.
+  const stopOnScreen = useMemo(() => (step && step.outcome === "stopped" && step.stopped_by ? (stopsOf(recording).find((item) => item.step === step) ?? null) : null), [recording, step]);
+  const currentHost = stopOnScreen?.at ?? step?.host ?? null;
   // Every sensor that recorded the step, on whatever host it runs: each shows its count, so the counts add up to the step's events.
   const byStep = useMemo(() => eventsByStep(recording), [recording]);
   const stepId = step?.id;
@@ -480,19 +486,28 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
 
   const lights = moment && moment.running && !unseen ? lightsOf(layout, moment, arrival) : [];
   const hostNode = layout.hosts.find((node) => node.host.id === currentHost) ?? null;
-  const fromNode = step?.from ? (layout.hosts.find((node) => node.host.id === step.from) ?? null) : null;
+  // The doors: each stage's hops between a pair of hosts as a line of its own, and on each the steps a guard stopped at its end.
+  const stepIndex = moment ? moment.segment.index : -1;
+  // Their lines and words, each guard's arc and tag and each stop's card are placed by the layout, once for the whole run.
+  const places = useMemo(() => stopPlaces(layout), [layout]);
+  const doors = useMemo(() => (places ? doorsOf(recording, places, stepIndex) : []), [recording, places, stepIndex]);
+  const cardBox = stopOnScreen && places ? (places.cards.get(stopOnScreen.at) ?? null) : null;
+  const doorOnScreen = doors.find((door) => door.age === 0 && door.steps.some((item) => item.index === stepIndex)) ?? null;
+  // The step on screen was stopped at its door once its clock reached its recorded end: from then its line ends at the door.
+  const shutNow = doorOnScreen !== null && stopOnScreen !== null && moment !== null && moment.ended;
+  const fromId = doorOnScreen?.from ?? step?.from;
+  const fromNode = fromId ? (layout.hosts.find((node) => node.host.id === fromId) ?? null) : null;
+  // The guards, each at its host: quiet until it stops a step, and marked from then on.
+  const guards = useMemo(() => guardsOf(recording), [recording]);
+  const actedBy = (guard: Guard): boolean => stopsOf(recording).some((stop) => stop.guard === guard && (recording.steps.indexOf(stop.step) < stepIndex || (stop.step === step && moment !== null && moment.ended)));
   const sinceStart = moment ? moment.now - moment.segment.bodyStart : -1;
   const alerted = moment !== null && moment.revealed && moment.outcome === "alerted";
   // Where the map lists the defenses, the head of the defense's side names the one that judges.
   const ownHead = judges !== undefined && layout.defenseSide !== null;
   const heads = useMemo(() => headsOf(recording, layout, ownHead), [recording, layout, ownHead]);
   // The way the attacker came: the links the steps before this one crossed, and the one this step crosses.
-  const stepIndex = moment ? moment.segment.index : -1;
   const trail = useMemo(() => crossedBefore(recording, stepIndex), [recording, stepIndex]);
-  const crossing = step?.from ? linkBetween(layout, step.from, step.host) : null;
-  // Each hop the steps so far made, once a pair of hosts, the way the latest of them went, with the numbers of the steps
-  // that crossed it and how many steps ago the last of them did: older hops are fainter, so the map tells the order.
-  const hops = useMemo(() => (layout.single ? [] : hopsOf(recording, layout, stepIndex)), [recording, stepIndex, layout]);
+  const crossing = layout.single ? (step?.from ? linkBetween(layout, step.from, step.host) : null) : doorOnScreen ? { line: null, curve: doorOnScreen.place.curve } : null;
   const arrowId = `lv-arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const goalNode = goalHost === null ? null : (layout.hosts.find((node) => node.host.id === goalHost) ?? null);
   const defenseNote = useMemo(() => (layout.defenseSide ? defenseWords(recording) : null), [recording, layout.defenseSide]);
@@ -508,7 +523,7 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
 
   return (
     <div
-      className={`lv-map${unseen ? " is-hush" : ""}${step?.outcome === "stopped" ? " is-calm" : ""}${layout.single ? " is-single" : " is-many"}${layout.least > 0 ? " is-tall" : ""}`}
+      className={`lv-map${unseen ? " is-hush" : ""}${step?.outcome === "stopped" ? " is-calm" : ""}${layout.single ? " is-single" : " is-many"}`}
       // The map fills its box, or, when it needs more room than the box gives, keeps its own size and the box scrolls.
       // A network, laid out at a width a little under its box's, stands in the middle of it.
       style={
@@ -568,10 +583,33 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
               </marker>
             </defs>
             {/* The way the attacker came, quiet, each hop pointing where it went and fainter the longer ago it ran; then the hop of the step on screen, the one line that glows. */}
-            {hops.map((hop, index) => (crossing?.line === hop.line ? null : <path key={`hop-${index}`} className="lv-link is-trail" style={{ opacity: hopFade(hop.age) }} d={curvePath(hop.curve)} markerEnd={`url(#${arrowId}-trail)`} />))}
-            {crossing ? <path className="lv-link is-used" d={curvePath(crossing.curve)} markerEnd={`url(#${arrowId}-used)`} /> : null}
+            {doors.map((door, index) => {
+              if (door === doorOnScreen) return null;
+              // A door only stopped steps came to was never passed: its line ends at the door, with no arrow into the host.
+              const passed = door.steps.some((item) => !item.stopped);
+              return <path key={`door-${index}`} className="lv-link is-trail" style={{ opacity: hopFade(door.age) }} d={curvePath(passed ? door.place.curve : curveUpTo(door.place.curve, door.place.gate))} markerEnd={passed ? `url(#${arrowId}-trail)` : undefined} />;
+            })}
+            {doorOnScreen ? shutNow ? <path className="lv-link is-used is-shut" d={curvePath(curveUpTo(doorOnScreen.place.curve, doorOnScreen.place.gate))} /> : <path className="lv-link is-used" d={curvePath(doorOnScreen.place.curve)} markerEnd={`url(#${arrowId}-used)`} /> : null}
             {/* A step that stays on its host lights a mark on it while it runs: the attack acts there. */}
-            {hostNode && step && (!step.from || step.from === step.host) && moment?.running ? <path className="lv-loop" d={loopPath(hostNode)} markerEnd={`url(#${arrowId}-used)`} /> : null}
+            {hostNode && step && !doorOnScreen && (!step.from || step.from === step.host) && moment?.running ? <path className="lv-loop" d={loopPath(hostNode)} markerEnd={`url(#${arrowId}-used)`} /> : null}
+            {/* Each guard at its host: an arc before the doors that lead to it, quiet until it stops a step. */}
+            {guards.map((guard) => {
+              const node = layout.hosts.find((item) => item.host.id === guard.host);
+              const place = places?.guards.get(guard.id);
+              if (!node || !place) return null;
+              const shutting = stopOnScreen?.guard === guard && shutNow;
+              return <path key={`collar-${guard.id}`} className={`lv-collar${actedBy(guard) ? " is-acted" : ""}${shutting ? " is-shutting" : ""}`} d={arcPath(node, place)} />;
+            })}
+            {/* A door a guard shut: a bar across its line where it meets the guard's arc. */}
+            {doors.map((door, index) => {
+              const shut = door.steps.some((item) => item.stopped && (item.index < stepIndex || shutNow));
+              if (!shut) return null;
+              const on = pointOn(door.place.curve, door.place.gate);
+              const ahead = pointOn(door.place.curve, Math.min(1, door.place.gate + 0.02));
+              const length = Math.hypot(ahead.x - on.x, ahead.y - on.y) || 1;
+              const across = { x: (-(ahead.y - on.y) / length) * 11, y: ((ahead.x - on.x) / length) * 11 };
+              return <line key={`shut-${index}`} className={`lv-shut${door === doorOnScreen && shutNow ? " is-now" : ""}`} x1={on.x - across.x} y1={on.y - across.y} x2={on.x + across.x} y2={on.y + across.y} />;
+            })}
           </>
         )}
         {layout.sensors.map((node) => {
@@ -668,18 +706,65 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
       <div className="lv-labels">
         {heads}
         {ownHead && judges && layout.defenseSide ? <DefenseSideHead judges={judges} left={layout.detectorsHeadX} width={layout.defenseSide.box[2] - 16 - layout.detectorsHeadX} /> : null}
-        {judges && layout.defenseSide?.rows ? <DefenseSideRows judges={judges} box={layout.defenseSide.rows} mapHeight={layout.height} /> : null}
+        {judges && layout.defenseSide?.rows ? <DefenseSideRows judges={judges} box={layout.defenseSide.rows} limit={layout.defenseSide.limit ?? null} mapHeight={layout.height} /> : null}
         {layout.defenseSide?.note && defenseNote ? (
           <div className="lv-defense-note" style={{ left: layout.defenseSide.note.x, top: layout.defenseSide.note.y, width: layout.defenseSide.noteWidth }} title={defenseNote}>
             <i className="lv-agent-dot" aria-hidden="true" />
             {defenseNote}
           </div>
         ) : null}
-        {hops.map((hop, index) => (
-          <div key={`hop-number-${index}`} className={`lv-hop-number${hop.age === 0 ? " is-current" : ""}`} style={{ left: hop.label.x, top: hop.label.y, opacity: Math.max(0.75, hopFade(hop.age)) }} title={hop.words}>
-            {hop.numbers}
+        {doors.map((door, index) => (
+          <div key={`hop-number-${index}`} className={`lv-hop-number${door.age === 0 ? " is-current" : ""}`} style={{ left: door.place.numbers.x, top: door.place.numbers.y, opacity: Math.max(0.75, hopFade(door.age)) }} title={doorWords(recording, door)}>
+            {door.steps.map((item, at) => (
+              <span key={at}>
+                {at > 0 ? " · " : ""}
+                {/* A step stopped at the door keeps its number, in the colour of a stop. */}
+                <span className={item.stopped && (item.index < stepIndex || shutNow) ? "is-stopped" : undefined}>{item.number}</span>
+              </span>
+            ))}
           </div>
         ))}
+        {/* A stage's name stands once, on its way in. */}
+        {doors.map((door, index) =>
+          door.place.title && door.stage ? (
+            <div key={`door-title-${index}`} className={`lv-door-title${door.age === 0 ? " is-current" : ""}`} style={{ left: door.place.title.x, top: door.place.title.y }} title={door.stage.plain}>
+              {door.stage.title}
+            </div>
+          ) : null,
+        )}
+        {/* Each guard is named at its host from the first moment to the last, beside the card of a stop there; its detail says what it does. */}
+        {guards.map((guard) => {
+          const place = places?.guards.get(guard.id);
+          if (!place) return null;
+          return (
+            <div key={`guard-${guard.id}`} className={`lv-guard-tag${actedBy(guard) ? " is-acted" : ""}`} style={{ left: place.tag[0], top: place.tag[1], width: place.tag[2] - place.tag[0], height: place.tag[3] - place.tag[1] }} tabIndex={0}>
+              <GuardGlyph kind={guard.kind} />
+              {guardKind(guard.kind)}
+              <div className="lv-guard-detail" role="tooltip">
+                <b>{guard.name}</b>
+                <span>{guard.plain}</span>
+              </div>
+            </div>
+          );
+        })}
+        {/* The stop, told where it happened: the host, the guard by name, and the guard's own plain words. */}
+        {stopped && stopOnScreen && hostNode && cardBox ? (
+          // Above its host the card stands on its foot and grows upward; anywhere else it hangs from its top.
+          <div className="lv-stop-card" style={{ left: cardBox[0], width: cardBox[2] - cardBox[0], ...(cardBox[3] <= hostNode.y ? { bottom: layout.height - cardBox[3] } : { top: cardBox[1] }) }}>
+            <div className="lv-stop-head">
+              <span>Stopped</span> at {hostNode.host.name} by <b>{stopOnScreen.guard?.name ?? "a guard the recording does not name"}</b>
+            </div>
+            {stopOnScreen.plain ? <p>{stopOnScreen.plain}</p> : null}
+            {/* What the guard cost ordinary work is measured over the whole run: the card says it once the run is over, and nothing of it before. */}
+            {runOver && stopOnScreen.guard ? (
+              <p className="lv-stop-cost">
+                <i>What it cost ordinary work</i>
+                {costSaid(stopOnScreen.guard)}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
         {layout.links.map((line, index) =>
           line.link.label && line.told && line.zone === null ? (
             <div key={`label-${index}`} className="lv-link-label" style={{ left: line.label.x, top: line.label.y }}>
@@ -702,6 +787,8 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
             single={layout.single}
             commandLines={layout.commandLines}
             moment={node.host.id === currentHost ? moment : null}
+            // Once the stop is told, its card stands where the badge stood, and says the word itself.
+            noBadge={stopped && stopOnScreen !== null && cardBox !== null && node.host.id === currentHost}
             goal={goalNode === node}
             sensors={recording.network.sensors.filter((sensor) => sensor.host === node.host.id)}
             map={layout}
@@ -841,6 +928,31 @@ interface HostLabelProps {
    * host recorded of the step, each on a line of its own under the role, by its kind and in its colour.
    */
   counts?: { word: string; count: number; rgb: string }[];
+  /** True when the stop's card stands in the badge's place. */
+  noBadge?: boolean;
+}
+
+/** A guard's mark by its kind: a padlock for a lock, a barred circle for a ban, a wall for a firewall, a shield for any other. */
+export function GuardGlyph({ kind }: { kind: string | undefined }) {
+  return (
+    <svg className="lv-guard-glyph" viewBox="0 0 12 12" aria-hidden="true">
+      {kind === "lock" ? (
+        <>
+          <rect x="2.5" y="5.5" width="7" height="5" rx="1" />
+          <path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" />
+        </>
+      ) : kind === "ban" ? (
+        <>
+          <circle cx="6" cy="6" r="4.3" />
+          <path d="M3 9 9 3" />
+        </>
+      ) : kind === "firewall" ? (
+        <path d="M1.5 2.5h9v7h-9zM1.5 6h9M6 2.5V6M3.8 6v3.5M8.2 6v3.5" />
+      ) : (
+        <path d="M6 1.5 10 3v3c0 2.4-1.7 4-4 4.6C3.7 10 2 8.4 2 6V3z" />
+      )}
+    </svg>
+  );
 }
 
 /** A sensor's kind in a word, for its count under its host: "agent" of "Wazuh agent 4.14.10", "packets" of "Packets (placeholder)". */
@@ -865,7 +977,7 @@ const BADGE_TITLES: Partial<Record<string, string>> = {
   running: "The step is running on this host",
   "took effect": "The step did what it set out to do: its own check of its effect passed",
   "no effect": "The step ran, and its own check found it had no effect",
-  stopped: "A hardening change stopped the step",
+  stopped: "The step was stopped: it did not take effect",
   "goal reached": "The attack path reached its goal on this host",
 };
 
@@ -875,10 +987,10 @@ const DETAIL_MARGIN = 8;
 /** The width of a host's words on a map of one host, as the map's style says. */
 const SINGLE_LABEL = 340;
 
-function HostLabel({ node, single, commandLines, moment, sensors, map, goal = false, count = null, countedName = null, keptOnly = false, alert = null, networks = "", goalTime = null, counts }: HostLabelProps) {
+function HostLabel({ node, single, commandLines, moment, sensors, map, goal = false, count = null, countedName = null, keptOnly = false, alert = null, networks = "", goalTime = null, counts, noBadge = false }: HostLabelProps) {
   const host = node.host;
   const sensorsWords = sensors.map((sensor) => `${sensor.name}: records ${sensor.records}`).join("\n");
-  const told = badgeOf(moment);
+  const told = noBadge ? null : badgeOf(moment);
   // The badge says what the step did, on one host or many; an alert raised on the host is its chip under its words.
   const badge = goal && moment?.running ? { text: "goal reached", className: "is-goal" } : told;
   // A sensor named once in the head is told by its kind beside its count: "agent · 513 events". The word is the counted sensor's own.
@@ -986,113 +1098,142 @@ function pairKey(a: string, b: string): string {
   return a < b ? `${a}\n${b}` : `${b}\n${a}`;
 }
 
-/** A hop of the attack's path on a network: a drawn link the steps crossed, the way the latest of them went. */
-export interface Hop {
-  line: LinkLine;
-  curve: Curve;
-  /** The numbers of the steps that crossed it, in order: "5 · 9". */
-  numbers: string;
-  /** How many steps before the one on screen the latest of them ran: 0 when the step on screen crosses it. */
+/**
+ * A door: the hops of one stage from one host to another, drawn as a line of its own, so two ways in to one host are
+ * two lines, and a hop back the other way is a line of its own beside the first. A step a guard stopped is on the door
+ * it tried, though it never came through. A recording with no stages has one door for each pair of hosts and each way.
+ */
+export interface Door {
+  /** The door's key among the places the layout gives (`StopPlaces.doors`). */
+  key: string;
+  from: string;
+  to: string;
+  stage: Stage | null;
+  /** The steps that crossed it, or were stopped at its end, in run order. */
+  steps: { number: string; name: string; stopped: Stop | null; index: number }[];
+  /** How many steps before the one on screen the latest of them ran: 0 when the step on screen is on it. */
   age: number;
-  /** The hop in words, for its tooltip: "Test 5 and test 9, from web to build". */
-  words: string;
-  /** Where its numbers stand: beside the line, never on it. */
-  label: Point;
+  /** Its line, where on the line the door is, and where its numbers and its stage's name stand: all placed by the layout. */
+  place: DoorPlace;
 }
 
-/** The hops of the steps up to the one at `index`, each with its steps' numbers and its age. */
-export function hopsOf(recording: Recording, layout: NetworkLayout, index: number): Hop[] {
+/** The hop a step is drawn on: its own, or, for a step a guard stopped, the hop it tried into the host it was stopped at. */
+function hopOf(recording: Recording, step: Step): { from: string; to: string } | null {
+  if (step.outcome === "stopped" && step.stopped_by) return hopInto(step, stoppedAt(recording, step));
+  return step.from && step.from !== step.host ? { from: step.from, to: step.host } : null;
+}
+
+/** A door's key: its stage and the hosts it runs from and to, in that order, so a door points the way its steps went. */
+function doorKey(stage: string | undefined, from: string, to: string): string {
+  return JSON.stringify([stage ?? null, from, to]);
+}
+
+/** The first part of a curve, up to `u`. */
+function curveUpTo(curve: Curve, u: number): Curve {
+  const mix = (p: Point, q: Point): Point => ({ x: p.x + (q.x - p.x) * u, y: p.y + (q.y - p.y) * u });
+  const [a, b, c, d] = curve;
+  const ab = mix(a, b);
+  const bc = mix(b, c);
+  const cd = mix(c, d);
+  const abc = mix(ab, bc);
+  const bcd = mix(bc, cd);
+  return [a, ab, abc, mix(abc, bcd)];
+}
+
+/** A guard's arc round its host, from one angle to the other, in degrees clockwise from the right. */
+function arcPath(node: HostNode, place: GuardPlace): string {
+  const at = (degrees: number): Point => ({ x: node.x + place.r * Math.cos((degrees * Math.PI) / 180), y: node.y + place.r * Math.sin((degrees * Math.PI) / 180) });
+  const start = at(place.from);
+  const end = at(place.to);
+  return `M${start.x.toFixed(1)},${start.y.toFixed(1)} A${place.r},${place.r} 0 ${place.to - place.from > 180 ? 1 : 0} 1 ${end.x.toFixed(1)},${end.y.toFixed(1)}`;
+}
+
+/** The widest a stop's card is drawn, and the padding inside it, as the map's style says. */
+const CARD_MOST = 330;
+const CARD_PAD = 24;
+
+/**
+ * The size of the card of a stop, near enough to place it: its head ("Stopped at web by ..."), the guard's own words,
+ * and, on the run's last step, what the guard cost ordinary work, each wrapped at the card's width.
+ */
+function cardSize(stop: Stop, hostName: string, withCost: boolean): { width: number; height: number } {
+  const head = 64 + ` at ${hostName} by `.length * 6.3 + (stop.guard?.name ?? "a guard the recording does not name").length * 7.1;
+  const plain = (stop.plain ?? "").length * 6.5;
+  const cost = withCost && stop.guard ? Math.max(210, costSaid(stop.guard).length * 6.5) : 0;
+  const width = Math.round(Math.min(CARD_MOST, Math.max(220, head + CARD_PAD, plain + CARD_PAD, cost + CARD_PAD)));
+  const inner = width - CARD_PAD;
+  const lines = Math.ceil(head / inner) + (plain > 0 ? Math.ceil(plain / inner) : 0);
+  const costLines = cost > 0 ? 1 + Math.ceil((costSaid(stop.guard as Guard).length * 6.5) / inner) : 0;
+  return { width, height: 17 + lines * 17 + (plain > 0 ? 4 : 0) + (costLines > 0 ? 13 + costLines * 17 : 0) + 6 };
+}
+
+/**
+ * What the run asks the layout to place: its doors, its guards' tags and the cards of its stops, the same for the
+ * whole run, so nothing moves when a second door opens or a card is shown.
+ */
+export function stopAsk(recording: Recording): StopAsk {
   const numbers = testNumbers(recording);
-  const pairs = new Map<string, { from: string; to: string; numbers: string[]; names: string[]; last: number }>();
-  recording.steps.slice(0, Math.max(0, index + 1)).forEach((item, at) => {
-    if (!item.from || item.from === item.host) return;
-    const key = pairKey(item.from, item.host);
-    const known = pairs.get(key) ?? { from: item.from, to: item.host, numbers: [], names: [], last: at };
-    known.numbers.push(String(numbers.get(item.id) ?? at + 1));
-    known.names.push(stepLabel(recording, item));
-    pairs.set(key, { ...known, from: item.from, to: item.host, last: at });
+  const doors = new Map<string, StopAsk["doors"][number]>();
+  const entered = new Set<string>();
+  recording.steps.forEach((step, at) => {
+    const hop = hopOf(recording, step);
+    if (!hop) return;
+    const key = doorKey(step.stage, hop.from, hop.to);
+    const number = String(numbers.get(step.id) ?? at + 1);
+    const known = doors.get(key);
+    if (known) {
+      known.numbers = `${known.numbers} · ${number}`;
+      return;
+    }
+    // A stage's name stands once, on its way in: the door of its first hop.
+    const stage = stageOf(recording, step.stage);
+    const first = stage !== null && !entered.has(stage.id);
+    if (stage) entered.add(stage.id);
+    doors.set(key, { key, from: hop.from, to: hop.to, title: first && stage ? stage.title : null, numbers: number });
   });
+  const hostName = (id: string): string => recording.network.hosts.find((host) => host.id === id)?.name ?? id;
+  const last = recording.steps[recording.steps.length - 1];
+  const cards = new Map<string, { host: string; width: number; height: number }>();
+  for (const stop of stopsOf(recording)) {
+    if (!stop.step.stopped_by) continue;
+    const size = cardSize(stop, hostName(stop.at), stop.step === last);
+    const known = cards.get(stop.at);
+    cards.set(stop.at, { host: stop.at, width: Math.max(known?.width ?? 0, size.width), height: Math.max(known?.height ?? 0, size.height) });
+  }
+  // A guard whose recording does not say which host it acts on has no place on the map: the card of a step it stopped names it.
+  const guards = guardsOf(recording).flatMap((guard) => (guard.host === undefined ? [] : [{ id: guard.id, host: guard.host, words: guardKind(guard.kind) }]));
+  return { doors: [...doors.values()], guards, cards: [...cards.values()] };
+}
+
+/** The doors of the steps up to the one at `index`, each at the place the layout gave it for the whole run. */
+export function doorsOf(recording: Recording, places: StopPlaces, index: number): Door[] {
+  const numbers = testNumbers(recording);
+  const stops = stopsOf(recording);
+  const doors = new Map<string, Door>();
+  recording.steps.slice(0, Math.max(0, index + 1)).forEach((step, at) => {
+    const hop = hopOf(recording, step);
+    if (!hop) return;
+    const key = doorKey(step.stage, hop.from, hop.to);
+    const place = places.doors.get(key);
+    if (!place) return;
+    const entry = { number: String(numbers.get(step.id) ?? at + 1), name: stepLabel(recording, step), stopped: stops.find((stop) => stop.step === step) ?? null, index: at };
+    const known = doors.get(key);
+    doors.set(key, known ? { ...known, steps: [...known.steps, entry], age: index - at } : { key, from: hop.from, to: hop.to, stage: stageOf(recording, step.stage), steps: [entry], age: index - at, place });
+  });
+  return [...doors.values()];
+}
+
+/** A door in words, for its tooltip: "The SSH door: step 1 and step 2, from attacker to web. Step 2 was stopped at web by Wazuh's account lock on web." */
+function doorWords(recording: Recording, door: Door): string {
   const name = (id: string): string => recording.network.hosts.find((host) => host.id === id)?.name ?? id;
-  return [...pairs.values()].flatMap((hop): Hop[] => {
-    const found = linkBetween(layout, hop.from, hop.to);
-    if (!found) return [];
-    const steps = hop.names.length > 1 ? `${hop.names.slice(0, -1).join(", ")} and ${hop.names[hop.names.length - 1] ?? ""}` : (hop.names[0] ?? "");
-    const numbers = hop.numbers.join(" · ");
-    return [{ ...found, numbers, age: index - hop.last, words: `${capital(steps)}, from ${name(hop.from)} to ${name(hop.to)}`, label: hopLabel(found.line, found.curve, layout, numbers) }];
-  });
+  const names = door.steps.map((item) => item.name);
+  const steps = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}` : (names[0] ?? "");
+  const stopped = door.steps.filter((item) => item.stopped).map((item) => `${capital(item.name)} was stopped at ${name(item.stopped?.at ?? door.to)}${item.stopped?.guard ? ` by ${item.stopped.guard.name}` : ""}.`);
+  return [`${door.stage ? `${door.stage.title}: ` : ""}${door.stage ? steps : capital(steps)}, from ${name(door.from)} to ${name(door.to)}.`, ...stopped].join(" ");
 }
 
 /** How strong a hop of the way the attacker came is drawn, by how many steps ago it was last crossed: the latest strongest. */
 const hopFade = (age: number): number => (age <= 0 ? 1 : Math.max(0.38, 1 - age * 0.11));
-
-/** Half the width and height of a hop's numbers as the map draws them (11 px, tabular figures), a little generous. */
-function hopLabelHalf(numbers: string): { x: number; y: number } {
-  return { x: (numbers.length * 11 * 0.62) / 2, y: 7 };
-}
-
-/** Pixels kept clear between a hop's numbers and the middle of its own line: half the lit line's width and clear air. */
-export const HOP_LABEL_CLEAR = 6;
-
-/** The least distance from a point to a box: 0 inside it. */
-function distanceToBox(point: Point, box: Box): number {
-  const dx = Math.max(box[0] - point.x, 0, point.x - box[2]);
-  const dy = Math.max(box[1] - point.y, 0, point.y - box[3]);
-  return Math.hypot(dx, dy);
-}
-
-/**
- * Where a hop's numbers stand: beside its line near the host it reached, on the side where they cover the least of
- * the hosts and their words, as far off the line as their own size and the line's direction need, so that every part
- * of the line, lit or not, stays `HOP_LABEL_CLEAR` pixels from them.
- */
-function hopLabel(own: LinkLine, curve: Curve, layout: NetworkLayout, numbers: string): Point {
-  const half = hopLabelHalf(numbers);
-  const ownPoints = Array.from({ length: 101 }, (_, index) => pointOn(curve, index / 100));
-  // The hosts, their words under them, the place of their badge above them, and their badge where it stands: beside a
-  // host in a short room, as wide as the goal's.
-  const taken: Box[] = layout.hosts.flatMap((node): Box[] => [
-    [node.x - node.r - 10, node.y - node.r - 10, node.x + node.r + 10, node.y + node.r + 10],
-    [node.x - 92, node.y + node.r + 6, node.x + 92, node.y + node.r + 70],
-    [node.x - 66, node.y - node.r - 46, node.x + 66, node.y - node.r - 18],
-    badgeBoxOf(node),
-  ]);
-  // The other lines: the sensors' lines to the defense and the links, so the numbers stand clear of every line.
-  const lines: Point[] = [];
-  const sample = (other: Curve) => {
-    if (other === curve) return;
-    for (let u = 0.04; u < 1; u += 0.04) lines.push(pointOn(other, u));
-  };
-  for (const other of layout.sensorToJunction.values()) sample(other);
-  // A link of a zone is drawn only where the path runs; any other link is always drawn.
-  for (const item of layout.links) if (item !== own && item.zone === null) sample(item.curve);
-  let best: { score: number; point: Point } | null = null;
-  for (const u of [0.72, 0.6, 0.82, 0.5, 0.4, 0.3]) {
-    const on = pointOn(curve, u);
-    const ahead = pointOn(curve, Math.min(1, u + 0.02));
-    const length = Math.hypot(ahead.x - on.x, ahead.y - on.y) || 1;
-    const normal = { x: -(ahead.y - on.y) / length, y: (ahead.x - on.x) / length };
-    for (const side of [1, -1]) {
-      // Off the line by the reach of the numbers' box along the line's normal, then further where the line bends near.
-      let away = half.x * Math.abs(normal.x) + half.y * Math.abs(normal.y) + HOP_LABEL_CLEAR;
-      const at = (distance: number): Point => ({ x: on.x + normal.x * side * distance, y: on.y + normal.y * side * distance });
-      const boxAt = (point: Point): Box => [point.x - half.x, point.y - half.y, point.x + half.x, point.y + half.y];
-      while (away < 60 && ownPoints.some((item) => distanceToBox(item, boxAt(at(away))) < HOP_LABEL_CLEAR)) away += 1;
-      const point = at(away);
-      // Short numbers keep the room of two figures from words and other lines, so they never read as part of them.
-      const box: Box = [point.x - Math.max(half.x, 12), point.y - Math.max(half.y, 8), point.x + Math.max(half.x, 12), point.y + Math.max(half.y, 8)];
-      // Above the line reads first, and the nearer the host it reached, the better.
-      let score = Math.abs(u - 0.72) * 4 + (point.y > on.y ? 0.5 : 0);
-      for (const other of taken) {
-        const w = Math.max(0, Math.min(box[2], other[2]) - Math.max(box[0], other[0]));
-        const h = Math.max(0, Math.min(box[3], other[3]) - Math.max(box[1], other[1]));
-        score += (w * h) / 40;
-      }
-      for (const other of lines) if (other.x > box[0] - 4 && other.x < box[2] + 4 && other.y > box[1] - 4 && other.y < box[3] + 4) score += 6;
-      if (!best || score < best.score) best = { score, point };
-    }
-  }
-  return best?.point ?? pointOn(curve, 0.5);
-}
 
 /** A mark on a host for a step that stays on it: a short bright arc round the upper left of its ring, pointing on. */
 function loopPath(node: HostNode): string {
@@ -1217,14 +1358,37 @@ export function fitScale(recording: Recording, width: number, height: number, go
   // of a run judged by several defenses, the hosts any of them raised an alert on, so the room is the same for each.
   if (many) markAlertedHosts(network, (stage?.alerts ?? recording.alerts).filter((alert) => matchKind(alert) === "alert").map((alert) => alert.host));
   // The hosts the steps run on wear a badge: every line keeps out of its place.
-  if (many) markBadgedHosts(network, recording.steps.map((step) => step.host));
+  // A step a guard stopped is told at the host it was stopped at, which wears its badge then.
+  if (many) markBadgedHosts(network, [...recording.steps.map((step) => step.host), ...stopsOf(recording).map((stop) => stop.at)]);
+  // The doors of the run's stages, its guards and the cards of its stops are the layout's to place, with everything else on the map.
+  if (many) hintStops(network, stopAsk(recording));
   if (many && goalAt) markGoalHost(network, goalAt);
-  let scale = many ? Math.round(Math.max(1, Math.min(MAP_SCALE_MOST, width / MAP_SCALE_WIDTH, height / MAP_SCALE_HEIGHT)) * 20) / 20 : 1;
-  for (;;) {
-    const layout = layoutNetwork(network, width / scale, height / scale, squeeze);
-    if (scale <= 1 || layout.least <= height / scale) return { layout, scale };
-    scale = Math.max(1, Math.round((scale - 0.05) * 20) / 20);
+  const most = many ? Math.round(Math.max(1, Math.min(MAP_SCALE_MOST, width / MAP_SCALE_WIDTH, height / MAP_SCALE_HEIGHT)) * 20) / 20 : 1;
+  // The map is drawn at the largest scale at which it fits the height it has, and never smaller than its own size: a
+  // watch view too short for it is drawn smaller as a whole (room.ts).
+  const at = (scale: number) => layoutNetwork(network, width / scale, height / scale, squeeze);
+  const fits = (layout: NetworkLayout, scale: number) => layout.least <= height / scale;
+  const step = (scale: number, by: number) => Math.round(scale * 20 + by) / 20;
+  let scale = most;
+  let layout = at(scale);
+  if (scale <= 1 || fits(layout, scale)) return { layout, scale };
+  // A network's least height hardly changes with its width, and each new width is laid out afresh: the search starts at
+  // the scale that least height asks for, goes down while the map does not fit, and looks above it only where the least
+  // height did change.
+  const first = layout.least;
+  scale = Math.max(1, Math.min(step(most, -1), Math.floor((height / first) * 20) / 20));
+  layout = at(scale);
+  while (scale > 1 && !fits(layout, scale)) {
+    scale = Math.max(1, step(scale, -1));
+    layout = at(scale);
   }
+  for (let next = step(scale, 1); layout.least !== first && next < most; next = step(next, 1)) {
+    const larger = at(next);
+    if (!fits(larger, next)) break;
+    scale = next;
+    layout = larger;
+  }
+  return { layout, scale };
 }
 
 /** The network map: measures its box, lays the network out in it, and draws the moment. */

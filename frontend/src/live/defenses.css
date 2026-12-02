@@ -5,45 +5,6 @@
   align-items: center;
 }
 
-.lv-outcome {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 3px;
-  line-height: 1.15;
-  white-space: nowrap;
-}
-
-.lv-outcome b {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: clamp(16px, 8px + 0.6vw, 20px);
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  color: var(--lv-muted-strong);
-}
-
-.lv-outcome.is-reached b { color: var(--lv-text); }
-
-.lv-outcome b i {
-  display: none;
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  background: var(--lv-text-soft);
-  box-shadow: 0 0 10px rgba(238, 247, 255, 0.6);
-  transform: rotate(45deg);
-}
-
-.lv-outcome.is-reached b i { display: inline-block; }
-
-.lv-outcome span {
-  font-size: var(--lv-xs);
-  letter-spacing: 0.03em;
-  color: var(--lv-muted);
-}
-
 .lv kbd {
   flex: none;
   display: inline-grid;

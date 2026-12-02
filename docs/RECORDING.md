@@ -272,7 +272,9 @@ that it had to pass.
 | `defense` | object | Optional. For a `hardened` step: `{ "title", "why" }` of the hardening change. |
 
 A step of a range can also carry two keys that say how its command got to its
-host, which the readers accept and no screen shows yet. `launcher` is
+host, which the readers accept without checking. The live view's map reads the
+`hops` of `transport` for one thing: the line a step that a guard stopped
+tried, when the step has no hop of its own. No screen shows the rest. `launcher` is
 `{ "host", "account" }`: where the engine started the command. `transport` is
 `{ "kind", "hops", "credential" }`: the hops, each `{ "source", "target",
 "account" }`, that carried the command from there to the step's `host` as the

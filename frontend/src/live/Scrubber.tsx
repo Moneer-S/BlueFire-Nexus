@@ -5,11 +5,12 @@
 
 import { memo, useMemo, useRef } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
-import type { Recording, StepRole } from "./recording";
+import type { Recording, Step, StepRole } from "./recording";
 import { countsForScore } from "./recording";
+import { stageRuns } from "./stops";
 import { evenPosition, evenTime, maxOf, outcomeAt, PLAYBACK_RULE, segmentIndexAt } from "./playback";
 import type { Timeline } from "./playback";
-import { capital, clockTime, elapsed, outcomeClass, outcomeWords, sensorWord, stepLabel, unitWord } from "./format";
+import { capital, clockTime, elapsed, outcomeClass, outcomeWords, plural, sensorWord, stepLabel, unitWord } from "./format";
 import type { StyleVars } from "./motion";
 import { firstAlertOnScreen } from "./moment";
 
@@ -28,6 +29,8 @@ interface ScrubberProps {
    * the timeline keeps one height, and the map above it its place, whichever defense is chosen.
    */
   rows?: number;
+  /** True when the recording's times were not shown to be on one clock: the first alert is not marked. */
+  unverified?: boolean;
 }
 
 /** How many quiet rows the scrubber draws for `timeline`: one for the events, if any, and one for the alerts that count, if any. */
@@ -95,7 +98,7 @@ const ScrubberCells = memo(
   (a, b) => a.recording === b.recording && a.timeline === b.timeline && a.current === b.current && a.revealed === b.revealed && a.lateFired === b.lateFired,
 );
 
-export function Scrubber({ recording, timeline, time, real, revealed, ended, onSeek, rows = 0 }: ScrubberProps) {
+export function Scrubber({ recording, timeline, time, real, revealed, ended, onSeek, rows = 0, unverified = false }: ScrubberProps) {
   const track = useRef<HTMLDivElement | null>(null);
   const dragging = useRef(false);
   const duration = timeline.duration;
@@ -169,9 +172,38 @@ export function Scrubber({ recording, timeline, time, real, revealed, ended, onS
     if (handled) event.preventDefault();
   };
 
-  const first = firstAlertOnScreen(timeline.firstAlert, time, segment, revealed);
+  // No first alert is marked for a recording whose times were not shown to be on one clock.
+  const first = unverified ? null : firstAlertOnScreen(timeline.firstAlert, time, segment, revealed);
+  // The run in stages, each over the bars of its steps. What a stage planned and did not reach is told once the stage is over on screen.
+  const stages = useMemo(() => (recording.stages && recording.stages.length > 0 ? stageRuns(recording).filter((run) => run.ran.length > 0) : []), [recording]);
   return (
     <div className="lv-scrub-wrap">
+      {stages.length > 0 ? (
+        <div className="lv-stagebar">
+          {stages.map((run) => {
+            const firstIndex = recording.steps.indexOf(run.ran[0] as Step);
+            const lastIndex = firstIndex + run.ran.length - 1;
+            const over = current > lastIndex || (current === lastIndex && revealed);
+            const state = over ? " is-over" : current >= firstIndex ? " is-current" : " is-future";
+            const planned = run.slots.length;
+            const said = over ? `${run.ran.length} of ${plural(planned, "planned step")} ran${run.notReached.length > 0 ? `, ${run.notReached.length} not reached` : ""}` : `${plural(planned, "step")} planned`;
+            return (
+              <div key={run.stage?.id ?? run.index} className={`lv-stagebar-item${state}${over && run.stop ? " is-stopped" : ""}`} style={{ left: pct(firstIndex / Math.max(1, count)), width: `calc(${pct(run.ran.length / Math.max(1, count))} - 2px)` }} title={`${run.stage?.title ?? ""}. ${run.stage?.plain ?? ""} ${capital(said)}.${over && run.notReached.length > 0 ? ` Not reached: ${run.notReached.map((item) => item.title ?? item.id).join(", ")}.` : ""}`}>
+                <b>{run.index + 1}</b>
+                <span className="lv-stagebar-name">{run.stage?.title}</span>
+                <span className="lv-stagebar-said">{said}</span>
+                {over && run.notReached.length > 0 ? (
+                  <span className="lv-stagebar-ghosts" role="img" aria-label={`${plural(run.notReached.length, "planned step")} not reached`}>
+                    {run.notReached.slice(0, 24).map((item) => (
+                      <i key={item.id} />
+                    ))}
+                  </span>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
       <div
         className="lv-scrub"
         ref={track}

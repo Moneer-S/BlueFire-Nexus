@@ -162,7 +162,8 @@ function RecordedRunView({ recording, recordingId, file, originKind }: { recordi
       opened.current.left = true;
     }
     pending.current = window.setTimeout(() => {
-      if (next === written.current || !addressShows(pathname)) return;
+      // An address someone set a moment ago, which the router has not shown this page yet, is not written over: the view opens there.
+      if (next === written.current || !addressShows(pathname, written.current)) return;
       written.current = next;
       setSearchParams(next, { replace: true, preventScrollReset: true });
     }, ADDRESS_SETTLE_MS);
