@@ -57,6 +57,17 @@
   font-size: 12.5px;
 }
 
+/* With how each defense judged beside its name: "Judged live", "Judged after the run". */
+.lv-dtab.has-judged {
+  grid-template-columns: auto minmax(120px, 1.4fr) auto auto repeat(3, auto) minmax(170px, 1fr) auto;
+}
+
+.lv-dtab-judged {
+  font-size: 11.5px;
+  color: var(--lv-muted);
+  white-space: nowrap;
+}
+
 .lv-dtab-head,
 .lv-dtab-row {
   display: grid;
@@ -176,6 +187,7 @@
 
 @media (max-width: 980px) {
   .lv-dtab { grid-template-columns: auto minmax(100px, 1fr) auto repeat(3, auto) minmax(100px, 0.8fr) auto; }
+  .lv-dtab.has-judged { grid-template-columns: auto minmax(100px, 1fr) auto auto repeat(3, auto) minmax(100px, 0.8fr) auto; }
   .lv-dtab-head,
   .lv-dtab-row { font-size: 11px; }
 }

@@ -29,8 +29,10 @@ export function capital(text: string): string {
  * tests on one host each test is a test ("test 39", "60 tests"). Every part of
  * the view that names or counts the steps asks this.
  */
-export function unitWord(recording: Pick<Recording, "kind">): "step" | "test" {
-  return recording.kind === "attack path" ? "step" : "test";
+export function unitWord(recording: Pick<Recording, "kind"> & { score?: { counts?: string } }): "step" | "test" | "action" {
+  if (recording.kind !== "attack path") return "test";
+  // A run nobody scripted is the attacker's own actions: "action 9", "14 actions".
+  return recording.score?.counts === "actions" ? "action" : "step";
 }
 
 /** A step's name in a sentence, and the short form a table cell or an axis label has room for. */

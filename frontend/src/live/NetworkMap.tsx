@@ -64,6 +64,12 @@ interface NetworkMapProps {
   judges?: MapJudges;
   /** True once the run has ended on screen: what a guard cost ordinary work, measured over the whole run, is told from then. */
   runOver?: boolean;
+  /**
+   * For an attacker nobody scripted, whose run may be hundreds of actions: only the action on screen is drawn, its one
+   * line from where the attacker stood to where it acted, named by its stage, with no trail of earlier ones; an action
+   * that reached nothing is drawn at the attacker's own machine, acting inside the box.
+   */
+  oneHop?: boolean;
 }
 
 /** The tints of the networks a map tells as zones, in the order their names first appear. */
@@ -391,7 +397,7 @@ interface MapViewProps extends NetworkMapProps {
   scale: number;
 }
 
-function MapView({ recording, layout, moment, speed, seek, colours, labDetectors, arrival, box, scale, goalHost = null, raised = [], firstAlert = null, goalTime = null, runStart, stage, judges, runOver = false }: MapViewProps) {
+function MapView({ recording, layout, moment, speed, seek, colours, labDetectors, arrival, box, scale, goalHost = null, raised = [], firstAlert = null, goalTime = null, runStart, stage, judges, runOver = false, oneHop = false }: MapViewProps) {
   const step = moment?.step ?? null;
   // Of a run judged by several defenses, the sensors the chosen one records with: any other on the map is drawn unlit.
   const lit = useMemo(() => (stage ? new Set(recording.network.sensors.map((sensor) => sensor.id)) : null), [stage, recording]);
@@ -493,6 +499,12 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
   const doors = useMemo(() => (places ? doorsOf(recording, places, stepIndex) : []), [recording, places, stepIndex]);
   const cardBox = stopOnScreen && places ? (places.cards.get(stopOnScreen.at) ?? null) : null;
   const doorOnScreen = doors.find((door) => door.age === 0 && door.steps.some((item) => item.index === stepIndex)) ?? null;
+  // Drawn one at a time, the action on screen is named by its stage by its line; one that stayed where the attacker
+  // stands, inside the box, is named beside that host, where the layout keeps a place for it.
+  const stageNow = oneHop && step ? stageOf(recording, step.stage) : null;
+  const stayAt = oneHop && step && !doorOnScreen && (!step.from || step.from === step.host) ? (places?.stays.get(step.host) ?? null) : null;
+  const numbersOfSteps = useMemo(() => testNumbers(recording), [recording]);
+  const numberNow = step ? String(numbersOfSteps.get(step.id) ?? stepIndex + 1) : "";
   // The step on screen was stopped at its door once its clock reached its recorded end: from then its line ends at the door.
   const shutNow = doorOnScreen !== null && stopOnScreen !== null && moment !== null && moment.ended;
   const fromId = doorOnScreen?.from ?? step?.from;
@@ -584,14 +596,15 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
             </defs>
             {/* The way the attacker came, quiet, each hop pointing where it went and fainter the longer ago it ran; then the hop of the step on screen, the one line that glows. */}
             {doors.map((door, index) => {
-              if (door === doorOnScreen) return null;
+              if (door === doorOnScreen || oneHop) return null;
               // A door only stopped steps came to was never passed: its line ends at the door, with no arrow into the host.
               const passed = door.steps.some((item) => !item.stopped);
               return <path key={`door-${index}`} className="lv-link is-trail" style={{ opacity: hopFade(door.age) }} d={curvePath(passed ? door.place.curve : curveUpTo(door.place.curve, door.place.gate))} markerEnd={passed ? `url(#${arrowId}-trail)` : undefined} />;
             })}
             {doorOnScreen ? shutNow ? <path className="lv-link is-used is-shut" d={curvePath(curveUpTo(doorOnScreen.place.curve, doorOnScreen.place.gate))} /> : <path className="lv-link is-used" d={curvePath(doorOnScreen.place.curve)} markerEnd={`url(#${arrowId}-used)`} /> : null}
-            {/* A step that stays on its host lights a mark on it while it runs: the attack acts there. */}
-            {hostNode && step && !doorOnScreen && (!step.from || step.from === step.host) && moment?.running ? <path className="lv-loop" d={loopPath(hostNode)} markerEnd={`url(#${arrowId}-used)`} /> : null}
+            {/* A step that stays on its host lights a mark on it while it runs: the attack acts there. An attacker's action
+                that reached nothing keeps the mark while it is on screen: it acted there, inside the box. */}
+            {hostNode && step && !doorOnScreen && (!step.from || step.from === step.host) && (moment?.running || stayAt) ? <path className={`lv-loop${stayAt ? " is-stay" : ""}`} d={loopPath(hostNode)} markerEnd={`url(#${arrowId}-used)`} /> : null}
             {/* Each guard at its host: an arc before the doors that lead to it, quiet until it stops a step. */}
             {guards.map((guard) => {
               const node = layout.hosts.find((item) => item.host.id === guard.host);
@@ -713,7 +726,27 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
             {defenseNote}
           </div>
         ) : null}
-        {doors.map((door, index) => (
+        {/* One action at a time: its stage and its number stand by its one line. */}
+        {oneHop && doorOnScreen && moment ? (
+          <>
+            <div className="lv-hop-number is-current" style={{ left: doorOnScreen.place.numbers.x, top: doorOnScreen.place.numbers.y }} title={doorWords(recording, { ...doorOnScreen, stage: stageNow, steps: doorOnScreen.steps.filter((item) => item.index === stepIndex) })}>
+              {numberNow}
+            </div>
+            {stageNow && doorOnScreen.place.title ? (
+              <div className="lv-door-title is-current" style={{ left: doorOnScreen.place.title.x, top: doorOnScreen.place.title.y }} title={stageNow.plain}>
+                {stageNow.title}
+              </div>
+            ) : null}
+          </>
+        ) : null}
+        {/* An action that reached nothing: its number and its stage beside the attacker's own machine, where it acted. */}
+        {stayAt && moment ? (
+          <div className="lv-stay" style={{ left: stayAt.x, top: stayAt.y }} title={`${capital(stepLabel(recording, moment.step))}${stageNow ? `, ${stageNow.title.toLowerCase()}` : ""}: ${stageNow?.plain ?? "it acted where the attacker stands and reached nothing"}`}>
+            <b>{numberNow}</b>
+            {stageNow ? <span>{stageNow.title}</span> : null}
+          </div>
+        ) : null}
+        {(oneHop ? [] : doors).map((door, index) => (
           <div key={`hop-number-${index}`} className={`lv-hop-number${door.age === 0 ? " is-current" : ""}`} style={{ left: door.place.numbers.x, top: door.place.numbers.y, opacity: Math.max(0.75, hopFade(door.age)) }} title={doorWords(recording, door)}>
             {door.steps.map((item, at) => (
               <span key={at}>
@@ -725,7 +758,7 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
           </div>
         ))}
         {/* A stage's name stands once, on its way in. */}
-        {doors.map((door, index) =>
+        {(oneHop ? [] : doors).map((door, index) =>
           door.place.title && door.stage ? (
             <div key={`door-title-${index}`} className={`lv-door-title${door.age === 0 ? " is-current" : ""}`} style={{ left: door.place.title.x, top: door.place.title.y }} title={door.stage.plain}>
               {door.stage.title}
@@ -1124,11 +1157,20 @@ function hopOf(recording: Recording, step: Step): { from: string; to: string } |
 }
 
 /**
+ * True for a run of an attacker nobody scripted: its stages are where it acted, and a place can come back, so one pair
+ * of hosts has one door each way whatever the stage, and the map draws the action on screen alone.
+ */
+function oneDoorPerPair(recording: Recording): boolean {
+  return recording.score.counts === "actions";
+}
+
+/**
  * The number a step has on its door: its place at its stage (`stageNumber`), as a sentence that names it with its
- * stage numbers it, or, in a run with no stages, its count among the run's tests.
+ * stage numbers it. In a run with no stages, and in a run whose doors are not its stages' (`oneDoorPerPair`), its
+ * count among the run's tests or actions.
  */
 function doorNumber(recording: Recording, step: Step, tests: ReadonlyMap<string, number>, at: number): number {
-  return stageNumber(recording, step) ?? tests.get(step.id) ?? at + 1;
+  return (oneDoorPerPair(recording) ? null : stageNumber(recording, step)) ?? tests.get(step.id) ?? at + 1;
 }
 
 /** A door's key: its stage and the hosts it runs from and to, in that order, so a door points the way its steps went. */
@@ -1192,22 +1234,41 @@ function cardSize(stop: Stop, hostName: string, withCost: boolean): { width: num
 export function stopAsk(recording: Recording): StopAsk {
   const numbers = testNumbers(recording);
   const doors = new Map<string, StopAsk["doors"][number]>();
+  const stays = new Map<string, NonNullable<StopAsk["stays"]>[number]>();
   const entered = new Set<string>();
+  const actions = oneDoorPerPair(recording);
+  // One action at a time stands by its place: the room kept is for the widest number and the longest stage name.
+  const widen = (known: { numbers: string; title: string | null }, number: string, stage: Stage | null) => {
+    if (number.length > known.numbers.length) known.numbers = number;
+    if (stage && (known.title === null || stage.title.length > known.title.length)) known.title = stage.title;
+  };
   recording.steps.forEach((step, at) => {
     const hop = hopOf(recording, step);
-    if (!hop) return;
-    const key = doorKey(step.stage, hop.from, hop.to);
     const number = String(doorNumber(recording, step, numbers, at));
+    const stage = stageOf(recording, step.stage);
+    if (!hop) {
+      // An action that reached nothing acted where the attacker stands, inside the box: its place is beside that host.
+      if (actions && (!step.from || step.from === step.host)) {
+        const known = stays.get(step.host);
+        if (known) widen(known, number, stage);
+        else stays.set(step.host, { host: step.host, title: stage?.title ?? null, numbers: number });
+      }
+      return;
+    }
+    const key = doorKey(actions ? undefined : step.stage, hop.from, hop.to);
     const known = doors.get(key);
     if (known) {
+      if (actions) {
+        widen(known, number, stage);
+        return;
+      }
       known.numbers = `${known.numbers} · ${number}`;
       return;
     }
     // A stage's name stands once, on its way in: the door of its first hop.
-    const stage = stageOf(recording, step.stage);
     const first = stage !== null && !entered.has(stage.id);
     if (stage) entered.add(stage.id);
-    doors.set(key, { key, from: hop.from, to: hop.to, title: first && stage ? stage.title : null, numbers: number });
+    doors.set(key, { key, from: hop.from, to: hop.to, title: (actions || first) && stage ? stage.title : null, numbers: number });
   });
   const hostName = (id: string): string => recording.network.hosts.find((host) => host.id === id)?.name ?? id;
   const last = recording.steps[recording.steps.length - 1];
@@ -1220,7 +1281,7 @@ export function stopAsk(recording: Recording): StopAsk {
   }
   // A guard whose recording does not say which host it acts on has no place on the map: the card of a step it stopped names it.
   const guards = guardsOf(recording).flatMap((guard) => (guard.host === undefined ? [] : [{ id: guard.id, host: guard.host, words: guardKind(guard.kind) }]));
-  return { doors: [...doors.values()], guards, cards: [...cards.values()] };
+  return { doors: [...doors.values()], guards, cards: [...cards.values()], ...(actions ? { alone: true, stays: [...stays.values()] } : {}) };
 }
 
 /** The doors of the steps up to the one at `index`, each at the place the layout gave it for the whole run. */
@@ -1228,14 +1289,15 @@ export function doorsOf(recording: Recording, places: StopPlaces, index: number)
   const numbers = testNumbers(recording);
   const stops = stopsOf(recording);
   const doors = new Map<string, Door>();
+  const actions = oneDoorPerPair(recording);
   recording.steps.slice(0, Math.max(0, index + 1)).forEach((step, at) => {
     const hop = hopOf(recording, step);
     if (!hop) return;
-    const key = doorKey(step.stage, hop.from, hop.to);
+    const key = doorKey(actions ? undefined : step.stage, hop.from, hop.to);
     const place = places.doors.get(key);
     if (!place) return;
     const number = doorNumber(recording, step, numbers, at);
-    const entry = { number: String(number), name: step.stage === undefined ? stepLabel(recording, step) : `${unitWord(recording)} ${number}`, stopped: stops.find((stop) => stop.step === step) ?? null, index: at };
+    const entry = { number: String(number), name: step.stage === undefined || actions ? stepLabel(recording, step) : `${unitWord(recording)} ${number}`, stopped: stops.find((stop) => stop.step === step) ?? null, index: at };
     const known = doors.get(key);
     doors.set(key, known ? { ...known, steps: [...known.steps, entry], age: index - at } : { key, from: hop.from, to: hop.to, stage: stageOf(recording, step.stage), steps: [entry], age: index - at, place });
   });
@@ -1277,6 +1339,12 @@ function badgeOf(moment: StepMoment | null): { text: string; className: string }
   const answer = moment.step.happened.answer;
   // One word for one outcome: a blocked step is "stopped" on the host, in the caption and in the log.
   if (answer === "blocked") return { text: "stopped", className: "is-blocked" };
+  // Nothing checked whether an outside attacker's action took effect: its host tells whether anything came back to the
+  // attacker, then what the chosen defense made of it.
+  if (moment.step.agent !== undefined) {
+    if (!moment.revealed) return { text: moment.step.agent.got === undefined ? "no answer" : "came back", className: "is-ended" };
+    return { text: moment.outcome === "seen" ? "seen, no alert" : moment.outcome, className: `is-${moment.outcome.replace(/\s+/g, "")}` };
+  }
   // What the step did is known at its end; whether it was seen is told with the caption, and coloured only then.
   return { text: answer, className: moment.revealed ? `is-${moment.outcome.replace(/\s+/g, "")}` : "is-ended" };
 }

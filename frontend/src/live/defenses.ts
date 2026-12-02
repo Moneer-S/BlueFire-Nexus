@@ -21,7 +21,12 @@ export interface Judged {
   stage: Network;
   made: string;
   when: string;
+  /** Whether its rules ran in the range while the run went on, or over the kept records afterwards; null with no rule set. */
+  judged: "live" | "after" | null;
 }
+
+/** The room over the list of defenses for the chosen defense's verdict on the action on screen and its counts (DefenseSide.tsx). */
+export const ACTION_VERDICT_TALL = 72;
 
 /** What switching the defense that judges can do to the clock while watching: said under the list of defenses, in room the map keeps for it. */
 export const SWITCHING_LIMIT = "Switching limit: a sensor event between steps can move the clock and live counts back to that step's end. The completed Analyse result stays final.";
@@ -32,12 +37,14 @@ export function judgeAll(recording: Recording): Judged[] {
   if (defenses.length < 2) return [];
   const engines = defenses.map((defense) => new Set(defense.detectors).size);
   const list = defenses.map((defense) => defense.name);
+  // A run of an attacker's own actions says, over the list, what the chosen defense made of the action on screen.
+  const lead = recording.score.counts === "actions" ? ACTION_VERDICT_TALL : 0;
   return defenses.map((defense, index) => {
     const view = judgedBy(recording, defense.id);
     const timeline = buildTimeline(view);
     const stage: Network = { ...recording.network, detectors: view.network.detectors };
     markQuietSensors(stage);
-    hintStage(stage, { engines, list, note: SWITCHING_LIMIT });
+    hintStage(stage, { engines, list, note: SWITCHING_LIMIT, ...(lead > 0 ? { lead } : {}) });
     const after = view.network.detectors.length > 0 && view.network.detectors.every((detector) => detector.when === "after the run");
     const when = view.network.detectors.length === 0 ? "Recorded the events; no rule set ran" : after ? "Judged the recorded events after the run" : "Judged the events as they arrived";
     return {
@@ -49,6 +56,7 @@ export function judgeAll(recording: Recording): Judged[] {
       stage,
       made: madeOf(view.network),
       when,
+      judged: defense.judged ?? (view.network.detectors.length === 0 ? null : after ? "after" : "live"),
     };
   });
 }
@@ -92,6 +100,7 @@ export interface Tally {
   unverified: boolean;
   made: string;
   when: string;
+  judged: "live" | "after" | null;
 }
 
 const NO_MATCHES = stepMatches([]);
@@ -118,6 +127,7 @@ export function tallyOf(judged: Judged, time: number, analyse: boolean): Tally {
     unverified: timeUnverified(view),
     made: judged.made,
     when: judged.when,
+    judged: judged.judged,
   };
   const counted = view.ordinary !== undefined && view.score.false_alerts !== undefined;
   const clock = (first: NonNullable<Timeline["firstAlert"]>) => ({

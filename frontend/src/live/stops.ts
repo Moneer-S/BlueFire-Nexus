@@ -79,12 +79,13 @@ export function stageNumber(recording: Recording, step: Step): number | null {
 /**
  * A step named with its stage, "step 3 at the shop's door", numbered by its
  * place there (`stageNumber`). A step with no stage the recording names is
- * named by its place in the run: "step 5".
+ * named by its place in the run: "step 5". So is an action of an attacker
+ * nobody scripted, whose stages are where it acted and have no plan of steps.
  */
 export function stepAtStage(recording: Recording, step: Step): string {
   const stage = stageOf(recording, step.stage);
   const number = stageNumber(recording, step);
-  return stage && number !== null ? `${unitWord(recording)} ${number} at ${inSentence(stage.title)}` : stepLabel(recording, step);
+  return stage && number !== null && recording.score.counts !== "actions" ? `${unitWord(recording)} ${number} at ${inSentence(stage.title)}` : stepLabel(recording, step);
 }
 
 /** A step a guard stopped, with what the screens say of it. */
