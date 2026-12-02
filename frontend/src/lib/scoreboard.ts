@@ -6,6 +6,7 @@
 // file does not hold is left out of the words, never filled in.
 
 import { capital, count, elapsed, plural } from "../live/format";
+import { recordedRunPath } from "./recorded-runs";
 
 export type Verdict = "stopped" | "no effect" | "alerted" | "seen" | "unseen" | "inconclusive";
 export type Happened = "took effect" | "attempted without effect" | "blocked" | "not attempted" | "inconclusive";
@@ -511,21 +512,25 @@ export function tally(board: Scoreboard): { runs: number; reached: number; guard
   return result;
 }
 
-/** The address of a moment of a recorded run in the live view. */
-function moment(runId: string, query: Record<string, string>): string {
+/**
+ * The address of a moment of a recorded run in the live view: of the file the
+ * scoreboard names by its SHA-256, since a run evaluated more than once keeps
+ * one file per evaluation and the run's id alone opens the first of them.
+ */
+function moment(run: BoardRun, query: Record<string, string>): string {
   const search = new URLSearchParams(query).toString();
-  return `/runs/recorded/${encodeURIComponent(runId)}${search ? `?${search}` : ""}`;
+  return `${recordedRunPath(run.run_id, run.recording_sha256 ?? undefined)}${search ? `?${search}` : ""}`;
 }
 
 /** The live view at the moment a step was stopped. */
 export function stopMoment(run: BoardRun, stepId: string): string {
-  return moment(run.run_id, { step: stepId, at: "0.97", paused: "1" });
+  return moment(run, { step: stepId, at: "0.97", paused: "1" });
 }
 
 /** The live view at the end of the run's last step. */
 export function endMoment(run: BoardRun): string {
   const last = run.steps[run.steps.length - 1];
-  return last ? moment(run.run_id, { step: last.id, at: "1", paused: "1" }) : moment(run.run_id, {});
+  return last ? moment(run, { step: last.id, at: "1", paused: "1" }) : moment(run, {});
 }
 
 /** The moment a run's row is about: its last stop, or its end. */
@@ -536,10 +541,10 @@ export function rowMoment(run: BoardRun): string {
 
 /** The live view's Analyse on one defense's judgement of the run. */
 export function defenseMoment(run: BoardRun, defenseId: string): string {
-  return moment(run.run_id, { mode: "analyse", defense: defenseId });
+  return moment(run, { mode: "analyse", defense: defenseId });
 }
 
 /** The live view paused on one step, as one defense judged it. */
 export function stepMoment(run: BoardRun, stepId: string, defenseId: string): string {
-  return moment(run.run_id, { step: stepId, at: "0.97", paused: "1", defense: defenseId });
+  return moment(run, { step: stepId, at: "0.97", paused: "1", defense: defenseId });
 }

@@ -1,13 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type RecordingSummary } from "../src/lib/api";
 import {
   changesAgainst, costOf, guardRows, NOT_MEASURED, priceOf, readScoreboard, repeatsWords, stepsWords, stopLines, stopWords, turnWords,
   type BoardCase, type BoardRun, type RunDefense, type Scoreboard,
 } from "../src/lib/scoreboard";
+import { RecordedRunPage } from "../src/pages/RecordedRun";
 import { ScoreboardPage } from "../src/pages/Scoreboard";
+import { event, recording, step } from "./live-fixture";
 
 // A small scoreboard written here in the shape the lab writes one: a house with
 // two ways in, two guards and two defenses. No run made it and it is no result.
@@ -308,7 +311,7 @@ describe("the scoreboard page", () => {
     expect(within(locked).getAllByText("Not measured in this run")).toHaveLength(2);
     expect(within(locked).getByText("Run once")).toBeInTheDocument();
     // A run opens in the live view at its stop only where its recording is kept.
-    expect(within(locked).getByRole("link", { name: "Open run 1 at the stop" })).toHaveAttribute("href", "/runs/recorded/lock-run-1?step=y2&at=0.97&paused=1");
+    expect(within(locked).getByRole("link", { name: "Open run 1 at the stop" })).toHaveAttribute("href", `/runs/recorded/lock-run-1/${"b".repeat(64)}?step=y2&at=0.97&paused=1`);
     expect(within(locked).getByText("Run 2: its recording is not kept here")).toBeInTheDocument();
     expect(within(locked).queryByRole("link", { name: /run 2/i })).toBeNull();
     expect(within(locked).getByText("Its recording is not kept here")).toBeInTheDocument();
@@ -345,7 +348,7 @@ describe("the scoreboard page", () => {
     expect(within(watching).getByText("42 more alerts written below the bar, which the defense does not count.")).toBeInTheDocument();
     expect(within(watching).getByRole("columnheader", { name: "alerts on ordinary work" })).toBeInTheDocument();
     const lower = within(watching).getByRole("row", { name: /^From level 7/ });
-    expect(within(lower).getByRole("link", { name: "2" })).toHaveAttribute("href", "/runs/recorded/open-run-1?step=d2&at=0.97&paused=1&defense=live");
+    expect(within(lower).getByRole("link", { name: "2" })).toHaveAttribute("href", `/runs/recorded/open-run-1/${"a".repeat(64)}?step=d2&at=0.97&paused=1&defense=live`);
     expect(within(lower).getByText("2 of 3")).toBeInTheDocument();
     expect(within(lower).getByText("12")).toBeInTheDocument();
     expect(within(watching).getByText("Step 3 matched no rule at any level: no setting of the bar makes it alert.")).toBeInTheDocument();
@@ -365,17 +368,51 @@ describe("the scoreboard page", () => {
     // The case with the change is a run with no guard; the bands and the price lists stay those of the cases as shipped.
     expect(screen.getByText("One network, 9 runs: which guard stopped the attacker, where, and what that cost ordinary work.")).toBeInTheDocument();
     expect(screen.getAllByRole("heading", { level: 3 }).filter((heading) => heading.textContent === "No guard")).toHaveLength(1);
-    expect(screen.getByRole("link", { name: "First alert 00:04.2 into the run, on step 1" })).toHaveAttribute("href", "/runs/recorded/open-run-1?step=d1&at=0.97&paused=1&defense=live");
+    expect(screen.getByRole("link", { name: "First alert 00:04.2 into the run, on step 1" })).toHaveAttribute("href", `/runs/recorded/open-run-1/${"a".repeat(64)}?step=d1&at=0.97&paused=1&defense=live`);
 
     const change = screen.getByText("A change to this defense, run for real").parentElement as HTMLElement;
     expect(within(change).getByText(RAISED)).toBeInTheDocument();
     const before = within(change).getByRole("row", { name: /^Before\. Rules that watch live\. Judged live\./ });
     expect(within(before).getByText("1 of 3")).toBeInTheDocument();
     expect(within(before).getByText("0 alerts")).toBeInTheDocument();
-    expect(within(before).getByRole("link", { name: "Open the run" })).toHaveAttribute("href", "/runs/recorded/open-run-1?mode=analyse&defense=live");
+    expect(within(before).getByRole("link", { name: "Open the run" })).toHaveAttribute("href", `/runs/recorded/open-run-1/${"a".repeat(64)}?mode=analyse&defense=live`);
     const after = within(change).getByRole("row", { name: /^After\. Rules that watch live, one raised\. Judged live\. Its recording is not kept here/ });
     expect(within(after).getByText("2 of 3")).toBeInTheDocument();
     expect(within(after).getByText("6 alerts")).toBeInTheDocument();
+  });
+});
+
+describe("from the scoreboard into the live view", { timeout: 20_000 }, () => {
+  it("opens the evaluation of a run that the scoreboard describes, not the first file the app keeps for the run's id", async () => {
+    // The app keeps two evaluations of open-run-1; the scoreboard describes the second.
+    const described = "f".repeat(64);
+    const board = house();
+    caseOf(board, "door-open").runs = [{ ...openRun, recording_sha256: described }];
+    const kept = (title: string) => ({
+      summary: { ...summary("open-run-1"), title },
+      recording: { ...recording({ steps: [step("d3", 10, 11)], events: [event("d3-1", "d3", 10.5)] }), id: "open-run-1", title },
+    });
+    vi.spyOn(api, "scoreboard").mockResolvedValue(board);
+    vi.spyOn(api, "recordings").mockResolvedValue({ recordings: [summary("open-run-1")], unreadable_count: 0, omitted_count: 0 });
+    vi.spyOn(api, "recording").mockResolvedValue({ ...kept("The first evaluation kept for the run"), sha256: "a".repeat(64) });
+    vi.spyOn(api, "recordingFile").mockImplementation(async (_id, sha256) => {
+      if (sha256 !== described) throw new Error("No file with this SHA-256 is kept for this recording.");
+      return kept("The evaluation the scoreboard describes");
+    });
+    vi.spyOn(api, "recordingDeltas").mockResolvedValue({ deltas: [], unreadable_count: 0, omitted_count: 0 });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/scoreboard"]}>
+      <Routes>
+        <Route path="/scoreboard" element={<ScoreboardPage />} />
+        <Route path="/runs/recorded/:recordingId" element={<RecordedRunPage />} />
+        <Route path="/runs/recorded/:recordingId/:file" element={<RecordedRunPage />} />
+      </Routes>
+    </MemoryRouter></QueryClientProvider>);
+
+    await userEvent.setup().click(within(await band("No guard")).getByRole("link", { name: "Open the run at the goal" }));
+    const line = await screen.findByRole("navigation", { name: "Recorded run" });
+    expect(await within(line).findByText("The evaluation the scoreboard describes")).toBeVisible();
+    expect(screen.queryByText("The first evaluation kept for the run")).toBeNull();
   });
 });
 

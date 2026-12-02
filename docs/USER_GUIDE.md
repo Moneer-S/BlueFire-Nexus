@@ -346,7 +346,9 @@ before against after, each run by itself.
 A stopped step on a map, a step that begins to alert in a price list and a
 defense's first alert open the live view of that run at that moment, and every
 run has a link that opens it at its stop, at its goal or at its end, where the
-app keeps the run's recording. The top of the page says how many of the runs'
+app keeps the run's recording. Each link opens the file the scoreboard names by
+its SHA-256, so a run the app keeps more than one evaluation of opens at the one
+the scoreboard describes. The top of the page says how many of the runs'
 recordings the app keeps. Where it keeps some but not all, each run without one
 says so in plain text.
 
