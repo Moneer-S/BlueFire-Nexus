@@ -179,6 +179,20 @@ class PrivacyScan(unittest.TestCase):
         expected = [f"{name}: {kind} never committed" for name, kind in sorted(planted.items())]
         self.assertEqual(output.splitlines(), expected)
 
+    def test_the_one_accepted_archive_is_accepted_only_at_its_path_and_with_its_bytes(self) -> None:
+        accepted = "lab/rules/et-open/emerging.rules.tar.gz"
+        repository = os.path.dirname(os.path.dirname(os.path.dirname(SCAN)))
+        with open(os.path.join(repository, *accepted.split("/")), "rb") as handle:
+            published = handle.read()
+        self.assertEqual(scan({accepted: published}), (0, ""))
+        elsewhere = "lab/rules/other/emerging.rules.tar.gz"
+        status, output = scan({accepted: published + b"\n", elsewhere: published})
+        self.assertEqual(status, 1)
+        self.assertEqual(
+            output.splitlines(),
+            [f"{accepted}: file kind never committed", f"{elsewhere}: file kind never committed"],
+        )
+
     def test_link_to_a_home_path_is_reported(self) -> None:
         status, output = scan({"README.md": b"x"}, links={"data": f"{HOME}/alice/data"})
         self.assertEqual((status, output), (1, "data:1: user home path\n"))

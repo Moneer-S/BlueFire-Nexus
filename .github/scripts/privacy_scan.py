@@ -15,7 +15,10 @@ A file fails the scan when its content or its name
   anything in a folder for build or run output.
 
 Files are read as bytes, so binary files are scanned too, and so is UTF-16
-text. Archives are refused because what is inside them cannot be read.
+text. Archives are refused because what is inside them cannot be read. The one
+exception is a publisher's own archive listed in ACCEPTED_ARCHIVES: it is
+accepted at its exact path with its exact bytes, and refused when either
+differs.
 
 Usage:
   privacy_scan.py [REPOSITORY]           scan the files git tracks
@@ -28,6 +31,7 @@ CI job is public.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -56,6 +60,16 @@ FORBIDDEN_SUFFIXES = (
     ".gz", ".tgz", ".zip", ".tar", ".7z", ".xz", ".bz2", ".rar",
 )  # fmt: skip
 FORBIDDEN_FOLDERS = {"node_modules", "__pycache__", ".pytest_cache", "runs", "build"}
+
+# A published rule set that a range judges with is kept as its publisher's own archive, so
+# that every file of it is used unchanged (lab/rules/et-open/SOURCE.md). That archive is
+# accepted at this path with this SHA-256 and no other: the digest of the file as its
+# publisher served it. A new archive gets an entry of its own here, never a wider pattern.
+ACCEPTED_ARCHIVES = {
+    "lab/rules/et-open/emerging.rules.tar.gz": (
+        "9edbdc58b840fdf122ba9df25332e52b0e988f7919894d6a00b648319f2060a6"  # pragma: allowlist secret
+    ),
+}
 
 # The app's prepared Linux lab creates an account of its own and names that
 # account's home directory. That exact string is accepted in these files only.
@@ -137,7 +151,8 @@ def findings_in(relative: str, data: bytes) -> set[tuple[str, int, str]]:
 
     found = set()
     parts = relative.lower().split("/")
-    if parts[-1].endswith(FORBIDDEN_SUFFIXES):
+    accepted = relative in ACCEPTED_ARCHIVES and hashlib.sha256(data).hexdigest() == ACCEPTED_ARCHIVES[relative]
+    if parts[-1].endswith(FORBIDDEN_SUFFIXES) and not accepted:
         found.add((relative, 0, "file kind never committed"))
     if FORBIDDEN_FOLDERS.intersection(parts[:-1]):
         found.add((relative, 0, "output folder never committed"))

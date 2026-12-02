@@ -19,6 +19,7 @@ outside the box, where it shows first that each way out is really there.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import socket
@@ -34,14 +35,20 @@ PREFIX = "BLUEFIRE "
 
 
 def listen(host: str, port: int, name: str) -> None:
+    """Answer every connection with this listener's name, and print one line for each:
+    the listener's own record of who connected, and when."""
+
     line = f"{PREFIX}{name}\n".encode()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind((host, port))
         server.listen(16)
         while True:
-            connection, _ = server.accept()
+            connection, peer = server.accept()
             with connection:
+                now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
+                print(json.dumps({"time": now, "event": "connection", "host": name,
+                                  "address": connection.getsockname()[0], "port": port, "from": peer[0]}), flush=True)
                 try:
                     connection.sendall(line)
                 except OSError:

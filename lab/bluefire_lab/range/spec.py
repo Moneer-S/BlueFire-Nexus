@@ -251,6 +251,8 @@ class RuleSet:
     ``sha256`` and ``version`` for its repository-relative manifest. Its
     optional ``repository_authored`` distinguishes project-authored rules from
     published third-party rules; old specs without it are described neutrally.
+    Its optional ``archive`` names the publisher's archive beside the manifest
+    that holds every other listed file.
     """
 
     name: str
@@ -269,6 +271,7 @@ class RuleSet:
     pipelines: tuple[str, ...] = ()
     hash_files: tuple[str, ...] = ()
     repository_authored: bool | None = None
+    archive: str = ""
 
 
 @dataclass(frozen=True)
@@ -1411,7 +1414,7 @@ def _rule_sets(value: object, atomics: Atomics | None) -> tuple[RuleSet, ...]:
         raise SpecError("rule_sets must name at least one rule set, as in sigma: {kind: sigma, ...}")
     repository_keys = {"kind", "repo", "commit", "folders", "licence", "lock"}
     selection_keys = {"rule_paths", "include", "exclude", "pipelines", "hash_files"}
-    manifest_keys = {"kind", "source", "sha256", "version", "repository_authored"}
+    manifest_keys = {"kind", "source", "sha256", "version", "repository_authored", "archive"}
     found = []
     for name, settings in value.items():
         if not isinstance(name, str) or not NAME.match(name) or len(name) > 64:
@@ -1433,7 +1436,7 @@ def _rule_sets(value: object, atomics: Atomics | None) -> tuple[RuleSet, ...]:
             raise SpecError(f"{where} must be a mapping")
         local = "source" in settings or "sha256" in settings or "version" in settings
         allowed = manifest_keys if local else repository_keys | selection_keys
-        required = manifest_keys - {"repository_authored"} if local else repository_keys
+        required = manifest_keys - {"repository_authored", "archive"} if local else repository_keys
         entry = _mapping(settings, where, allowed, required)
         if entry["kind"] not in RULE_KINDS:
             raise SpecError(
@@ -1479,6 +1482,16 @@ def _rule_sets(value: object, atomics: Atomics | None) -> tuple[RuleSet, ...]:
             repository_authored = entry.get("repository_authored")
             if repository_authored is not None and not isinstance(repository_authored, bool):
                 raise SpecError(f"{where}: repository_authored must be true or false")
+            archive = entry.get("archive", "")
+            if "archive" in entry and (
+                not isinstance(archive, str)
+                or not RELATIVE.match(archive)
+                or "/" in archive
+                or not archive.endswith(".tar.gz")
+            ):
+                raise SpecError(
+                    f"{where}: archive must name a .tar.gz file beside the manifest, as in emerging.rules.tar.gz"
+                )
             found.append(
                 RuleSet(
                     name,
@@ -1487,6 +1500,7 @@ def _rule_sets(value: object, atomics: Atomics | None) -> tuple[RuleSet, ...]:
                     sha256=digest,
                     version=version,
                     repository_authored=repository_authored,
+                    archive=archive,
                 )
             )
             continue
