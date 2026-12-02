@@ -1,7 +1,8 @@
 // The run of an attacker nobody scripted, in its stages, beside the map: each
 // stage a short title with its actions as marks, coloured by the chosen
 // defense's verdict. The action on screen is open in the rail: what the model
-// said, what it ran and what came back, what crossed the box's port, and every
+// (for a scripted stand-in, the stub it asked) said, what it ran and what came
+// back, what crossed the box's port, and every
 // defense's verdict on it. In analyse mode the same stages fill the width, each
 // action a row with every defense's mark, and the chosen action open beside.
 //
@@ -20,7 +21,7 @@ import { timeOf } from "./recording";
 import type { Tally } from "./defenses";
 import { capital, elapsed, outcomeClass, plural, stepLabel } from "./format";
 import { FreeText } from "./FreeText";
-import { attackerName, boxAndGatewaySaid, boxTries, edgeFate, edgeWhere, judgedWords, KEPT, lengthSaid, reachedCount, stagesOfRun, verdictWords } from "./actions";
+import { answeredBy, answeredByLine, attackerName, boxAndGatewaySaid, boxTries, edgeFate, edgeWhere, judgedWords, KEPT, lengthSaid, reachedCount, stagesOfRun, verdictWords } from "./actions";
 import type { StageActions } from "./actions";
 
 type Told = Outcome | "running" | null;
@@ -355,7 +356,7 @@ function WideRail({ recording, tallies, chosen, open, start, unverified, onStep,
             wide
           />
         ) : (
-          <p className="lv-ar-pick">Choose an action to see what the model said, what it ran, what came back and what each defense made of it.</p>
+          <p className="lv-ar-pick">Choose an action to see what the {answeredBy(recording)} said, what it ran, what came back and what each defense made of it.</p>
         )}
         {whole ? <WholeText whole={whole} onClose={() => setWhole(null)} /> : null}
         {proof && openStep && evidence ? (
@@ -395,6 +396,8 @@ function ToldAtStart({ recording }: { recording: Recording }) {
   const trigger = useRef<HTMLButtonElement | null>(null);
   const popId = useId();
   const attacker = recording.attacker;
+  // A stand-in's stub is never called a model: "The stub it asked, as the gateway named it: stand-in-model".
+  const answerer = answeredByLine(recording);
   const close = () => {
     setOpen(false);
     trigger.current?.focus();
@@ -424,7 +427,7 @@ function ToldAtStart({ recording }: { recording: Recording }) {
           <p>
             <FreeText text={attacker.description} />
           </p>
-          {attacker.model ? <p className="lv-told-model">Its model, as the gateway named it: {attacker.model}</p> : null}
+          {answerer ? <p className="lv-told-model">{answerer}</p> : null}
           <button type="button" className="lv-button" onClick={close}>
             Close
           </button>

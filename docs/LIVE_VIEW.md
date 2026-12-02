@@ -254,7 +254,8 @@ one Linux machine shipped with the app is
   with no goal has no outcome to lead with, and its head leads with the first
   alert as before. A recording whose `source.setup.time_comparison` is
   `unverified` has no race track, no flag and no time: "Time unverified" stands
-  beside the first alert.
+  in the track's place over the outcome, and the sentence of who alerted under
+  the outcome has the room of two lines, so neither cuts the other.
 - **Stages, and where the attacker turned.** Over the timeline each stage of
   the run stands over its own steps with its number and its name, and once it
   is over how much of its plan ran: "2 of 11 planned steps ran, 9 not reached".
@@ -292,15 +293,19 @@ The view plays it in the same frame, with these differences.
   the gateway once: "The box was closed; the gateway carried 47 requests,
   refused 5, spent $0.40 of $0.50; its spending cap closed it." Its tooltip
   lists the box's own tries, and "What it was told" beside it opens the
-  sentence the attacker started from, what drove it, and its model as the
-  gateway named it.
+  sentence the attacker started from, what drove it, and what answered it as
+  the gateway named it. A scripted stand-in asked a stub of this project in a
+  model's place, and the view never calls the stub a model: "The stub it
+  asked, as the gateway named it: stand-in-model". An attack tool's is "Its
+  model, as the gateway named it".
 - **The rail of stages.** Beside the map the run stands in its stages, where
   the attacker acted, in order: "The run in 9 stages", "14 actions: 11 reached
   the range, 3 reached nothing", and each stage with its actions as marks in
   the chosen defense's colours. The current stage is open with a mark for each
   of its actions, and the current action is open under it: its time into the
   run (or "Time unverified"), where it acted ("from web to build", "in the
-  box"), the gateway's number for it, what the model said, what it ran and
+  box"), the gateway's number for it, what the model (for a stand-in, the
+  stub) said, what it ran and
   what came back, each cut to two lines with "Open whole · 202 characters"
   (the recording keeps at most 2,000 characters of each), what crossed the
   box's port, and each defense's verdict on it under "Judged live" or "Judged
@@ -334,11 +339,22 @@ The view plays it in the same frame, with these differences.
 - **Analyse** leads with the outcome, sets the defenses side by side with their
   counts over the actions that reached the range, each with how it judged
   ("Judged live", "Judged after the run"), then lists every stage with
-  one row per action and each defense's mark. A row opens the action beside the
+  one row per action and each defense's mark. In the table each defense's
+  verdicts are one strip, a part for each stage and a slice for each action
+  in the chosen colours, whose tooltip names the action, its stage and the
+  verdict. The strip takes the room the names and the counts leave, and its
+  slices narrow alike where that room is short, so every defense's name, its
+  counts, its first alert and its false alerts stay on screen for a run of
+  hundreds of actions. The browser test
+  `frontend/tests/service/action-run-page.spec.ts` checks this at 1280 by 720
+  and at 1440 by 900 on the shipped run and on a copy of it lengthened to 314
+  actions for the test. A row opens the action beside the
   list, with "Watch from here", and under it "What the range recorded · 80
   events, 2 rules matched", which opens, as the chosen defense judged it, the
   rules that matched the action, what each sensor recorded of it and its
-  events, as a scripted step's detail shows them. The Runs screen's row counts the same way:
+  events, as a scripted step's detail shows them. The Runs screen's row leads
+  with the outcome, as the view does, and counts the same way after it: "The
+  attacker reached its goal, 10:15.4 into the run. No action was stopped." then
   "Alerted on 0 of 11 actions that reached the range, 11 seen, 0 unseen (3
   reached nothing)".
 

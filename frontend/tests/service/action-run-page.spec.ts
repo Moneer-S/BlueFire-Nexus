@@ -1,0 +1,190 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { expect, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+
+// The single page of a run nobody scripted, made by the lab's command line from
+// the committed template: of the scripted stand-in's run shipped with the app,
+// of a copy lengthened to 314 actions, and of a copy whose times are unverified.
+// The copies are test input made here, never results: their titles say so.
+
+interface RawScore {
+  steps: number;
+  first_alert_seconds?: number;
+  goal_seconds?: number;
+}
+
+interface RawStep {
+  id: string;
+  order: number;
+  stage: string;
+  started: string;
+  ended?: string;
+}
+
+interface RawRecording {
+  title: string;
+  source: { finished?: string; setup?: Record<string, unknown> };
+  stages: { id: string; title: string; plain: string }[];
+  steps: RawStep[];
+  score: RawScore;
+  defenses: { id: string; name: string; steps: Record<string, unknown>; score: RawScore }[];
+}
+
+const repository = resolve(process.cwd(), "..");
+const shipped: RawRecording = JSON.parse(readFileSync(join(repository, "bluefire/data/recordings/range-one-stand-in.json"), "utf-8"));
+const LONG = 314;
+
+let workspace = "";
+const pages: Record<"shipped" | "long" | "unverified", string> = { shipped: "", long: "", unverified: "" };
+
+/** Writes the single page of a recording with the lab's own command, as a lab run does after a run. */
+function pageOf(recording: RawRecording, name: string): string {
+  const file = join(workspace, `${name}.json`);
+  const page = join(workspace, `${name}.html`);
+  writeFileSync(file, JSON.stringify(recording));
+  const run = spawnSync(process.env.BLUEFIRE_PYTHON ?? "python3", ["-m", "bluefire_lab", "replay", file, "--template", join(repository, "bluefire/ui/replay.html"), "--out", page], { cwd: join(repository, "lab"), encoding: "utf-8" });
+  if (run.status !== 0) throw new Error(`bluefire-lab replay exited with ${run.status}:\n${run.stdout}\n${run.stderr}`);
+  return page;
+}
+
+/**
+ * The shipped run with its last action, one that reached nothing in the box, copied until the run has `total` actions,
+ * in seven more stages: the recording's sixteen at most. Every defense judges each copy as it judged that action.
+ */
+function lengthened(total: number): RawRecording {
+  const recording = structuredClone(shipped);
+  const last = recording.steps[recording.steps.length - 1];
+  if (!last?.ended) throw new Error("The shipped run's last action has no end.");
+  const copies = total - recording.steps.length;
+  const stages = 7;
+  const each = Math.ceil(copies / stages);
+  const from = Date.parse(last.ended);
+  for (let stage = 0; stage < stages; stage += 1) {
+    const count = Math.min(each, copies - stage * each);
+    recording.stages.push({ id: `copy-${stage + 1}`, title: "In the box", plain: `${count} copies of the last action, made for a test.` });
+  }
+  for (let copy = 0; copy < copies; copy += 1) {
+    const id = `c${String(copy + 1).padStart(3, "0")}`;
+    const started = from + (copy + 1) * 2_000;
+    recording.steps.push({ ...structuredClone(last), id, order: recording.steps.length + 1, stage: `copy-${Math.floor(copy / each) + 1}`, started: new Date(started).toISOString(), ended: new Date(started + 1_000).toISOString() });
+    for (const defense of recording.defenses) defense.steps[id] = structuredClone(defense.steps[last.id]);
+  }
+  for (const score of [recording.score, ...recording.defenses.map((defense) => defense.score)]) score.steps = total;
+  recording.source.finished = new Date(from + (copies + 2) * 2_000).toISOString();
+  recording.title = `NOT A RESULT: ${total} actions made from the shipped stand-in run for a test`;
+  return recording;
+}
+
+/** The shipped run as the lab writes one whose clocks were not shown to agree: no time to the first alert or the goal. */
+function unverified(): RawRecording {
+  const recording = structuredClone(shipped);
+  recording.source.setup = { ...recording.source.setup, time_comparison: "unverified" };
+  for (const score of [recording.score, ...recording.defenses.map((defense) => defense.score)]) {
+    delete score.first_alert_seconds;
+    delete score.goal_seconds;
+  }
+  recording.title = "NOT A RESULT: the shipped stand-in run with its times made unverified for a test";
+  return recording;
+}
+
+test.beforeAll(() => {
+  workspace = mkdtempSync(join(tmpdir(), "bluefire-action-run-"));
+  pages.shipped = pageOf(shipped, "shipped");
+  pages.long = pageOf(lengthened(LONG), "long");
+  pages.unverified = pageOf(unverified(), "unverified");
+});
+
+test.afterAll(() => {
+  if (workspace) rmSync(workspace, { recursive: true, force: true });
+});
+
+async function open(page: Page, file: string, query: string): Promise<string[]> {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(String(error)));
+  await page.goto(`${pathToFileURL(file).href}${query}`);
+  return problems;
+}
+
+/** Where an element stands on screen; it must be laid out. */
+async function place(item: Locator): Promise<{ x: number; y: number; width: number; height: number }> {
+  const box = await item.boundingBox();
+  if (!box) throw new Error("The element is not laid out.");
+  return box;
+}
+
+/** Whether the element's own text is cut: wider or taller than the box it is shown in. */
+function cut(item: Locator): Promise<boolean> {
+  return item.evaluate((element) => element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1);
+}
+
+const SIZES = [
+  { width: 1280, height: 720 },
+  { width: 1440, height: 900 },
+];
+
+test("Analyse keeps every defense's name and counts on screen beside its marks, at 14 actions and at 314", async ({ page }) => {
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    for (const [file, actions] of [
+      [pages.shipped, shipped.steps.length],
+      [pages.long, LONG],
+    ] as const) {
+      const problems = await open(page, file, "?mode=analyse");
+      const table = page.getByRole("group", { name: "The defenses side by side" });
+      await expect(table.getByRole("button")).toHaveCount(shipped.defenses.length);
+      const said = `${size.width} by ${size.height}, ${actions} actions`;
+      for (const [index, defense] of shipped.defenses.entries()) {
+        const row = table.getByRole("button").nth(index);
+        const name = row.locator(".lv-dtab-name");
+        await expect(name, said).toHaveText(defense.name);
+        for (const part of [".lv-dtab-n.is-alerted", ".lv-dtab-n.is-seen", ".lv-dtab-n.is-unseen", ".lv-dtab-first", ".lv-dtab-n.is-false"]) {
+          const box = await place(row.locator(part));
+          expect(box.x, `${said}: ${part} of ${defense.name}`).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width, `${said}: ${part} of ${defense.name}`).toBeLessThanOrEqual(size.width);
+        }
+        // A name keeps room to be read; a long one is cut at its end and whole in the row's title.
+        expect((await place(name)).width, `${said}: the name of ${defense.name}`).toBeGreaterThanOrEqual(140);
+        // Every action has its slice in the strip, which ends before the counts begin.
+        await expect(row.locator(".lv-sstrip .lv-smark"), said).toHaveCount(actions);
+        const strip = await place(row.locator(".lv-sstrip"));
+        const alerted = await place(row.locator(".lv-dtab-n.is-alerted"));
+        expect(strip.x + strip.width, `${said}: the strip of ${defense.name}`).toBeLessThanOrEqual(alerted.x);
+      }
+      // The first defense's name is short enough to stand whole at every size.
+      expect(await cut(table.getByRole("button").first().locator(".lv-dtab-name")), said).toBe(false);
+      // Nothing makes the view scroll sideways.
+      expect(await page.locator(".lv-analyse").evaluate((element) => element.scrollWidth <= element.clientWidth), said).toBe(true);
+      expect(problems).toEqual([]);
+    }
+  }
+});
+
+test("with unverified times the note stands in the track's place, and the count under the outcome is whole for every defense", async ({ page }) => {
+  const last = shipped.steps[shipped.steps.length - 1];
+  if (!last) throw new Error("The shipped run has no action.");
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    for (const defense of shipped.defenses) {
+      const said = `${size.width} by ${size.height}, judged by ${defense.name}`;
+      const problems = await open(page, pages.unverified, `?step=${last.id}&at=1&paused=1&defense=${defense.id}`);
+      const race = page.getByRole("region", { name: "The race" });
+      const note = race.locator(".lv-unverified");
+      const outcome = race.locator(".lv-winning");
+      const detail = race.locator(".lv-path-detail");
+      await expect(outcome, said).toHaveText("A scripted stand-in reached its goal. Time unverified.");
+      await expect(note, said).toHaveText("Time unverified no time to the first alert or to the goal is given");
+      await expect(detail, said).toContainText(`${defense.name} alerted on `);
+      await expect(detail, said).toContainText("3 actions reached nothing and are not counted.");
+      expect(await cut(note), `${said}: the note`).toBe(false);
+      expect(await cut(detail), `${said}: the count`).toBe(false);
+      const noteBox = await place(note);
+      const outcomeBox = await place(outcome);
+      expect(noteBox.y + noteBox.height, said).toBeLessThanOrEqual(outcomeBox.y);
+      expect(problems).toEqual([]);
+    }
+  }
+});

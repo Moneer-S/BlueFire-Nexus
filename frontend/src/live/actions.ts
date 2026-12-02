@@ -24,6 +24,21 @@ export function attackerName(recording: Recording): string {
   return "The attacker";
 }
 
+/**
+ * What answered the attacker through the gateway, as a reader is told it: a scripted stand-in asked a stub of this
+ * project in a model's place, which is never called a model; an attack tool asked its model.
+ */
+export function answeredBy(recording: Pick<Recording, "attacker">): "stub" | "model" {
+  return recording.attacker.kind === "stand-in" ? "stub" : "model";
+}
+
+/** The line that names what answered the attacker, as the gateway named it, or null when the recording names nothing. */
+export function answeredByLine(recording: Pick<Recording, "attacker">): string | null {
+  const name = recording.attacker.model;
+  if (!name) return null;
+  return answeredBy(recording) === "stub" ? `The stub it asked, as the gateway named it: ${name}` : `Its model, as the gateway named it: ${name}`;
+}
+
 /** True when an action reached the range: the range's records tie something to it by the box's address or by a login chain. */
 export function reachedRange(step: Pick<Step, "tied_by">): boolean {
   return step.tied_by === "address" || step.tied_by === "session";

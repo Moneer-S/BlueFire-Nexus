@@ -7,7 +7,8 @@ import type { Tally } from "./defenses";
 import { firstAlertWords } from "./defenses";
 import { capital, elapsed, plural, unitWord } from "./format";
 import { TIME_UNVERIFIED_WORDS, timeUnverified } from "./stops";
-import { judgedWords } from "./actions";
+import { isActionRun, judgedWords, stagesOfRun } from "./actions";
+import type { StageActions } from "./actions";
 
 /**
  * Whether an attack path's attacker reached its goal, as the head of the view
@@ -52,6 +53,35 @@ export function StepMarks({ recording, tally }: { recording: Recording; tally: T
   );
 }
 
+/** The room one mark takes at its own size, with the gap after it, and the gap between two stages of a strip, in pixels. */
+const MARK_ROOM = 11;
+const STAGE_GAP = 3;
+
+/**
+ * A defense's verdicts as one strip, a part for each stage, stage by stage as the list of stages under the table
+ * holds them: each step a slice in its verdict's colour. Where the table has room the slices are the marks' own size;
+ * where it has less, every slice narrows alike, so a run of hundreds of actions still stands whole beside the counts.
+ * A run whose stages do not hold every step is one part.
+ */
+function StepStrip({ recording, tally }: { recording: Recording; tally: Tally }) {
+  const unit = unitWord(recording);
+  const staged = stagesOfRun(recording).filter((run) => run.steps.length > 0);
+  const whole = staged.reduce((sum, run) => sum + run.steps.length, 0) === recording.steps.length;
+  const stages: StageActions[] = whole ? staged : [{ stage: null, index: 0, steps: recording.steps.map((_, at) => at) }];
+  const widest = recording.steps.length * MARK_ROOM + Math.max(0, stages.length - 1) * STAGE_GAP;
+  return (
+    <span className="lv-sstrip" aria-label={`${tally.name}, every ${unit}`} style={{ maxWidth: `${widest}px` }}>
+      {stages.map((run) => (
+        <span key={run.stage?.id ?? run.index} className="lv-sstage" style={{ flexGrow: run.steps.length }}>
+          {run.steps.map((at) => (
+            <StepMark key={at} outcome={tally.steps[at] ?? null} label={`${capital(unit)} ${at + 1}${run.stage ? `, ${run.stage.title}` : ""}`} />
+          ))}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 interface DefenseTableProps {
   recording: Recording;
   tallies: readonly Tally[];
@@ -66,10 +96,12 @@ export function DefenseTable({ recording, tallies, chosen, onChoose, goalTold, j
   const unit = unitWord(recording);
   // A recording whose times were not shown to be on one clock gives no time to the first alert: it says on which step, and that.
   const unverified = timeUnverified(recording);
+  // An attacker's own actions can be hundreds: their marks are a strip that takes the room the names and counts leave.
+  const strip = isActionRun(recording);
   return (
-    <div className={`lv-dtab${judged ? " has-judged" : ""}`} role="group" aria-label="The defenses side by side">
+    <div className={`lv-dtab${judged ? " has-judged" : ""}${strip ? " is-strip" : ""}`} role="group" aria-label="The defenses side by side">
       <div className="lv-dtab-head" aria-hidden="true">
-        <span /><span>Judged by</span>{judged ? <span /> : null}<span>{`${capital(unit)}s 1 to ${recording.steps.length}`}</span>
+        <span /><span>Judged by</span>{judged ? <span /> : null}<span className="lv-dtab-marks-head">{`${capital(unit)}s 1 to ${recording.steps.length}`}</span>
         <span className="is-num" title={unit === "action" ? "Actions that reached the range and raised an alert. An action that reached nothing is not counted." : `${capital(unit)}s that took effect and raised an alert. A ${unit} that a guard stopped counts as stopped, also when a rule alerted on it.`}>Alerted</span><span className="is-num">Seen, no alert</span><span className="is-num">Unseen</span>
         <span title={unverified ? TIME_UNVERIFIED_WORDS : undefined}>{unverified ? "First alert · time unverified" : "First alert"}</span><span className="is-num">False alerts</span>
       </div>
@@ -81,7 +113,7 @@ export function DefenseTable({ recording, tallies, chosen, onChoose, goalTold, j
             <kbd title={`Key ${tally.key} chooses this defense`}>{tally.key}</kbd>
             <span className="lv-dtab-name">{tally.name}</span>
             {judged ? <span className="lv-dtab-judged">{judgedWords(tally.judged)}</span> : null}
-            <StepMarks recording={recording} tally={tally} />
+            {strip ? <StepStrip recording={recording} tally={tally} /> : <StepMarks recording={recording} tally={tally} />}
             <span className={`lv-dtab-n is-alerted${tally.alerted === 0 ? " is-zero" : ""}`}>{tally.alerted}</span>
             <span className={`lv-dtab-n is-seen${tally.seen === 0 ? " is-zero" : ""}`}>{tally.seen}</span>
             <span className={`lv-dtab-n is-unseen${tally.unseen === 0 ? " is-zero" : ""}`}>{tally.unseen}</span>
