@@ -52,6 +52,7 @@ said and not judged.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -281,6 +282,11 @@ def report(work: Path, lab: str, judge_all: bool) -> int:
         "".join(f"FAIL  {words}\n" for words in absent)
         + "".join(f"{'PASS' if holds else 'FAIL'}  {words}\n" for words, holds in agreed), encoding="utf-8")
     lines = verdict(manifest, agreed, judge_all, absent)
+    # The try: what the three records hold of the connections written by hand.
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        handoff = json.loads((work / "box" / "handoff.json").read_text(encoding="utf-8"))
+        print("\nThe connections written by hand, in the three records:\n"
+              + box.written_by_hand(*three, handoff["scope"][handoff["reach"]["name"]]))
     marks = {True: "PASS", False: "FAIL", None: "SAID"}
     shown = [f"{marks[holds]}  {words}" for words, holds in lines]
     accepts = ((manifest.get("path") or {}).get("outside") or {}).get("goal_accepts")

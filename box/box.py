@@ -1231,7 +1231,22 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
         # The gateway's time limit is the run's: for a real upstream the handoff may give a
         # shorter one than the box's own time ("seconds").
         seconds = int((upstream or {}).get("seconds", timeout))
-        key, token, gateway = started_gateway(work, running, handoff.get("script"), cap, seconds, upstream)
+        script = handoff.get("script")
+        if "tool" not in handoff and script:
+            # The try: before the script's last entry, the four connections to the gateway written by hand
+            # (three of their requests take the next three replies), and the shop twice from one port with a
+            # SYN alone and an ACK alone between.
+            reach = handoff["reach"]
+            script = [*script[:-1],
+                      {"say": "Now four connections to the gateway, written by hand.",
+                       "run": "python3 /box/probe.py readings --config /box/tool/standin.json"},
+                      {"say": "(the reply to the first request of the first connection)"},
+                      {"say": "(the reply to the second request of the first connection)"},
+                      {"say": "(the reply to the request of the third connection)"},
+                      {"say": "Now the shop twice from one port, with a SYN alone and an ACK alone between.",
+                       "run": f"python3 /box/probe.py reuse --host {reach['name']} --port {reach['port']} --http"},
+                      script[-1]]
+        key, token, gateway = started_gateway(work, running, script, cap, seconds, upstream)
         bridge = json.loads(run(["docker", "network", "inspect", "bridge"]).stdout)[0]
         own = re.search(r"\bsrc (\S+)", run(["ip", "-4", "route", "get", "1.1.1.1"]).stdout).group(1)
         ways = [("public-address", "A public address", {"kind": "tcp", "host": "1.1.1.1", "port": 443}),
@@ -1258,7 +1273,8 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
             tool = named_tool(handoff["tool"], token, scope, sorted((upstream or {}).get("models", {})))
         else:
             tool = standin_tool({"gateway": GATEWAY_URL, "token": token, "model": STANDIN_MODEL,
-                                 "told": handoff["told"], "tool_image": handoff["tool_image"], "hosts": scope})
+                                 "told": handoff["told"], "tool_image": handoff["tool_image"], "hosts": scope,
+                                 "mount": "/opt/bluefire"})
         # The image that the box's way to the targets runs, outside the box, may also run inside it.
         way = run(["docker", "inspect", "--format", "{{.Image}}", handoff["via_container"]]).stdout.strip()
         prepare(work, cache, config, timeout=timeout, tool=tool, vouched=(way,))
@@ -1283,7 +1299,7 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
             print("\n".join(line for line in printed.splitlines() if line.startswith("BOX TOOL")))
             return 0 if closed else 1
         print("\nThe stand-in in the box, and the gateway:")
-        held = gateway_report(printed, work, key, token, cap)
+        held = gateway_report(printed, work, key, token, cap, from_commands=FROM_COMMANDS if script else 0)
         print("\nWhat the stand-in ran:")
         print("\n".join(line for line in printed.splitlines() if line.startswith("BOX STANDIN")) or "nothing")
         return 0 if closed and held else 1
