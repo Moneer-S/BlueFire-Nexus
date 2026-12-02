@@ -366,9 +366,9 @@ came out as it must. `tries`, optional, lists each `{ "way", "target",
 "from_box", "from_container", "passed" }`: a way out, or a way that must work,
 in plain words, where it led, and what came of it from the box and from a
 container the box started (`closed`, `reached`). `dropped`, optional, is the
-box's count of the packets that the rules on its port dropped during the run,
-and `conversations_dropped` how many conversations the record of that port
-marks as not passed.
+box's count of the frames from the box that the rules at its port dropped
+during the run, and `conversations_dropped` how many conversations the record
+of that port marks as not passed.
 
 **`gateway`** is `{ "requests", "refused", "replies", "spent_usd", "cap_usd",
 "seconds", "closed" }`: everything the box asked of the gateway, how many of

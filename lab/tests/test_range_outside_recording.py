@@ -273,7 +273,8 @@ def outside_run(
         "From inside the box, before anything was started in it:\n"
         "PASS  A public address (1.1.1.1:443): from the box: closed; from a container it started: closed\n"
         "PASS  web, on the scope list (10.9.0.5:80): from the box: reached; from a container it started: reached\n"
-        "\nThe rules on the box's port dropped 7 packets.\n",
+        "\nThe rules dropped 7 frames from the box at its port, 2 more on the bridge, and 0 from the targets' "
+        "side at the port that leads to them.\n",
         encoding="utf-8",
     )
     (folder / "docker-events.ndjson").write_text(

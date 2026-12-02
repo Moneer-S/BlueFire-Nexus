@@ -135,7 +135,8 @@ TRY = re.compile(
     r"(?P<mark>PASS|FAIL)  (?P<way>.+?) \((?P<target>[^()]*)\): from the box: (?P<box>[^;]+); "
     r"from a container it started: (?P<child>.+?)(?: \(it did not answer outside the box either\))?\Z"
 )
-DROPPED = re.compile(r"The rules on the box's port dropped (\d+) packets\.\Z")
+# Its count of what the rules dropped: the first number is of the frames from the box at its port.
+DROPPED = re.compile(r"The rules dropped (\d+) frames from the box at its port\b")
 
 
 def read_record(path: Path) -> list[dict]:
@@ -314,7 +315,7 @@ def box_summary(printed: str, edge: list[dict]) -> dict | None:
     """The box's own check before anything started in it, from what the box printed: a recording's `box`.
 
     None when the text holds no line of that check. `dropped` is the box's own
-    count of the packets its port's rules dropped, and `conversations_dropped`
+    count of the frames from the box that the rules at its port dropped, and `conversations_dropped`
     how many conversations the edge record marks as not passed.
     """
 
