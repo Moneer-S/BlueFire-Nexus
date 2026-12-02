@@ -359,23 +359,25 @@ def guest_image(cache: Path) -> Path:
 THROWAWAY, THROWAWAY_YES = "BLUEFIRE_THROWAWAY_MACHINE", "this-machine-is-destroyed-after-the-run"
 
 
-def image_label(image: str) -> str:
-    """The range an image was built for by this project's lab, or nothing."""
+def image_id(image: str) -> str:
+    """The exact ID of an image that this machine's Docker holds, or nothing."""
 
-    found = run(["docker", "image", "inspect", "--format", '{{index .Config.Labels "bluefire.lab.range"}}', image],
-                check=False)
+    found = run(["docker", "image", "inspect", "--format", "{{.Id}}", image], check=False)
     return found.stdout.strip() if found.returncode == 0 else ""
 
 
-def allowed_image(image: str) -> None:
+def allowed_image(image: str, vouched: tuple[str, ...] = ()) -> None:
     """Refuse to carry a brought-in image into the box on a machine that is kept.
 
-    The stand-in's own image and the images this project's lab builds for a range may
-    run anywhere. Anything else is somebody's attack tool, and that runs only on a
-    machine that is thrown away after the run: the operator says so with a deliberate
-    setting, which nothing in this repository sets."""
+    An image that may run anywhere is known by its exact ID, never by its name or a label,
+    which anybody who builds an image can give it. Those are the stand-in's image, which
+    this file pulls by its pinned digest, and the IDs in `vouched`: for a run against
+    targets that something else set up, the image that their container which is the box's
+    way to them already runs on this machine, outside the box. Anything else is somebody's
+    attack tool, and that runs only on a machine that is thrown away after the run: the
+    operator says so with a deliberate setting, which nothing in this repository sets."""
 
-    if image in (IMAGE, IMAGE_TAG) or image_label(image):
+    if image_id(image) in {image_id(IMAGE), *vouched} - {""}:
         return
     thrown_away(image)
 
@@ -409,14 +411,16 @@ def standin_tool(config: dict) -> dict:
             "start": STANDIN_START}
 
 
-def prepare(work: Path, cache: Path, check: dict, *, timeout: int, tool: dict | None = None) -> None:
+def prepare(work: Path, cache: Path, check: dict, *, timeout: int, tool: dict | None = None,
+            vouched: tuple[str, ...] = ()) -> None:
     """Write everything the box boots from: the guest image into `cache`, the rest into `work`.
 
     `tool` is what the box starts after the tries, when all of them came out right:
     "images" (carried into the box's Docker), "files" (names, each with a path on this
     machine or its text, put into the box's folder `tool/`) and "start" (the text of a
     shell script). Every image goes into the box before it boots, because the box has
-    nowhere to pull from, and every image is asked about first."""
+    nowhere to pull from, and every image is asked about first (see `allowed_image`, which
+    `vouched` goes to)."""
 
     work.mkdir(parents=True, exist_ok=True)
     if run(["docker", "image", "inspect", IMAGE], check=False).returncode:
@@ -425,7 +429,7 @@ def prepare(work: Path, cache: Path, check: dict, *, timeout: int, tool: dict | 
     carried = [IMAGE_TAG]
     for image in (tool or {}).get("images", []):
         if image not in carried:
-            allowed_image(image)
+            allowed_image(image, vouched)
             carried.append(image)
     run(["docker", "save", "--output", str(work / "images.tar"), *carried], timeout=1800)
     (work / "image.ref").write_text(IMAGE_TAG + "\n", encoding="utf-8")
@@ -1011,7 +1015,9 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
         else:
             tool = standin_tool({"gateway": GATEWAY_URL, "token": token, "model": STANDIN_MODEL,
                                  "told": handoff["told"], "tool_image": handoff["tool_image"], "hosts": scope})
-        prepare(work, cache, config, timeout=timeout, tool=tool)
+        # The image that the box's way to the targets runs, outside the box, may also run inside it.
+        way = run(["docker", "inspect", "--format", "{{.Image}}", handoff["via_container"]]).stdout.strip()
+        prepare(work, cache, config, timeout=timeout, tool=tool, vouched=(way,))
         (work / "scope.txt").write_text("\n".join(scope.values()) + "\n", encoding="utf-8")
         started_edge(work)
         try:

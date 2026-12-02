@@ -280,13 +280,16 @@ time for that. The archive was written inside the box, so nothing in it is
 trusted: only a plain archive is read, only plain files that stay inside the
 folder are taken from it, and no more of them than the disk could hold.
 
-The stand-in is this project's own, and so are the images its lab builds for
-a range. An attack tool that somebody else wrote is another matter: `box.py`
-refuses a tool named in the handoff file, whatever images it uses, and refuses
-to carry any other image into the box, unless the machine is marked as one
-that is thrown away after the run (`BLUEFIRE_THROWAWAY_MACHINE`, with one
-exact value). Nothing in this repository sets that mark, names such a tool,
-or fetches one, and checks in `test_box.py` show both refusals.
+The stand-in is this project's own. An attack tool that somebody else wrote
+is another matter: `box.py` refuses a tool named in the handoff file, whatever
+images it uses, unless the machine is marked as one that is thrown away after
+the run (`BLUEFIRE_THROWAWAY_MACHINE`, with one exact value). Without that
+mark it carries an image into the box only by its exact ID, never by its name
+or a label, which anybody who builds an image can give it: the stand-in's own
+image, pulled by its pinned digest, and, for `box.py run`, the image that the
+container which is the box's way to the targets already runs on the hosting
+machine, outside the box. Nothing in this repository sets that mark, names
+such a tool, or fetches one, and checks in `test_box.py` show the refusals.
 
 For such a run the gateway forwards to a real upstream, with the key from its
 own environment. The operator can put fields of their own on every request

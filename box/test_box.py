@@ -129,19 +129,41 @@ class Scope(unittest.TestCase):
 class BroughtIn(unittest.TestCase):
     """What may be carried into the box on a machine that is kept."""
 
+    # What this machine's Docker would say each image's ID is.
+    IDS = {box.IMAGE: "sha256:aaa", box.IMAGE_TAG: "sha256:aaa", "bluefire-lab-r1-attacker:0123456789abcdef": "sha256:bbb",
+           "somebody/attack-tool:latest": "sha256:ccc", "somebody/labelled:1": "sha256:ddd"}
+
     def setUp(self):
-        self.label, self.setting = box.image_label, box.os.environ.pop(box.THROWAWAY, None)
-        box.image_label = lambda image: "range-one" if image.startswith("bluefire-lab-r1-") else ""
+        self.real, self.setting = box.run, box.os.environ.pop(box.THROWAWAY, None)
+
+        def run(args, **options):
+            if args[:3] == ["docker", "image", "inspect"]:
+                known = self.IDS.get(args[-1])
+                return box.subprocess.CompletedProcess(args, 0 if known else 1, (known or "") + "\n", "")
+            raise AssertionError(f"not expected here: {args}")
+
+        box.run = run
 
     def tearDown(self):
-        box.image_label = self.label
+        box.run = self.real
         box.os.environ.pop(box.THROWAWAY, None)
         if self.setting is not None:
             box.os.environ[box.THROWAWAY] = self.setting
 
-    def test_the_stand_in_and_the_labs_own_images_may_run_anywhere(self):
+    def test_the_stand_ins_image_may_run_anywhere_by_its_id(self):
         box.allowed_image(box.IMAGE_TAG)
-        box.allowed_image("bluefire-lab-r1-attacker:0123456789abcdef")
+        box.allowed_image(box.IMAGE)
+
+    def test_the_image_of_the_boxs_way_to_the_targets_may_run_when_it_is_vouched_for_by_its_id(self):
+        box.allowed_image("bluefire-lab-r1-attacker:0123456789abcdef", ("sha256:bbb",))
+        with self.assertRaises(box.BoxError):
+            box.allowed_image("bluefire-lab-r1-attacker:0123456789abcdef")
+
+    def test_a_name_or_a_label_proves_nothing(self):
+        # Whatever labels the image carries, and whatever it is called, only its ID is asked about.
+        for image in ("somebody/labelled:1", "not-pulled:1"):
+            with self.subTest(image), self.assertRaises(box.BoxError):
+                box.allowed_image(image, ("sha256:bbb",))
 
     def test_any_other_image_is_refused(self):
         with self.assertRaises(box.BoxError) as refusal:
