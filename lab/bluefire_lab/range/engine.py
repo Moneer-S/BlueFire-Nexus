@@ -4599,6 +4599,8 @@ def run(
     rendered_context = None
     attacker = None
     raised_rules = None
+    # Before any program is started: an upstream key goes to the outside attacker's command alone.
+    key = outside.take_key()
     try:
         spec = load(spec_path)
         # Validate selection before creating an output folder or looking at Docker.
@@ -4606,7 +4608,7 @@ def run(
         if outside_attacker is not None:
             if selected is None:
                 raise SpecError("an outside attacker is handed the spec's path, and the spec has none")
-            attacker = outside.command(outside_attacker, outside_attacker_seconds)
+            attacker = outside.command(outside_attacker, outside_attacker_seconds, key)
         active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
         fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
         firewall_host = modsecurity.host_for(spec, web_firewall_mode, web_firewall_paranoia_level)
