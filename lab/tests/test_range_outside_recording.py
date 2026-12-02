@@ -494,6 +494,34 @@ def test_a_step_is_at_the_deepest_host_its_records_reach_and_steps_at_one_place_
     assert made["guards"] == []
 
 
+def test_a_frame_with_no_port_is_named_by_its_kind_and_none_to_the_gateways_address_is_listed() -> None:
+    # The record of the box's port holds every frame: the question for the gateway's hardware address,
+    # one for another address, and a frame of a kind that is not IP.
+    def opened(flow: int, address: str, frame_type: str, passed: bool, **more) -> dict:
+        return {"time": stamp(T0 + 1 + flow / 10), "event": "open", "flow": flow, "frame_type": frame_type,
+                "started_by": "the box", "address": address, "passed": passed, **more}  # fmt: skip
+
+    lines = [
+        opened(1, GATEWAY[0], "ipv4", True, protocol="tcp", port=GATEWAY[1], box_port=5001),
+        opened(2, GATEWAY[0], "arp", True, protocol="arp"),
+        opened(3, "10.9.0.9", "arp", False, protocol="arp"),
+        opened(4, "33:33:00:00:00:01", "0x88cc", False),
+        *(
+            {"time": stamp(T0 + 2), "event": "close", "flow": flow, "answered": flow < 3}
+            for flow in range(1, 5)
+        ),
+    ]
+    gateway = [{"time": stamp(T0 + 1.1), "event": "request", "number": 1, "from_port": 5001}]
+
+    rows = outside_recording.Edge(lines, gateway, {"10.9.0.5": "web"}).during(T0, T0 + 3)
+
+    assert rows == [
+        {"address": "10.9.0.9", "protocol": "arp", "conversations": 1, "passed": False, "answered": False},
+        {"address": "33:33:00:00:00:01", "protocol": "0x88cc", "conversations": 1, "passed": False,
+         "answered": False},
+    ]  # fmt: skip
+
+
 def test_a_step_holds_what_crossed_the_boxs_port_during_it_with_the_labs_names(tmp_path: Path) -> None:
     made = recorded(tmp_path)
 

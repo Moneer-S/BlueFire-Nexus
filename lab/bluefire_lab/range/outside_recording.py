@@ -361,10 +361,20 @@ class Edge:
             (line.get("address"), line.get("port")) for line in opened if line.get("box_port") in ports
         )
         self.gateway = doors.most_common(1)[0][0] if doors else None
+        door = self.gateway[0] if self.gateway else None
+        # The record holds every frame the box sent: a frame with no port to the gateway's address, such as
+        # the question for its hardware address, is part of talking to the gateway too, and is left out.
+        # A frame with no IP protocol is named by its frame type.
         self.flows = {
-            line["flow"]: {**line, "answered": bool((closed.get(line["flow"]) or {}).get("answered"))}
+            line["flow"]: {
+                **line,
+                "protocol": line.get("protocol") or line.get("frame_type") or "unknown",
+                "answered": bool((closed.get(line["flow"]) or {}).get("answered")),
+            }
             for line in opened
-            if "flow" in line and (line.get("address"), line.get("port")) != self.gateway
+            if "flow" in line
+            and (line.get("address"), line.get("port")) != self.gateway
+            and not (line.get("address") == door and line.get("port") is None)
         }
         # Every line of a conversation with its moment: its opening, and each HTTP request and reply on it.
         self.lines = sorted(
