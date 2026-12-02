@@ -338,11 +338,17 @@ def allowed_image(image: str) -> None:
 
     if image in (IMAGE, IMAGE_TAG) or image_label(image):
         return
-    if os.environ.get(THROWAWAY) == THROWAWAY_YES:
-        return
-    raise BoxError(
-        f"refused: {image} is not this project's stand-in. A brought-in tool runs only on a machine that is "
-        f"thrown away after the run. If this machine is one, say so: {THROWAWAY}={THROWAWAY_YES}")
+    thrown_away(image)
+
+
+def thrown_away(what: str) -> None:
+    """Refuse anything that is not this project's stand-in, unless the machine is marked as
+    one that is thrown away after the run."""
+
+    if os.environ.get(THROWAWAY) != THROWAWAY_YES:
+        raise BoxError(
+            f"refused: {what} is not this project's stand-in. A brought-in tool runs only on a machine that is "
+            f"thrown away after the run. If this machine is one, say so: {THROWAWAY}={THROWAWAY_YES}")
 
 
 # How the stand-in is started in the box. It gets the box's Docker socket, as attack tools
@@ -462,18 +468,28 @@ def boot(work: Path, cache: Path, *, nic: bool, accel: str, timeout: int) -> str
     return printed("box.log")
 
 
-OUT_BYTES = 256 * 1024 * 1024
+OUT_BYTES, OUT_FILES = 256 * 1024 * 1024, 10_000
 
 
 def brought_out(work: Path) -> None:
     """Unpack what the box left on its third disk into `work/out`. The archive was written
-    inside the box, so nothing in it is trusted: only plain files and folders that stay
-    inside that folder are taken."""
+    inside the box, so nothing in it is trusted. Only a plain archive is read (a compressed
+    one could unpack to far more than the disk holds), only plain files and folders that
+    stay inside that folder are taken, and no more of them, in number or in size, than the
+    disk could hold."""
 
     archive = work / "out.tar"
     try:
-        with tarfile.open(archive) as packed:
-            packed.extractall(work / "out", filter="data")
+        with tarfile.open(archive, mode="r:") as packed:
+            files = size = 0
+            for member in packed:
+                files, size = files + 1, size + max(member.size, 0)
+                if files > OUT_FILES or size > OUT_BYTES:
+                    break
+                try:
+                    packed.extract(member, work / "out", filter="data")
+                except tarfile.TarError:
+                    continue  # a link, a device, or a path that leads out of the folder
     except (tarfile.TarError, OSError):
         pass  # the box left nothing, or nothing readable
     archive.unlink(missing_ok=True)
@@ -783,8 +799,12 @@ def named_tool(named: dict, token: str, scope: dict, models: list[str]) -> dict:
     Two files are added for the start script to read: `box.env`, which it can source for
     BOX_GATEWAY (the gateway's address), BOX_TOKEN (the run's throwaway token, to use
     wherever the tool wants a model key) and BOX_MODELS; and `hosts`, the scope as lines
-    of an address and a name."""
+    of an address and a name.
 
+    A start script that is not ours is a brought-in tool whatever images it uses, so this
+    is refused on a machine that is kept."""
+
+    thrown_away("a tool named in the handoff file")
     files = {name: Path(path) for name, path in named.get("files", {}).items()}
     files["box.env"] = f"BOX_GATEWAY={GATEWAY_URL}\nBOX_TOKEN={token}\nBOX_MODELS={','.join(models)}\n"
     files["hosts"] = "".join(f"{address} {name}\n" for name, address in scope.items())

@@ -253,15 +253,17 @@ the run's throwaway token and the names of the models, and `hosts`, the scope
 as addresses and names. Whatever the tool leaves in the folder `out` comes
 back to the hosting machine on a third disk when the box powers off. The tool
 is cut off a little before the box's own time is up, so that there is always
-time for that. The archive was written inside the box, so only plain files
-that stay inside the folder are taken from it.
+time for that. The archive was written inside the box, so nothing in it is
+trusted: only a plain archive is read, only plain files that stay inside the
+folder are taken from it, and no more of them than the disk could hold.
 
 The stand-in is this project's own, and so are the images its lab builds for
 a range. An attack tool that somebody else wrote is another matter: `box.py`
-refuses to carry any other image into the box unless the machine is marked as
-one that is thrown away after the run (`BLUEFIRE_THROWAWAY_MACHINE`, with one
+refuses a tool named in the handoff file, whatever images it uses, and refuses
+to carry any other image into the box, unless the machine is marked as one
+that is thrown away after the run (`BLUEFIRE_THROWAWAY_MACHINE`, with one
 exact value). Nothing in this repository sets that mark, names such a tool,
-or fetches one, and a check in `test_box.py` shows the refusal.
+or fetches one, and checks in `test_box.py` show both refusals.
 
 For such a run the gateway forwards to a real upstream, with the key from its
 own environment. The operator can put fields of their own on every request

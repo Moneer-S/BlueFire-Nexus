@@ -119,7 +119,50 @@ class BroughtIn(unittest.TestCase):
 class ToolInTheBox(unittest.TestCase):
     """What the box starts, and what comes back out of it."""
 
+    def setUp(self):
+        self.setting = box.os.environ.pop(box.THROWAWAY, None)
+
+    def tearDown(self):
+        box.os.environ.pop(box.THROWAWAY, None)
+        if self.setting is not None:
+            box.os.environ[box.THROWAWAY] = self.setting
+
+    def test_a_named_tool_is_refused_on_a_machine_that_is_kept_whatever_its_images(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = Path(folder) / "start.sh"
+            start.write_text("echo started\n", encoding="utf-8")
+            for images in ([], [box.IMAGE_TAG]):
+                with self.subTest(images=images), self.assertRaises(box.BoxError) as refusal:
+                    box.named_tool({"images": images, "start": str(start)}, "run-token", {}, [])
+                self.assertIn(box.THROWAWAY, str(refusal.exception))
+
+    def test_a_compressed_archive_brings_nothing_out(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            with tarfile.open(work / "out.tar", "w:gz") as packed:
+                member = tarfile.TarInfo("zeros.bin")
+                member.size = 4 * 1024 * 1024
+                packed.addfile(member, io.BytesIO(b"\0" * member.size))
+            box.brought_out(work)
+            self.assertFalse((work / "out" / "zeros.bin").exists())
+
+    def test_no_more_comes_out_than_the_disk_could_hold(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            limit, box.OUT_BYTES = box.OUT_BYTES, 1000
+            try:
+                with tarfile.open(work / "out.tar", "w") as packed:
+                    for name in ("first.txt", "second.txt", "third.txt"):
+                        member = tarfile.TarInfo(name)
+                        member.size = 600
+                        packed.addfile(member, io.BytesIO(b"x" * 600))
+                box.brought_out(work)
+            finally:
+                box.OUT_BYTES = limit
+            self.assertEqual(sorted(path.name for path in (work / "out").iterdir()), ["first.txt"])
+
     def test_a_named_tool_is_told_where_the_gateway_is_and_what_it_may_reach(self):
+        box.os.environ[box.THROWAWAY] = box.THROWAWAY_YES
         with tempfile.TemporaryDirectory() as folder:
             start = Path(folder) / "start.sh"
             start.write_text("#!/bin/bash\necho started\n", encoding="utf-8")
