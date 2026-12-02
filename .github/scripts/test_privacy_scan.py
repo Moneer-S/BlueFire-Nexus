@@ -250,6 +250,9 @@ class PrivacyScan(unittest.TestCase):
             # The run that turned to the shop's door names the home folder alone, and only that is accepted in it.
             "bluefire/data/recordings/range-one-ssh-account.json": lines.encode(),
             "bluefire/data/recordings/range-one-ssh-open.json": lines.encode(),
+            # The scripted stand-in's run took the shop's door too, and so does its page.
+            "bluefire/data/recordings/range-one-stand-in.json": f"{lines}{shop_home}/notes.txt\n".encode(),
+            "docs/live-view/stand-in-run.html": lines.encode(),
             "docs/live-view/stopped-and-turned.html": lines.encode(),
             "docs/live-view/attack-path.html": lines.encode(),
         }
@@ -262,6 +265,7 @@ class PrivacyScan(unittest.TestCase):
                 "bluefire/data/recordings/range-one-ssh-account.json:2: user home path",
                 "bluefire/data/recordings/range-one-ssh-open.json:1: user home path",
                 "bluefire/data/recordings/range-one-ssh-open.json:2: user home path",
+                "bluefire/data/recordings/range-one-stand-in.json:3: user home path",
                 "docs/live-view/attack-path.html:1: user home path",
                 "docs/live-view/attack-path.html:2: user home path",
                 "docs/live-view/stopped-and-turned.html:2: user home path",

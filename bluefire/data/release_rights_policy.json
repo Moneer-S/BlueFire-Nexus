@@ -460,7 +460,8 @@
         "bluefire/data/recordings/range-one-shop-raised-rules.json",
         "bluefire/data/recordings/range-one-ssh-account.json",
         "bluefire/data/recordings/range-one-ssh-fail2ban.json",
-        "bluefire/data/recordings/range-one-ssh-open.json"
+        "bluefire/data/recordings/range-one-ssh-open.json",
+        "bluefire/data/recordings/range-one-stand-in.json"
       ],
       "range-recording-quoting-sqlmap-gpl-requests-and-naming-crs-apache-wazuh-gpl-sigma-aipt-drl-et-open-gpl-bsd-and-agentic-mit-rules": [
         "bluefire/data/recordings/range-one-shop-waf-pl1.json"
@@ -478,12 +479,13 @@
       "bluefire/data/recordings/deltas/lab-pair-history-watch.json": "4470d56391eafa38a005ef003b36526a1afeba989251545725b343de9fc62646",
       "bluefire/data/recordings/lab-rule-history-truncated-base.json": "3be33c4987e190a1329bd74d70984707a4d8473a39b4d827dd1a54c170587118",
       "bluefire/data/recordings/lab-rule-history-truncated-head.json": "4802adcbec733a0e96048aa7463dea0d07b401d24c7e4768cc021c15c9e5f828",
-      "bluefire/data/recordings/range-one-ssh-open.json": "dd274a82e2eadf71c3b026b13dd34b54213d1ec09afae969e1c3d6de81bbee5d",
-      "bluefire/data/recordings/range-one-shop-open.json": "87a1020e4aba9bf4282d84d66475b60a9a071e05afce1720efc5bd88da8bc9eb",
-      "bluefire/data/recordings/range-one-ssh-account.json": "958761471e7fc690d7ca6f5e7d59c6fa46434091263303af2002b02e68045ad0",
-      "bluefire/data/recordings/range-one-ssh-fail2ban.json": "268ed33c4a367e69a41a4e72aa82960be8d0503222c71c438522d88cb86ae479",
-      "bluefire/data/recordings/range-one-shop-waf-pl1.json": "adbcafcccab533f78e86edf19bf9f70f1ef5b0cd1009bbf6776d320bb0161d93",
-      "bluefire/data/recordings/range-one-shop-raised-rules.json": "d0c64bd66e35d52cdae5a9d694935f5e4b2a7d818a66c665f72a3dc520f27613",
+      "bluefire/data/recordings/range-one-ssh-open.json": "374d5b32003daddd2171c13937bca6f0fc3fdf46f14a1979b1a046e9df1b2c37",
+      "bluefire/data/recordings/range-one-shop-open.json": "ec40f292fd546824461426f47d52f7a51f6ae88c851173107bd18cfdad316b87",
+      "bluefire/data/recordings/range-one-ssh-account.json": "74c057a93316974d1e9b3e3a2f72c33689f814ae3e59b186c8928ebbf6eeeb2d",
+      "bluefire/data/recordings/range-one-ssh-fail2ban.json": "ebf92148f5869d59630859257b882d958dc1409b1e09305347c3ce5329c4f670",
+      "bluefire/data/recordings/range-one-shop-waf-pl1.json": "9d986cf022d12b586aa5d3162b037a615e3b55da30f55c2460dc7a6ceb7decb3",
+      "bluefire/data/recordings/range-one-shop-raised-rules.json": "18b6eeac3b29abc1a17f7134899f6708ce905a61edd90ff092b13af2e0bfcc12",
+      "bluefire/data/recordings/range-one-stand-in.json": "8331bd6d4bf7013d5e8c7eef433a0b9eb25f91ddc7320dcb8cb9729cd69c07a8",
       "bluefire/data/recordings/deltas/lab-rule-history-truncated.json": "51ad6e80f43f6e84f7551878db0903b4856804543fc83beb459ca058ddfd2ddc"
     },
     "third_party_binary_integrity": {

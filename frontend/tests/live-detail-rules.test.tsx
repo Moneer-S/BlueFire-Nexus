@@ -54,7 +54,7 @@ function ruleRows(root: ParentNode) {
 
 describe("the rules that matched, in the detail of analyse mode", () => {
   it("lists each of the nine rules of step 1 of the attack path once, with the events the file holds for it and when its first match came", () => {
-    // Wazuh raises one match for each event: one rule matched 796 times there.
+    // Wazuh raises one match for each event: one rule matched 797 times there.
     const view = open("range-one-ssh-open", { mode: "analyse", select: "s01" });
     const rows = ruleRows(view.container);
     const expected = recount("range-one-ssh-open", "s01");
@@ -74,15 +74,16 @@ describe("the rules that matched, in the detail of analyse mode", () => {
   it("says when the first match of a rule that matched many times came, and how many of its matches were raised after the step ended", () => {
     const rows = ruleRows(open("range-one-ssh-open", { mode: "analyse", select: "s01" }).container);
     const many = rows.find((row) => row.title === "sshd: Attempt to login using a non-existent user");
-    expect(many?.counts).toBe("796 events · first at 10:06:47.807 · none in ordinary activity");
-    expect(many?.notes).toEqual(["16 of its 796 matches were raised after the step ended."]);
+    expect(many?.counts).toBe("797 events · first at 18:47:15.696 · none in ordinary activity");
+    expect(many?.notes).toEqual(["4 of its 797 matches were raised after the step ended."]);
     // A rule that matched many times with no match raised late has no such note.
     expect(rows.find((row) => row.title === "sshd: brute force trying to get access to the system. Non existent user.")?.notes).toEqual([]);
   }, 60_000);
 
   it("keeps the line of a rule that matched once: its event and time, and says when it fired after the step ended", () => {
-    const rows = ruleRows(open("range-one-ssh-open", { mode: "analyse", select: "s01" }).container);
-    expect(rows[0]).toEqual({ title: "Multiple authentication failures followed by a success.", counts: "1 event · 10:08:03.830", notes: ["Raised 354 ms after the step ended."] });
+    // Step 3, a login from the attacker's address that Wazuh's rule 40112 alerted on a moment after the step ended.
+    const rows = ruleRows(open("range-one-ssh-open", { mode: "analyse", select: "s03" }).container);
+    expect(rows[0]).toEqual({ title: "Multiple authentication failures followed by a success.", counts: "1 event · 18:48:25.787", notes: ["Raised 176 ms after the step ended."] });
   }, 60_000);
 
   it("groups the ordered rule by scoring without calling its repository-authored matches published", () => {

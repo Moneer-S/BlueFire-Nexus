@@ -136,8 +136,9 @@ def test_the_scoreboard_that_ships_is_served_and_opens_each_run_shipped_beside_i
     service: BlueFireService,
 ) -> None:
     """The Scoreboard page opens a run in the live view where the app keeps its recording:
-    each range run shipped with the app is a run of the shipped scoreboard, the same file,
-    and the first run of its case, the one the page draws and prices."""
+    each run of a case of range one shipped with the app is a run of the shipped scoreboard,
+    the same file, and the first run of its case, the one the page draws and prices. The
+    scripted stand-in's run through range one is of no case and is not on the scoreboard."""
 
     payload = (ROOT / "bluefire" / "data" / "scoreboard.json").read_bytes()
     entry = scoreboard.entry()
@@ -147,10 +148,14 @@ def test_the_scoreboard_that_ships_is_served_and_opens_each_run_shipped_beside_i
     kept = {item["id"] for item in service.recordings()["recordings"]}
     folder = ROOT / "bluefire" / "data" / "recordings"
     range_files = sorted(folder.glob("range-one-*.json"))
+    case_files = [path for path in range_files if "case" in json.loads(path.read_bytes())]
 
     assert board == json.loads(payload)
-    assert range_files
+    assert case_files
     for path in range_files:
+        if path not in case_files:
+            assert json.loads(path.read_bytes())["id"] not in runs
+    for path in case_files:
         recording = json.loads(path.read_bytes())
         run = runs[recording["id"]]
         assert run["recording_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()

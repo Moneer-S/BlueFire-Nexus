@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = ROOT / "bluefire" / "data" / "recordings" / "lab-linux-host.json"
 SHIPPED_RUN = "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45227119895"
 SHIPPED_PATH = ROOT / "bluefire" / "data" / "recordings" / "range-one-ssh-open.json"
-SHIPPED_PATH_RUN = "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46856272793"
+SHIPPED_PATH_RUN = "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615"
 
 
 def small_recording(recording_id: str = "rec-small") -> dict[str, Any]:
@@ -338,6 +338,30 @@ def test_a_shipped_run_that_a_guard_stopped_is_listed_with_where_and_by_which_gu
         "name": "Wazuh with its stock rules",
         "judged": "live",
     }
+
+
+def test_the_shipped_run_of_a_scripted_stand_in_is_listed_as_one_and_counts_its_actions(
+    service: BlueFireService,
+) -> None:
+    """Range one handed to a scripted stand-in in the box: listed under a title that names
+    the stand-in, from the CI run of the box that recorded it, with a score over the
+    actions that reached the range and the goal the engine's own check found reached."""
+
+    path = ROOT / "bluefire" / "data" / "recordings" / "range-one-stand-in.json"
+    whole = json.loads(path.read_bytes())
+    [entry] = [item for item in service.recordings()["recordings"] if item["id"] == whole["id"]]
+    box_run = "https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46907943308"
+
+    assert whole["attacker"]["kind"] == "stand-in"
+    assert whole["attacker"]["name"] == "A scripted stand-in"
+    assert entry["title"] == whole["title"]
+    assert "scripted stand-in" in entry["title"]
+    assert entry["origin"]["kind"] == "shipped"
+    assert entry["origin"]["run_url"] == box_run == whole["source"]["run_url"]
+    assert "case" not in entry and "stops" not in entry
+    assert entry["score"]["counts"] == "actions"
+    assert entry["score"]["goal_reached"] is True
+    assert entry["score"]["reached"] == 11 and entry["score"]["steps"] == len(whole["steps"]) == 14
 
 
 def test_a_recording_is_imported_listed_and_read_back_whole(
