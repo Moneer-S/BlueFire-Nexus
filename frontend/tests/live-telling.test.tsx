@@ -165,7 +165,7 @@ describe("a step's outcome, told by the step's own clock", () => {
 });
 
 describe("the shipped recordings, step by step", () => {
-  it.each(["lab-range-one-path", "lab-linux-host"])("%s: no outcome before a step's recorded end but an alert raised by then, and the step never running from its end on", (name) => {
+  it.each(["range-one-ssh-open", "lab-linux-host"])("%s: no outcome before a step's recorded end but an alert raised by then, and the step never running from its end on", (name) => {
     const shipped = readRecording(JSON.parse(readFileSync(resolve(process.cwd(), `../bluefire/data/recordings/${name}.json`), "utf-8")));
     const timeline = buildTimeline(shipped);
     const found: string[] = [];

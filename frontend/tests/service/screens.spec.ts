@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
+import { recordedScoreWords } from "../../src/lib/recorded-runs";
 
 /** A small recording that follows the format: two steps of an attack path, one alerted and one seen. */
 function smallRecording() {
@@ -45,12 +46,22 @@ function smallRecording() {
   };
 }
 
-/** The path through range one that ships with BlueFire: its title and score, read from the shipped file. */
-const shippedPath = JSON.parse(readFileSync(join(resolve(process.cwd(), ".."), "bluefire/data/recordings/lab-range-one-path.json"), "utf-8")) as {
+interface ShippedFile {
+  id: string;
   title: string;
-  score: { steps: number; alerted: number; seen: number; unseen: number };
-};
-const shippedPathScore = `${shippedPath.score.alerted} of ${shippedPath.score.steps} steps alerted, ${shippedPath.score.seen} seen, ${shippedPath.score.unseen} unseen`;
+  kind: "attack path" | "test list";
+  source: { started: string };
+  score: { steps: number; took_effect: number; alerted: number; seen: number; unseen: number; stopped: number };
+}
+const shippedFolder = join(resolve(process.cwd(), ".."), "bluefire/data/recordings");
+const shippedFiles = readdirSync(shippedFolder).filter((name) => name.endsWith(".json")).map((name) => JSON.parse(readFileSync(join(shippedFolder, name), "utf-8")) as ShippedFile);
+/** The run Runs lists first on a fresh workspace: of the recordings that ship with BlueFire, the one that started last, read from its file. */
+const leading = [...shippedFiles].sort((one, other) => Date.parse(other.source.started) - Date.parse(one.source.started))[0] as ShippedFile;
+const leadingScore = recordedScoreWords({ ...leading, running: false });
+/** The scoreboard that ships with BlueFire, and how many of its runs the shipped recordings are. */
+const shippedBoard = JSON.parse(readFileSync(join(resolve(process.cwd(), ".."), "bluefire/data/scoreboard.json"), "utf-8")) as { title: string; cases: { runs: { run_id: string }[] }[] };
+const boardRuns = shippedBoard.cases.flatMap((kase) => kase.runs);
+const boardKept = boardRuns.filter((run) => shippedFiles.some((recording) => recording.id === run.run_id)).length;
 
 
 /** The same real path judged by two defenses that disagree on which step alerted. */
@@ -128,23 +139,23 @@ test("the service serves the interface, and its main screens open on a fresh wor
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
   // The Overview leads with the first run Runs lists on its own, shipped with BlueFire, to watch, and the
   // turns of the loop under it, above the workspace's own blocks. On a fresh workspace that run is the
-  // shipped path through range one, recorded after the shipped pairs' runs.
+  // newest of the shipped runs through range one, recorded after the shipped pairs' runs.
   const real = page.getByRole("region", { name: "A run recorded in CI" });
-  await expect(real.getByText(shippedPath.title, { exact: true })).toBeVisible();
-  await expect(real.getByText(shippedPathScore, { exact: true })).toBeVisible();
+  await expect(real.getByText(leading.title, { exact: true })).toBeVisible();
+  await expect(real.getByText(leadingScore, { exact: true })).toBeVisible();
   const play = real.getByRole("link", { name: /^Play the run/ });
-  await expect(play).toContainText(shippedPath.title);
-  await expect(play).toHaveAttribute("href", /^#\/runs\/recorded\/[A-Za-z0-9_-]+$/);
+  await expect(play).toContainText(leading.title);
+  await expect(play).toHaveAttribute("href", `#/runs/recorded/${leading.id}`);
   const turns = real.getByRole("list", { name: "The changes to the defense, in order" });
   await expect(turns.getByRole("link")).toHaveText(["Clear Bash history (echo) went from unseen to seen.", "4 steps went from seen to alerted."]);
   const realBox = await real.boundingBox();
   const draftBox = await page.getByRole("heading", { name: /^(Working draft|Example plan)$/ }).first().boundingBox();
   expect(realBox && draftBox && realBox.y < draftBox.y).toBe(true);
-  // Recent outcomes offers the newest of what Runs lists: the same path, not a pair.
+  // Recent outcomes offers the newest of what Runs lists: the same run, not a pair.
   const newestRun = page.getByRole("link", { name: /^Watch the first recorded run on Runs/ });
-  await expect(newestRun).toContainText(shippedPath.title);
-  await expect(newestRun).toContainText(`Shipped with BlueFire · ${shippedPathScore}`);
-  await expect(newestRun).toHaveAttribute("href", /^#\/runs\/recorded\/[A-Za-z0-9_-]+$/);
+  await expect(newestRun).toContainText(leading.title);
+  await expect(newestRun).toContainText(`Shipped with BlueFire · ${leadingScore}`);
+  await expect(newestRun).toHaveAttribute("href", `#/runs/recorded/${leading.id}`);
   await expect(page.getByRole("link", { name: /^See the newest change to the defense/ })).toHaveCount(0);
   await expect(page.getByText("No experiment runs yet.")).toBeVisible();
 
@@ -265,32 +276,34 @@ test("the service serves the interface, and its main screens open on a fresh wor
   expect(asked).toBe(settled);
 
   // An imported run recorded after the shipped runs is listed after what was shipped, and the
-  // Overview still offers the shipped path: an imported file never takes a shipped run's place.
+  // Overview still offers the shipped run: an imported file never takes a shipped run's place.
   await page.getByRole("link", { name: "Runs", exact: true }).first().click();
-  const later = JSON.parse(JSON.stringify({ ...smallRecording(), id: "small-later", title: "Two later steps toward a secrets file" }).replaceAll("2026-11-20", "2026-11-30"));
+  const later = JSON.parse(JSON.stringify({ ...smallRecording(), id: "small-later", title: "Two later steps toward a secrets file" }).replaceAll("2026-11-20", "2026-12-30"));
   await page.getByLabel("Recording file to import").setInputFiles(file("later.json", later));
   await expect(page).toHaveURL(/#\/runs\/recorded\/small-later/);
   await page.getByRole("link", { name: "Runs", exact: true }).first().click();
   const titles = recorded.getByRole("listitem").getByRole("link");
-  await expect(titles.first()).toHaveText(shippedPath.title);
+  await expect(titles.first()).toHaveText(leading.title);
   await page.getByRole("link", { name: "Overview", exact: true }).first().click();
   const stillNewest = page.getByRole("link", { name: /^Watch the first recorded run on Runs/ });
-  await expect(stillNewest).toContainText(shippedPath.title);
+  await expect(stillNewest).toContainText(leading.title);
   await expect(stillNewest).toContainText("Shipped with BlueFire");
   await expect(page.getByRole("link", { name: /^See the newest change to the defense/ })).toHaveCount(0);
   // The run that leads is still the real one shipped with BlueFire, never the later imported file.
   const stillReal = page.getByRole("region", { name: "A run recorded in CI" });
-  await expect(stillReal.getByText(shippedPath.title, { exact: true })).toBeVisible();
+  await expect(stillReal.getByText(leading.title, { exact: true })).toBeVisible();
   await expect(stillReal.getByText("Two later steps toward a secrets file", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "An imported run" })).toHaveCount(0);
 
   await page.getByRole("link", { name: "Detection Lab", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Detection Lab", exact: true })).toBeVisible();
 
-  // The service's own answer: no scoreboard ships yet, and the page says so.
+  // The scoreboard the service ships, laid out, with the runs whose recordings ship beside it counted.
   await page.getByRole("link", { name: "Scoreboard", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Scoreboard", exact: true })).toBeVisible();
-  await expect(page.getByText("No scoreboard has been recorded yet.")).toBeVisible();
+  await expect(page.getByText(shippedBoard.title, { exact: true })).toBeVisible();
+  expect(boardKept).toBeGreaterThan(0);
+  await expect(page.getByText(`${boardKept} of ${boardRuns.length} in this app`, { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Compare", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Compare runs", exact: true })).toBeVisible();
