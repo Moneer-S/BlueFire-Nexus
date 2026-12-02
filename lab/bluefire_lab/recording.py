@@ -29,14 +29,18 @@ KEPT_TEXT, KEPT_FIELD = 2000, 300
 CUTS = (
     (re.compile(r"steps\[\d+\]\.command"), KEPT_TEXT, False),
     (re.compile(r"steps\[\d+\]\.output"), KEPT_TEXT, True),
+    (re.compile(r"steps\[\d+\]\.agent\.(?:said|ran|got)"), KEPT_TEXT, False),
     (re.compile(r"events\[\d+\]\.text"), KEPT_TEXT, False),
     (re.compile(r"events\[\d+\]\.fields\.[^.\[]+"), KEPT_FIELD, False),
 )
 # The texts that may hold control characters, as docs/RECORDING.md lists them: what a step ran and
-# printed, and sentences. No text or key holds NUL or half of a character pair, and no other text and
-# no key holds the other controls: C0, DEL and C1, the direction marks, embeddings, overrides and
-# isolates, and the line and paragraph separators.
-FREE = re.compile(r"notes\[\d+\]|attacker\.(?:description|goal)|steps\[\d+\]\.(?:command|output|plain)")
+# printed, what an attacker's model said, asked to run and got back, and sentences. No text or key holds
+# NUL or half of a character pair, and no other text and no key holds the other controls: C0, DEL and
+# C1, the direction marks, embeddings, overrides and isolates, and the line and paragraph separators.
+FREE = re.compile(
+    r"notes\[\d+\]|attacker\.(?:description|goal)|steps\[\d+\]\.(?:command|output|plain)"
+    r"|steps\[\d+\]\.agent\.(?:said|ran|got)"
+)
 NOWHERE = "\x00\ud800-\udfff"
 CONTROLS = "\x01-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069"
 # What a writer shows in place of such a character, and of a backslash that would read as that form.

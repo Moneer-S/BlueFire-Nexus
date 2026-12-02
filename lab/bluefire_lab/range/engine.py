@@ -4204,6 +4204,7 @@ def scored(
     judged_by: Spec | None = None,
     *,
     suricata_image: str | None = None,
+    outside: tuple[dict, set[tuple[str, str]]] | None = None,
 ) -> None:
     """The ECS lines of a run folder's collected archive and alerts, its steps', and its score, into the manifest.
 
@@ -4211,7 +4212,12 @@ def scored(
     evaluates their rule sets, from the rule files in the run's folder;
     `judged_by` is another spec whose defenses and rule sets judge the run in
     place of its own. `suricata_image` is the already-present immutable image
-    used to judge retained packet captures; scoring never pulls it.
+    used to judge retained packet captures; scoring never pulls it. `outside`
+    is, for a run whose steps were an outside attacker's, the path with that
+    attacker's actions as its steps and the (host, account) pairs its logins
+    used, both read from the run's records (`outside_recording`): they are
+    judged in place of the manifest's path, and nothing is taken from the
+    spec's route.
     """
 
     logs = out / "raw" / "hosts" / spec.manager / "var" / "ossec" / "logs"
@@ -4219,11 +4225,14 @@ def scored(
         host: list((entry.get("addresses") or {}).values())
         for host, entry in (manifest.get("containers") or {}).items()
     }
-    path = manifest.get("path") or {}
-    uses, _ = activity.path_uses(range_path.section(spec, path.get("route")), spec.hosts)
-    # A proved block can turn into another route while path.route remains the initial choice.
-    executed, _ = activity.path_uses(path, spec.hosts)
-    uses.update(executed)
+    if outside is not None:
+        path, uses = outside
+    else:
+        path = manifest.get("path") or {}
+        uses, _ = activity.path_uses(range_path.section(spec, path.get("route")), spec.hosts)
+        # A proved block can turn into another route while path.route remains the initial choice.
+        executed, _ = activity.path_uses(path, spec.hosts)
+        uses.update(executed)
     named = judged_by or spec
     # The hashes each rule set's files had when they were fetched into the run's folder, by the run
     # itself, or, for the rule sets of another spec, by the lock beside that spec.
@@ -4236,7 +4245,7 @@ def scored(
         spec.activity,
         manifest.get("activity"),
         addresses,
-        manifest.get("path"),
+        path if outside is not None else manifest.get("path"),
         uses,
         {
             host: entry["name"]

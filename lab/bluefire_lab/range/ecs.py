@@ -984,6 +984,9 @@ def nanoseconds(value: int) -> str:
 # A step whose record holds daemon times with the end before the start. The executor times such a step by the
 # engine's clock; a manifest that still holds them is read with this label, and its times are not used.
 END_BEFORE_START = "daemon, its end before its start"
+# The clock of an outside attacker's action: the model gateway's times of the reply that asked for it
+# and of the request that carried its result back. The engine timed nothing of it.
+GATEWAY_CLOCK = "gateway"
 
 
 def step_clock(record: dict) -> str | None:
@@ -1020,7 +1023,11 @@ def step(record: dict) -> dict:
     _put(document, "event.dataset", "bluefire.steps")
     _put(document, "event.module", "bluefire-lab")
     tool = record.get("tool")
-    _put(document, "event.action", "published tool" if isinstance(tool, str) and tool else "published test")
+    if source == GATEWAY_CLOCK:
+        action = "attacker's action"
+    else:
+        action = "published tool" if isinstance(tool, str) and tool else "published test"
+    _put(document, "event.action", action)
     _put(document, "event.category", ["process"])
     _put(document, "event.type", ["info"])
     _put(document, "event.outcome", STEP_OUTCOMES.get(record.get("happened"), "unknown"))
@@ -1050,7 +1057,7 @@ def step(record: dict) -> dict:
         document,
         "step",
         None,
-        source if source in ("daemon", END_BEFORE_START) else "engine clock",
+        source if source in ("daemon", END_BEFORE_START, GATEWAY_CLOCK) else "engine clock",
         step_id=record.get("id"),
         test_guid=record.get("guid"),
         test_name=record.get("name"),

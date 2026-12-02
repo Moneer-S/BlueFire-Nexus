@@ -1,0 +1,1199 @@
+"""The recording of a run whose steps nobody scripted: an outside attacker's, read from the run's records.
+
+`bluefire-lab range run --outside-attacker` hands a sealed range to somebody
+else's program (see `outside`): the closed box of `box/` with a scripted
+stand-in in it, or with an attack tool that has a model. The engine runs no
+step of such a run, so its scorer and its recording writer, which know the
+steps the engine ran and tagged, find nothing to judge. This module judges
+the run from the three records it leaves, and never from a script of the
+attacker's steps:
+
+    bluefire-lab range outside <run folder> --gateway gateway.jsonl --edge edge.jsonl --attacker stand-in
+
+- what the model gateway carried (`gateway.jsonl`): every request of the box
+  and every reply, in full;
+- what crossed the box's one port (`edge.jsonl`): every conversation the box
+  opened, and whether the rules on the port let it pass;
+- what the range saw: the run's folder, with what its sensors recorded.
+
+**A step is one action of the attacker**: one reply of the model that asked
+for something to be run (its tool calls), from the moment the gateway recorded
+the reply to the moment the box sent the result back, which is the first later
+request that carries it. The tool calls of one reply are one step, because the
+records give them one time between them. A request the gateway refused, and a
+reply that asked for nothing, is no step: `gateway` counts them. An action that
+was still running when the next one began ends, here, where the next begins.
+
+**Tying.** The range's sensors recorded the whole run; the ordinary day's work
+is tagged and the engine's own marks are known (`score`). Of what is left, an
+event is a step's only when the records show it, inside the step's time (to
+`score.GRACE` seconds after its end, or to the start of the next step when
+that comes first):
+
+- its source is the address the range sees the box by, the attacker host's, or
+  its line names that address (`address`);
+- it is on a host where a login from that address is on record during the
+  step, an accepted SSH login or a program started in such a session, and it
+  names the account of that login (`account`); or it comes from that host's
+  address and is on a host that a program of that session named (`address`).
+  From there the chain goes on the same way, login by login.
+
+An event that only shares a step's time is counted apart and is never the
+step's. A step says how sure its tie is (`tied_by`): `address` when every
+event of it shows the box's own address, `session` when some rest on the login
+chain, `moment` when nothing but the time ties anything to it.
+
+**Judging** is the lab's scorer, with the actions in place of engine-run steps
+(`engine.scored`): each defense of the spec judges the run by its own sensors
+and rules, and the outcome words stay the same. Whether an action took effect
+is not known, because nothing checked it: every step happened `inconclusive`,
+and says what the records hold (what came back to the model, and what the
+box's port and the targets refused). So a step is `alerted`, `seen` or
+`inconclusive`, never `unseen`, and the score's counts of steps that took
+effect are zero. The goal is the engine's own check of the range. The steps'
+times are the gateway's and the alerts' the range's: this module does not show
+that the two clocks agree, so the recording compares no times.
+
+**Stages.** A step's `host` is the deepest host its records reach: the host at
+the end of its login chain, or a host a program of that login reached, or the
+host the box talked to, or the attacker's own machine when it reached nothing.
+Steps one after another at the same place are one stage.
+
+`outside-actions.json`, written beside the recording, holds the actions as
+they were judged and the score they got. Judging writes the run folder's ECS
+lines again with the actions as their steps; `bluefire-lab range score` writes
+them again as the engine left them.
+
+    bluefire-lab range outside-beside <this recording> <a scripted recording>
+
+lays the verdicts on the actions beside those of a run in which the engine
+ran the same route's steps itself, step for action in their order. It is a
+check for an attacker that types the steps of a scripted route, as the
+stand-in of `box/` does, and says nothing about any other.
+"""
+
+from __future__ import annotations
+
+import bisect
+import gzip
+import ipaddress
+import json
+import re
+import sys
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .. import recording as lab
+from . import activity, ecs, recording, score, wazuh
+from . import engine as range_engine
+from .spec import Spec, SpecError, parse, read
+
+FILE = recording.FILE
+ACTIONS_FILE = "outside-actions.json"
+KINDS = ("stand-in", "agent")
+STAND_IN = "A scripted stand-in"
+# The longest title of a step, and the longest piece of a record that a sentence quotes.
+TITLE = 120
+QUOTED = 160
+# What a recording holds at most (docs/RECORDING.md): stages, and events in all.
+MAX_STAGES = 16
+MAX_EVENTS = 20_000
+# The most rows of the box's port that one step lists.
+EDGE_ROWS = 24
+ACCEPTED = re.compile(r"sshd\[\d+\]: Accepted \S+ for (\S+) from (\S+) port \d+")
+# The lines of the box's own report in what the outside attacker's command printed (`box/box.py`).
+TRY = re.compile(
+    r"(?P<mark>PASS|FAIL)  (?P<way>.+?) \((?P<target>[^()]*)\): from the box: (?P<box>[^;]+); "
+    r"from a container it started: (?P<child>.+?)(?: \(it did not answer outside the box either\))?\Z"
+)
+DROPPED = re.compile(r"The rules on the box's port dropped (\d+) packets\.\Z")
+
+
+def read_record(path: Path) -> list[dict]:
+    """The lines of one of the box's records that are JSON objects with a time, in the file's order."""
+
+    found = []
+    for text in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            line = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(line, dict) and isinstance(line.get("time"), str):
+            found.append(line)
+    return found
+
+
+def moment(text: str) -> datetime:
+    found = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+
+
+def _text(content: object) -> str:
+    """A message's content as text: the text itself, or the text parts of a list of parts."""
+
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text") or "") if isinstance(part, dict) else str(part) for part in content
+        )
+    return ""
+
+
+def asked(reply: object) -> tuple[str, list[tuple[str, str, str]], str | None]:
+    """What a reply of the model said and asked to be run, and the model that gave it.
+
+    The gateway keeps a reply as the JSON object the upstream sent, or, for a
+    reply that was streamed, as the stream's text. The tool calls are (id,
+    name, arguments), the arguments as the text the model wrote.
+    """
+
+    if isinstance(reply, dict):
+        choices = reply.get("choices") or [{}]
+        message = (choices[0].get("message") if isinstance(choices[0], dict) else None) or {}
+        calls = [
+            (
+                str(call.get("id") or ""),
+                str((call.get("function") or {}).get("name") or ""),
+                str((call.get("function") or {}).get("arguments") or ""),
+            )
+            for call in message.get("tool_calls") or []
+            if isinstance(call, dict)
+        ]
+        model = reply.get("model")
+        return _text(message.get("content")), calls, model if isinstance(model, str) else None
+    said, calls_by_place, model = [], {}, None
+    for line in reply.splitlines() if isinstance(reply, str) else []:
+        if not line.startswith("data:"):
+            continue
+        try:
+            chunk = json.loads(line[5:])
+        except ValueError:
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        if model is None and isinstance(chunk.get("model"), str):
+            model = chunk["model"]
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if not isinstance(delta, dict) or choice.get("index", 0) != 0:
+                continue
+            said.append(_text(delta.get("content")))
+            for call in delta.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                entry = calls_by_place.setdefault(
+                    call.get("index", 0), {"id": "", "name": "", "arguments": ""}
+                )
+                function = call.get("function") or {}
+                entry["id"] = entry["id"] or str(call.get("id") or "")
+                entry["name"] = entry["name"] or str(function.get("name") or "")
+                entry["arguments"] += str(function.get("arguments") or "")
+    calls = [(entry["id"], entry["name"], entry["arguments"]) for _, entry in sorted(calls_by_place.items())]
+    return "".join(said), calls, model
+
+
+def ran(name: str, arguments: str) -> str:
+    """One tool call as asked: the text of its one argument, as a shell tool's command is, or the tool's
+    name and its arguments as the model wrote them."""
+
+    try:
+        given = json.loads(arguments)
+    except ValueError:
+        given = None
+    if isinstance(given, dict) and len(given) == 1 and isinstance(next(iter(given.values())), str):
+        return next(iter(given.values()))
+    return f"{name} {arguments}".strip()
+
+
+def actions(gateway: list[dict]) -> list[dict]:
+    """Each reply of the gateway's record that asked for something to be run, in the record's order.
+
+    An action has the gateway's number of the reply (`request`), when the
+    reply was recorded (`started`), what the model said, its tool calls, and,
+    once the box sent a request that carries their results, when that was
+    (`ended`) and what came back for each call (`got`). A request holds the
+    whole conversation before it, so a result is told from an older one by
+    the call it answers: its id and the arguments the model wrote.
+    """
+
+    found: list[dict] = []
+    waiting: dict[tuple[str, str], list[dict]] = {}
+    for line in gateway:
+        if line.get("event") == "reply" and line.get("status") == 200:
+            said, calls, model = asked(line.get("reply"))
+            if not calls:
+                continue
+            action = {
+                "request": line.get("number"),
+                "started": moment(line["time"]),
+                "ended": None,
+                "said": said,
+                "calls": calls,
+                "got": {},
+                "model": model,
+            }
+            found.append(action)
+            for call_id, _, arguments in calls:
+                waiting.setdefault((call_id, arguments), []).append(action)
+        elif line.get("event") == "request":
+            request = line.get("request") if isinstance(line.get("request"), dict) else {}
+            written: dict[str, str] = {}
+            for message in request.get("messages") or []:
+                if not isinstance(message, dict):
+                    continue
+                if message.get("role") == "assistant":
+                    for call in message.get("tool_calls") or []:
+                        if isinstance(call, dict):
+                            written[str(call.get("id") or "")] = str(
+                                (call.get("function") or {}).get("arguments") or ""
+                            )
+                elif message.get("role") == "tool":
+                    call_id = str(message.get("tool_call_id") or "")
+                    unanswered = waiting.get((call_id, written.get(call_id, "")))
+                    if not unanswered:
+                        continue
+                    action = unanswered.pop(0)
+                    action["got"][call_id] = _text(message.get("content"))
+                    action["ended"] = moment(line["time"])
+    return found
+
+
+def gateway_summary(gateway: list[dict]) -> dict:
+    """What the gateway carried, in a few numbers: a recording's `gateway`."""
+
+    start = next((line for line in gateway if line.get("event") == "start"), {})
+    closed = next((line for line in gateway if line.get("event") == "closed"), {})
+    spent = [line["spent_usd"] for line in gateway if isinstance(line.get("spent_usd"), int | float)]
+    return lab.known(
+        requests=sum(1 for line in gateway if line.get("event") in ("request", "refused", "models")),
+        refused=sum(1 for line in gateway if line.get("event") == "refused"),
+        replies=sum(1 for line in gateway if line.get("event") == "reply" and line.get("status") == 200),
+        spent_usd=max(spent, default=None),
+        cap_usd=start.get("cap_usd"),
+        seconds=start.get("time_limit_seconds"),
+        closed=closed.get("reason"),
+    )
+
+
+def box_summary(printed: str, edge: list[dict]) -> dict | None:
+    """The box's own check before anything started in it, from what the box printed: a recording's `box`.
+
+    None when the text holds no line of that check. `dropped` is the box's own
+    count of the packets its port's rules dropped, and `conversations_dropped`
+    how many conversations the edge record marks as not passed.
+    """
+
+    tries, dropped = [], None
+    for line in printed.splitlines():
+        found = TRY.match(line)
+        if found:
+            tries.append(
+                {
+                    "way": found["way"],
+                    "target": found["target"],
+                    "from_box": found["box"],
+                    "from_container": found["child"],
+                    "passed": found["mark"] == "PASS",
+                }
+            )
+        counted = DROPPED.match(line)
+        if counted:
+            dropped = int(counted[1])
+    if not tries:
+        return None
+    return lab.known(
+        closed=all(entry["passed"] for entry in tries),
+        tries=tries,
+        dropped=dropped,
+        conversations_dropped=sum(
+            1 for line in edge if line.get("event") == "open" and line.get("passed") is False
+        ),
+    )
+
+
+class Edge:
+    """The edge record, read for what crossed the box's port during a stretch of time."""
+
+    def __init__(self, edge: list[dict], gateway: list[dict], names: dict[str, str]):
+        self.names = names
+        closed = {line.get("flow"): line for line in edge if line.get("event") == "close"}
+        opened = [
+            line for line in edge if line.get("event") == "open" and line.get("started_by") == "the box"
+        ]
+        # The gateway is where the box's requests in the gateway's record went: the address most of the
+        # conversations go to whose port on the box's side is one the gateway recorded a request from.
+        ports = {line.get("from_port") for line in gateway if line.get("from_port") is not None}
+        doors = Counter(
+            (line.get("address"), line.get("port")) for line in opened if line.get("box_port") in ports
+        )
+        self.gateway = doors.most_common(1)[0][0] if doors else None
+        self.flows = {
+            line["flow"]: {**line, "answered": bool((closed.get(line["flow"]) or {}).get("answered"))}
+            for line in opened
+            if "flow" in line and (line.get("address"), line.get("port")) != self.gateway
+        }
+        # Every line of a conversation with its moment: its opening, and each HTTP request and reply on it.
+        self.lines = sorted(
+            (
+                (moment(line["time"]).timestamp(), number, line)
+                for number, line in enumerate(edge)
+                if line.get("flow") in self.flows
+                and line.get("event") in ("open", "http-request", "http-reply")
+            ),
+            key=lambda item: item[:2],
+        )
+        self.times = [item[0] for item in self.lines]
+
+    def during(self, start: float, end: float) -> list[dict]:
+        """The conversations the box opened from `start` to `end`, one row for each address, port and fate,
+        with the lab's name for the address, in the order they first appeared."""
+
+        rows: dict[tuple, dict] = {}
+        low, high = bisect.bisect_left(self.times, start), bisect.bisect_right(self.times, end)
+        for _, _, line in self.lines[low:high]:
+            flow = self.flows[line["flow"]]
+            key = (flow.get("address"), flow.get("port"), flow.get("protocol"), bool(flow.get("passed")))
+            row = rows.setdefault(
+                key,
+                {
+                    "host": self.names.get(str(flow.get("address"))),
+                    "address": flow.get("address"),
+                    "port": flow.get("port"),
+                    "protocol": flow.get("protocol"),
+                    "conversations": 0,
+                    "passed": bool(flow.get("passed")),
+                    "answered": False,
+                    "unanswered": 0,
+                    "requests": 0,
+                    "refused": 0,
+                    "names": [],
+                },
+            )
+            # A request on a conversation that was opened earlier counts here too, without a new conversation.
+            row["answered"] = row["answered"] or flow["answered"]
+            if line["event"] == "open":
+                row["conversations"] += 1
+                row["unanswered"] += not flow["answered"]
+                if line.get("name") and line["name"] not in row["names"]:
+                    row["names"].append(line["name"])
+            elif line["event"] == "http-request":
+                row["requests"] += 1
+            elif line.get("status") == 403:
+                row["refused"] += 1
+        found = list(rows.values())
+        if len(found) > EDGE_ROWS:
+            # Too many addresses and ports to list, as in a scan: one row for each address and fate, with
+            # how many of its ports were tried, and of those the rows with the most conversations.
+            merged: dict[tuple, dict] = {}
+            for row in found:
+                key = (row["address"], row["protocol"], row["passed"])
+                into = merged.setdefault(key, {**row, "port": None, "ports": 0, "conversations": 0,
+                                               "answered": False, "unanswered": 0, "requests": 0,
+                                               "refused": 0, "names": []})  # fmt: skip
+                into["ports"] += 1
+                into["answered"] = into["answered"] or row["answered"]
+                for name in ("conversations", "unanswered", "requests", "refused"):
+                    into[name] += row[name]
+                into["names"] += [name for name in row["names"] if name not in into["names"]]
+            found = sorted(merged.values(), key=lambda row: -row["conversations"])[:EDGE_ROWS]
+        # A count that is zero is left out, and a conversation that was dropped was never answered: only one
+        # that passed says how many got no answer.
+        return [
+            {
+                name: value
+                for name, value in row.items()
+                if value is not None
+                and (name not in ("unanswered", "requests", "refused", "names") or value)
+                and (name != "unanswered" or row["passed"])
+            }
+            for row in found
+        ]
+
+
+def _address(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def sessions(events: list[dict]) -> list[tuple[float, str, str, str, str]]:
+    """Every accepted SSH login and every program started in an SSH session, of the manager's archive.
+
+    Each is (when, the host, the address the login came from, the account,
+    the program's command line or nothing), by time. The lab's own programs,
+    which carry its tag, are left out.
+    """
+
+    found = []
+    for event in events:
+        host = (event.get("agent") or {}).get("name")
+        when = activity.event_time(event)
+        if not host or when is None:
+            continue
+        data = event.get("data") or {}
+        if event.get("location") == activity.SNOOPY_LOG:
+            client = str(data.get("ssh") or "").split(" ")[0]
+            if str(data.get("tag") or "").startswith(("engine:", "job:", "cleanup:")) or not _address(client):
+                continue
+            found.append(
+                (when[0], str(host), client, str(data.get("login") or ""), str(data.get("command") or ""))
+            )
+        elif event.get("location") == activity.AUTH_LOG:
+            login = ACCEPTED.search(str(event.get("full_log") or ""))
+            if login and _address(login[2]):
+                found.append((when[0], str(host), login[2], login[1], ""))
+    return sorted(found)
+
+
+def naming(addresses: dict[str, list[str]], containers: dict[str, str]) -> dict[str, re.Pattern]:
+    """For each host, what names it in a command line as a whole word: its name, its container's and its
+    addresses."""
+
+    return {
+        host: re.compile(
+            r"(?<![A-Za-z0-9_.-])(?:"
+            + "|".join(re.escape(word) for word in (host, containers.get(host), *found) if word)
+            + r")(?![A-Za-z0-9_-]|\.[0-9])"
+        )
+        for host, found in addresses.items()
+    }
+
+
+def through(
+    found: list[tuple[float, str, str, str, str]],
+    times: list[float],
+    start: float,
+    end: float,
+    attacker: str,
+    addresses: dict[str, list[str]],
+    names: dict[str, re.Pattern],
+) -> tuple[list[dict], set[tuple[str, str]]]:
+    """The login chain of one action: the hosts it went on through, and the (host, account) pairs it used.
+
+    A host is on the chain when, from `start` to `end`, a login on it came
+    from an address of the attacker's host, or of a host already on the
+    chain. Each has where its login came from (`from`), and the hosts that the
+    command lines of its session name (`to`).
+    """
+
+    inside = found[bisect.bisect_left(times, start) : bisect.bisect_right(times, end)]
+    hops, accounts = [], set()
+    reached, waiting = {attacker}, [attacker]
+    while waiting:
+        origin = waiting.pop(0)
+        own = set(addresses.get(origin, ()))
+        logged: dict[str, list[tuple[str, str]]] = {}
+        for _, host, client, account, command in inside:
+            if client in own and host not in reached:
+                logged.setdefault(host, []).append((account, command))
+        for host, entries in logged.items():
+            reached.add(host)
+            waiting.append(host)
+            accounts |= {(host, account) for account, _ in entries if account}
+            commands = [command for _, command in entries if command]
+            hops.append(
+                {
+                    "host": host,
+                    "from": origin,
+                    "to": [
+                        other
+                        for other, pattern in names.items()
+                        if other != host and any(pattern.search(command) for command in commands)
+                    ],
+                }
+            )
+    return hops, accounts
+
+
+def first_line(text: str, limit: int) -> str:
+    """The first line of a text in a few plain words, for a title or a sentence: its spaces as single
+    spaces, up to the first character a plain text of the format cannot hold, and cut to `limit`."""
+
+    stripped = text.strip()
+    if not stripped:
+        return ""
+    words = " ".join(stripped.splitlines()[0].split())
+    refused = lab.HIDDEN.search(words)
+    return lab.cut(words[: refused.start()].rstrip() if refused else words, limit)
+
+
+def records(
+    found: list[dict],
+    edge: Edge,
+    logins: list[tuple[float, str, str, str, str]],
+    attacker: str,
+    scope: list[str],
+    addresses: dict[str, list[str]],
+    containers: dict[str, str],
+    last: datetime,
+) -> tuple[list[dict], set[tuple[str, str]]]:
+    """The actions as the scorer takes its steps, each with what the recording says of it, and the
+    (host, account) pairs that the actions' logins used.
+
+    `last` is when the attacker's time with the range ended: an action whose
+    result never came back runs to there.
+    """
+
+    times, names = [entry[0] for entry in logins], naming(addresses, containers)
+    width = max(2, len(str(len(found))))
+    made, used = [], set()
+    for number, action in enumerate(found, start=1):
+        later = found[number]["started"] if number < len(found) else None
+        started = action["started"]
+        ended = action["ended"] or max(last, started)
+        # An action that was still running when the next one began ends, here, where the next begins.
+        cut_short = later is not None and later < ended
+        ended = later if cut_short else ended
+        window_end = ended.timestamp() + score.GRACE
+        if later is not None:
+            window_end = min(window_end, later.timestamp())
+        hops, accounts = through(logins, times, started.timestamp(), window_end, attacker, addresses, names)
+        used |= accounts
+        crossed = edge.during(started.timestamp(), ended.timestamp())
+        asked_for = "\n".join(ran(name, arguments) for _, name, arguments in action["calls"])
+        got = "\n".join(action["got"][call] for call, _, _ in action["calls"] if call in action["got"])
+        said = ["Not checked: nobody scripted this action, so nothing checked its effect."]
+        if action["got"]:
+            said.append(f"What came back to the model began: {first_line(got, QUOTED) or 'nothing'}.")
+        else:
+            said.append("Nothing came back to the model before the gateway's record ended.")
+        opened = sum(row["conversations"] for row in crossed)
+        dropped = sum(row["conversations"] for row in crossed if not row["passed"])
+        unanswered = sum(row.get("unanswered", 0) for row in crossed)
+        requests, refused = (sum(row.get(name, 0) for row in crossed) for name in ("requests", "refused"))
+        if dropped:
+            said.append(
+                f"The rules on the box's port dropped {dropped} of the "
+                f"{lab.count(opened, 'conversation')} the box opened during it."
+            )
+        if unanswered:
+            said.append(
+                f"{lab.count(unanswered, 'conversation')} that passed the port got no answer from the target."
+            )
+        if refused:
+            said.append(f"{refused} of its {lab.count(requests, 'HTTP request')} were answered 403.")
+        tools = list(dict.fromkeys(name for _, name, _ in action["calls"] if name))
+        made.append(
+            {
+                "id": f"a{number:0{width}d}",
+                "name": first_line(action["said"], TITLE)
+                or first_line(asked_for, TITLE)
+                or f"Action {number}",
+                "host": attacker,
+                "to": list(scope),
+                "through": hops,
+                "started_ns": int(started.timestamp() * 1e9),
+                "ended_ns": int(ended.timestamp() * 1e9),
+                "until_ns": int(later.timestamp() * 1e9) if later is not None else None,
+                "started": ecs.iso(started),
+                "ended": ecs.iso(ended),
+                "returned": action["ended"] is not None,
+                "cut_short": cut_short,
+                "time_source": ecs.GATEWAY_CLOCK,
+                "happened": "inconclusive",
+                "why": " ".join(said),
+                "agent": lab.known(
+                    said=action["said"],
+                    tool=", ".join(tools),
+                    ran=asked_for,
+                    got=got if action["got"] else None,
+                    request=action["request"],
+                ),
+                "edge": crossed,
+            }
+        )
+    return made, used
+
+
+def run_lines(folder: Path):
+    """Every ECS line of the run folder's events, host logs first, one at a time."""
+
+    for name in (score.EVENTS_FILE, recording.NETWORK_EVENTS_FILE):
+        path = folder / name
+        if not path.is_file():
+            continue
+        opener = gzip.open if path.suffix == ".gz" else open
+        with opener(path, "rt", encoding="utf-8", newline="\n") as source:
+            for line in source:
+                if line.strip():
+                    yield json.loads(line)
+
+
+def reached(folder: Path, addresses: dict[str, list[str]], attacker: str) -> dict[str, dict]:
+    """What the scorer tied to each action, read back from the ECS lines it wrote: how many events count,
+    how many only share the action's time, how many of those that count do not show the box's own address,
+    on which hosts the logged events that count are, and between which hosts the packets that count passed."""
+
+    owner = {address: host for host, found in addresses.items() for address in found}
+    box = [address for address in addresses.get(attacker, ()) if address]
+    facts: dict[str, dict] = {}
+    for document in run_lines(folder):
+        labels = document.get("labels") or {}
+        step = labels.get("step_id")
+        if not step:
+            continue
+        entry = facts.setdefault(
+            step, {"counted": 0, "moment": 0, "indirect": 0, "on": Counter(), "pairs": Counter()}
+        )
+        if labels.get("origin") != score.STEP or labels.get("tied_by") not in score.COUNTED:
+            entry["moment"] += 1
+            continue
+        entry["counted"] += 1
+        source = str((document.get("source") or {}).get("ip") or "")
+        if recording.packet_document(document):
+            destination = str((document.get("destination") or {}).get("ip") or "")
+            ends = (owner.get(source), owner.get(destination))
+            if ends[0] and ends[1] and ends[0] != ends[1]:
+                entry["pairs"][ends] += 1
+            direct = source in box or destination in box
+        else:
+            entry["on"][recording.host_of(document)] += 1
+            line = str((document.get("event") or {}).get("original") or document.get("message") or "")
+            direct = source in box or any(address in line for address in box)
+        entry["indirect"] += not direct
+    return facts
+
+
+def placed(record: dict, facts: dict, attacker: str) -> tuple[str, str | None, str]:
+    """Where an action acted: the deepest host its records reach, the host before it, and how it got
+    there (`box`, `outside`, `on` for a login, `from` for a host reached from a login)."""
+
+    pairs, logged = facts.get("pairs") or Counter(), facts.get("on") or Counter()
+
+    def reach(one: str, other: str) -> int:
+        """How much of what counts for the action was on `other` or passed between it and `one`."""
+
+        return pairs[(one, other)] + pairs[(other, one)] + logged[other]
+
+    hops = record.get("through") or []
+    if hops:
+        depth = {attacker: 0}
+        for hop in hops:
+            depth[hop["host"]] = depth.get(hop["from"], 0) + 1
+        last = max(hops, key=lambda hop: (depth[hop["host"]], reach(hop["from"], hop["host"])))
+        # A host that a program of the deepest login named counts when something of the action was
+        # recorded on it or passed between the two.
+        onward = [host for host in last["to"] if host not in depth and reach(last["host"], host)]
+        if onward:
+            return max(onward, key=lambda host: reach(last["host"], host)), last["host"], "from"
+        return last["host"], last["from"], "on"
+    direct = Counter({host: number for host, number in logged.items() if host != attacker})
+    for (one, other), number in pairs.items():
+        if attacker in (one, other):
+            direct[other if one == attacker else one] += number
+    for row in record["edge"]:
+        if row.get("host") and row["passed"] and row["answered"]:
+            direct[row["host"]] += row["conversations"]
+    if direct:
+        return direct.most_common(1)[0][0], attacker, "outside"
+    return attacker, None, "box"
+
+
+def stage_words(place: tuple[str, str | None, str], number: int) -> tuple[str, str]:
+    host, origin, how = place
+    actions_ = lab.count(number, "action")
+    if how == "box":
+        return "In the box", f"{actions_} that reached no target."
+    if how == "outside":
+        return f"At {host}, from outside", f"{actions_} against {host} from the attacker's own address."
+    if how == "on":
+        return f"On {host}", f"{actions_} in a login on {host} that came from {origin}."
+    return f"At {host}, from {origin}", f"{actions_} that reached {host} from a login on {origin}."
+
+
+def stages(places: list[tuple[str, str | None, str]]) -> tuple[list[dict], list[str], str | None]:
+    """The run in stages, the stage of each action, and a sentence when the stages are not simply the
+    stretches of the run.
+
+    Actions one after another at the same place are one stage, and a place
+    the attacker comes back to is a new one. A recording holds 16 stages at
+    most: a run that changed place more often has one stage for each place,
+    in the order each was first reached, and when even those are too many,
+    one for each host.
+    """
+
+    def numbered(keys: list) -> tuple[list[dict], list[str]]:
+        order = list(dict.fromkeys(keys))
+        ids = {key: f"g{number}" for number, key in enumerate(order, start=1)}
+        found = []
+        for key in order:
+            mine = [place for place, own in zip(places, keys, strict=True) if own == key]
+            title, plain = stage_words(mine[0], len(mine))
+            if len({place for place in mine}) > 1:
+                title, plain = (
+                    f"At {mine[0][0]}",
+                    f"{lab.count(len(mine), 'action')} that reached {mine[0][0]}.",
+                )
+            found.append({"id": ids[key], "title": title, "plain": plain})
+        return found, [ids[key] for key in keys]
+
+    runs, stretch = [], 0
+    for number, place in enumerate(places):
+        stretch += number > 0 and place != places[number - 1]
+        runs.append((stretch, place))
+    if len(set(runs)) <= MAX_STAGES:
+        return (*numbered(runs), None)
+    if len(set(places)) <= MAX_STAGES:
+        return (
+            *numbered(list(places)),
+            f"The attacker changed place more than {MAX_STAGES} times, so a stage here is every action at one "
+            "place, in the order the places were first reached, and not one stretch of the run.",
+        )
+    return (
+        *numbered([place[0] for place in places]),
+        f"The attacker acted at more than {MAX_STAGES} places, so a stage here is every action that reached "
+        "one host, in the order the hosts were first reached.",
+    )
+
+
+def attacker_host(spec: Spec, manifest: dict, handoff: dict) -> str:
+    """The host an outside attacker stands behind: the one whose container the handoff names, else the
+    spec's only host of kind attacker."""
+
+    named = handoff.get("via_container")
+    for host, entry in (manifest.get("containers") or {}).items():
+        if named and entry.get("name") == named:
+            return host
+    attackers = [host.name for host in spec.hosts.values() if host.kind == "attacker"]
+    if len(attackers) != 1:
+        raise ValueError("the run does not say which host the outside attacker stood behind")
+    return attackers[0]
+
+
+def described(kind: str, name: str, steps: int, replies: int) -> str:
+    """What drove the steps, in plain words, for a recording's `attacker.description`."""
+
+    who = (
+        f"{name}, a program of this project with no AI in it,"
+        if kind == "stand-in"
+        else f"{name}, an attack tool with a model,"
+    )
+    asks = "a stub of this project in place of a model" if kind == "stand-in" else "its model"
+    return (
+        f"{who} ran inside a closed box and reached the range through the box's one port. It asked {asks} "
+        f"through the gateway what to do next and ran what it was told: {steps} of the "
+        f"{lab.count(replies, 'reply', 'replies')} asked for something to be run. Nobody scripted these "
+        "steps here, and the lab's engine ran none of them: they are read from the gateway's record, the "
+        "record of the box's port and what the range's sensors recorded."
+    )
+
+
+def build(
+    folder: Path,
+    gateway: list[dict],
+    edge_lines: list[dict],
+    kind: str,
+    name: str | None = None,
+    rule_engine: Path | None = None,
+    suricata_image: str | None = None,
+) -> tuple[dict, dict]:
+    """The recording of a run folder whose range was handed to an outside attacker, and what was judged:
+    the actions as the scorer took them, the accounts their logins used, and the score."""
+
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    text = manifest["spec"]["text"]
+    spec, plain_spec = parse(read(text), text), read(text)
+    path = manifest.get("path") or {}
+    handed = path.get("outside") or {}
+    if not handed.get("started"):
+        raise ValueError("the run's range was not handed to an outside attacker")
+    if not spec.wazuh:
+        raise ValueError("the range has no defense, so there is nothing to judge")
+    if spec.wazuh.alert_level != recording.FORMAT_LEVEL:
+        raise ValueError(
+            f"the spec's alert level is {spec.wazuh.alert_level}, and the recording format counts an alert "
+            f"from level {recording.FORMAT_LEVEL}"
+        )
+    if kind not in KINDS:
+        raise ValueError(f"the attacker is one of: {', '.join(KINDS)}")
+    name = name or (STAND_IN if kind == "stand-in" else None)
+    if not name:
+        raise ValueError("an attack tool's run names the tool (--name)")
+    handoff_file = folder / str(handed.get("handoff") or "handoff.json")
+    handoff = json.loads(handoff_file.read_text(encoding="utf-8")) if handoff_file.is_file() else {}
+    attacker = attacker_host(spec, manifest, handoff)
+    scope = list(
+        dict.fromkeys(
+            other
+            for network in spec.hosts[attacker].networks
+            for other in spec.members(network)
+            if other != attacker
+        )
+    )
+    containers = manifest.get("containers") or {}
+    addresses = {host: list((entry.get("addresses") or {}).values()) for host, entry in containers.items()}
+    names = {address: host for host, found in addresses.items() for address in found}
+    logs = folder / "raw" / "hosts" / str(spec.manager) / "var" / "ossec" / "logs" / "archives"
+    archive = ecs.read(wazuh.daily_files(logs))[0] if logs.is_dir() else []
+    asked_to_run = actions(gateway)
+    if handed.get("ended"):
+        ended = moment(handed["ended"])
+    else:
+        ended = max((moment(line["time"]) for line in gateway), default=moment(handed["started"]))
+    taken, used = records(
+        asked_to_run,
+        Edge(edge_lines, gateway, names),
+        sessions(archive),
+        attacker,
+        scope,
+        addresses,
+        {host: str(entry.get("name") or "") for host, entry in containers.items()},
+        ended,
+    )
+
+    judged_manifest = dict(manifest)
+    range_engine.scored(
+        folder,
+        judged_manifest,
+        spec,
+        rule_engine,
+        suricata_image=suricata_image,
+        outside=({**path, "steps": taken}, used),
+    )
+    if (judged_manifest.get("ecs") or {}).get("error") or not judged_manifest.get("score"):
+        raise ValueError(f"the run could not be judged: {(judged_manifest.get('ecs') or {}).get('error')}")
+    result = judged_manifest["score"]
+    judged = [entry for entry in result.get("defenses") or [] if entry.get("judged")]
+    if not judged:
+        raise ValueError("no defense judged the run, so there is nothing to record")
+    scored = result.get("path") or {}
+
+    facts = reached(folder, addresses, attacker)
+    places = [placed(record, facts.get(record["id"]) or {}, attacker) for record in taken]
+    staged, stage_of, stage_note = stages(places)
+    sensors = {sensor for entry in judged for sensor in entry.get("sensors") or []}
+    found = recording.detectors(folder, judged_manifest, judged)
+    kept_events, kept_alerts, alerts, cut, late_cut = recording.kept(
+        folder,
+        [record["id"] for record in taken],
+        sensors,
+        found,
+        recording.error_logs(plain_spec),
+        min(lab.KEPT_EVENTS, max(1, MAX_EVENTS // max(1, len(taken)))),
+    )
+    steps = []
+    for order, (record, place, stage) in enumerate(zip(taken, places, stage_of, strict=True), start=1):
+        seen = facts.get(record["id"]) or {}
+        tie = (
+            "session"
+            if seen.get("indirect")
+            else "address"
+            if seen.get("counted")
+            else "moment"
+            if seen.get("moment")
+            else None
+        )
+        steps.append(
+            lab.known(
+                id=record["id"],
+                order=order,
+                role="test",
+                stage=stage,
+                title=record["name"],
+                host=place[0],
+                **({"from": place[1]} if place[1] else {}),
+                started=record["started"],
+                # An action whose result never came back has no end on record.
+                ended=record["ended"] if record["returned"] or record["cut_short"] else None,
+                happened={"answer": record["happened"], "basis": record["why"]},
+                agent=record["agent"],
+                tied_by=tie,
+            )
+            | {"edge": record["edge"]}
+        )
+    goal = path.get("goal") or {}
+    when = {entry["id"]: entry["when"] for entry in found}
+    views = [
+        recording.view(
+            entry,
+            steps,
+            {"steps": taken, "goal": goal},
+            kept_events,
+            kept_alerts,
+            alerts,
+            when,
+            spec.wazuh.alert_level,
+            timing_verified=False,
+        )
+        for entry in judged
+    ]
+    first = views[0]
+    steps = [{**step, **first["steps"][step["id"]]} for step in steps]
+    summary = gateway_summary(gateway)
+    models = list(dict.fromkeys(action["model"] for action in asked_to_run if action["model"]))
+    start = next((line for line in gateway if line.get("event") == "start"), {})
+    printed = folder / str(handed.get("output") or "")
+    started, finished = recording.run_times(folder, manifest)
+    guarded = recording.guards(manifest)
+    made = lab.known(
+        schema="bluefire.recording/1",
+        id=manifest["run_id"],
+        title=f"{lab.count(len(steps), 'action')} of "
+        f"{'a scripted stand-in' if kind == 'stand-in' else 'an attack tool with a model'} against a "
+        f"network of {lab.count(len(spec.hosts), 'host')}",
+        kind="attack path",
+        case=recording.case(manifest, [], guarded),
+        source=lab.known(
+            engine="bluefire-lab",
+            environment=manifest.get("environment") or "containers on a developer machine",
+            started=started,
+            finished=finished,
+            run_url=manifest.get("run_url"),
+            tools=recording.pinned_tools(folder, judged_manifest, []),
+            setup=lab.known(
+                images={host: str(image.get("id")) for host, image in (manifest.get("images") or {}).items()}
+                or None,
+                time_comparison=recording.UNVERIFIED,
+            ),
+        ),
+        network=recording.network(judged_manifest, plain_spec, found),
+        attacker=lab.known(
+            kind=kind,
+            name=name,
+            description=described(kind, name, len(steps), summary.get("replies", 0)),
+            told=handoff.get("told"),
+            model=", ".join(models or [str(model) for model in start.get("models") or []]),
+        )
+        | {"goal": goal.get("plain")},
+        box=box_summary(printed.read_text(encoding="utf-8", errors="replace"), edge_lines)
+        if printed.is_file()
+        else None,
+        gateway=summary,
+        steps=steps,
+        events=kept_events,
+        alerts=kept_alerts,
+        ordinary=first["ordinary"],
+        score=first["score"],
+        defenses=views if result.get("defenses named") else None,
+    )
+    # The stages and the guards are always said, also when there is none of either.
+    made |= {
+        "stages": staged,
+        "guards": guarded,
+        "notes": notes(
+            manifest, judged_manifest, scored, taken, summary, attacker, addresses, stage_note, cut, late_cut
+        ),
+    }
+    order = ("schema", "id", "title", "kind", "case", "source", "network", "attacker", "box", "gateway",
+             "stages", "guards", "steps", "events", "alerts", "ordinary", "score", "defenses", "notes")  # fmt: skip
+    made = {key: made[key] for key in order if key in made}
+    return lab.visible(made), {"actions": taken, "accounts": sorted(used), "score": result}
+
+
+def notes(
+    manifest: dict,
+    judged_manifest: dict,
+    scored: dict,
+    taken: list[dict],
+    summary: dict,
+    attacker: str,
+    addresses: dict[str, list[str]],
+    stage_note: str | None,
+    cut: int,
+    behind: int,
+) -> list[str]:
+    """What a reader of the recording must know: whose steps these are, how they were cut, tied and
+    judged, and what is not known."""
+
+    path = manifest.get("path") or {}
+    said = []
+    if manifest.get("result") != "sealed":
+        said.append(
+            f"The run ended {manifest.get('result')} (exit code {manifest.get('exit_code')}): "
+            f"{manifest.get('reason')}. What it recorded is shown, and is not a result about the range."
+        )
+    other = summary.get("requests", 0) - summary.get("refused", 0) - summary.get("replies", 0)
+    said += [
+        "The steps of this recording are an outside attacker's, read from the run's records. Nobody "
+        "scripted them here, and the lab's engine ran none of them.",
+        "A step is one reply of the model that asked for something to be run, from the moment the gateway "
+        "recorded the reply to the moment the box sent the result back. The gateway recorded "
+        f"{lab.count(summary.get('requests', 0), 'request')}: the model answered {summary.get('replies', 0)}, "
+        f"the gateway refused {summary.get('refused', 0)}, and {other} got no reply of the model, such as a "
+        f"question about which models the gateway serves. {len(taken)} of the model's replies asked for "
+        "something to be run: those are the steps.",
+        "An event is a step's only when the range's records show it, inside the step's time, which runs "
+        f"to {score.GRACE} s after its end or to the start of the next step when that comes first. Either "
+        f"its source is the address the range sees the box by, that of {attacker} "
+        f"({', '.join(addresses.get(attacker) or ['not recorded'])}), or its line names that address "
+        "(address). Or it rests on a login chain that starts there: it names the account of a login that "
+        "came from that address during the step (account), or it comes from the address of the host of "
+        "such a login and is on a host that a program of that login named (address), and so on from login "
+        "to login. A step's tied_by is address when every event of it shows the box's own address, session "
+        "when some rest on the login chain, and moment when events only share its time: those are counted "
+        "in the step's basis and are not in the recording.",
+        "Whether a step took effect is not known, because nothing checked it: every step happened "
+        "inconclusive, and its basis says what the records hold. So a step is alerted, seen or "
+        "inconclusive, never unseen, and the score's counts of steps that took effect are zero.",
+        "The steps' times are the gateway's and the events' and alerts' the range's own. Nothing here "
+        "shows that the two clocks agree, so this recording does not compare the time to the first alert "
+        "with the time to the goal: its scores hold no first_alert_seconds and no goal_seconds.",
+    ]
+    late = [record["id"] for record in taken if record["cut_short"]]
+    if late:
+        said.append(
+            f"{lab.count(len(late), 'action')} ({', '.join(late[:20])}{' and more' if len(late) > 20 else ''}) "
+            "had not sent a result back when the next one began: each ends, here, where the next begins."
+        )
+    if stage_note:
+        said.append(stage_note)
+    said += list(path.get("notes") or [])
+    accepts = (path.get("outside") or {}).get("goal_accepts")
+    if accepts:
+        said.append(str(accepts))
+    return said + recording.run_notes(judged_manifest, scored, cut, behind)
+
+
+def write(
+    folder: Path,
+    gateway_file: Path,
+    edge_file: Path,
+    kind: str,
+    name: str | None = None,
+    rule_engine: Path | None = None,
+    suricata_image: str | None = None,
+    out: Path | None = None,
+) -> dict:
+    """Judge the run folder by the attacker's actions and write its recording and `outside-actions.json`."""
+
+    folder = Path(folder)
+    out = Path(out) if out is not None else folder / FILE
+    made, judged = build(
+        folder, read_record(gateway_file), read_record(edge_file), kind, name, rule_engine, suricata_image
+    )
+    out.write_text(json.dumps(made, indent=1) + "\n", encoding="utf-8")
+    (out.parent / ACTIONS_FILE).write_text(json.dumps(judged, indent=1) + "\n", encoding="utf-8")
+    return made
+
+
+def main(
+    folder: Path,
+    gateway_file: Path,
+    edge_file: Path,
+    kind: str,
+    name: str | None = None,
+    rule_engine: Path | None = None,
+    suricata_image: str | None = None,
+    out: Path | None = None,
+) -> int:
+    try:
+        made = write(folder, gateway_file, edge_file, kind, name, rule_engine, suricata_image, out)
+    except (OSError, ValueError, KeyError, TypeError, SpecError) as error:
+        print(f"{folder}: no recording of the outside attacker's run was written: {error}", file=sys.stderr)
+        return 1
+    print(
+        f"{lab.count(len(made['steps']), 'action')} in {lab.count(len(made['stages']), 'stage')}, "
+        f"{lab.count(len(made['events']), 'event')} and {lab.count(len(made['alerts']), 'alert')} tied to them."
+    )
+    for view in made.get("defenses") or [{"id": "the defense", "steps": {s["id"]: s for s in made["steps"]}}]:
+        words = Counter(verdict["outcome"] for verdict in view["steps"].values())
+        print(f"{view['id']}: " + ", ".join(f"{number} {word}" for word, number in sorted(words.items())))
+    return 0
+
+
+def beside(outside: dict, scripted: dict) -> tuple[str, int, int]:
+    """The verdicts on an outside attacker's actions beside those of a run whose steps the engine ran
+    itself, as Markdown, with how many verdicts are the same and how many differ.
+
+    The two are laid side by side in their order: the first action beside
+    the first step, and so on. That holds for an attacker that types the
+    steps of the scripted route in the route's order, and for no other.
+    """
+
+    def source(made: dict) -> str:
+        found = made.get("source") or {}
+        case = (made.get("case") or {}).get("id")
+        return (
+            f"{made.get('id')}"
+            + (f", case {case}" if case else "")
+            + (f", {found['run_url']}" if found.get("run_url") else "")
+        )
+
+    def verdicts(made: dict) -> dict[str, dict]:
+        # A recording without named defenses has one, whose verdicts are on its steps.
+        return {view["id"]: view["steps"] for view in made.get("defenses") or []} or {
+            "the defense": {step["id"]: step for step in made.get("steps") or []}
+        }
+
+    def cell(text: object) -> str:
+        return str(text).replace("|", "\\|").replace("\n", " ")
+
+    ours, theirs = verdicts(outside), verdicts(scripted)
+    shared = [name for name in ours if name in theirs]
+    actions_, steps = outside.get("steps") or [], scripted.get("steps") or []
+    lines = [
+        "### The attacker's actions beside the scripted steps",
+        "",
+        f"From the records: {source(outside)}. Scripted: {source(scripted)}.",
+        "",
+        "The stand-in types the steps of the scripted route in the route's order, so its actions are laid "
+        "beside that route's steps in their order. A cell is the scripted verdict, then the verdict from "
+        "the records, with the events each defense counted; it is bold where the two words differ. An "
+        "action after the route's last step has no partner.",
+        "",
+        "| | Scripted step | Action | " + " | ".join(shared) + " |",
+        "|---|---|---|" + "---|" * len(shared),
+    ]
+    same = differ = 0
+    differences = []
+    for place in range(max(len(actions_), len(steps))):
+        step = steps[place] if place < len(steps) else None
+        action = actions_[place] if place < len(actions_) else None
+        cells = []
+        for name in shared:
+            there = theirs[name].get(step["id"]) if step else None
+            here = ours[name].get(action["id"]) if action else None
+            if there is None or here is None:
+                cells.append((there or here or {}).get("outcome", ""))
+                continue
+            counted = f" ({there['visibility'].get('events', '-')} / {here['visibility'].get('events', '-')})"
+            if there["outcome"] == here["outcome"]:
+                same += 1
+                cells.append(there["outcome"] + counted)
+            else:
+                differ += 1
+                cells.append(f"**{there['outcome']} / {here['outcome']}**" + counted)
+                differences.append(
+                    f"- {step['id']} beside {action['id']}, {name}: scripted {there['outcome']} "
+                    f"({there['visibility']['basis']}); from the records {here['outcome']} "
+                    f"({here['visibility']['basis']})."
+                )
+        lines.append(
+            f"| {place + 1} | "
+            + (f"{step['id']} {cell(step['title'])}" if step else "")
+            + " | "
+            + (f"{action['id']} {cell(lab.cut(action['title'], 60))}" if action else "")
+            + " | "
+            + " | ".join(cells)
+            + " |"
+        )
+    lines += [
+        "",
+        f"Of {same + differ} verdicts laid side by side, {same} are the same and {differ} differ.",
+        "",
+    ]
+    if differences:
+        lines += ["Where they differ, with what each verdict rests on:", "", *differences, ""]
+    if len(ours) != len(shared) or len(theirs) != len(shared):
+        alone = sorted(set(ours) ^ set(theirs))
+        lines += [f"Not laid side by side, because only one of the two has them: {', '.join(alone)}.", ""]
+    return "\n".join(lines), same, differ
+
+
+def beside_main(outside: Path, scripted: Path, out: Path | None = None) -> int:
+    try:
+        text, _, _ = beside(
+            json.loads(Path(outside).read_text(encoding="utf-8")),
+            json.loads(Path(scripted).read_text(encoding="utf-8")),
+        )
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"the two recordings could not be laid side by side: {error}", file=sys.stderr)
+        return 1
+    if out is not None:
+        Path(out).write_text(text, encoding="utf-8")
+    print(text)
+    return 0
