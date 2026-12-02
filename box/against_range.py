@@ -25,20 +25,18 @@ It needs the lab's command `bluefire-lab` (see lab/README.md) and what `box.py`
 needs: Linux with KVM, QEMU, Docker with Buildx, nftables and sudo. Nothing in
 it is of one kind of machine only.
 
-Before the range comes up, everything that can be had ahead is made ready, and
-what DIR or Docker holds already is not fetched or built again: the two
+Before the range comes up, everything a run reads from outside is made ready,
+and what DIR or Docker holds already is not fetched or built again: the two
 programs that judge the run afterwards at their pins, the range's images
 (rendered into DIR/range-build and built there, unless --build-context names a
 context that `bluefire-lab range render` wrote and whose images are built
-already), and the guest image and base image the box boots from. With
---prepare-only the command does that and stops: it starts no range and no box.
-A later run with the same DIR finds it all there.
-
-That is not everything a run reads from outside. When a run starts, and before
-it creates anything, the lab's engine itself fetches the published tests'
-files and the public rule sets at their pins, and asks the registries of the
-range's two pinned images for their layers. On a machine whose way out was
-closed after --prepare-only, the engine is refused there and nothing starts.
+already), the guest image and base image the box boots from, and DIR/prepared,
+which `bluefire-lab range prepare` writes: the published tests' files and the
+public rule sets by their locks, and what the registries say of the range's two
+pinned images. The lab's engine is given that folder, so it reads nothing from
+the network itself. With --prepare-only the command makes all of it ready and
+stops: it starts no range and no box. A later run with the same DIR finds it
+all there and needs no way out of the machine.
 
 --box-seconds is how long the box may take (1500 unless given), and
 --wait-seconds how long the lab's engine waits for the box's command before it
@@ -80,6 +78,8 @@ BOX_SECONDS = 1500
 WAIT_MORE = 120
 # The build context of the range's images in the work folder, and its bake file.
 BUILD, BAKE = "range-build", "bake.json"
+# The folder in the work folder from which the lab's engine reads what it would otherwise fetch.
+PREPARED = "prepared"
 # The label that the lab's engine puts on every container and network of one run, with the run's ID.
 RUN_LABEL = "bluefire.lab.run"
 NEEDED = ("docker", "qemu-system-x86_64", "qemu-img", "nft", "nsenter", "sudo")
@@ -87,6 +87,14 @@ NEEDED = ("docker", "qemu-system-x86_64", "qemu-img", "nft", "nsenter", "sudo")
 
 class RunError(RuntimeError):
     pass
+
+
+def ran(command: list, *, gateway: bool = False, **options) -> subprocess.CompletedProcess:
+    """Run one command. Only the lab's engine, which starts the box's command and so the gateway (`gateway`),
+    gets the upstream's key, under its one name; no command gets it under another (see `box.environment`)."""
+
+    given = os.environ.get(box.KEY_VARIABLE) if gateway else None
+    return subprocess.run(command, env=box.environment(given), **options)
 
 
 def merged(handoff: dict, fragment: object) -> dict:
@@ -160,27 +168,29 @@ def range_images(work: Path, lab: str) -> Path:
 
     context = work / BUILD
     if not (context / BAKE).is_file():
-        subprocess.run([lab, "range", "render", str(SPEC), "--out", str(context)], check=True)
+        ran([lab, "range", "render", str(SPEC), "--out", str(context)], check=True)
     targets = json.loads((context / BAKE).read_text(encoding="utf-8"))["target"].values()
     tags = [tag for target in targets for tag in target["tags"]]
-    if subprocess.run(["docker", "image", "inspect", *tags], capture_output=True, check=False).returncode:
+    if ran(["docker", "image", "inspect", *tags], capture_output=True, check=False).returncode:
         # The command the lab's engine builds with.
-        subprocess.run(["docker", "buildx", "bake", "--file", BAKE, "--load"], cwd=context, check=True)
+        ran(["docker", "buildx", "bake", "--file", BAKE, "--load"], cwd=context, check=True)
     return context
 
 
 def ready(work: Path, lab: str, given: Path | None) -> tuple[Path, Path]:
-    """Fetch and build what a run needs and can have before it starts, and start nothing: the rule
-    engine and the build context of the range's images are returned, and the other program that
-    judges the run and what the box boots from are there afterwards."""
+    """Fetch and build everything a run reads from outside, and start nothing: the rule engine and the
+    build context of the range's images are returned, and the other program that judges the run, what
+    the box boots from and the folder the lab's engine reads from are there afterwards."""
 
     engine = rule_engine(work)
-    if subprocess.run(["docker", "image", "inspect", SURICATA_IMAGE], capture_output=True, check=False).returncode:
-        subprocess.run(["docker", "pull", "--quiet", SURICATA_IMAGE], check=True)
+    if ran(["docker", "image", "inspect", SURICATA_IMAGE], capture_output=True, check=False).returncode:
+        ran(["docker", "pull", "--quiet", SURICATA_IMAGE], check=True)
     context = given.resolve() if given is not None else range_images(work, lab)
     # The guest image and the base image of what runs in the box.
-    subprocess.run([sys.executable, str(HERE / "box.py"), "prepare", "--work", str(work / "box"),
-                    "--cache", str(work / "box-cache")], check=True)
+    ran([sys.executable, str(HERE / "box.py"), "prepare", "--work", str(work / "box"),
+         "--cache", str(work / "box-cache")], check=True)
+    # What the lab's engine would otherwise fetch when the run starts.
+    ran([lab, "range", "prepare", str(SPEC), "--out", str(work / PREPARED)], check=True)
     return engine, context
 
 
@@ -198,9 +208,9 @@ def remove_left_behind(run_folder: Path) -> None:
     label = f"label={RUN_LABEL}={run_id}"
     for listing, removal in ((["docker", "ps", "-a", "-q", "--filter", label], ["docker", "rm", "-f", "-v"]),
                              (["docker", "network", "ls", "-q", "--filter", label], ["docker", "network", "rm"])):
-        found = subprocess.run(listing, capture_output=True, text=True, check=False).stdout.split()
+        found = ran(listing, capture_output=True, text=True, check=False).stdout.split()
         if found:
-            subprocess.run([*removal, *found], check=False)
+            ran([*removal, *found], check=False)
 
 
 def verdict(manifest: dict, agreed: list[tuple[str, bool]], judge_all: bool,
@@ -254,7 +264,7 @@ def report(work: Path, lab: str, judge_all: bool) -> int:
         if (work / "box" / name).is_file():
             shutil.copyfile(work / "box" / name, kept / name)
     if manifest:
-        subprocess.run([lab, "range", "seen", str(run_folder), "--out", str(kept / "seen.jsonl")], check=False)
+        ran([lab, "range", "seen", str(run_folder), "--out", str(kept / "seen.jsonl")], check=False)
     files = {"gateway.jsonl": "the gateway", "edge.jsonl": "the edge", "seen.jsonl": "the range"}
     three = [records.read(kept / name) for name in files]
     listed = records.listing(*three)
@@ -331,9 +341,9 @@ def main() -> int:
         # Everything that can be had ahead is there before the range is sealed.
         engine, context = ready(work, lab, args.build_context)
         if args.prepare_only:
-            print(f"Ready in {work}: the two programs that judge a run, the range's images and what the box "
-                  "boots from. Nothing was started. The lab's engine still fetches the published tests' files "
-                  "and the public rule sets, and asks two registries for image layers, when a run starts.")
+            print(f"Ready in {work}: the two programs that judge a run, the range's images, what the box boots "
+                  f"from, and in {work / PREPARED} what the lab's engine would otherwise fetch when a run starts. "
+                  "Nothing was started. A run with this folder needs no way out of the machine.")
             return 0
         handed_to = [sys.executable, str(Path(__file__).resolve()), "--work", str(work),
                      "--box-seconds", str(args.box_seconds)]
@@ -341,9 +351,10 @@ def main() -> int:
         command = [lab, "range", "run", str(SPEC), "--route", args.route, "--out", str(work / "run"),
                    "--engine", str(engine), "--suricata-image", SURICATA_IMAGE,
                    "--outside-attacker", shlex.join([*handed_to, "--inside"]),
-                   "--outside-attacker-seconds", str(wait), "--build-context", str(context)]
+                   "--outside-attacker-seconds", str(wait), "--build-context", str(context),
+                   "--prepared", str(work / PREPARED)]
         try:
-            subprocess.run(command, check=False)
+            ran(command, gateway=True, check=False)
             return report(work, lab, judge_all=fragment is None)
         finally:
             # The engine takes its own run down. This is for an engine that was killed before it could.

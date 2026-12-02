@@ -41,6 +41,7 @@ ALL_CASES = [
         "fail2ban": "off",
         "waf_comparison": False,
         "wazuh_raised_rules": "lab/rules/wazuh-raised/raised_rules.xml",
+        "against": "shop-open",
     },
     {
         "case": "ssh-account",
@@ -416,8 +417,10 @@ def test_the_raised_rules_case_is_shop_open_with_one_file_and_is_compared_with_i
     by_name = {item["case"]: item for item in ALL_CASES}
     stock, raised = by_name["shop-open"], dict(by_name["shop-raised-rules"])
 
-    # The one difference between the two cases is the lab's file of raised rules, which is in the repository.
+    # The one difference between the two cases is the lab's file of raised rules, which is in the repository,
+    # and the case names shop-open as the case it is compared with.
     rules_file = raised.pop("wazuh_raised_rules")
+    assert raised.pop("against") == "shop-open"
     assert {**raised, "case": "shop-open"} == stock
     assert (ROOT / rules_file).is_file()
 
@@ -437,6 +440,12 @@ def test_the_raised_rules_case_is_shop_open_with_one_file_and_is_compared_with_i
     assert ".defense.raised_rules.in_place == true" in in_place["run"]
     # The gate asks that the change was made and named, never that it alerted on anything.
     assert "alerted" not in in_place["run"] and "outcome" not in in_place["run"]
+    # Its job hands the case it is compared with to the scoreboard command, and every other job hands it
+    # nothing.
+    part = named_step(job, "Write this run's part of the scoreboard")
+    assert part["env"] == {"AGAINST": "${{ matrix.against }}"}
+    assert 'if [ -n "$AGAINST" ]; then against=(--against "$AGAINST"); fi' in part["run"]
+    assert '--out "$RUNNER_TEMP/scoreboard/scoreboard.json" "${against[@]}"' in part["run"]
 
     compare = document["jobs"]["raised-rules-compare"]
     assert compare["needs"] == ["select-cases", "range-one"]
@@ -459,6 +468,15 @@ def test_the_raised_rules_case_is_shop_open_with_one_file_and_is_compared_with_i
     assert repeated(tmp_path, RAISED_RULES_CASES, "2").returncode == 0
     matrix = outputs(tmp_path)["matrix"]
     assert '"case":"shop-open"' in matrix and '"case":"shop-raised-rules"' in matrix
+    # Each run of the case with the raised rules is compared with shop-open; shop-open with nothing.
+    assert [
+        (entry["case"], entry["repeat"], entry.get("against")) for entry in json.loads(matrix)["include"]
+    ] == [
+        ("shop-open", 1, None),
+        ("shop-open", 2, None),
+        ("shop-raised-rules", 1, "shop-open"),
+        ("shop-raised-rules", 2, "shop-open"),
+    ]
     upload = named_step(job, "Upload the run")["with"]["name"]
     assert [
         upload.replace("${{ matrix.case }}", entry["case"]).replace(

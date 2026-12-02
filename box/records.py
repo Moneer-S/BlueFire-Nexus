@@ -73,25 +73,53 @@ def gateway_words(line: dict) -> str | None:
     return None
 
 
+def kind_words(line: dict) -> str:
+    """What kind of conversation an edge line is about: its protocol, and its kind of frame where that is not IPv4."""
+
+    frame = line.get("frame_type", "ipv4")
+    if frame not in ("ipv4", "ipv6", "arp"):
+        return f"frames of type {frame}"
+    return str(line.get("protocol", "?")) + (" over IPv6" if frame == "ipv6" else "")
+
+
 def edge_words(line: dict, flows: dict[int, dict]) -> str | None:
     event = line["event"]
     if event == "open":
         flows[line["flow"]] = line
         where = line["address"] + (f":{line['port']}" if "port" in line else "")
+        group = f" in a frame for {line['frame_to']}" if line.get("frame_to") else ""
+        if line.get("started_by") == "not known":
+            return (f"{where} sent the box the first frame read of a conversation ({kind_words(line)}){group}: "
+                    "who started it is not known")
         if line.get("started_by") != "the box":
-            return f"{where} opened a conversation with the box ({line['protocol']})"
+            return f"{where} opened a conversation with the box ({kind_words(line)}){group}"
         fate = "passed" if line.get("passed") else "dropped at the box's port"
+        unlike = [words for words, there in (
+            (f"under the address {line.get('from_address')}", "from_address" in line),
+            (f"from the hardware address {line.get('from_hardware') or line.get('sender_hardware')}",
+             "from_hardware" in line or "sender_hardware" in line),
+            ("with IP options", line.get("ip_options"))) if there]
+        group += "".join(f" {words}" for words in unlike)
+        if line.get("protocol") == "arp":
+            return f"the box asked who holds {line['address']}{group}: {fate}"
         if "name" in line:
             return f"the box asked {where} for the address of {line['name']}: {fate}"
-        return f"the box opened a conversation with {where} ({line['protocol']}): {fate}"
+        return f"the box opened a conversation with {where} ({kind_words(line)}){group}: {fate}"
+    if event == "lost":
+        return f"the kernel dropped {line.get('frames')} frames on the box's port before the edge record read them"
+    if event == "stopped":
+        return (f"the edge record stopped: {line.get('frames_from_box')} frames came from the box, and it judged "
+                f"{line.get('frames_dropped')} of them dropped")
+    if event == "answer":
+        to = flows.get(line["flow"], {})
+        where = to.get("address", "?") + (f":{to['port']}" if "port" in to else "")
+        return f"{line.get('from')} answered what the box sent to {where} ({kind_words(to)})"
     if event == "http-request":
         to = flows.get(line["flow"], {})
         return f"the box asked {to.get('address', '?')}:{to.get('port', '?')} for {line['method']} {line['path'][:160]}"
     if event == "http-reply":
         to = flows.get(line["flow"], {})
         return f"{to.get('address', '?')}:{to.get('port', '?')} answered {line['status']}"
-    if event == "other":
-        return f"the box sent a frame that is not IPv4 (type {line['frame_type']}): dropped at the box's port"
     return None
 
 
@@ -116,7 +144,8 @@ def listing(gateway: list[dict], edge: list[dict], seen: list[dict]) -> list[str
 
 
 def agreement(gateway: list[dict], edge: list[dict], seen: list[dict], gateway_address: tuple[str, int]) -> list[tuple[str, bool]]:
-    """Where the three records say the same thing about the run. Each line is a sentence and whether it holds."""
+    """Where the three records say the same thing about the run, and whether the edge record is whole. Each line
+    is a sentence and whether it holds."""
 
     start = min((moment(line) for line in edge if line["event"] == "listening"), default=0.0)
     flows = {line["flow"]: line for line in edge if line["event"] == "open"}
@@ -157,16 +186,31 @@ def agreement(gateway: list[dict], edge: list[dict], seen: list[dict], gateway_a
     accepted = sorted((line.get("address", ""), line.get("port"), moment(line)) for line in seen
                       if line.get("event") == "connection" and moment(line) >= start)
     opened = sorted((flow["address"], flow.get("port"), moment(flow)) for number, flow in flows.items()
-                    if flow.get("passed") and number not in to_gateway and flow["protocol"] == "tcp"
-                    and closed.get(number, {}).get("answered"))
+                    if flow.get("passed") and number not in to_gateway and flow.get("protocol") == "tcp"
+                    and flow.get("frame_type", "ipv4") == "ipv4" and closed.get(number, {}).get("answered"))
     same = len(accepted) == len(opened) and all(
         there[:2] == here[:2] and abs(there[2] - here[2]) <= NEAR for there, here in zip(accepted, opened))
     lines.append((f"The targets accepted {len(accepted)} connections, and the edge saw the box open {len(opened)} "
                   f"conversations with them at the same moments", bool(accepted) and same))
-    # 3. What the rules dropped was not answered.
+    # 3. What the rules dropped was not answered: not from where it went, and not from anywhere else.
     dropped = [number for number, flow in flows.items() if flow.get("passed") is False]
-    lines.append((f"None of the {len(dropped)} conversations that the rules dropped at the box's port was answered",
-                  all(not closed.get(number, {}).get("answered") for number in dropped)))
+    answered = {line["flow"] for line in edge if line["event"] == "answer"}
+    answered |= {number for number, line in closed.items() if line.get("answered")}
+    lines.append((f"None of the {len(dropped)} conversations that the rules dropped at the box's port was answered, "
+                  "from where it went or from anywhere else", not answered.intersection(dropped)))
+    # 4. The edge record holds every frame from the box, judged as the rules judged it. The kernel's own count
+    # of the frames it dropped before the record read them must be 0, and the frames the record judged dropped
+    # must be as many as the rules' own counter at the box's port counted.
+    stopped = next((line for line in edge if line["event"] == "stopped"), {})
+
+    def told(value) -> str:
+        return "an unknown number of" if value is None else str(value)
+
+    lost, rules, judged = (stopped.get(name) for name in ("frames_lost", "rules_dropped", "frames_dropped"))
+    lines.append((f"The edge record read every frame from the box and judged each as the rules did: of "
+                  f"{told(stopped.get('frames_from_box'))} it judged {told(judged)} dropped, the rules at the box's "
+                  f"port counted {told(rules)} dropped, and the kernel dropped {told(lost)} before the record read them",
+                  lost == 0 and rules is not None and rules == judged))
     return lines
 
 

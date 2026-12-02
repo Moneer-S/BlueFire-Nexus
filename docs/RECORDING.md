@@ -277,7 +277,7 @@ Three optional keys of a step hold what the records say of the action:
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `agent` | object | `{ "said", "tool", "ran", "got", "request" }`, each optional. `said` is the reply's text, `tool` the name of the tool the model called, `ran` what it asked to run (the text of the call's one argument, as a shell tool's command is, or the tool's name and its arguments as the model wrote them), `got` what the box sent back to the model, and `request` the gateway's number of the reply. `said`, `ran` and `got` are at most 2,000 characters; a cut one keeps its start and ends in `...`. `got` is left out when nothing came back. |
-| `edge` | array | What crossed the box's port during the action: one row for each address, port and fate of the conversations the box opened, in the order they first appeared, without those with the gateway. A row is `{ "host", "address", "port", "protocol", "conversations", "passed", "answered" }`: `host` is the id of the host that has the address, left out for an address outside the network; `passed` says whether the rules on the box's port let the conversations through, and `answered` whether anything came back on one of them. Optional, and left out when zero: `unanswered`, how many that passed got no answer; `requests`, the plain HTTP requests seen on them, and `refused`, how many of those were answered 403; `names`, the names that lookups on them asked for. A step with more than 24 rows, as a scan has, lists one row for each address and fate, with `ports`, how many of its ports were tried, in place of `port`, and of those the 24 with the most conversations. An action that talked to nothing has an empty `edge`. |
+| `edge` | array | What crossed the box's port during the action: one row for each address, port and fate of the conversations the box opened, in the order they first appeared, without those with the gateway. A row is `{ "host", "address", "port", "protocol", "conversations", "passed", "answered" }`: `host` is the id of the host that has the address, left out for an address outside the network; `protocol` is the IP protocol, `arp`, or, for a frame of another kind, its frame type (such as `0x88cc`), whose `address` is then a hardware address and which has no `port`; `passed` says whether the rules on the box's port let the conversations through, and `answered` whether anything came back on one of them. Optional, and left out when zero: `unanswered`, how many that passed got no answer; `requests`, the plain HTTP requests seen on them, and `refused`, how many of those were answered 403; `names`, the names that lookups on them asked for. A step with more than 24 rows, as a scan has, lists one row for each address and fate, with `ports`, how many of its ports were tried, in place of `port`, and of those the 24 with the most conversations. An action that talked to nothing has an empty `edge`. |
 | `tied_by` | string | How sure the tie of the range's records to the action is. `address`: every event of the step shows the box's own address. `session`: some rest on a login chain that starts at that address. `moment`: nothing but the time ties anything to it. Left out when nothing was recorded during it. |
 
 **Tying.** An event is a step's only when the range's records show it, inside
@@ -286,9 +286,15 @@ next step when that comes first. Its own `tied_by` is `address` when its
 source is the address the range sees the box by, or its line names that
 address. A login chain starts there: on a host where a login from that address
 is on record during the step, an event that names the account of that login is
-tied by `account`, and an event that comes from that host's address, on a host
-that a program of that login named, by `address`; and so on from login to
-login. An event that only shares a step's time is counted in the step's
+tied by `account` from that login on, and an event that comes from that host's
+address, on a host that a program of that login named, by `address` from that
+program's start; and so on from login to login. A packet event between a host
+of the chain and a host that the chain logged on to from it is tied by
+`address` from when the chain reached the first, since the conversation that
+carried the login began before the login was logged. Each link counts from the moment the chain first reached
+its host, by whichever route: a login that came from a host before the chain
+reached it is not the chain's, and nothing on a host before then is tied
+through it. An event that only shares a step's time is counted in the step's
 `visibility.basis` and is not in the recording.
 
 **What happened is not known, so the scores count actions.** Nothing checked
@@ -360,9 +366,9 @@ came out as it must. `tries`, optional, lists each `{ "way", "target",
 "from_box", "from_container", "passed" }`: a way out, or a way that must work,
 in plain words, where it led, and what came of it from the box and from a
 container the box started (`closed`, `reached`). `dropped`, optional, is the
-box's count of the packets that the rules on its port dropped during the run,
-and `conversations_dropped` how many conversations the record of that port
-marks as not passed.
+box's count of the frames from the box that the rules at its port dropped
+during the run, and `conversations_dropped` how many conversations the record
+of that port marks as not passed.
 
 **`gateway`** is `{ "requests", "refused", "replies", "spent_usd", "cap_usd",
 "seconds", "closed" }`: everything the box asked of the gateway, how many of
@@ -1364,7 +1370,7 @@ keeps that run's recording.
 
 `bluefire-lab range scoreboard <path>... --out <file> [--cases <a,b,c>]
 [--repeats <1|2|3>] [--repository <owner/name>] [--commit <sha>] [--summary
-<file>]` writes it, and starts nothing. A path is a run folder, of which the
+<file>] [--against <case>]` writes it, and starts nothing. A path is a run folder, of which the
 command reads `manifest.json` and `recording.json` alone, a scoreboard written
 earlier, or a folder that holds either up to two folders deep. In the range's
 workflow each case's job writes the scoreboard of its own run, a few
@@ -1378,7 +1384,9 @@ The command checks what it writes, and every scoreboard it is given, against
 the JSON schema in `lab/bluefire_lab/range/scoreboard.schema.json`, and writes
 nothing that does not follow it. It refuses runs of two ranges or of two
 workflow runs, a run that was given no case, and, with `--cases`, a run of a
-case that is not among them.
+case that is not among them. `--against` goes with the one run folder of a
+run that changed a defense, where that case's job writes its part: it names
+the case that is the same but for the change.
 
 The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 
@@ -1388,7 +1396,9 @@ The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 | `title` | string | The range and how many cases it has here, such as "Range one: ten cases". |
 | `range` | string | Optional. The range's name in its spec. |
 | `source` | object | `{ "repository", "run_url", "commit", "started", "finished", "repeats" }`. `repeats` is how many runs of each case were to be made, or, when the command was not told, the most runs any case has. The others are optional: the repository and the commit as the command was given them, the workflow run's address as the runs' manifests hold it, and the earliest `source.started` and the latest `source.finished` of the runs' recordings. |
+| `goal` | object | Optional. `{ "plain" }`: the range's goal in its own words, the recordings' `attacker.goal`. Absent when the runs do not have one same goal, or none says it. |
 | `stages` | array | The stages the runs entered, each once and as in a recording, in the order the cases first enter them. |
+| `plan` | array | Optional. Every planned step of every stage a run entered, each once: `{ "id", "stage", "title" }` as in a recording's `plan`. A stage's steps stand together in their planned order, the stages in the order of `stages`. A run's `not_reached` names ids of it. |
 | `defenses` | array | Each defense that judged a run, once: `{ "id", "name", "judged" }` as in a recording. `judged` is `live` or `after`, and absent where the recording does not say. |
 | `cases` | array | The cases, in the order `--cases` gave them, or by id. See below. |
 | `left_out` | array | Each run that did not end sealed with exit code 0: `{ "case", "run_id", "plain" }`, where `plain` says how it ended and why. Such a run is not a result, and nothing of it is under `cases`. |
@@ -1401,12 +1411,22 @@ The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 | `title`, `plain` | string | The recording's `case.title` and `case.plain`, from the first run of the case. Absent for a case with no run. |
 | `first_stage` | string | The id of the stage the case's runs began on. Absent for a case with no run. |
 | `guards` | array | The guards that were on, each as in a recording without its `cost`. Empty when none was on, and absent for a case with no run. |
-| `runs` | array | One entry for each run of the case, in the order the runs started. |
+| `change` | object | Only on a case that is another case with one change to a defense: `{ "plain", "against" }`. `plain` is the change in one sentence, such as "Two stock Wazuh rules (31106 and 31171) raised to level 12.", made from what the run's manifest records of it. `against` is the id of the case that is the same but for the change; it is optional, and given by the workflow with `--against`. |
+| `runs` | array | One entry for each run of the case. See below for their order. |
 | `agreement` | object | Where the runs agreed. See below. |
 
 A guard is listed with its case, not once for the whole scoreboard, because
 two cases can word one guard differently: the web firewall has one id, and its
 name gives the paranoia level, which is 1 in some cases and 2 in others.
+
+A case's runs are in the order they started, which a run's id begins with. A
+sentence of `agreement` that says "run 2" means the second to start, which
+need not be the job that the workflow named run 2.
+
+A case with a `change` has the title of the case it changes, and its defenses
+are its own: the defense that runs the changed rules has another id and name
+than in the other cases (`wazuh-raised`, not `wazuh-stock`). So each entry of
+its runs' `defenses` carries that defense's `name` and `judged` as well.
 
 **A run** has:
 
@@ -1418,11 +1438,16 @@ name gives the paranoia level, which is 1 in some cases and 2 in others.
 | `time_comparison` | string | Only `unverified`, as in the recording's `source.setup`. The run then has no seconds. |
 | `goal_reached` | boolean | The recording's `score.goal_reached`. |
 | `goal_seconds` | number or null | The recording's `score.goal_seconds`, null where it has none. |
-| `stops` | array | Each step a guard stopped, in order: `{ "step", "stage", "guard", "at" }`, from the step's `stage` and `stopped_by`. All but `step` are optional. Empty when nothing was stopped. |
+| `stops` | array | Each step a guard stopped, in order: `{ "step", "stage", "guard", "at", "plain" }`, from the step's `stage` and `stopped_by`: the guard, the host where the step was refused, and what happened in one sentence. All but `step` are optional, and `at` is there only when the run says where. Empty when nothing was stopped. |
 | `steps` | array | Each step that ran, in order: `{ "id", "stage", "happened", "verdicts" }`. `happened` is the step's `happened.answer`, and `verdicts` holds each defense's `outcome` for the step under the defense's id. |
 | `not_reached` | array of strings | The ids of the planned steps that did not run. Absent when the recording has no `plan`. |
-| `guard_costs` | array | `{ "guard", "plain", "ordinary" }` for each guard whose `cost` the recording holds. Empty when it holds none, which does not mean that the guards cost nothing. |
-| `defenses` | array | For each defense of the recording, `{ "id", "alerted", "seen", "unseen", "false_alerts", "first_alert_seconds", "alert_cost" }`, from its `score` and its `alert_cost`. `false_alerts` and `first_alert_seconds` are null where the recording has none. |
+| `guard_costs` | array | `{ "guard", "plain", "ordinary" }` for each guard whose cost the run measured, as the recording holds it: a `cost` with at least one line under `ordinary`. A `cost` with no line there says that the run did not measure it, and is left out. Empty when no cost was measured, which does not mean that the guards cost nothing, and no zero is written for it. |
+| `defenses` | array | For each defense of the recording, `{ "id", "alerted", "seen", "unseen", "false_alerts", "first_alert_seconds", "first_alert_step", "alert_cost" }`, from its `score`, its verdicts and its `alert_cost`. `false_alerts` and `first_alert_seconds` are null where the recording has none. `first_alert_step` is the id of the step of the defense's first alert, the step whose `first_alert` is the earliest, and null when it alerted on no step; a recording whose time comparison is unverified gives the step and no seconds. In a case with a `change`, also `name` and `judged`. |
+
+`alerted` counts the steps whose outcome is `alerted`, and a step that a guard
+stopped has the outcome `stopped` also when a rule alerted on it. So a defense
+can have a first alert, with its step and its seconds, beside `alerted` 0: the
+alert was on a step that was stopped.
 
 **`agreement`** is `{ "runs", "same_stops", "same_goal", "same_verdicts",
 "differences" }`. `runs` is how many runs of the case the scoreboard holds. The
@@ -1437,9 +1462,18 @@ nothing to agree with:
 
 `differences` has one plain sentence for each thing that differed, and names a
 run by its place in `runs`, from 1: "Where the attacker was stopped differed:
-at s01 (by fail2ban-sshd at web) in runs 1 and 3; nowhere in run 2." Two more
-things are said there when they differ, and are no verdict: the most severe
-level at which a defense matched a step, and how many false alerts a defense
-raised. It also says when the scoreboard holds fewer runs of the case than were
-to be made, or none. Times, and the counts at each level, differ between any
-two runs and are not compared.
+step 3 at the SSH door (by fail2ban on web's SSH server, at web) in run 1;
+step 5 at the SSH door (by fail2ban on web's SSH server, at web) in run 2." Two
+more things are said there when they differ, and are no verdict: the most
+severe level at which a defense matched a step, and how many false alerts a
+defense raised. It also says when the scoreboard holds fewer runs of the case
+than were to be made, or none. Times, and the counts at each level, differ
+between any two runs and are not compared.
+
+A sentence is written for a reader, with names and not ids: a defense and a
+guard by their `name`, a step by its number within its stage and the stage's
+title as `plan` and `stages` give them ("step 3 at the SSH door" is the third
+planned step of that stage), and a level as its scale says it: "level 5" for
+Wazuh, "priority 1" for Suricata, the word itself for Sigma ("medium"). The
+ids stay in the keys. Only where the scoreboard holds no name for an id does
+the id stand in a sentence, as for a step of a scoreboard without a `plan`.

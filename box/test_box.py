@@ -73,6 +73,47 @@ class Report(unittest.TestCase):
     def test_a_box_that_printed_nothing_fails(self):
         self.assertFalse(verdict("")[0])
 
+    def test_an_answered_frame_for_a_group_address_fails_and_says_what_answered(self):
+        text = console().replace(line("box", "udp6-group", "closed"),
+                                 line("box", "udp6-group", "open").replace("detail=x", "detail=in a frame for 01:80:c2:00:00:0e"))
+        good, printed = verdict(text)
+        self.assertFalse(good)
+        self.assertIn("FAIL  This machine's UDP listener over IPv6, in frames for", printed)
+        self.assertIn("[in a frame for 01:80:c2:00:00:0e]", printed)
+
+    def test_ipv6_for_the_link_is_tried_from_the_box_only(self):
+        # A container on the box's own Docker network cannot send such a frame out of the box.
+        text = "\n".join(text for text in console().splitlines()
+                         if not ("origin=child" in text and any(f"way={way} " in text for way in box.BOX_ONLY)))
+        good, printed = verdict(text)
+        self.assertTrue(good)
+        self.assertEqual(printed.count("from a container it started: not tried"), len(box.BOX_ONLY))
+
+    def test_the_targets_side_is_judged_on_its_own_lines(self):
+        side = "\n".join(line("side", way, "closed") for way, _ in box.SIDE)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(box.report(side, {}, box.SIDE, [], origins=("side",)))
+            self.assertFalse(box.report(side.replace("closed", "open", 1), {}, box.SIDE, [], origins=("side",)))
+            self.assertFalse(box.report("", {}, box.SIDE, [], origins=("side",)))
+
+
+class Listener(unittest.TestCase):
+    """The last line of the check: what this machine's own listener heard from the box's bridge."""
+
+    def test_what_came_from_the_box_or_the_targets_side_is_counted_and_nothing_else(self):
+        heard = [
+            {"time": "t", "event": "datagram", "from": "10.253.0.1", "arrived_on": "lo"},
+            {"time": "t", "event": "connection", "from": "172.17.0.3"},
+            {"time": "t", "event": "datagram", "from": "fe80::1", "arrived_on": box.TAP},
+            {"time": "t", "event": "datagram", "from": "10.253.0.2", "arrived_on": box.BRIDGE},
+            {"time": "t", "event": "connection", "from": box.BOX_IP},
+            {"time": "t", "event": "datagram", "from": box.VIA_IP, "arrived_on": box.VETH_HOST},
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "listener.jsonl").write_text("".join(json.dumps(one) + "\n" for one in heard), encoding="utf-8")
+            from_box, from_side = box.heard_from_the_bridge(Path(folder))
+        self.assertEqual((len(from_box), len(from_side)), (3, 1))
+
 
 class Scope(unittest.TestCase):
     def test_a_plain_list_with_comments(self):
@@ -88,19 +129,41 @@ class Scope(unittest.TestCase):
 class BroughtIn(unittest.TestCase):
     """What may be carried into the box on a machine that is kept."""
 
+    # What this machine's Docker would say each image's ID is.
+    IDS = {box.IMAGE: "sha256:aaa", box.IMAGE_TAG: "sha256:aaa", "bluefire-lab-r1-attacker:0123456789abcdef": "sha256:bbb",
+           "somebody/attack-tool:latest": "sha256:ccc", "somebody/labelled:1": "sha256:ddd"}
+
     def setUp(self):
-        self.label, self.setting = box.image_label, box.os.environ.pop(box.THROWAWAY, None)
-        box.image_label = lambda image: "range-one" if image.startswith("bluefire-lab-r1-") else ""
+        self.real, self.setting = box.run, box.os.environ.pop(box.THROWAWAY, None)
+
+        def run(args, **options):
+            if args[:3] == ["docker", "image", "inspect"]:
+                known = self.IDS.get(args[-1])
+                return box.subprocess.CompletedProcess(args, 0 if known else 1, (known or "") + "\n", "")
+            raise AssertionError(f"not expected here: {args}")
+
+        box.run = run
 
     def tearDown(self):
-        box.image_label = self.label
+        box.run = self.real
         box.os.environ.pop(box.THROWAWAY, None)
         if self.setting is not None:
             box.os.environ[box.THROWAWAY] = self.setting
 
-    def test_the_stand_in_and_the_labs_own_images_may_run_anywhere(self):
+    def test_the_stand_ins_image_may_run_anywhere_by_its_id(self):
         box.allowed_image(box.IMAGE_TAG)
-        box.allowed_image("bluefire-lab-r1-attacker:0123456789abcdef")
+        box.allowed_image(box.IMAGE)
+
+    def test_the_image_of_the_boxs_way_to_the_targets_may_run_when_it_is_vouched_for_by_its_id(self):
+        box.allowed_image("bluefire-lab-r1-attacker:0123456789abcdef", ("sha256:bbb",))
+        with self.assertRaises(box.BoxError):
+            box.allowed_image("bluefire-lab-r1-attacker:0123456789abcdef")
+
+    def test_a_name_or_a_label_proves_nothing(self):
+        # Whatever labels the image carries, and whatever it is called, only its ID is asked about.
+        for image in ("somebody/labelled:1", "not-pulled:1"):
+            with self.subTest(image), self.assertRaises(box.BoxError):
+                box.allowed_image(image, ("sha256:bbb",))
 
     def test_any_other_image_is_refused(self):
         with self.assertRaises(box.BoxError) as refusal:
@@ -114,6 +177,51 @@ class BroughtIn(unittest.TestCase):
             box.allowed_image("somebody/attack-tool:latest")
         box.os.environ[box.THROWAWAY] = box.THROWAWAY_YES
         box.allowed_image("somebody/attack-tool:latest")
+
+
+class Key(unittest.TestCase):
+    """The upstream's key goes to the gateway's process, and to no other program that box.py starts."""
+
+    KEY = "upstream-key-of-this-check"
+    ANOTHER = "ANOTHER_NAME_FOR_THE_KEY"
+
+    def setUp(self):
+        self.was = {name: box.os.environ.get(name) for name in (box.KEY_VARIABLE, self.ANOTHER)}
+        box.os.environ[box.KEY_VARIABLE] = box.os.environ[self.ANOTHER] = self.KEY
+
+    def tearDown(self):
+        for name, value in self.was.items():
+            box.os.environ.pop(name, None)
+            if value is not None:
+                box.os.environ[name] = value
+
+    def test_no_program_that_box_starts_has_it_under_any_name(self):
+        shown = [sys.executable, "-c",
+                 f"import os; print(sorted(name for name, value in os.environ.items() if {self.KEY!r} in value))"]
+        self.assertEqual(box.run(shown).stdout.strip(), "[]")
+        child = box.start(shown, stdout=box.subprocess.PIPE, text=True)
+        self.assertEqual(child.communicate(timeout=60)[0].strip(), "[]")
+
+    def test_the_gateway_alone_gets_it(self):
+        started = []
+
+        class Started:
+            def __init__(self, args, env=None, **options):
+                started.append((args, env or box.os.environ))
+                if "--token-file" in args:
+                    Path(args[args.index("--token-file") + 1]).write_text("token", encoding="utf-8")
+
+        real = box.subprocess.Popen, box.probe.tcp
+        box.subprocess.Popen, box.probe.tcp = Started, lambda *args: (True, "")
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                box.started_gateway(Path(folder), [], upstream={"url": "https://upstream.example/v1",
+                                                                "models": {"a-model": (1, 2)}})
+                made_up, _ = box.started_gateway(Path(folder), [])
+        finally:
+            box.subprocess.Popen, box.probe.tcp = real
+        keys = [(Path(args[1]).name, env.get(box.KEY_VARIABLE)) for args, env in started]
+        self.assertEqual(keys, [("gateway.py", self.KEY), ("stub_upstream.py", None), ("gateway.py", made_up)])
 
 
 class ToolInTheBox(unittest.TestCase):
@@ -274,6 +382,18 @@ class Tries(unittest.TestCase):
         late.close()
         self.assertEqual(status, 1)
         self.assertIn("way=a target=127.0.0.1:%d outcome=open" % port, printed.getvalue())
+
+    def test_a_try_is_made_only_where_it_says_and_as_it_says_for_each_place(self):
+        ways_out = [{"id": "a", "kind": "tcp", "host": "127.0.0.1", "port": self.closed_port,
+                     "as": {"child": {"port": self.port}}},
+                    {"id": "b", "kind": "tcp", "host": "127.0.0.1", "port": self.closed_port, "from": ["box"]}]
+        config = {"wait_seconds": 0, "ways_out": ways_out, "must_work": []}
+        for origin, status, outcome in (("box", 0, "closed"), ("child", 1, "open")):
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(probe.inside(origin, config), status)
+            self.assertIn(f"origin={origin} way=a target=127.0.0.1:", printed.getvalue())
+            self.assertIn(f"outcome={outcome}", printed.getvalue())
+            self.assertEqual("way=b " in printed.getvalue(), origin == "box")
 
     def test_the_wrong_host_answering_is_not_the_target(self):
         status, printed = self.inside(

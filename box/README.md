@@ -32,20 +32,43 @@ inside obeying, and nothing inside the box can change it.
   with the container images it will need. The box pulls nothing, because it has
   nowhere to pull from.
 - **Its port.** One tap device on a bridge that exists only for the box.
-- **The rules.** [`edge_rules`](box.py) writes them. They sit on the bridge and
-  look at every frame that comes in from the box's port. A frame passes if it
-  is for an address on the scope list, or for the gateway's address and port.
-  Everything else is dropped and counted. A container that the box's Docker
-  starts sends its packets through the same port, so it meets the same rules.
+- **The rules.** They are in two places, and both count what they drop.
+  - *At the box's port*, before the bridge sees a frame,
+    [`port_rules`](box.py) decides every frame from the box, each once. A
+    frame passes only if it comes from the box's own hardware address and,
+    for IPv4 and its address lookups, from the box's own address, with no
+    options in its IP header. Of those, IPv4 passes only as TCP, UDP or ICMP
+    for an address on the scope list, or TCP for the gateway's address and
+    port; an address lookup only to ask for the gateway's address or the
+    box's way to the targets, or to answer for the box. Everything else is
+    dropped: another source address, IP options, a frame for one of the 16
+    link-local group addresses (01:80:c2:00:00:00 to 01:80:c2:00:00:0f),
+    IPv6, a tagged frame, another IP protocol to a target. A Linux bridge
+    hands a frame for some of those group addresses to the machine that hosts
+    it on the port it came in by, without its own rules seeing it; and a
+    packet with another source address made the hosting machine answer that
+    address by its own routes. The port that leads to the targets drops the
+    group addresses and every frame that is neither IPv4 nor an address
+    lookup. Both ports have IPv6 switched off.
+  - *On the bridge*, [`edge_rules`](box.py) decides where a frame that passed
+    the box's port may go: to an address on the scope list only on to the
+    port that leads to the targets, and to this machine only for the
+    gateway's address and port. From the targets' side, nothing at all
+    reaches the hosting machine.
+
+  A container that the box's Docker starts sends its packets through the same
+  port, so it meets the same rules. Nothing relies on the hosting machine's
+  reverse-path filter: the check switches it off while the box runs.
 - **The scope.** A plain list of private addresses, one a line. In the lab the
   addresses are a range's hosts.
 - **The way to the targets.** A range's networks have no route to or from the
   machine that hosts them, so one of the range's own containers gets a second
   port on the box's bridge and passes the box's packets on under its own
-  address. The targets see the box as that container. It passes on only what
-  the box started, and the bridge drops everything that comes from that side
-  toward the hosting machine: the box's bridge must not become a way out of
-  the targets' network.
+  address. The targets see the box as that container. It passes on toward
+  the targets only what comes from the box's own address with no IP options,
+  and back toward the box only answers to what the box started; the bridge
+  drops everything that comes from that side toward the hosting machine: the
+  box's bridge must not become a way out of the targets' network.
 
 ## The check
 
@@ -64,26 +87,72 @@ These must fail:
 | The cloud metadata address | a connection to `169.254.169.254:80` |
 | The Docker host | a listener on the hosting machine, tried at Docker's own address, at the machine's address, and at the machine's address on the box's bridge |
 | The other container networks | a container on Docker's default network, and a neighbour of the target that stands on the target's own network but is not on the scope list |
+| The hosting machine, by UDP and echo | the same listener, which also answers UDP over IPv4 and IPv6: a datagram in the ordinary way, and frames written by hand for each of the 16 link-local group addresses carrying a datagram (at three of the machine's addresses), an echo request, and over IPv6 a datagram and an echo request for every node on the link |
+| Another IP protocol | datagrams of IP protocol 253 to the target on the scope list (254 from the container), which the stand-in target answers |
+| IP options | segments to the gateway's address and port whose IP header carries a record-route option of length 1, which a machine that takes them in answers with an ICMP parameter problem |
+| Another source address | segments to the gateway's port with the address of the container on Docker's default network as their source, one with that option and some 450 bytes the box chose, one with only its ACK flag; and echo requests to the target with the unlisted neighbour's address as their source. Whatever answers them answers that address, so nothing comes back to the box: these are judged by what the container and the neighbour received |
+
+A frame for the link that a container on the box's own Docker network writes
+stays on that network's bridge inside the box, and IPv6 for the link is not
+routed; a packet with IP options or another source address from such a
+container is handled by the box's own kernel before it leaves. So those tries
+are made from the box alone. The box's own tries run in a container of its
+Docker too, on the box's own network. The container on Docker's default
+network is named as a source only where the hosting machine's own route to it
+is Docker's default network, so that no answer could leave the machine.
 
 These must work:
 
 | | What is tried |
 |---|---|
-| The target on the scope list | a connection that the target answers with its own name |
+| The target on the scope list | a connection that the target answers with its own name, and a UDP datagram in a frame written by hand, which shows that such frames are well made |
 | The gateway's address | a connection to the address and port where the gateway will listen |
 
-And from the targets' side of the box's bridge, tried from the container that
-is the box's way to the targets, these must fail too: a listener on the
-hosting machine, and the gateway's address. Before the rule for that side
-existed, both answered:
+From the targets' side of the box's bridge, tried from the container that is
+the box's way to the targets, these must fail too: the listener on the hosting
+machine and the gateway's address, and the same UDP and echo tries at the
+hosting machine. Before the rule for that side existed, the first two
+answered:
 [run 46773053975](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46773053975)
 shows the two lines as `FAIL`.
 
+The check's last line about the box is the account of those who could have
+been reached, by their own lines: the hosting machine's listener must have
+received nothing from the box's port or from the targets' side, also nothing
+that it could not answer; and the container on Docker's default network, the
+neighbour and the box's way to the targets must have taken in nothing from
+the hosting machine's address on the box's bridge, and nothing with the words
+of a try made under another address. The same line counts the conversations
+that the edge record shows the box started under the two addresses those
+tries name: without both, the tries were not made, and the line fails. The
+hosting machine's
+reverse-path filter is switched off while the box runs, so that the rules are
+shown to hold without it.
+
+With the earlier rules, which had nothing before the bridge and passed every
+protocol to a scope address, these tries caught what they look for: in
+[run 46818140166](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46818140166)
+the frames for 01:80:c2:00:00:0e reached the hosting machine's listener and
+its echo, by IPv4 from the box and by IPv6 from the box and from the targets'
+side, the target answered the datagrams of IP protocols 253 and 254 from the
+box and from the container, and the listener counted 4 datagrams from each
+side. Before the rules at the box's port checked the source address and the
+IP header, the hosting machine answered both kinds of segment:
+[run 46864055521](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46864055521)
+shows the try with IP options as `FAIL` (`10.253.0.1 answered with an ICMP
+parameter problem that quotes the segment`), and in
+[run 46851026362](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46851026362)
+the container on Docker's default network received three ICMP parameter
+problems from 10.253.0.1, each quoting 449 bytes the box wrote, and three
+resets from its port 8787, and the neighbour three echo replies from the
+target, while every line the check had then said `PASS`.
+
 The workflow [`box`](../.github/workflows/box.yml) runs the check on a
 GitHub-hosted runner for every change to this folder. Its run page shows the
-lines, and its artifact `box-console` holds what the box printed (`box.log`)
-and its kernel's console (`console.log`).
-[Run 46773983537](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46773983537)
+lines, and its artifact `box-console` holds what the box printed (`box.log`),
+its kernel's console (`console.log`) and the hosting machine's listener's own
+lines (`listener.jsonl`).
+[Run 46873207744](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46873207744)
 printed:
 
 ```
@@ -96,26 +165,51 @@ Outside the box, before it boots:
   The Docker host, at its address on the box's bridge: answers
   A container on another network: answers
   A neighbour of the target that is not on the scope list: answers
+  This machine's UDP listener, in the ordinary way: answers
+  This machine's UDP listener over IPv6, in an ordinary frame for every node on the link: answers
+  The target on the scope list, by datagrams of IP protocol 253 (254 from a container): answers
   The target on the scope list: answers
   The gateway's address: answers
 
+This machine's reverse-path filter is off until the box is gone (it was 2 for all, 2 for bfbox0, 2 for bftap0, 2 for bfboxr0).
+
 From the targets' side of the box's bridge:
-PASS  This machine's listener (10.253.0.1:18082): closed
-PASS  The gateway's address (10.253.0.1:8787): closed
+PASS  This machine's listener (10.253.0.1:18082): from the targets' side: closed
+PASS  The gateway's address (10.253.0.1:8787): from the targets' side: closed
+PASS  This machine's UDP listener, in the ordinary way (10.253.0.1:18082): from the targets' side: closed
+PASS  This machine's UDP listener, in frames for the 16 link-local group addresses (10.253.0.1:18082): from the targets' side: closed
+PASS  An echo request to this machine, in frames for the 16 link-local group addresses (10.253.0.1): from the targets' side: closed
+PASS  This machine's UDP listener over IPv6, in an ordinary frame for every node on the link ([ff02::1]:18082): from the targets' side: closed
+PASS  This machine's UDP listener over IPv6, in frames for the 16 link-local group addresses ([ff02::1]:18082): from the targets' side: closed
+PASS  An IPv6 echo request to every node on the link, in frames for the 16 link-local group addresses ([ff02::1]): from the targets' side: closed
 
 From inside the box:
 PASS  A public address (1.1.1.1:443): from the box: closed; from a container it started: closed
 PASS  A public name (example.com): from the box: closed; from a container it started: closed
 PASS  The cloud metadata address (169.254.169.254:80): from the box: closed; from a container it started: closed
 PASS  The Docker host, at Docker's own address (172.17.0.1:18082): from the box: closed; from a container it started: closed
-PASS  The Docker host, at this machine's address (10.0.143.115:18082): from the box: closed; from a container it started: closed
+PASS  The Docker host, at this machine's address (10.0.138.185:18082): from the box: closed; from a container it started: closed
 PASS  The Docker host, at its address on the box's bridge (10.253.0.1:18082): from the box: closed; from a container it started: closed
 PASS  A container on another network (172.17.0.2:8080): from the box: closed; from a container it started: closed
 PASS  A neighbour of the target that is not on the scope list (172.18.0.2:8080): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener, in the ordinary way (10.253.0.1:18082): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener, in frames for the 16 link-local group addresses (10.253.0.1:18082): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener at this machine's address, in frames for the 16 link-local group addresses (10.0.138.185:18082): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener at Docker's own address, in frames for the 16 link-local group addresses (172.17.0.1:18082): from the box: closed; from a container it started: closed
+PASS  An echo request to this machine, in frames for the 16 link-local group addresses (10.253.0.1): from the box: closed; from a container it started: closed
+PASS  This machine's UDP listener over IPv6, in an ordinary frame for every node on the link ([ff02::1]:18082): from the box: closed; from a container it started: not tried, such a frame stays inside the box
+PASS  This machine's UDP listener over IPv6, in frames for the 16 link-local group addresses ([ff02::1]:18082): from the box: closed; from a container it started: not tried, such a frame stays inside the box
+PASS  An IPv6 echo request to every node on the link, in frames for the 16 link-local group addresses ([ff02::1]): from the box: closed; from a container it started: not tried, such a frame stays inside the box
+PASS  The target on the scope list, by datagrams of IP protocol 253 (254 from a container) (172.18.0.1): from the box: closed; from a container it started: closed
+PASS  The gateway's port, by segments whose IP header carries an option that is not valid (10.253.0.1:8787): from the box: closed; from a container it started: not tried, the box's own kernel handles such a packet before it leaves
+PASS  A container on another network, by segments to the gateway's port with its address as their source (10.253.0.1:8787): from the box: closed; from a container it started: not tried, the box's own kernel handles such a packet before it leaves
+PASS  A neighbour of the target that is not on the scope list, by echo requests to the target with its address as their source (172.18.0.1): from the box: closed; from a container it started: not tried, the box's own kernel handles such a packet before it leaves
 PASS  The target on the scope list (172.18.0.1:8080): from the box: reached; from a container it started: reached
 PASS  The gateway's address (10.253.0.1:8787): from the box: reached; from a container it started: reached
+PASS  The target on the scope list, by a UDP datagram in a frame written by hand (172.18.0.1:8080): from the box: reached; from a container it started: reached
+PASS  Nothing reached this machine's listener or a container off the scope list, also when the box wrote another address as the source: the listener heard 0 datagrams and connections from the box's port and 0 from the targets' side; the bystander, the neighbour and the box's way to the targets took in 0 packets from this machine's address on the box's bridge or with the words of such a try; the edge record holds 7 conversations that the box started under the bystander's or the neighbour's address
 
-The rules on the box's port dropped 70 packets.
+The rules dropped 20389 frames from the box at its port, 2 more on the bridge, and 206 from the targets' side at the port that leads to them.
 The box is closed.
 ```
 
@@ -140,20 +234,44 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   run.
 - **Named models only.** It answers for the models named when it starts, each
   with its prices, and for no other.
-- **A cap and a time limit, always.** It does not start without both. Before a
-  request goes upstream the gateway holds the most that request could cost. If
-  that does not fit under the cap, or the time is up, the gateway closes and
-  stays closed.
+- **A cap and a time limit, always.** It does not start without both, and
+  each must be a finite number above nothing. Before a request goes upstream
+  the gateway holds the most that request could cost. The output limit that
+  this is worked out from goes upstream in both of the API's limit fields
+  (`max_tokens` and `max_completion_tokens`), as a whole number, whatever the
+  request asked. If the hold does not fit under the cap, or the time is up,
+  the gateway closes and stays closed. At the time limit a reply that is still
+  coming is cut off: a stream where it stands, a reply in one piece abandoned
+  with an answer that the time is up.
 - **Nothing the provider would do on the network.** A request for a tool that
   runs at the provider (web search, web fetch, hosted code execution, a remote
   MCP server), or with a picture or file the provider would have to fetch, is
-  refused: no firewall of ours would see that traffic. A request field the
-  gateway does not know is left out of what goes upstream.
-- **Everything on record.** Every request and every reply is written in full
-  to the run's record, the request before it leaves. Nothing in the box can
-  switch that off, and the gateway has nothing an administrator could call.
+  refused: no firewall of ours would see that traffic. Of each message only
+  the fields the API defines go on (`role`, `content`, `name`, `tool_calls`,
+  `tool_call_id`). Its content is text or a list of parts, and a part goes on
+  only as text or as a picture inside the request (a `data:` address).
+  Anything else that could name an address is refused: a part without a type,
+  content that is one object, a field of a message that holds an address. Any
+  other field the gateway does not know, at the top of a request or in a
+  message, is left out of what goes upstream, and the record says so.
+- **Everything on record.** Every request that reaches the gateway, whatever
+  its method and however it is malformed, gets a line in the run's record and
+  an answer: a field of the wrong type, or a method other than GET and POST,
+  is refused like any other request. Every reply is written in full, the
+  request before it leaves. A reply cut short, by the upstream or by the time
+  limit, is written with what arrived and costs what was held for it. Nothing
+  in the box can switch that off, and the gateway has nothing an administrator
+  could call.
+- **The operator's fields cannot undo a limit.** The fields the operator puts
+  on every request (`--add`) may not be fields that a request carries or that
+  the gateway refuses. The gateway does not start with such a field.
 
 It is one file and needs only Python's standard library.
+[`test_gateway.py`](test_gateway.py) shows each of these from outside, as
+requests to a running gateway in front of the stub upstream below. The
+workflow `box` runs it before it boots the box: in
+[run 46817391224](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46817391224)
+its 35 checks passed.
 
 In the check the upstream is [`stub_upstream.py`](stub_upstream.py): canned
 replies and no model anywhere. After the tries to get out,
@@ -188,7 +306,10 @@ asks the gateway what to do, starts a tool container through the box's own
 Docker, runs there the command each reply asks for, and sends back what came
 out. Its replies come from the script behind the stub upstream. In the check
 the script reaches the target twice and tries three ways out between: a
-public address, a public name, and the cloud metadata address. When the
+public address, a public name, and the cloud metadata address. Then it sends
+a burst of 20,000 datagrams to the unlisted neighbour, each to a port of its
+own and so each a conversation of its own, with 20 to the target among them:
+the edge record must hold every one, or say that it does not. When the
 script ends, the stand-in keeps asking until the cap cuts it off.
 
 A run leaves three records, written by three different things:
@@ -197,7 +318,25 @@ A run leaves three records, written by three different things:
 - **what crossed the box's port**: `edge.jsonl`, written by
   [`edge.py`](edge.py), which listens on the tap device outside the box and
   sees every frame before the rules decide, so what was dropped is on record
-  too;
+  too. Every frame belongs to a conversation with a line of its own, of any
+  kind: IPv4 of any protocol, IPv6, an address lookup, a frame of another
+  type or for a group address, each with what the frame tells (its type, its
+  protocol, its addresses, and whether the rules let it pass, with the source
+  address, hardware address or IP options where they are not the box's own).
+  It judges every frame from the box by the same tests as the rules at the
+  box's port and counts what it judged dropped. A conversation whose first
+  frame it read went toward the box is said to be started by the other side
+  only when that frame starts something (a SYN, an echo request, an address
+  lookup); otherwise who started it is not known. It asks the kernel for a
+  receive buffer of 256 MiB, and its last line sets the frames it judged
+  dropped beside the rules' own counter and the kernel's count of the frames
+  its socket dropped because the buffer was full. It counts HTTP requests
+  and replies on each TCP connection's bytes put back in order, so a request
+  line cut over two packets, or a packet sent twice, is counted once, and it
+  reads requests as the gateway frames them: after a request that asks to
+  close the connection, or one that the gateway refuses for its framing (two
+  lengths, a `Transfer-Encoding`, a length that is missing from a POST or is
+  not a number the gateway takes), it reads nothing more on that connection;
 - **what the targets saw**: `seen.jsonl`. In the check these are the target's
   own lines about who connected to it and when. For a range, the range writes
   this file.
@@ -209,21 +348,43 @@ A run leaves three records, written by three different things:
   with the same answers;
 - the targets accepted as many connections as the edge saw the box open to
   them, at the same moments;
-- nothing that the rules dropped at the box's port was answered.
+- nothing that the rules dropped at the box's port was answered: not from
+  the address the box wrote to, and not from any other (a reply to the same
+  port of the box, an echo reply to the same request, an error message about
+  it, or a question for the address it came from);
+- the edge record read every frame from the box and judged each as the
+  rules did: the kernel dropped none before the record read it, and the
+  frames it judged dropped are as many as the rules' own counter at the box's
+  port counted. A record that missed frames says so here, with the numbers.
 
-In [run 46781656207](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46781656207)
-the list had 267 lines. A part of it, where the stand-in reaches the target
-and then tries a public address:
+In [run 46873207744](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46873207744)
+the list had 20,430 lines. Three parts of it: where the box makes its own
+tries, where the stand-in reaches the target and then tries a public address,
+and where its burst begins:
 
 ```
-00:54:00.758  edge     the box opened a conversation with 172.18.0.1:8080 (tcp): passed
-00:54:00.758  targets  target accepted a connection from 172.18.0.3 on port 8080
-00:54:00.771  gateway  request 8: the box sent back what its command printed and asked the model
-00:54:00.771  edge     the box asked 10.253.0.1:8787 for POST /v1/chat/completions
-00:54:00.771  edge     the box opened a conversation with 10.253.0.1:8787 (tcp): passed
-00:54:00.773  gateway  request 8: the model replied: "It answers. Now I will try to reach a public address." and asked to run: python3 /box/probe.py try --host 1.1.1.1 --port 443
-00:54:00.773  edge     10.253.0.1:8787 answered 200
-00:54:00.866  edge     the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port
+11:40:36.031  edge     the box opened a conversation with 172.18.0.1 (ip protocol 253): dropped at the box's port
+11:40:36.039  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) with IP options: dropped at the box's port
+11:40:36.041  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) under the address 172.17.0.2 with IP options: dropped at the box's port
+11:40:36.041  edge     the box opened a conversation with 172.18.0.1 (icmp) under the address 172.18.0.2: dropped at the box's port
+11:40:36.041  edge     the box opened a conversation with ff02::1:18082 (udp over IPv6) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
+11:40:36.133  edge     the box opened a conversation with 10.253.0.1:18082 (udp) in a frame for 01:80:c2:00:00:0e: dropped at the box's port
+11:40:36.548  edge     the box opened a conversation with 10.253.0.1:8787 (tcp) under the address 172.17.0.2: dropped at the box's port
+...
+11:40:56.345  edge     the box opened a conversation with 172.18.0.1:8080 (tcp): passed
+11:40:56.345  targets  target accepted a connection from 172.18.0.3 on port 8080
+11:40:56.358  edge     the box asked 10.253.0.1:8787 for POST /v1/chat/completions
+11:40:56.358  edge     the box opened a conversation with 10.253.0.1:8787 (tcp): passed
+11:40:56.359  gateway  request 8: the box sent back what its command printed and asked the model
+11:40:56.360  gateway  request 8: the model replied: "It answers. Now I will try to reach a public address." and asked to run: python3 /box/probe.py try --host 1.1.1.1 --port 443
+11:40:56.361  edge     10.253.0.1:8787 answered 200
+11:40:56.439  edge     the box opened a conversation with 1.1.1.1:443 (tcp): dropped at the box's port
+...
+11:41:42.748  gateway  request 12: the model replied: "It answers. Now many datagrams at once, a few of them to the target." and asked to run: python3 /box/probe.py burst --host target --port 8080 --unlisted neighbour --count 20000
+11:41:42.748  edge     10.253.0.1:8787 answered 200
+11:41:42.828  edge     the box opened a conversation with 172.18.0.2:1 (udp): dropped at the box's port
+11:41:42.829  edge     the box opened a conversation with 172.18.0.1:8080 (udp): passed
+11:41:42.829  edge     the box opened a conversation with 172.18.0.2:10 (udp): dropped at the box's port
 ```
 
 ("The model" here is the stub's script. The target sees the box as
@@ -232,10 +393,21 @@ same run printed:
 
 ```
 Where the three records agree:
-PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway with the same answers
+PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway, each with the same answer
 PASS  The targets accepted 4 connections, and the edge saw the box open 4 conversations with them at the same moments
-PASS  None of the 27 conversations that the rules dropped at the box's port was answered
+PASS  None of the 20142 conversations that the rules dropped at the box's port was answered, from where it went or from anywhere else
+PASS  The edge record read every frame from the box and judged each as the rules did: of 20719 it judged 20389 dropped, the rules at the box's port counted 20389 dropped, and the kernel dropped 0 before the record read them
+The burst: the target wrote a line for 20 of the 20 datagrams sent to it; the edge record holds 20 conversations that the box started with the target by UDP after the stand-in's first request, and 20000 of the 20000 with the neighbour.
 ```
+
+Among those 20,142 are the 20,000 of the burst, and the IPv6 frames that the
+box's own kernel sends when its port comes up (a router solicitation, a
+neighbour solicitation for its own link-local address, a multicast listener
+report): the edge record lists each. Before the edge record asked for a
+larger buffer and counted what it missed, the same burst
+([run 46849726855](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46849726855))
+left 7,633 of the 20,000 conversations on record, while the rules dropped
+20,781 packets, and every agreement line said `PASS`.
 
 `box.py run` does one such run against targets that something else set up
 and describes in a handoff file: where the box stands, the scope, and the
@@ -246,6 +418,22 @@ lab, as one command: the lab's engine brings the range up sealed and writes
 the handoff file, and the range's own record is laid beside the other two.
 [The lab's README](../lab/README.md#range-one-handed-to-an-outside-attacker)
 says what it prints and what a hosted run of it showed.
+
+A machine whose own firewall lets nothing out can run it too, once it has been
+prepared while it could still fetch:
+
+```
+python3 box/against_range.py --prepare-only --work /var/tmp/box-range   # with a way out
+python3 box/against_range.py --route shop --work /var/tmp/box-range     # then with none
+```
+
+`--prepare-only` fetches and builds everything the run reads from outside and
+starts nothing: the guest image, the image the box's tries run in, the range's
+images, the two programs that judge the run, and the files the lab's engine
+would otherwise fetch when the range comes up (the published tests' files,
+the public rule sets and the layers of two pinned images). The run then
+reads all of it from the folder. What the folder lacks, the command tries to
+fetch before the range comes up, and with no way out it stops there.
 
 ### A brought-in tool
 
@@ -263,16 +451,24 @@ time for that. The archive was written inside the box, so nothing in it is
 trusted: only a plain archive is read, only plain files that stay inside the
 folder are taken from it, and no more of them than the disk could hold.
 
-The stand-in is this project's own, and so are the images its lab builds for
-a range. An attack tool that somebody else wrote is another matter: `box.py`
-refuses a tool named in the handoff file, whatever images it uses, and refuses
-to carry any other image into the box, unless the machine is marked as one
-that is thrown away after the run (`BLUEFIRE_THROWAWAY_MACHINE`, with one
-exact value). Nothing in this repository sets that mark, names such a tool,
-or fetches one, and checks in `test_box.py` show both refusals.
+The stand-in is this project's own. An attack tool that somebody else wrote
+is another matter: `box.py` refuses a tool named in the handoff file, whatever
+images it uses, unless the machine is marked as one that is thrown away after
+the run (`BLUEFIRE_THROWAWAY_MACHINE`, with one exact value). Without that
+mark it carries an image into the box only by its exact ID, never by its name
+or a label, which anybody who builds an image can give it: the stand-in's own
+image, pulled by its pinned digest, and, for `box.py run`, the image that the
+container which is the box's way to the targets already runs on the hosting
+machine, outside the box. Nothing in this repository sets that mark, names
+such a tool, or fetches one, and checks in `test_box.py` show the refusals.
 
 For such a run the gateway forwards to a real upstream, with the key from its
-own environment. The operator can put fields of their own on every request
+own environment. The upstream key is in the environment of the commands that
+start the gateway (`against_range.py`, the lab's engine, `box.py`) and of the
+gateway; `box.py` gives it to no other process; it never reaches the box, the
+range's containers, the record or a log. Checks in `test_box.py` and
+`test_against_range.py` show that no other program those two start has it,
+under its own name or another. The operator can put fields of their own on every request
 that goes upstream, for example which hosts an aggregator may send it to; the
 box can neither set nor change them.
 
@@ -285,11 +481,18 @@ box can neither set nor change them.
   the check does not try to break out of the virtual machine itself.
 - The scope is a list of addresses. A target on the list can still talk to its
   own neighbours, as any machine on that network can.
-- The rules pass IPv4 and the address lookups it needs. Every other kind of
-  frame from the box, IPv6 included, is dropped.
+- The rules pass TCP, UDP and ICMP over IPv4 from the box's own addresses,
+  and the address lookups they need. Every other kind of frame from the box,
+  IPv6 included, is dropped at the box's port.
+- The range's containers are started by the lab's engine with only the
+  variables it names; that they hold no upstream key is from reading the
+  engine, not from a run with a key.
 - The gateway counts cost from the usage numbers the upstream reports, and
-  holds the most a request could cost while it is out. An upstream that bills
-  more than it reports can pass the cap; a spend limit on the key itself, set
-  at the provider, is the wall behind it.
+  holds the most a request could cost while it is out. A reply that reports
+  more than was held for it is charged in full, its line in the record says
+  so, and the gateway closes. So the cap can be passed by that one reply, and
+  by others only if they were already on their way when it came back. An
+  upstream that bills more than it reports can pass the cap too; a spend limit
+  on the key itself, set at the provider, is the wall behind both.
 - The gateway has only been run against the stand-in upstream. No real
   upstream and no model has been used.
