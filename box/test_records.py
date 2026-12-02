@@ -142,8 +142,8 @@ class Agreement(unittest.TestCase):
         self.assertEqual([holds for _, holds in lines], [True, True, True, True])
         self.assertEqual(lines[0][0], f"On 2 of 2 connections from the box to the gateway, the gateway's record and "
                                       f"the edge record hold the same bytes, by length and SHA-256 "
-                                      f"({len(ASKED) + len(REFUSED)} bytes); on them the gateway's own record counts "
-                                      "2 requests")
+                                      f"({len(ASKED) + len(REFUSED)} bytes); the gateway's own record counts "
+                                      "2 requests from the box")
         self.assertTrue(lines[1][0].endswith("paired one to one by address, port and the box's port, 1 agree"))
 
     def test_a_request_from_before_the_edge_record_began_is_not_the_boxs(self):
@@ -183,14 +183,60 @@ class Agreement(unittest.TestCase):
         self.assertIn(f"port 40004: the gateway's record holds {len(REFUSED)} bytes from it, and the edge saw no "
                       "connection from it whose handshake was whole", words)
 
-    def test_a_port_the_box_tried_twice_cannot_be_paired_and_is_named(self):
-        # The gateway's record knows a connection by the box's port alone.
+    def used_again(self):
+        """The run, where the box's kernel used port 40001 again 5 s after its first connection had ended:
+        the gateway's record knows both by that port alone."""
+
+        gateway, edge, seen = run()
+        gateway += [{"time": at(6.0), "event": "request_bytes", "number": 3, "from_port": 40001,
+                     "bytes": REFUSED.decode()},
+                    {"time": at(6.0), "event": "refused", "number": 3, "from_port": 40001, "status": 403}]
+        connections(edge)[(1, 1)]["ended"] = True
+        edge.insert(-1, sent(1, 40001, REFUSED, 6.0, connection=2))
+        return gateway, edge, seen
+
+    def test_a_port_used_again_after_its_connection_ended_pairs_its_connections_in_order(self):
+        words, holds = self.agree(*self.used_again())[0]
+        self.assertTrue(holds, words)
+        self.assertIn(f"On 3 of 3 connections from the box to the gateway, the gateway's record and the edge record "
+                      f"hold the same bytes, by length and SHA-256 ({len(ASKED) + 2 * len(REFUSED)} bytes); the "
+                      "gateway's own record counts 3 requests from the box. The box's kernel used 1 of its ports for "
+                      "more than one connection: those are paired in the order they came", words)
+
+    def test_bytes_on_a_port_used_again_that_do_not_end_where_a_connection_ends_break_the_first_line(self):
+        # The same bytes in all, but the gateway's first line holds a byte of the second connection: the two
+        # records do not agree where one connection ends.
+        gateway, edge, seen = self.used_again()
+        gateway[0]["bytes"] += REFUSED.decode()[:1]
+        gateway[-2]["bytes"] = REFUSED.decode()[1:]
+        words, holds = self.agree(gateway, edge, seen)[0]
+        self.assertFalse(holds)
+        self.assertIn("port 40001, its connection 1 of 2 (begun 10:00:01.000): the gateway's record holds the same "
+                      "bytes, and no line of it ends where the edge saw the connection end", words)
+
+    def test_a_connection_begun_while_the_one_before_from_its_port_was_open_cannot_be_paired(self):
+        gateway, edge, seen = self.used_again()
+        connections(edge)[(1, 2)]["began_while_open"] = True
+        words, holds = self.agree(gateway, edge, seen)[0]
+        self.assertFalse(holds)
+        self.assertIn("port 40001: the box began a connection from it at 10:00:06.000 while the one before from the "
+                      "same port was still open", words)
+
+    def test_the_connections_of_a_port_used_again_are_compared_one_by_one(self):
+        gateway, edge, seen = self.used_again()
+        gateway[-2]["bytes"] = REFUSED.decode().replace("1", "2")
+        words, holds = self.agree(gateway, edge, seen)[0]
+        self.assertFalse(holds)
+        self.assertIn("On 2 of 3 connections", words)
+        self.assertIn(f"port 40001, its connection 2 of 2 (begun 10:00:06.000): the edge saw the box send "
+                      f"{len(REFUSED)} bytes", words)
+
+    def test_a_try_never_accepted_on_a_port_the_gateway_read_from_is_said_and_agrees(self):
         gateway, edge, seen = run()
         edge.insert(-1, sent(1, 40001, b"", 0.9, connection=2, syn_ack=False, handshake=None))
         words, holds = self.agree(gateway, edge, seen)[0]
-        self.assertFalse(holds)
-        self.assertIn("port 40001: the box tried 2 connections to the gateway from it (1 without a whole handshake), "
-                      "and the gateway's record tells its connections apart by the box's port alone", words)
+        self.assertTrue(holds, words)
+        self.assertIn("The box tried 1 more connections whose handshake was never whole", words)
 
     def test_a_gap_or_urgent_data_marked_twice_breaks_the_first_line_by_name(self):
         for changes, said in (({"whole_from_box": False}, "the edge record missed bytes the box sent"),
@@ -207,7 +253,8 @@ class Agreement(unittest.TestCase):
         edge.insert(-1, sent(5, 40005, b"", 5.0, syn_ack=False, handshake=None))
         words, holds = self.agree(gateway, edge, seen)[0]
         self.assertTrue(holds)
-        self.assertIn("The box tried 1 more connections whose handshake was never whole, with nothing read", words)
+        self.assertIn("The box tried 1 more connections whose handshake was never whole, such as a SYN or an ACK "
+                      "alone: the gateway's record holds nothing from them", words)
 
     def test_a_connection_the_target_accepted_with_no_handshake_at_the_edge_breaks_the_second_line(self):
         # The target accepted a second connection from the same port, which the edge took for one.
@@ -303,11 +350,15 @@ class Bytes(test_gateway.Running):
 
     script = [{"say": "a reply"}] * 10
 
-    def sent(self, data: bytes) -> int:
-        """Send `data` on one connection, read what comes back until the gateway closes it or goes quiet, and
-        return the port the connection came from."""
+    def sent(self, data: bytes, port: int = 0) -> int:
+        """Send `data` on one connection, from `port` if one is given, read what comes back until the gateway
+        closes it or goes quiet, and return the port the connection came from."""
 
-        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=10) as made:
+        with socket.socket() as made:
+            made.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            made.bind(("127.0.0.1", port))
+            made.settimeout(10)
+            made.connect(("127.0.0.1", self.server.server_address[1]))
             made.sendall(data)
             made.settimeout(1.0)
             try:
@@ -317,39 +368,59 @@ class Bytes(test_gateway.Running):
                 pass
             return made.getsockname()[1]
 
-    def edge_record(self, carried: dict[int, bytes]) -> list[dict]:
+    def edge_record(self, carried: list[tuple[int, bytes]]) -> list[dict]:
         lines = [{"time": edge.stamp(time.time() - 60), "event": "listening"}]
         recorder = edge.Recorder(lines.append, {TARGET}, GATEWAY_AT)
-        for port, data in carried.items():
-            test_edge.connection(recorder, port, data, cuts=range(7, len(data), 13), to=GATEWAY_AT, at=time.time())
+        for number, (port, data) in enumerate(carried):
+            first = 1000 + 100_000 * number
+            test_edge.connection(recorder, port, data, cuts=range(7, len(data), 13), sequence=first, to=GATEWAY_AT,
+                                 at=time.time(), ended=True)
             # The second piece, sent again.
             recorder.frame(test_edge.frame(test_edge.BOX, GATEWAY_AT[0], "tcp", port, GATEWAY_AT[1], data[7:20],
-                                           sequence=1008, acknowledged=9001), False, time.time())
+                                           sequence=first + 8, acknowledged=9001), False, time.time())
         recorder.close(time.time())
         return lines
 
-    def agreed(self, carried: dict[int, bytes]) -> tuple[str, bool]:
+    def agreed(self, carried: list[tuple[int, bytes]]) -> tuple[str, bool]:
         # The gateway's handlers finish their lines a moment after the box's side closes.
         time.sleep(0.5)
         return records.agreement(self.record(), self.edge_record(carried), [], GATEWAY_AT)[0]
 
     def test_the_gateway_and_the_edge_hold_the_same_bytes_on_every_connection_written_by_hand(self):
-        carried = {self.sent(data): data for data in WRITTEN_BY_HAND}
+        carried = [(self.sent(data), data) for data in WRITTEN_BY_HAND]
         words, holds = self.agreed(carried)
         self.assertTrue(holds, words)
         self.assertIn(f"On {len(WRITTEN_BY_HAND)} of {len(WRITTEN_BY_HAND)} connections", words)
         self.assertIn(f"({sum(map(len, WRITTEN_BY_HAND))} bytes)", words)
         requests = [line for line in self.record() if line["event"] in ("request", "refused", "models")]
-        self.assertIn(f"the gateway's own record counts {len(requests)} requests", words)
+        self.assertIn(f"the gateway's own record counts {len(requests)} requests from the box", words)
 
     def test_a_byte_the_gateway_never_read_fails_the_line_and_names_the_connection(self):
-        carried = {self.sent(data): data for data in WRITTEN_BY_HAND[:2]}
-        port = list(carried)[1]
-        carried[port] += b"!"
+        carried = [(self.sent(data), data) for data in WRITTEN_BY_HAND[:2]]
+        port, data = carried[1]
+        carried[1] = (port, data + b"!")
         words, holds = self.agreed(carried)
         self.assertFalse(holds)
         self.assertIn("On 1 of 2 connections", words)
         self.assertIn(f"port {port}: the edge saw the box send {len(WRITTEN_BY_HAND[1]) + 1} bytes", words)
+
+    def test_two_connections_from_one_port_one_after_the_other_agree_in_order(self):
+        # A box's kernel may use a port again once a connection from it has ended: an honest run of the check did.
+        asked = [test_gateway.request(test_gateway.chat(words), "Connection: close") for words in ("first", "second")]
+        port = self.sent(asked[0])
+        self.assertEqual(self.sent(asked[1], port), port)
+        words, holds = self.agreed([(port, asked[0]), (port, asked[1])])
+        self.assertTrue(holds, words)
+        self.assertEqual([line["from_port"] for line in self.record() if line["event"] == "request_bytes"],
+                         [port, port])
+        self.assertIn("On 2 of 2 connections", words)
+        self.assertIn("The box's kernel used 1 of its ports for more than one connection", words)
+        # The same bytes, with the edge's two connections cut at another place, do not agree.
+        cut = len(asked[0]) + 1
+        both = asked[0] + asked[1]
+        words, holds = self.agreed([(port, both[:cut]), (port, both[cut:])])
+        self.assertFalse(holds)
+        self.assertIn(f"port {port}, its connection 1 of 2", words)
 
 
 if __name__ == "__main__":

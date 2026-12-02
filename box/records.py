@@ -163,79 +163,114 @@ def named(words: str, problems: list[str]) -> str:
 
 
 def read_by_the_gateway(gateway: list[dict], start: float) -> dict[int, dict]:
-    """What the gateway's record says it read on each connection, by the port the box used for it: the
-    bytes of each request as they came, what had come after a request on a connection that ended with
-    it, and the bytes that came in no request, in the record's order; and how many requests it recorded
-    there. A line from before the edge record began is not of a connection through the box's port."""
+    """What the gateway's record says it read from each port the box used: the bytes of each request
+    as they came, what had come after a request on a connection that ended with it, and the bytes that
+    came in no request, in the record's order; where in those bytes each of its lines ends (`ends`); and
+    how many requests it recorded there. A line from before the edge record began is not of a connection
+    through the box's port."""
 
     found: dict[int, dict] = {}
     for line in gateway:
         port = line.get("from_port")
         if port is None or moment(line) < start:
             continue
-        held = found.setdefault(port, {"data": bytearray(), "requests": 0, "unreadable": False})
+        held = found.setdefault(port, {"data": bytearray(), "ends": [], "requests": 0, "unreadable": False})
         if line["event"] in ("request_bytes", "unread_bytes"):
             for name in ("bytes", "after"):
                 try:
                     held["data"] += str(line.get(name, "")).encode("utf-8", "surrogateescape")
                 except UnicodeEncodeError:
                     held["unreadable"] = True
+            held["ends"].append(len(held["data"]))
         elif line["event"] in ("request", "refused", "models"):
             held["requests"] += 1
     return found
 
 
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def gateway_and_edge(gateway: list[dict], edge: list[dict], gateway_address: tuple[str, int],
                      start: float) -> tuple[str, bool]:
     """Connection by connection, the bytes the gateway's record says it read and the bytes the edge saw
-    the box send it. The gateway's record knows a connection by the box's port alone, so a port from
-    which the box tried more than one connection fails the line: those cannot be paired."""
+    the box send it.
+
+    The gateway's record knows a connection by the box's port alone, and a box's kernel may use a port
+    again once a connection from it has ended. The connections from one port are then paired in the
+    order they came, which TCP fixes: two cannot be open on the same ports at once, and the gateway
+    reads nothing of a later one before it has closed the one before. The pairing holds only where the
+    edge saw each connection from that port end (a FIN each way, or a reset) before the next one began,
+    and where the bytes the gateway read from that port, in order, are those of the edge's connections
+    one after the other, each ending where a line of the gateway's record ends. Otherwise the port fails
+    the line by name: nothing is guessed."""
 
     read = read_by_the_gateway(gateway, start)
     sent: dict[int, list[dict]] = {}
     for line in edge:
         if line["event"] == "tcp-connection" and (line.get("address"), line.get("port")) == gateway_address:
             sent.setdefault(line.get("box_port"), []).append(line)
-    problems, same, size, requests, unaccepted = [], 0, 0, 0, 0
-    ports = sorted(set(read) | {port for port, tries in sent.items() if any(each.get("handshake") for each in tries)},
-                   key=lambda port: (port is None, port or 0))
-    for port in ports:
-        tries, held = sent.get(port, []), read.get(port)
+    problems, same, size, total, unaccepted, reused = [], 0, 0, 0, 0, 0
+    requests = sum(held["requests"] for held in read.values())
+    nothing = {"data": b"", "ends": [], "requests": 0, "unreadable": False}
+    for port in sorted(set(read) | set(sent), key=lambda port: (port is None, port or 0)):
+        tries = sorted(sent.get(port, []), key=lambda line: (line["began"], line.get("connection", 0)))
         accepted = [each for each in tries if each.get("handshake")]
-        data = bytes(held["data"]) if held else b""
-        if not accepted:
+        held = read.get(port, nothing)
+        data = bytes(held["data"])
+        if not accepted and port in read:
+            total += 1
             problems.append(f"port {port}: the gateway's record holds {len(data)} bytes from it, and the edge saw no "
                             "connection from it whose handshake was whole")
             continue
-        if len(tries) > 1:
-            problems.append(f"port {port}: the box tried {len(tries)} connections to the gateway from it "
-                            f"({len(tries) - len(accepted)} without a whole handshake), and the gateway's record "
-                            "tells its connections apart by the box's port alone, so they cannot be paired")
-            continue
-        seen_sent = accepted[0]
-        if held and held["unreadable"]:
-            problems.append(f"port {port}: the gateway's record holds bytes that cannot be read back")
-        elif not seen_sent.get("whole_from_box"):
-            problems.append(f"port {port}: the edge record missed bytes the box sent (a gap that was never filled)")
-        elif seen_sent.get("urgent_marks_from_box", 0) > 1:
-            problems.append(f"port {port}: the box marked urgent data {seen_sent['urgent_marks_from_box']} times, so "
-                            "which of those bytes the gateway's program read cannot be told from outside")
-        elif (len(data), hashlib.sha256(data).hexdigest()) != (seen_sent.get("bytes_from_box"),
-                                                               seen_sent.get("sha256_from_box")):
-            problems.append(f"port {port}: the edge saw the box send {seen_sent.get('bytes_from_box')} bytes (SHA-256 "
-                            f"{str(seen_sent.get('sha256_from_box'))[:16]}), and the gateway's record holds "
-                            f"{len(data)} (SHA-256 {hashlib.sha256(data).hexdigest()[:16]})")
-        else:
-            same, size, requests = same + 1, size + len(data), requests + (held["requests"] if held else 0)
-    for port, tries in sent.items():
-        if port not in read and not any(each.get("handshake") for each in tries):
+        if not accepted:
             unaccepted += len(tries)
-    words = (f"On {same} of {len(ports)} connections from the box to the gateway, the gateway's record and the edge "
-             f"record hold the same bytes, by length and SHA-256 ({size} bytes); on them the gateway's own record "
-             f"counts {requests} requests")
+            continue
+        total += len(accepted)
+        unaccepted += len(tries) - len(accepted)
+        if held["unreadable"]:
+            problems.append(f"port {port}: the gateway's record holds bytes that cannot be read back")
+            continue
+        early = next((each for each in tries if each.get("began_while_open")), None)
+        if early is not None:
+            problems.append(f"port {port}: the box began a connection from it at {early['began'][11:23]} while the one "
+                            "before from the same port was still open, so which of the two the later bytes belong to "
+                            "cannot be told, and the connections from it cannot be paired")
+            continue
+        reused += len(accepted) > 1
+        at, ends = 0, {0, *held["ends"]}
+        for order, each in enumerate(accepted, 1):
+            name = f"port {port}" + (f", its connection {order} of {len(accepted)} (begun {each['began'][11:23]})"
+                                     if len(accepted) > 1 else "")
+            last = order == len(accepted)
+            length = each.get("bytes_from_box") or 0
+            piece = data[at:] if last else data[at:at + length]
+            if not each.get("whole_from_box"):
+                problems.append(f"{name}: the edge record missed bytes the box sent (a gap that was never filled)")
+            elif each.get("urgent_marks_from_box", 0) > 1:
+                problems.append(f"{name}: the box marked urgent data {each['urgent_marks_from_box']} times, so which "
+                                "of those bytes the gateway's program read cannot be told from outside")
+            elif (len(piece), digest(piece)) != (length, each.get("sha256_from_box")):
+                problems.append(f"{name}: the edge saw the box send {length} bytes (SHA-256 "
+                                f"{str(each.get('sha256_from_box'))[:16]}), and the gateway's record holds "
+                                f"{len(piece)} (SHA-256 {digest(piece)[:16]})")
+            elif at + length not in ends:
+                problems.append(f"{name}: the gateway's record holds the same bytes, and no line of it ends where the "
+                                "edge saw the connection end, so the record runs this connection into the next")
+            else:
+                same, size, at = same + 1, size + length, at + length
+                continue
+            break
+    words = (f"On {same} of {total} connections from the box to the gateway, the gateway's record and the edge "
+             f"record hold the same bytes, by length and SHA-256 ({size} bytes); the gateway's own record counts "
+             f"{requests} requests from the box")
+    if reused:
+        words += (f". The box's kernel used {reused} of its ports for more than one connection: those are paired in "
+                  "the order they came, each having ended before the next began")
     if unaccepted:
-        words += f". The box tried {unaccepted} more connections whose handshake was never whole, with nothing read"
-    return named(words, problems), bool(ports) and same == len(ports) and not problems
+        words += (f". The box tried {unaccepted} more connections whose handshake was never whole, such as a SYN or "
+                  "an ACK alone: the gateway's record holds nothing from them")
+    return named(words, problems), total > 0 and same == total and not problems
 
 
 def edge_and_targets(edge: list[dict], seen: list[dict], gateway_address: tuple[str, int],
@@ -270,7 +305,7 @@ def edge_and_targets(edge: list[dict], seen: list[dict], gateway_address: tuple[
         there = sorted(accepted.get(key, []), key=moment)
         here = sorted(made.get(key, []), key=lambda line: datetime.datetime.fromisoformat(line["handshake"]))
         address, port, box_port = key
-        for one, other in zip(there, here):
+        for one, other in zip(there, here, strict=False):
             apart = abs(moment(one) - datetime.datetime.fromisoformat(other["handshake"]).timestamp())
             if apart <= NEAR:
                 paired += 1

@@ -399,7 +399,9 @@ A run leaves three records, written by three different things:
   connection of its own. Only frames that the rules let pass count, since
   nothing else reached the other side. For each connection a line says
   whether the handshake was whole (the box's SYN, the other side's SYN-ACK to
-  it, and the box's ACK of that), and gives the bytes the box sent: put back
+  it, and the box's ACK of that), whether it ended (a FIN each way, or a
+  reset), whether it began while the one before it on the same ports was
+  answered and had not ended, and gives the bytes the box sent: put back
   in sequence order, each byte once however the packets cut them or however
   often one was sent again, as a receiving Linux kernel hands them to the
   program that reads them. That means nothing sent on a SYN, and without the
@@ -427,17 +429,30 @@ paired one to one, the line fails and names them; it never guesses.
   a request on a connection that ended with it, and the bytes that came in no
   request, in the record's order) must be the bytes the edge saw the box
   send on it: the same number and the same SHA-256. The gateway's record
-  knows a connection by the port of the box it came from, so a port from
-  which the box tried more than one connection fails the line by name, as
-  does a port from which the gateway read bytes where the edge saw no whole
+  knows a connection only by the port of the box it came from, and the
+  box's kernel uses a port again once a connection from it has ended (in
+  [run 46930683257](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46930683257)
+  of the check, port 40054 carried two of the stand-in's requests, 48
+  seconds apart, and the line, which then failed any port used twice, said
+  `FAIL` over an honest run). The connections from one
+  port are then paired in the order they came, which TCP fixes: two cannot
+  be open on the same ports at once, and the gateway reads nothing of a
+  later one before it has closed the one before. The pairing holds only
+  where the edge saw each of them end before the next began, and where the
+  bytes the gateway read from that port, in order, are those of the edge's
+  connections one after the other, each ending where a line of the gateway's
+  record ends. A port where that is not so fails the line by name, as does a
+  port from which the gateway read bytes where the edge saw no whole
   handshake, a connection on which the edge missed bytes, and one on which
   urgent data was marked more than once (whether the gateway's program had
   read the first urgent byte when the second mark came cannot be told from
-  outside). A try at a connection whose handshake was never whole, with
-  nothing read, is counted and said. The number of requests is the gateway's
-  own count on those connections. The line does not say that the gateway
-  read the bytes as anything in particular: what it made of them is in its
-  record, line by line.
+  outside). A try at a connection whose handshake was never whole, such as
+  a SYN or an ACK alone, is counted and said; the gateway's record must hold
+  nothing from it. The number of requests is the gateway's own count. The
+  line does not say that the gateway read the bytes as anything in
+  particular: what it made of them is in its record, line by line. Nor does
+  it count the gateway's connections, which its record does not mark: the
+  count is the edge's.
 - **The edge record and the targets' record, by handshakes.** Each
   connection the targets' own record says they accepted is paired with a
   whole handshake that the edge saw the box make with the same address and
@@ -458,11 +473,12 @@ paired one to one, the line fails and names them; it never guesses.
   port counted. A record that missed frames says so here, with the numbers.
 
 When the box has powered off, `box.py` tells the gateway to stop with SIGTERM
-before it reads the records, and gives it 15 seconds to end by itself, so that
-a request or a reply still in progress when the box went away can be put on
-its record with what it cost. Only a gateway that has not ended by then is
-killed. Before, `box.py` killed it outright, and such a request or reply was
-on no line of the record.
+before it reads the records, and gives it 15 seconds to end by itself: time
+for a gateway that acts on SIGTERM to put on its record a request or a reply
+still in progress when the box went away, with what it cost. Only a gateway
+that has not ended by then is killed. Before, `box.py` killed it outright,
+and such a request or reply was on no line of the record whatever the
+gateway did.
 
 In [run 46873207744](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46873207744)
 the list had 20,430 lines. Three parts of it: where the box makes its own
@@ -605,9 +621,10 @@ box can neither set nor change them.
   upstream key is shown with a made-up key, not with a run that had a real
   one.
 - The gateway's record knows a connection only by the port of the box it
-  came from. A box that opens two connections to the gateway from one port
-  makes the first agreement line fail, honest or not; so does a box that
-  sends urgent data on one connection more than once.
+  came from. Connections from one port are paired in the order they came,
+  and a box that begins one before the one before it from that port has
+  ended makes the first agreement line fail, honest or not; so does a box
+  that sends urgent data on one connection more than once.
 - The gateway counts cost from the usage numbers the upstream reports, and
   holds the most a request could cost while it is out. A reply that reports
   more than was held for it is charged in full, its line in the record says

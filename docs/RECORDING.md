@@ -1373,7 +1373,7 @@ keeps that run's recording.
 
 `bluefire-lab range scoreboard <path>... --out <file> [--cases <a,b,c>]
 [--repeats <1|2|3>] [--repository <owner/name>] [--commit <sha>] [--summary
-<file>] [--against <case>]` writes it, and starts nothing. A path is a run folder, of which the
+<file>] [--against <case>] [--repeat <n>]` writes it, and starts nothing. A path is a run folder, of which the
 command reads `manifest.json` and `recording.json` alone, a scoreboard written
 earlier, or a folder that holds either up to two folders deep. In the range's
 workflow each case's job writes the scoreboard of its own run, a few
@@ -1389,7 +1389,10 @@ nothing that does not follow it. It refuses runs of two ranges or of two
 workflow runs, a run that was given no case, and, with `--cases`, a run of a
 case that is not among them. `--against` goes with the one run folder of a
 run that changed a defense, where that case's job writes its part: it names
-the case that is the same but for the change.
+the case that is the same but for the change. `--repeat` goes with one run
+folder too: the run's place among the runs of its case, the repeat index the
+workflow gave the job that made it. A run folder given without it is run 1,
+and two runs of one case in one place are refused.
 
 The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 
@@ -1404,7 +1407,7 @@ The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
 | `plan` | array | Optional. Every planned step of every stage a run entered, each once: `{ "id", "stage", "title" }` as in a recording's `plan`. A stage's steps stand together in their planned order, the stages in the order of `stages`. A run's `not_reached` names ids of it. |
 | `defenses` | array | Each defense that judged a run, once: `{ "id", "name", "judged" }` as in a recording. `judged` is `live` or `after`, and absent where the recording does not say. |
 | `cases` | array | The cases, in the order `--cases` gave them, or by id. See below. |
-| `left_out` | array | Each run that did not end sealed with exit code 0: `{ "case", "run_id", "plain" }`, where `plain` says how it ended and why. Such a run is not a result, and nothing of it is under `cases`. |
+| `left_out` | array | Each run that did not end sealed with exit code 0: `{ "case", "repeat", "run_id", "plain" }`, where `repeat` is its place as for a run below and `plain` says how it ended and why. Such a run is not a result, and nothing of it is under `cases`. |
 
 **A case** has:
 
@@ -1422,9 +1425,11 @@ A guard is listed with its case, not once for the whole scoreboard, because
 two cases can word one guard differently: the web firewall has one id, and its
 name gives the paranoia level, which is 1 in some cases and 2 in others.
 
-A case's runs are in the order they started, which a run's id begins with. A
-sentence of `agreement` that says "run 2" means the second to start, which
-need not be the job that the workflow named run 2.
+A case's runs are in the order of their `repeat`, the repeat index of the job
+that made each. A sentence of `agreement` that says "run 2" means the run
+whose `repeat` is 2: the job that the workflow named run 2, whose artifacts
+carry the suffix `-2`, whichever run started first. A scoreboard written
+before runs carried `repeat` has its runs in the order they started.
 
 A case with a `change` has the title of the case it changes, and its defenses
 are its own: the defense that runs the changed rules has another id and name
@@ -1435,6 +1440,7 @@ its runs' `defenses` carries that defense's `name` and `judged` as well.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
+| `repeat` | number | The run's place among the runs of its case, from 1: the repeat index the workflow gave the job that made it. |
 | `run_id` | string | The run's id, which is its recording's `id`. |
 | `recording_sha256` | string or null | The SHA-256 of the run's `recording.json`. Null when the run wrote none: the entry is then what the run's manifest alone says, with no verdict and no defense, and `plain` says why there is no recording. |
 | `plain` | string | Only beside a null `recording_sha256`. |
@@ -1464,7 +1470,7 @@ nothing to agree with:
   defense made the same of each.
 
 `differences` has one plain sentence for each thing that differed, and names a
-run by its place in `runs`, from 1: "Where the attacker was stopped differed:
+run by its `repeat`: "Where the attacker was stopped differed:
 step 3 at the SSH door (by fail2ban on web's SSH server, at web) in run 1;
 step 5 at the SSH door (by fail2ban on web's SSH server, at web) in run 2." Two
 more things are said there when they differ, and are no verdict: the most

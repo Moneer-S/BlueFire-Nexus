@@ -400,6 +400,13 @@ def main(arguments: list[str] | None = None) -> int:
         help="with one run folder whose run changed a defense: the case that is the same but for that "
         "change, which the scoreboard then names as the case this one is compared with",
     )
+    boarding.add_argument(
+        "--repeat",
+        type=int,
+        metavar="N",
+        help="with one run folder: its place among the runs of its case, the repeat index the workflow gave "
+        "its job (run N of the repeats); a run folder given without it is run 1",
+    )
     retaining = actions.add_parser(
         "retain",
         help=(
@@ -479,6 +486,7 @@ def main(arguments: list[str] | None = None) -> int:
                 commit=options.commit,
                 summary=options.summary,
                 against=options.against,
+                repeat=options.repeat,
             )
         if options.action == "retain":
             return range_retain.main(options.run, options.spec, options.out)

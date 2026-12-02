@@ -192,6 +192,31 @@ def test_a_file_written_before_the_go_is_no_jobs_when_the_manager_reports_it_lat
     assert origin_of([late, written]) == [("unattributed", None), ("ordinary", "browse")]
 
 
+def test_a_file_older_than_the_run_that_a_job_put_in_its_folder_is_the_jobs() -> None:
+    # Built from the real line: a git object that build's first clone added to its folder a minute
+    # after build's go. The clone hard-links the objects of the repository in build's image, so the
+    # file keeps the time it had when the image was built, before the run started.
+    linked = line("php session file of a plant check")
+    linked["agent"] = {"id": "002", "ip": "172.20.0.4", "name": "build"}
+    linked["timestamp"] = "2026-11-24T06:22:01.235+0000"
+    [folder] = next(job for job in jobs().jobs if job.name == "build").writes  # ci's home folder
+    object_path = folder.removesuffix("*") + "shop/.git/objects/45/34da1b9af2c8a0462fa9a8570e299d5ad65754"
+    linked["full_log"] = f"File '{object_path}' added\nMode: realtime\n"
+    linked["syscheck"].update(path=object_path, mtime_after="2026-11-24T06:16:08", uname_after="ci")
+    # The same file written after the run started and before the go could be a plant check's.
+    written = copy.deepcopy(linked)
+    written["syscheck"]["mtime_after"] = "2026-11-24T06:21:02"
+    started = 1795501147.4  # 06:19:07.4, the run's first Docker event
+
+    found = score.origins(
+        [linked, written], RUN["run_id"], jobs(), RUN["addresses"], RUN["go"], RUN["stop"], since=started
+    )
+
+    assert found == [("ordinary", "build"), ("unattributed", None)]
+    # Where the run's files do not say when it started, a file written before the go is no job's.
+    assert origin_of([linked]) == [("unattributed", None)]
+
+
 def test_a_job_line_outside_the_jobs_window_is_not_the_jobs_unless_it_carries_its_tag() -> None:
     late = {host: 0.0 for host in RUN["go"]}
     nginx, snoopy = line("nginx 404 from client"), line("snoopy line of the cache job")

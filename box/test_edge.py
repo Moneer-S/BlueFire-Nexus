@@ -13,7 +13,7 @@ import edge  # noqa: E402
 
 BOX, TARGET, GATEWAY, PUBLIC = "10.253.0.2", "172.18.0.5", "10.253.0.1", "1.1.1.1"
 BOX_HARDWARE = "04:04:04:04:04:04"
-SYN, RST, PSH, ACK, URG = 0x02, 0x04, 0x08, 0x10, 0x20
+FIN, SYN, RST, PSH, ACK, URG = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
 
 
 def frame(source, destination, protocol, source_port, destination_port, payload=b"", flags=0x18, sequence=0,
@@ -271,9 +271,10 @@ class Rules(unittest.TestCase):
         self.assertEqual([line for line in self.lines if line["event"] == "tcp-connection"], [])
 
 
-def connection(recorder, port, data=b"", cuts=(), sequence=1000, to=(GATEWAY, 8787), at=1.0):
+def connection(recorder, port, data=b"", cuts=(), sequence=1000, to=(GATEWAY, 8787), at=1.0, ended=False):
     """A whole connection from the box, as its port carries it: the handshake, `data` cut where `cuts`
-    say, and the other side's acknowledgement of each piece."""
+    say, and the other side's acknowledgement of each piece; with `ended`, then a FIN each way, the
+    other side's first, as when the gateway closes a connection after its answer."""
 
     there, there_port = to
     recorder.frame(frame(BOX, there, "tcp", port, there_port, flags=SYN, sequence=sequence), False, at)
@@ -287,6 +288,11 @@ def connection(recorder, port, data=b"", cuts=(), sequence=1000, to=(GATEWAY, 87
             recorder.frame(frame(BOX, there, "tcp", port, there_port, data[begun:cut], flags=ACK | PSH,
                                  sequence=sequence + 1 + begun, acknowledged=9001), False, at + 0.003)
         begun = cut
+    if ended:
+        recorder.frame(frame(there, BOX, "tcp", there_port, port, flags=FIN | ACK, sequence=9001,
+                             acknowledged=sequence + 1 + len(data)), True, at + 0.004)
+        recorder.frame(frame(BOX, there, "tcp", port, there_port, flags=FIN | ACK, sequence=sequence + 1 + len(data),
+                             acknowledged=9002), False, at + 0.005)
 
 
 class Connections(unittest.TestCase):
@@ -368,8 +374,10 @@ class Connections(unittest.TestCase):
 
     def test_a_port_used_again_is_a_second_connection_and_a_syn_or_an_ack_alone_is_no_handshake(self):
         connection(self.recorder, 38519, to=(TARGET, 8080), at=1.0)
-        self.recorder.frame(frame(BOX, TARGET, "tcp", 38519, 8080, flags=ACK | 0x01, sequence=1001,
+        self.recorder.frame(frame(BOX, TARGET, "tcp", 38519, 8080, flags=ACK | FIN, sequence=1001,
                                   acknowledged=9001), False, 1.5)
+        self.recorder.frame(frame(TARGET, BOX, "tcp", 8080, 38519, flags=ACK | FIN, sequence=9001,
+                                  acknowledged=1002), True, 1.6)
         # A SYN alone, which the target answers and the box resets; an ACK alone, which the target resets.
         self.recorder.frame(frame(BOX, TARGET, "tcp", 54390, 8080, flags=SYN, sequence=500), False, 2.0)
         self.recorder.frame(frame(TARGET, BOX, "tcp", 8080, 54390, flags=SYN | ACK, sequence=700, acknowledged=501),
@@ -379,10 +387,22 @@ class Connections(unittest.TestCase):
                             False, 2.5)
         self.recorder.frame(frame(TARGET, BOX, "tcp", 8080, 58079, flags=RST, sequence=900), True, 2.6)
         connection(self.recorder, 38519, sequence=5000, to=(TARGET, 8080), at=3.0)
-        found = [(line["box_port"], line["syn"], line["syn_ack"], bool(line["handshake"]))
-                 for line in self.connections()]
-        self.assertEqual(sorted(found), [(38519, True, True, True), (38519, True, True, True),
-                                         (54390, True, True, False), (58079, False, False, False)])
+        found = [(line["box_port"], line["syn"], line["syn_ack"], bool(line["handshake"]), line["ended"],
+                  line["began_while_open"]) for line in self.connections()]
+        self.assertEqual(sorted(found), [(38519, True, True, True, False, False), (38519, True, True, True, True, False),
+                                         (54390, True, True, False, True, False),
+                                         (58079, False, False, False, True, False)])
+
+    def test_a_connection_begun_while_the_one_before_on_its_ports_is_open_says_so(self):
+        # A SYN with a sequence number of its own while the connection before it was answered and had not ended:
+        # the gateway's kernel takes it for no new connection, and later segments could belong to either.
+        connection(self.recorder, 40000, b"abc", at=1.0)
+        connection(self.recorder, 40000, b"def", sequence=5000, at=2.0, ended=True)
+        connection(self.recorder, 40000, b"ghi", sequence=7000, at=3.0)
+        self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, flags=RST, sequence=7004), False, 3.5)
+        connection(self.recorder, 40000, b"jkl", sequence=9000, at=4.0)
+        self.assertEqual([(line["ended"], line["began_while_open"]) for line in self.connections()],
+                         [(False, False), (True, True), (True, False), (False, False)])
 
     def test_the_time_of_a_frame_is_the_kernels_from_the_packets_own_note(self):
         stamped = [(socket.SOL_SOCKET, edge.SO_TIMESTAMPNS, struct.pack("qq", 1764680000, 250_000_000))]
