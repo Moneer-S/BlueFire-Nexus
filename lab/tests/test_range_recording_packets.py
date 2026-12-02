@@ -516,3 +516,24 @@ def test_packet_cut_keeps_each_sensor_share_and_every_rule_match(tmp_path: Path)
         ("Suricata", "7.0.3", "rule engine"),
         ("et-open", "11342", "rules"),
     } <= tools
+
+
+def test_many_matched_packet_rules_are_all_named_in_notes_the_app_can_import() -> None:
+    matched = [
+        {"rule": f"1:{2000000 + number}", "title": f"ET WEB_SERVER Made Up Published Rule Title {number:02d}"}
+        for number in range(60)
+    ]
+
+    notes = recording.packet_rule_notes("et-open", matched)
+
+    assert len(notes) > 1 and all(len(note) <= 2_000 for note in notes)
+    assert notes[0].startswith("The packet rules of et-open that matched in this run: ")
+    assert all(note.startswith("The matched packet rules of et-open, continued: ") for note in notes[1:])
+    said = " ".join(notes)
+    assert all(said.count(f"{rule['title']} ({rule['rule']})") == 1 for rule in matched)
+    assert recording.packet_rule_notes("et-open", matched[:2]) == [
+        "The packet rules of et-open that matched in this run: "
+        "ET WEB_SERVER Made Up Published Rule Title 00 (1:2000000); "
+        "ET WEB_SERVER Made Up Published Rule Title 01 (1:2000001)."
+    ]
+    assert recording.packet_rule_notes("et-open", []) == []
