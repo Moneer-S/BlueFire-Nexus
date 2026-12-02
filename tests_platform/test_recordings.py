@@ -295,22 +295,29 @@ def test_the_shipped_path_through_range_one_is_listed_and_served_as_its_ci_run_w
         (
             "range-one-ssh-account.json",
             [
-                {"test": 2, "stage": "The SSH door", "guard": "Wazuh's account lock on web"},
-                {"test": 5, "stage": "The shop's door", "guard": "Wazuh's account lock on web"},
+                {"test": 2, "stage": "The SSH door", "place": 2, "guard": "Wazuh's account lock on web"},
+                {"test": 5, "stage": "The shop's door", "place": 3, "guard": "Wazuh's account lock on web"},
             ],
         ),
         # fail2ban stopped the first step at the SSH door, and the second at the shop's door.
         (
             "range-one-ssh-fail2ban.json",
             [
-                {"test": 1, "stage": "The SSH door", "guard": "fail2ban on web's SSH server"},
-                {"test": 3, "stage": "The shop's door", "guard": "fail2ban on web's SSH server"},
+                {"test": 1, "stage": "The SSH door", "place": 1, "guard": "fail2ban on web's SSH server"},
+                {"test": 3, "stage": "The shop's door", "place": 2, "guard": "fail2ban on web's SSH server"},
             ],
         ),
         # The web firewall stopped the one step it let start, the first at the shop's door.
         (
             "range-one-shop-waf-pl1.json",
-            [{"test": 1, "stage": "The shop's door", "guard": "Web firewall in front of the shop on web"}],
+            [
+                {
+                    "test": 1,
+                    "stage": "The shop's door",
+                    "place": 1,
+                    "guard": "Web firewall in front of the shop on web",
+                }
+            ],
         ),
     ],
 )
@@ -324,6 +331,13 @@ def test_a_shipped_run_that_a_guard_stopped_is_listed_with_where_and_by_which_gu
     assert entry["score"]["goal_reached"] is False and "goal_seconds" not in entry["score"]
     assert entry["stops"] == stops
     assert entry["score"]["stopped"] == len(stops)
+    # The list names the run by its case, and its score as the defense that scored it.
+    assert entry["case"] == {"id": whole["case"]["id"], "title": whole["case"]["title"]}
+    assert entry["first_defense"] == {
+        "id": "wazuh-stock",
+        "name": "Wazuh with its stock rules",
+        "judged": "live",
+    }
 
 
 def test_a_recording_is_imported_listed_and_read_back_whole(

@@ -130,11 +130,48 @@ def test_the_list_entry_of_a_path_says_which_step_a_guard_stopped_and_where() ->
     del unnamed["steps"][0]["stopped_by"], unnamed["steps"][0]["stage"]
 
     assert stopped["stops"] == [
-        {"test": 1, "stage": "The SSH door", "guard": "fail2ban on the target's SSH server"}
+        {"test": 1, "stage": "The SSH door", "place": 1, "guard": "fail2ban on the target's SSH server"}
     ]
     # A stop is told with what the recording has of it, and a path no guard stopped has no such key.
     assert recordings.summarize(unnamed, origin)["stops"] == [{"test": 1}]
     assert "stops" not in recordings.summarize(attack_path("rec-open-path"), origin)
+
+
+def test_a_stop_at_a_stage_is_placed_among_the_stage_s_planned_steps_not_the_run_s() -> None:
+    origin = {"kind": "imported", "note": "Imported."}
+    both = turned_path()
+    second = both["steps"][1]
+    second["happened"] = {"answer": "blocked", "basis": "the target refused the connection"}
+    second["outcome"] = "stopped"
+    second["stopped_by"] = {"guard": "fail2ban-sshd"}
+    both["score"].update(took_effect=0, seen=0, stopped=2)
+    # A shop step planned before it that the run never reached: the second step of the run is the
+    # second planned at the shop's door.
+    both["plan"].insert(2, {"id": "4", "stage": "shop", "title": "Look at the shop first"})
+
+    def places(value: dict[str, Any]) -> list[tuple[int, int]]:
+        return [(stop["test"], stop["place"]) for stop in recordings.summarize(value, origin)["stops"]]
+
+    assert places(both) == [(1, 1), (2, 2)]
+    # With no plan, a step is placed among the steps of its stage in the order they ran.
+    del both["plan"]
+    assert places(both) == [(1, 1), (2, 1)]
+
+
+def test_the_list_entry_names_the_run_s_case_and_the_defense_its_score_is_of() -> None:
+    origin = {"kind": "imported", "note": "Imported."}
+
+    path = recordings.summarize(turned_path(), origin)
+    judged = recordings.summarize(counted(), origin)
+
+    assert path["case"] == {
+        "id": "ssh-fail2ban",
+        "title": "The SSH door first, with fail2ban on the target",
+    }
+    assert "first_defense" not in path
+    first = counted()["defenses"][0]
+    assert judged["first_defense"] == {"id": first["id"], "name": first["name"], "judged": "live"}
+    assert "case" not in recordings.summarize(attack_path("rec-open-path"), origin)
 
 
 def test_a_guard_needs_only_its_id_and_its_name_and_a_run_can_have_none() -> None:

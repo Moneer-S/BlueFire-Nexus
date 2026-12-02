@@ -501,10 +501,14 @@ steps ran, where and when, which sensor recorded each event, which step reached
 the goal, and the engine, commit and CI run the file names). `running` is true
 while the recording has no `source.finished`. An attack path that a guard
 stopped a step of also has `stops`, one entry for each such step in run order:
-`{"test": 2, "stage": "The SSH door", "guard": "fail2ban on web's SSH server"}`,
-with the step's count among the path's tests, the title of its stage and the
-name of the guard, each where the recording has it. A hardened rerun that its
-change stopped is not among them. The list reads at most 200
+`{"test": 5, "stage": "The shop's door", "place": 3, "guard": "Wazuh's account lock on web"}`,
+with the step's count among the path's tests, the title of its stage, its
+place among that stage's planned steps (among the stage's steps in run order
+when the recording has no plan), and the name of the guard, each where the
+recording has it. A hardened rerun that its change stopped is not among them.
+A recording that names its case has `case`, `{"id", "title"}`, and one that
+names its defenses has `first_defense`, `{"id", "name", "judged"}` of the
+first, whose judgement `score` is. The list reads at most 200
 imported files, in the order of their ids: `unreadable_count` counts those that
 no longer follow the format, which are left out, and `omitted_count` the
 imported files after the 200th, which are not read.
