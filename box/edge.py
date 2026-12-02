@@ -95,6 +95,10 @@ def transport(seen: dict, number: int, rest: bytes) -> None:
             seen["asks_for"] = socket.inet_ntop(socket.AF_INET6, rest[8:24])
 
 
+def protocol_name(number: int) -> str:
+    return PROTOCOLS.get(number, f"ip protocol {number}")
+
+
 def parse(data: bytes) -> dict | None:
     """What a frame tells: its kind, its two hardware addresses, and what is inside as far as it goes."""
 
@@ -106,12 +110,12 @@ def parse(data: bytes) -> dict | None:
     body = data[14:]
     if kind == 0x0800 and len(body) >= 20:
         number = body[9]
-        seen.update(number=number, protocol=PROTOCOLS.get(number, f"ip protocol {number}"),
+        seen.update(number=number, protocol=protocol_name(number),
                     source=socket.inet_ntoa(body[12:16]), destination=socket.inet_ntoa(body[16:20]))
         transport(seen, number, body[(body[0] & 0x0F) * 4:])
     elif kind == 0x86DD and len(body) >= 40:
         number = body[6]
-        seen.update(number=number, protocol=PROTOCOLS.get(number, f"ip protocol {number}"),
+        seen.update(number=number, protocol=protocol_name(number),
                     source=socket.inet_ntop(socket.AF_INET6, body[8:24]),
                     destination=socket.inet_ntop(socket.AF_INET6, body[24:40]))
         transport(seen, number, body[40:])
@@ -329,7 +333,7 @@ class Recorder:
             if not other["by_box"] or other is flow:
                 continue
             if quoted:
-                answers = (other["frame_type"] == "ipv4" and other["protocol"] == PROTOCOLS.get(quoted["number"])
+                answers = (other["frame_type"] == "ipv4" and other["protocol"] == protocol_name(quoted["number"])
                            and other["address"] == quoted["destination"]
                            and other["box_port"] == quoted.get("source_port", quoted.get("echo")))
             elif asks_for:
@@ -411,7 +415,12 @@ def main() -> int:
                 continue
             except OSError:
                 break
-            recorder.frame(data, origin[2] == OUTGOING, time.time(), tag(extra))
+            try:
+                recorder.frame(data, origin[2] == OUTGOING, time.time(), tag(extra))
+            except (ValueError, IndexError, struct.error) as error:
+                # A frame this cannot read is on record as such, and the record goes on.
+                write({"time": stamp(time.time()), "event": "unread", "bytes": len(data),
+                       "error": f"{type(error).__name__}: {error}"[:200]})
         recorder.close(time.time())
     return 0
 

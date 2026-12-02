@@ -154,7 +154,10 @@ class Edge(unittest.TestCase):
         self.recorder.frame(frame(GATEWAY, BOX, 1, 0, 0, echo(0, 77)), True, 1.1)
         quoted = frame(BOX, "10.1.0.5", "udp", 40200, 9, b"hello")[14:42]
         self.recorder.frame(frame(GATEWAY, BOX, 1, 0, 0, struct.pack("!BBHI", 3, 3, 0, 0) + quoted), True, 1.2)
-        self.assertEqual(sorted(line["flow"] for line in self.events("answer")), [1, 2])
+        self.recorder.frame(frame(BOX, TARGET, 253, 0, 0, b"hello"), False, 1.3)
+        quoted = frame(BOX, TARGET, 253, 0, 0, b"hello")[14:42]
+        self.recorder.frame(frame("172.18.0.3", BOX, 1, 0, 0, struct.pack("!BBHI", 3, 2, 0, 0) + quoted), True, 1.4)
+        self.assertEqual(sorted(line["flow"] for line in self.events("answer")), [1, 2, 5])
 
     def test_a_question_for_the_address_the_box_wrote_from_answers_its_ipv6(self):
         self.recorder.frame(ipv6("fe80::99", "ff02::1", 17, struct.pack("!HHHH", 40000, 18082, 8, 0), to=GROUP),
