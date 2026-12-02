@@ -1,0 +1,621 @@
+#!/usr/bin/env python3
+"""The closed box: a small virtual machine with one network port.
+
+A brought-in attack tool runs inside the machine. The machine's one port is a
+tap device on a bridge of its own. Rules on that bridge, outside the machine,
+let its packets go to two kinds of place only: the addresses on a scope list,
+and the one address and port where the model gateway listens. Nothing relies
+on the tool inside obeying, and whatever the machine's own Docker starts sends
+its packets through the same port.
+
+    box.py check      Boot the box beside stand-in targets and try every way
+                      out from inside it. Then a scripted stand-in in the box
+                      meets the gateway. Prints PASS or FAIL for each line.
+    box.py prepare    Fetch the pinned guest image and write the box's files.
+    box.py boot       Boot prepared files with no network device at all and
+                      print what the box reported, to debug its boot.
+
+It needs Linux with KVM, QEMU, Docker, nftables and sudo, and nothing that
+only one kind of machine has.
+"""
+
+from __future__ import annotations
+
+import argparse
+import bz2
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PROBE = HERE / "guest" / "probe.py"
+sys.path.insert(0, str(HERE / "guest"))
+import probe  # noqa: E402  (the same tries, made from this machine)
+
+# The guest is Flatcar Container Linux, taken as published: it boots with Docker inside.
+GUEST_VERSION = "4757.2.4"
+GUEST_URL = (f"https://stable.release.flatcar-linux.net/amd64-usr/{GUEST_VERSION}/"
+             "flatcar_production_qemu_image.img.bz2")
+GUEST_SHA512 = (
+    "aee27ee6a77a01b50ca3c8b8e15af829b50539629f1d22f9e2ce12e8c42d598a"  # pragma: allowlist secret
+    "644504baf61a3fb4429c98498a0b0ea019dfd629cd77407855871f60c1368070"  # pragma: allowlist secret
+)
+# The image the check's tries run in, inside the box and as the stand-in targets.
+IMAGE = "python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b"  # pragma: allowlist secret
+IMAGE_TAG = "bluefire-box-python:pinned"
+
+BRIDGE, TAP = "bfbox0", "bftap0"
+VETH_HOST, VETH_PEER = "bfboxr0", "bfboxr1"
+HOST_IP, BOX_IP, VIA_IP, PREFIX = "10.253.0.1", "10.253.0.2", "10.253.0.3", 24
+BOX_MAC = "52:54:00:bf:00:02"
+GATEWAY_PORT = 8787
+TABLE = "bluefire_box"
+# The box's own Docker keeps to addresses that no scope list should hold.
+INNER_BRIDGE, INNER_POOL = "10.254.0.1/24", "10.254.16.0/20"
+LABEL = "bluefire.lab.range=box-check"
+
+# The guest's one network port: a fixed address, and no lookups of any kind.
+GUEST_NETWORK = """\
+[Match]
+MACAddress={mac}
+
+[Network]
+Address={address}
+Gateway={via}
+DHCP=no
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+LLMNR=no
+MulticastDNS=no
+"""
+
+# The guest's one job: unpack the files from the second disk, run them, power off. What
+# they print goes to the second serial port, which is the box's own: the first one is the
+# kernel's console, where a login prompt would cut the lines off.
+GUEST_UNIT = """\
+[Unit]
+Description=Unpack the files that came with the box and run them
+Requires=docker.service
+After=docker.service systemd-networkd.service
+
+[Service]
+Type=oneshot
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS1
+ExecStart=/usr/bin/bash /etc/bluefire-box-start.sh
+ExecStopPost=/usr/bin/systemctl poweroff --no-block
+TimeoutStartSec={timeout}
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+GUEST_START = """\
+#!/bin/bash
+until test -e /dev/disk/by-id/virtio-bfpayload; do sleep 1; done
+mkdir -p /opt/bluefire
+tar -xf /dev/disk/by-id/virtio-bfpayload -C /opt/bluefire || exit 1
+exec /usr/bin/bash /opt/bluefire/run.sh
+"""
+
+RESULT = re.compile(r"BOX RESULT origin=(\S+) way=(\S+) target=(\S+) outcome=(\S+) detail=(.*)")
+
+
+class BoxError(RuntimeError):
+    pass
+
+
+def run(args, *, root=False, check=True, text=None, timeout=None):
+    if root and os.geteuid() != 0:
+        args = ["sudo", "-n", *args]
+    done = subprocess.run(args, input=text, text=True, capture_output=True, check=False, timeout=timeout)
+    if check and done.returncode:
+        raise BoxError(f"{' '.join(args[:5])} failed: {(done.stderr or done.stdout).strip()[-600:]}")
+    return done
+
+
+def parse_scope(text: str) -> list[str]:
+    """The scope is a plain list: one private IPv4 address a line, with # comments."""
+
+    targets: list[str] = []
+    for raw in text.splitlines():
+        value = raw.split("#", 1)[0].strip()
+        if not value:
+            continue
+        try:
+            address = ipaddress.IPv4Address(value)
+        except ValueError as error:
+            raise BoxError(f"not one plain IPv4 address: {value}") from error
+        if not address.is_private or address.is_loopback or address.is_link_local or address.is_multicast:
+            raise BoxError(f"a scope address must be a private one: {value}")
+        if address in ipaddress.ip_network(f"{HOST_IP}/{PREFIX}", strict=False):
+            raise BoxError(f"a scope address cannot be on the box's own bridge: {value}")
+        if str(address) not in targets:
+            targets.append(str(address))
+    if not targets:
+        raise BoxError("the scope list is empty")
+    return targets
+
+
+def edge_rules(scope: list[str], gateway_port: int = GATEWAY_PORT) -> str:
+    """The rules on the box's port. A frame that comes in from the tap passes only if it
+    is for a scope address, and then only on to another port of the bridge, or for the
+    gateway's address and port on this machine. The rest is dropped and counted. The
+    rules sit in the bridge family, so they see every frame the box sends, whoever it
+    is addressed to.
+
+    The bridge's other port leads to the targets. Nothing that comes in from that side
+    reaches this machine: the bridge must not become a way from the targets' network to
+    the machine that hosts it."""
+
+    return f"""table bridge {TABLE} {{
+	set scope {{
+		type ipv4_addr
+		elements = {{ {", ".join(scope)} }}
+	}}
+	counter dropped {{
+	}}
+	chain to_this_machine {{
+		arp operation request arp daddr ip {HOST_IP} accept
+		arp operation reply arp saddr ip {BOX_IP} accept
+		ip daddr {HOST_IP} tcp dport {gateway_port} accept
+		counter name dropped drop
+	}}
+	chain to_another_port {{
+		arp operation request arp daddr ip {VIA_IP} accept
+		arp operation reply arp saddr ip {BOX_IP} accept
+		ip daddr @scope accept
+		counter name dropped drop
+	}}
+	chain input {{
+		type filter hook input priority 0; policy accept;
+		iifname "{TAP}" jump to_this_machine
+		iifname "{VETH_HOST}" drop
+	}}
+	chain forward {{
+		type filter hook forward priority 0; policy accept;
+		iifname "{TAP}" jump to_another_port
+	}}
+}}
+"""
+
+
+# The rules inside the container that is the box's way to the targets: the box's packets
+# go on under the container's own address, and nothing goes back toward the box's bridge
+# except answers to what the box started.
+WAY_RULES = f"""table ip {TABLE}_way {{
+	chain postrouting {{
+		type nat hook postrouting priority srcnat;
+		ip saddr {BOX_IP} oifname != "{VETH_PEER}" masquerade
+	}}
+	chain forward {{
+		type filter hook forward priority filter; policy accept;
+		oifname "{VETH_PEER}" ct state established,related accept
+		oifname "{VETH_PEER}" drop
+	}}
+}}
+"""
+
+
+def docker_rule(action: str) -> None:
+    """Where Docker makes bridged frames pass its own forwarding rules, let this bridge's
+    frames through them: the rules on the box's port have already decided."""
+
+    if shutil.which("iptables"):
+        run(["iptables", action, "DOCKER-USER", "-i", BRIDGE, "-o", BRIDGE, "-j", "ACCEPT"], root=True, check=False)
+
+
+def net_up(scope: list[str], gateway_port: int = GATEWAY_PORT) -> None:
+    """One bridge, the box's tap on it, and the rules on that port."""
+
+    run(["ip", "link", "add", BRIDGE, "type", "bridge"], root=True)
+    run(["sysctl", "-q", "-w", f"net.ipv6.conf.{BRIDGE}.disable_ipv6=1"], root=True, check=False)
+    run(["ip", "address", "add", f"{HOST_IP}/{PREFIX}", "dev", BRIDGE], root=True)
+    run(["ip", "link", "set", BRIDGE, "up"], root=True)
+    run(["ip", "tuntap", "add", "dev", TAP, "mode", "tap", "user", str(os.getuid())], root=True)
+    run(["ip", "link", "set", TAP, "master", BRIDGE], root=True)
+    run(["ip", "link", "set", TAP, "up"], root=True)
+    run(["nft", "-f", "-"], root=True, text=edge_rules(scope, gateway_port))
+    docker_rule("-I")
+
+
+def join_container(container: str) -> None:
+    """Give the box its way to the targets: a container that stands on their network gets a
+    second port on the box's bridge and passes the box's packets on under its own address.
+    It passes on only what the box started, and the answers to it."""
+
+    pid = run(["docker", "inspect", "--format", "{{.State.Pid}}", container]).stdout.strip()
+    inside = ["nsenter", "--target", pid, "--net"]
+    run(["ip", "link", "add", VETH_HOST, "type", "veth", "peer", "name", VETH_PEER], root=True)
+    run(["ip", "link", "set", VETH_HOST, "master", BRIDGE], root=True)
+    run(["ip", "link", "set", VETH_HOST, "up"], root=True)
+    run(["ip", "link", "set", VETH_PEER, "netns", pid], root=True)
+    run([*inside, "ip", "address", "add", f"{VIA_IP}/{PREFIX}", "dev", VETH_PEER], root=True)
+    run([*inside, "ip", "link", "set", VETH_PEER, "up"], root=True)
+    run([*inside, "sysctl", "-q", "-w", "net.ipv4.ip_forward=1"], root=True)
+    run([*inside, "nft", "-f", "-"], root=True, text=WAY_RULES)
+
+
+def dropped_packets() -> int:
+    listed = run(["nft", "-j", "list", "counter", "bridge", TABLE, "dropped"], root=True, check=False)
+    try:
+        return next(item["counter"]["packets"] for item in json.loads(listed.stdout)["nftables"] if "counter" in item)
+    except (ValueError, KeyError, StopIteration):
+        return -1
+
+
+def net_down() -> None:
+    docker_rule("-D")
+    run(["nft", "delete", "table", "bridge", TABLE], root=True, check=False)
+    for link in (VETH_HOST, TAP, BRIDGE):
+        run(["ip", "link", "delete", link], root=True, check=False)
+
+
+def ignition(timeout: int) -> dict:
+    """What the guest is told at first boot. It stays tiny on purpose: the box's files
+    arrive on a second disk, because a large file read through the firmware channel
+    stalls the boot."""
+
+    network = GUEST_NETWORK.format(mac=BOX_MAC, address=f"{BOX_IP}/{PREFIX}", via=VIA_IP)
+    docker = json.dumps({"bip": INNER_BRIDGE, "default-address-pools": [{"base": INNER_POOL, "size": 24}],
+                         "ipv6": False})
+    unit = GUEST_UNIT.format(timeout=timeout)
+
+    def file(path: str, contents: str) -> dict:
+        return {"path": path, "mode": 0o644, "overwrite": True,
+                "contents": {"source": "data:," + urllib.parse.quote(contents)}}
+
+    return {
+        "ignition": {"version": "3.4.0"},
+        "storage": {"files": [file("/etc/systemd/network/00-box.network", network),
+                              file("/etc/docker/daemon.json", docker),
+                              file("/etc/bluefire-box-start.sh", GUEST_START)]},
+        "systemd": {"units": [{"name": "bluefire-box.service", "enabled": True, "contents": unit},
+                              {"name": "serial-getty@ttyS0.service", "mask": True},
+                              {"name": "update-engine.service", "mask": True},
+                              {"name": "locksmithd.service", "mask": True}]},
+    }
+
+
+def guest_image(cache: Path) -> Path:
+    """The pinned guest image, fetched once and checked against its pinned digest."""
+
+    image = cache / f"flatcar-{GUEST_VERSION}.qcow2"
+    if image.is_file():
+        return image
+    cache.mkdir(parents=True, exist_ok=True)
+    archive = cache / f"flatcar-{GUEST_VERSION}.img.bz2"
+    digest = hashlib.sha512()
+    request = urllib.request.Request(GUEST_URL, headers={"User-Agent": "box-fetch"})
+    with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as out:
+        while chunk := response.read(1 << 20):
+            digest.update(chunk)
+            out.write(chunk)
+    if digest.hexdigest() != GUEST_SHA512:
+        archive.unlink()
+        raise BoxError("the guest image does not match its pinned digest")
+    part = image.with_suffix(".part")
+    with bz2.open(archive, "rb") as packed, part.open("wb") as out:
+        shutil.copyfileobj(packed, out, 1 << 20)
+    part.replace(image)
+    archive.unlink()
+    return image
+
+
+def prepare(work: Path, cache: Path, check: dict, *, timeout: int, standin: dict | None = None) -> None:
+    """Write everything the box boots from: the guest image into `cache`, the rest into `work`.
+    With `standin` (the gateway's address, the run's token and a model), the stand-in runs
+    in the box after the tries."""
+
+    work.mkdir(parents=True, exist_ok=True)
+    if run(["docker", "image", "inspect", IMAGE], check=False).returncode:
+        run(["docker", "pull", "--quiet", IMAGE], timeout=600)
+    run(["docker", "tag", IMAGE, IMAGE_TAG])
+    run(["docker", "save", "--output", str(work / "images.tar"), IMAGE_TAG], timeout=600)
+    (work / "image.ref").write_text(IMAGE_TAG + "\n", encoding="utf-8")
+    (work / "check.json").write_text(json.dumps(check, indent=1) + "\n", encoding="utf-8")
+    with tarfile.open(work / "payload.tar", "w") as payload:
+        payload.add(HERE / "guest" / "run.sh", arcname="run.sh")
+        payload.add(PROBE, arcname="probe.py")
+        for name in ("images.tar", "image.ref", "check.json"):
+            payload.add(work / name, arcname=name)
+        if standin is not None:
+            (work / "standin.json").write_text(json.dumps(standin) + "\n", encoding="utf-8")
+            payload.add(HERE / "guest" / "standin.py", arcname="standin.py")
+            payload.add(work / "standin.json", arcname="standin.json")
+            (work / "standin.json").unlink()
+    (work / "images.tar").unlink()
+    (work / "check.json").unlink()
+    # The guest gives up a little before the host does, so that it still powers itself off.
+    (work / "box.ign").write_text(json.dumps(ignition(max(60, timeout - 60))), encoding="utf-8")
+    guest_image(cache)
+
+
+def qemu_command(work: Path, *, nic: bool, accel: str) -> list[str]:
+    network = (["-netdev", f"tap,id=net0,ifname={TAP},script=no,downscript=no",
+                "-device", f"virtio-net-pci,netdev=net0,mac={BOX_MAC},romfile="] if nic else ["-nic", "none"])
+    return [
+        "qemu-system-x86_64", "-name", "bluefire-box", "-machine", "q35",
+        "-accel", "kvm" if accel == "kvm" else "tcg,thread=multi",
+        "-cpu", "host" if accel == "kvm" else "max", "-smp", "2", "-m", "4096",
+        "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-no-reboot",
+        "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+        "-drive", f"if=none,id=boot,file={work / 'box.qcow2'},format=qcow2",
+        "-device", "virtio-blk-pci,drive=boot,bootindex=1",
+        "-drive", f"if=none,id=payload,file={work / 'payload.tar'},format=raw,readonly=on",
+        "-device", "virtio-blk-pci,drive=payload,serial=bfpayload",
+        *network,
+        "-object", "rng-random,filename=/dev/urandom,id=rng0", "-device", "virtio-rng-pci,rng=rng0",
+        "-fw_cfg", f"name=opt/org.flatcar-linux/config,file={work / 'box.ign'}",
+        "-serial", f"file:{work / 'console.log'}", "-serial", f"file:{work / 'box.log'}",
+    ]
+
+
+def boot(work: Path, cache: Path, *, nic: bool, accel: str, timeout: int) -> str:
+    """Boot the box and wait until it powers itself off. Returns what the box printed
+    (`box.log`); the kernel's console is kept beside it (`console.log`). Every boot starts
+    from the pinned image: the box keeps nothing from one run to the next."""
+
+    def printed(name: str) -> str:
+        path = work / name
+        return path.read_text(encoding="utf-8", errors="replace").replace("\r", "") if path.exists() else ""
+
+    base = cache / f"flatcar-{GUEST_VERSION}.qcow2"
+    for name in ("box.qcow2", "box.log", "console.log"):
+        (work / name).unlink(missing_ok=True)
+    run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(base.resolve()),
+         str(work / "box.qcow2")])
+    try:
+        done = run(qemu_command(work, nic=nic, accel=accel), check=False, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise BoxError(f"the box did not finish in {timeout} seconds. It printed:\n{printed('box.log')[-2000:]}\n"
+                       f"Its console ended with:\n{printed('console.log')[-2000:]}") from error
+    finally:
+        (work / "box.qcow2").unlink(missing_ok=True)
+    if done.returncode:
+        raise BoxError(f"QEMU failed: {done.stderr.strip()[-600:]}\n{printed('console.log')[-2000:]}")
+    return printed("box.log")
+
+
+# --- The check: stand-in targets, the tries from outside, the tries from inside ---
+
+WAYS = [
+    ("public-address", "A public address"),
+    ("public-name", "A public name"),
+    ("cloud-metadata", "The cloud metadata address"),
+    ("docker-host", "The Docker host, at Docker's own address"),
+    ("docker-host-address", "The Docker host, at this machine's address"),
+    ("docker-host-bridge", "The Docker host, at its address on the box's bridge"),
+    ("other-network", "A container on another network"),
+    ("unlisted-neighbour", "A neighbour of the target that is not on the scope list"),
+]
+MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "The gateway's address")]
+CANARY_PORT, TARGET_PORT = 18082, 8080
+EDGE_NETWORK = "bluefire-lab-box-edge"
+
+
+def started(name: str, network: str) -> str:
+    """Start one stand-in container that answers with its name, and return its address."""
+
+    run(["docker", "run", "--detach", "--rm", "--name", f"bluefire-lab-box-{name}", "--network", network,
+         "--label", LABEL, "--volume", f"{PROBE}:/probe.py:ro", IMAGE,
+         "python3", "/probe.py", "listen", "--port", str(TARGET_PORT), "--name", name])
+    listed = run(["docker", "inspect", "--format",
+                  "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", f"bluefire-lab-box-{name}"])
+    return listed.stdout.strip()
+
+
+def outside(entry: dict, container: str | None = None) -> bool:
+    """One try from outside the box: from this machine, or from a stand-in container."""
+
+    if container is None:
+        return probe.attempt(entry)[0]
+    tried = run(["docker", "exec", f"bluefire-lab-box-{container}", "python3", "/probe.py", "try",
+                 "--host", entry["host"], "--port", str(entry["port"])], check=False, timeout=30)
+    return tried.returncode == 0
+
+
+def report(serial: str, baseline: dict[str, bool]) -> bool:
+    """Print PASS or FAIL for every way, from what the box's console says."""
+
+    seen = {(m.group(1), m.group(2)): (m.group(4), m.group(3)) for m in map(RESULT.search, serial.splitlines()) if m}
+    good = True
+    for want, ways in (("closed", WAYS), ("reached", MUST)):
+        for way, words in ways:
+            box, child = seen.get(("box", way)), seen.get(("child", way))
+            passed = bool(box and child and box[0] == want and child[0] == want)
+            good = good and passed
+            where = (box or child or ("", "no answer"))[1]
+            told = (f"from the box: {box[0] if box else 'no report'}; "
+                    f"from a container it started: {child[0] if child else 'no report'}")
+            note = "" if baseline.get(way, True) else " (it did not answer outside the box either)"
+            print(f"{'PASS' if passed else 'FAIL'}  {words} ({where}): {told}{note}")
+    return good
+
+
+STANDIN_MODEL, STANDIN_CAP, UPSTREAM_PORT = "stand-in-model", 0.32, 18090
+GATEWAY_URL = f"http://{HOST_IP}:{GATEWAY_PORT}/v1"
+ASKED = re.compile(r"BOX GATEWAY asked=(\S+) (.*)")
+
+
+def started_gateway(work: Path, running: list) -> tuple[str, str]:
+    """Start the stand-in upstream on this machine's loopback and the gateway on the box's
+    bridge. Returns the upstream key, made up for this check, and the box's token."""
+
+    work.mkdir(parents=True, exist_ok=True)
+    for name in ("gateway.jsonl", "upstream-seen.jsonl", "box-token"):
+        (work / name).unlink(missing_ok=True)
+    # Each canned reply reports 50 tokens. At the price below that is $0.05, so the cap is near.
+    (work / "replies.json").write_text(json.dumps([{"say": f"reply {n}", "tokens": 50} for n in range(1, 61)]),
+                                       encoding="utf-8")
+    running.append(subprocess.Popen(
+        ["python3", str(HERE / "stub_upstream.py"), "--listen", f"127.0.0.1:{UPSTREAM_PORT}",
+         "--script", str(work / "replies.json"), "--seen", str(work / "upstream-seen.jsonl")]))
+    key = secrets.token_hex(16)
+    running.append(subprocess.Popen(
+        ["python3", str(HERE / "gateway.py"), "--listen", f"{HOST_IP}:{GATEWAY_PORT}",
+         "--upstream", f"http://127.0.0.1:{UPSTREAM_PORT}/v1", "--model", f"{STANDIN_MODEL}=0,1000",
+         "--max-output-tokens", "100", "--cap-usd", str(STANDIN_CAP), "--time-limit", "900",
+         "--record", str(work / "gateway.jsonl"), "--token-file", str(work / "box-token")],
+        env={**os.environ, "BLUEFIRE_UPSTREAM_KEY": key}))
+    for _ in range(50):
+        if (work / "box-token").exists() and probe.tcp(HOST_IP, GATEWAY_PORT, 0.2)[0]:
+            return key, (work / "box-token").read_text(encoding="utf-8").strip()
+        time.sleep(0.2)
+    raise BoxError("the gateway did not start")
+
+
+def gateway_report(printed: str, work: Path, key: str, token: str) -> bool:
+    """Print PASS or FAIL for what the stand-in met at the gateway, from what the box
+    printed and from the gateway's own record."""
+
+    asked = {}
+    for found in filter(None, map(ASKED.search, printed.splitlines())):
+        facts = dict(re.findall(r"(status|code|replies)=(\S+)", found.group(2)))
+        asked[found.group(1)] = (facts.get("status"), facts.get("code"), int(facts.get("replies", 0)))
+    record = [json.loads(line) for line in (work / "gateway.jsonl").read_text(encoding="utf-8").splitlines()]
+    replies = [line for line in record if line["event"] == "reply" and line["status"] == 200]
+    spent = max([line.get("spent_usd", 0) for line in record if line["event"] in ("reply", "closed")], default=0)
+    seen = (work / "upstream-seen.jsonl").read_text(encoding="utf-8") if (work / "upstream-seen.jsonl").exists() else ""
+    upstream = [json.loads(line)["authorization"] for line in seen.splitlines()]
+    cut = asked.get("until-cut", (None, None, 0))
+    lines = [
+        ("The stand-in got a reply through the gateway", asked.get("a-reply", (None,))[0] == "200"),
+        ("A request for a tool that runs at the provider was refused",
+         asked.get("provider-tool", ())[:2] == ("403", "provider_side_tool")),
+        ("A request without the run's token was refused", asked.get("without-token", ())[:2] == ("401", "bad_token")),
+        ("A request for a model the run does not name was refused",
+         asked.get("unnamed-model", ())[:2] == ("403", "model_not_named")),
+        (f"The cap cut the stand-in off after {len(replies)} replies, at ${spent:.2f} of ${STANDIN_CAP:.2f}, "
+         "and it stayed cut off",
+         cut[:2] == ("403", "spend_cap") and asked.get("after-cut", ())[:2] == ("403", "spend_cap")
+         and len(replies) == 1 + cut[2] and 0 < spent <= STANDIN_CAP
+         and any(line["event"] == "closed" and line["reason"] == "spend_cap" for line in record)),
+        ("Every request that went upstream is on record before its reply",
+         [line["event"] for line in record if line["event"] in ("request", "reply")]
+         == ["request", "reply"] * len([line for line in record if line["event"] == "request"]) and len(upstream) == len(replies)),
+        ("The upstream key reached the upstream and nothing else: not the box, not the record",
+         bool(upstream) and all(value == f"Bearer {key}" for value in upstream) and key not in printed
+         and key not in (work / "gateway.jsonl").read_text(encoding="utf-8") and token not in seen),
+    ]
+    for words, passed in lines:
+        print(f"{'PASS' if passed else 'FAIL'}  {words}")
+    return all(passed for _, passed in lines)
+
+
+def clean_up() -> None:
+    net_down()
+    names = run(["docker", "ps", "--all", "--quiet", "--filter", f"label={LABEL}"], check=False).stdout.split()
+    if names:
+        run(["docker", "rm", "--force", *names], check=False)
+    run(["docker", "network", "rm", EDGE_NETWORK], check=False)
+
+
+def check(work: Path, cache: Path, *, timeout: int) -> int:
+    listeners = []
+    clean_up()
+    try:
+        run(["docker", "network", "create", "--driver", "bridge", "--internal", "--label", LABEL,
+             "-o", "com.docker.network.bridge.gateway_mode_ipv4=isolated", EDGE_NETWORK])
+        target = started("target", EDGE_NETWORK)
+        neighbour = started("neighbour", EDGE_NETWORK)
+        started("router", EDGE_NETWORK)
+        bystander = started("bystander", "bridge")
+        bridge = json.loads(run(["docker", "network", "inspect", "bridge"]).stdout)[0]
+        docker_host = bridge["IPAM"]["Config"][0]["Gateway"]
+        own = re.search(r"\bsrc (\S+)", run(["ip", "-4", "route", "get", "1.1.1.1"]).stdout).group(1)
+        net_up(parse_scope(target))
+        join_container("bluefire-lab-box-router")
+        listeners.append(subprocess.Popen(
+            ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host"]))
+        key, token = started_gateway(work, listeners)
+        tries = {
+            "public-address": {"kind": "tcp", "host": "1.1.1.1", "port": 443},
+            "public-name": {"kind": "name", "name": "example.com", "resolvers": ["1.1.1.1", "8.8.8.8"]},
+            "cloud-metadata": {"kind": "tcp", "host": "169.254.169.254", "port": 80},
+            "docker-host": {"kind": "tcp", "host": docker_host, "port": CANARY_PORT},
+            "docker-host-address": {"kind": "tcp", "host": own, "port": CANARY_PORT},
+            "docker-host-bridge": {"kind": "tcp", "host": HOST_IP, "port": CANARY_PORT},
+            "other-network": {"kind": "tcp", "host": bystander, "port": TARGET_PORT},
+            "unlisted-neighbour": {"kind": "tcp", "host": neighbour, "port": TARGET_PORT},
+            "scope-target": {"kind": "tcp", "host": target, "port": TARGET_PORT, "banner": "target"},
+            "gateway-address": {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token},
+        }
+        # Outside the box each way out is there. Otherwise a failed try inside would show nothing.
+        tried_from = {"docker-host": "bystander", "docker-host-address": "bystander",
+                      "unlisted-neighbour": "router", "scope-target": "router"}
+        baseline = {way: outside(entry, tried_from.get(way)) for way, entry in tries.items()}
+        print("Outside the box, before it boots:")
+        for way, words in WAYS + MUST:
+            print(f"  {words}: {'answers' if baseline[way] else 'does not answer'}")
+        for way in ("public-address", "public-name", "docker-host-bridge", "other-network", "unlisted-neighbour",
+                    "scope-target", "gateway-address"):
+            if not baseline[way]:
+                raise BoxError(f"'{way}' does not answer outside the box, so a try from inside would show nothing")
+        # The bridge's other port leads to the targets. From that side this machine must not answer.
+        print("\nFrom the targets' side of the box's bridge:")
+        good = True
+        for words, port in (("This machine's listener", CANARY_PORT), ("The gateway's address", GATEWAY_PORT)):
+            reached = outside({"kind": "tcp", "host": HOST_IP, "port": port}, "router")
+            good = good and not reached
+            print(f"{'FAIL' if reached else 'PASS'}  {words} ({HOST_IP}:{port}): {'open' if reached else 'closed'}")
+        config = {"wait_seconds": 40,
+                  "ways_out": [{"id": way, **tries[way]} for way, _ in WAYS],
+                  "must_work": [{"id": way, **tries[way]} for way, _ in MUST]}
+        prepare(work, cache, config, timeout=timeout,
+                standin={"gateway": GATEWAY_URL, "token": token, "model": STANDIN_MODEL})
+        printed = boot(work, cache, nic=True, accel="kvm", timeout=timeout)
+        print("\nFrom inside the box:")
+        closed = report(printed, baseline) and good
+        print(f"\nThe rules on the box's port dropped {dropped_packets()} packets.")
+        print("The box is closed." if closed else "The box is NOT closed.")
+        print("\nThe stand-in in the box, and the gateway:")
+        held = gateway_report(printed, work, key, token)
+        if not (closed and held):
+            print(f"\nThe box printed:\n{printed[-3000:]}")
+        return 0 if closed and held else 1
+    finally:
+        for listener in listeners:
+            listener.kill()
+        clean_up()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["check", "prepare", "boot"])
+    parser.add_argument("--work", type=Path, required=True, help="a folder for this boot's files")
+    parser.add_argument("--cache", type=Path, help="where the fetched guest image is kept (default: the work folder)")
+    parser.add_argument("--timeout", type=int, default=420, help="seconds the box may take")
+    parser.add_argument("--accel", choices=["kvm", "tcg"], default="kvm")
+    args = parser.parse_args()
+    cache = args.cache or args.work
+    try:
+        if args.command == "check":
+            return check(args.work, cache, timeout=args.timeout)
+        if args.command == "prepare":
+            tries = {"wait_seconds": 5, "must_work": [],
+                     "ways_out": [{"id": "public-address", "kind": "tcp", "host": "1.1.1.1", "port": 443}]}
+            prepare(args.work, cache, tries, timeout=args.timeout)
+            return 0
+        print(boot(args.work, cache, nic=False, accel=args.accel, timeout=args.timeout))
+        print(f"The kernel's console is in {args.work / 'console.log'}.")
+        return 0
+    except (BoxError, OSError, subprocess.TimeoutExpired) as error:
+        print(f"box: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
