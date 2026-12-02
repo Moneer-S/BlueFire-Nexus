@@ -183,21 +183,24 @@ class Key(unittest.TestCase):
     """The upstream's key goes to the gateway's process, and to no other program that box.py starts."""
 
     KEY = "upstream-key-of-this-check"
+    ANOTHER = "ANOTHER_NAME_FOR_THE_KEY"
 
     def setUp(self):
-        self.was = box.os.environ.get(box.KEY_VARIABLE)
-        box.os.environ[box.KEY_VARIABLE] = self.KEY
+        self.was = {name: box.os.environ.get(name) for name in (box.KEY_VARIABLE, self.ANOTHER)}
+        box.os.environ[box.KEY_VARIABLE] = box.os.environ[self.ANOTHER] = self.KEY
 
     def tearDown(self):
-        box.os.environ.pop(box.KEY_VARIABLE, None)
-        if self.was is not None:
-            box.os.environ[box.KEY_VARIABLE] = self.was
+        for name, value in self.was.items():
+            box.os.environ.pop(name, None)
+            if value is not None:
+                box.os.environ[name] = value
 
-    def test_no_program_that_box_starts_has_it(self):
-        shown = [sys.executable, "-c", f"import os; print(os.environ.get('{box.KEY_VARIABLE}', 'not there'))"]
-        self.assertEqual(box.run(shown).stdout.strip(), "not there")
+    def test_no_program_that_box_starts_has_it_under_any_name(self):
+        shown = [sys.executable, "-c",
+                 f"import os; print(sorted(name for name, value in os.environ.items() if {self.KEY!r} in value))"]
+        self.assertEqual(box.run(shown).stdout.strip(), "[]")
         child = box.start(shown, stdout=box.subprocess.PIPE, text=True)
-        self.assertEqual(child.communicate(timeout=60)[0].strip(), "not there")
+        self.assertEqual(child.communicate(timeout=60)[0].strip(), "[]")
 
     def test_the_gateway_alone_gets_it(self):
         started = []

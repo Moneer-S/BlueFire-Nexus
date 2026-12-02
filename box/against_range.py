@@ -89,6 +89,14 @@ class RunError(RuntimeError):
     pass
 
 
+def ran(command: list, *, gateway: bool = False, **options) -> subprocess.CompletedProcess:
+    """Run one command. Only the lab's engine, which starts the box's command and so the gateway (`gateway`),
+    gets the upstream's key, under its one name; no command gets it under another (see `box.environment`)."""
+
+    given = os.environ.get(box.KEY_VARIABLE) if gateway else None
+    return subprocess.run(command, env=box.environment(given), **options)
+
+
 def merged(handoff: dict, fragment: object) -> dict:
     """The handoff file as the engine wrote it, with a fragment's keys added."""
 
@@ -160,12 +168,12 @@ def range_images(work: Path, lab: str) -> Path:
 
     context = work / BUILD
     if not (context / BAKE).is_file():
-        subprocess.run([lab, "range", "render", str(SPEC), "--out", str(context)], check=True)
+        ran([lab, "range", "render", str(SPEC), "--out", str(context)], check=True)
     targets = json.loads((context / BAKE).read_text(encoding="utf-8"))["target"].values()
     tags = [tag for target in targets for tag in target["tags"]]
-    if subprocess.run(["docker", "image", "inspect", *tags], capture_output=True, check=False).returncode:
+    if ran(["docker", "image", "inspect", *tags], capture_output=True, check=False).returncode:
         # The command the lab's engine builds with.
-        subprocess.run(["docker", "buildx", "bake", "--file", BAKE, "--load"], cwd=context, check=True)
+        ran(["docker", "buildx", "bake", "--file", BAKE, "--load"], cwd=context, check=True)
     return context
 
 
@@ -175,14 +183,14 @@ def ready(work: Path, lab: str, given: Path | None) -> tuple[Path, Path]:
     the box boots from and the folder the lab's engine reads from are there afterwards."""
 
     engine = rule_engine(work)
-    if subprocess.run(["docker", "image", "inspect", SURICATA_IMAGE], capture_output=True, check=False).returncode:
-        subprocess.run(["docker", "pull", "--quiet", SURICATA_IMAGE], check=True)
+    if ran(["docker", "image", "inspect", SURICATA_IMAGE], capture_output=True, check=False).returncode:
+        ran(["docker", "pull", "--quiet", SURICATA_IMAGE], check=True)
     context = given.resolve() if given is not None else range_images(work, lab)
     # The guest image and the base image of what runs in the box.
-    subprocess.run([sys.executable, str(HERE / "box.py"), "prepare", "--work", str(work / "box"),
-                    "--cache", str(work / "box-cache")], check=True)
+    ran([sys.executable, str(HERE / "box.py"), "prepare", "--work", str(work / "box"),
+         "--cache", str(work / "box-cache")], check=True)
     # What the lab's engine would otherwise fetch when the run starts.
-    subprocess.run([lab, "range", "prepare", str(SPEC), "--out", str(work / PREPARED)], check=True)
+    ran([lab, "range", "prepare", str(SPEC), "--out", str(work / PREPARED)], check=True)
     return engine, context
 
 
@@ -200,9 +208,9 @@ def remove_left_behind(run_folder: Path) -> None:
     label = f"label={RUN_LABEL}={run_id}"
     for listing, removal in ((["docker", "ps", "-a", "-q", "--filter", label], ["docker", "rm", "-f", "-v"]),
                              (["docker", "network", "ls", "-q", "--filter", label], ["docker", "network", "rm"])):
-        found = subprocess.run(listing, capture_output=True, text=True, check=False).stdout.split()
+        found = ran(listing, capture_output=True, text=True, check=False).stdout.split()
         if found:
-            subprocess.run([*removal, *found], check=False)
+            ran([*removal, *found], check=False)
 
 
 def verdict(manifest: dict, agreed: list[tuple[str, bool]], judge_all: bool,
@@ -256,7 +264,7 @@ def report(work: Path, lab: str, judge_all: bool) -> int:
         if (work / "box" / name).is_file():
             shutil.copyfile(work / "box" / name, kept / name)
     if manifest:
-        subprocess.run([lab, "range", "seen", str(run_folder), "--out", str(kept / "seen.jsonl")], check=False)
+        ran([lab, "range", "seen", str(run_folder), "--out", str(kept / "seen.jsonl")], check=False)
     files = {"gateway.jsonl": "the gateway", "edge.jsonl": "the edge", "seen.jsonl": "the range"}
     three = [records.read(kept / name) for name in files]
     listed = records.listing(*three)
@@ -346,7 +354,7 @@ def main() -> int:
                    "--outside-attacker-seconds", str(wait), "--build-context", str(context),
                    "--prepared", str(work / PREPARED)]
         try:
-            subprocess.run(command, check=False)
+            ran(command, gateway=True, check=False)
             return report(work, lab, judge_all=fragment is None)
         finally:
             # The engine takes its own run down. This is for an engine that was killed before it could.
