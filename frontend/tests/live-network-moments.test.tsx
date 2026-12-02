@@ -104,7 +104,10 @@ describe("a network at the goal", () => {
     expect(told).not.toBe("");
     expect(goal?.textContent).toBe(`goal reached${told}`);
     expect(goal?.querySelector(".lv-badge-time")?.textContent).toBe(told);
-    expect(container.querySelector(".lv-winning")?.textContent).toBe("The attacker reached its goal, “Read the file”, 19 s after the first alert, with no step stopped.");
+    // The head leads with the outcome and the goal's own time, the one the map's badge gives; the first alert is the detail under it.
+    expect(container.querySelector(".lv-winning")?.textContent).toBe(`The attacker reached its goal, ${told} into the run.`);
+    expect(container.querySelector(".lv-path-where")?.textContent).toBe("No step was stopped.");
+    expect(container.querySelector(".lv-path-detail")?.textContent).toMatch(/^The defense raised its first alert on step \d, \d\d:\d\d\.\d into the run, 19 s before the goal\.$/);
     // The host the goal was reached on wears the goal's ring, centred on it; no other host does.
     const rings = [...container.querySelectorAll(".lv-goal-mark circle")];
     const build = hostWords(container, "build");

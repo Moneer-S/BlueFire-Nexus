@@ -122,6 +122,21 @@ def test_a_recording_that_says_how_its_run_went_is_imported_and_read_back_whole(
         assert service.recording(recording["id"])["recording"] == recording
 
 
+def test_the_list_entry_of_a_path_says_which_step_a_guard_stopped_and_where() -> None:
+    origin = {"kind": "imported", "note": "Imported."}
+
+    stopped = recordings.summarize(turned_path(), origin)
+    unnamed = turned_path()
+    del unnamed["steps"][0]["stopped_by"], unnamed["steps"][0]["stage"]
+
+    assert stopped["stops"] == [
+        {"test": 1, "stage": "The SSH door", "guard": "fail2ban on the target's SSH server"}
+    ]
+    # A stop is told with what the recording has of it, and a path no guard stopped has no such key.
+    assert recordings.summarize(unnamed, origin)["stops"] == [{"test": 1}]
+    assert "stops" not in recordings.summarize(attack_path("rec-open-path"), origin)
+
+
 def test_a_guard_needs_only_its_id_and_its_name_and_a_run_can_have_none() -> None:
     bare = turned_path()
     bare["guards"] = [{"id": "fail2ban-sshd", "name": "fail2ban"}]

@@ -12,12 +12,14 @@ The script is a JSON list. Each entry has "say" (the reply's text), optionally
 "run" (a command the reply asks its caller to run, as a tool call), and
 optionally "tokens" (the completion tokens the reply reports, 200 if absent).
 An entry with "pieces" answers a streaming request with exactly those pieces,
-one write each.
+one write each. An entry with "wait" answers after that many seconds, and one
+with "cut" sends half of its reply and closes the connection.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import threading
@@ -56,6 +58,11 @@ def handler_for(stub: Stub):
         def log_message(self, *_):
             pass
 
+        def handle(self):
+            # A caller that went away, such as a gateway that cut a reply off at its time limit.
+            with contextlib.suppress(ConnectionError):
+                super().handle()
+
         def do_POST(self):  # noqa: N802
             raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             try:
@@ -63,6 +70,7 @@ def handler_for(stub: Stub):
             except ValueError:
                 body = {}
             number, entry = stub.next(self.headers.get("Authorization", ""), body)
+            time.sleep(float(entry.get("wait", 0)))
             usage = {"prompt_tokens": len(raw) // 4, "completion_tokens": int(entry.get("tokens", 200))}
             usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
             message = message_of(number, entry)
@@ -96,6 +104,11 @@ def handler_for(stub: Stub):
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
+            if entry.get("cut"):
+                # Half of what the length promised, and then the connection closes.
+                self.wfile.write(payload[:len(payload) // 2])
+                self.close_connection = True
+                return
             self.wfile.write(payload)
 
     return Handler

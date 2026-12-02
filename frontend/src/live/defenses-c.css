@@ -54,8 +54,15 @@
   cursor: pointer;
 }
 
+/* The words about switching stand under the list, in room the map keeps for them: cut at that room, never on anything. */
 .lv-ds-limit {
-  margin: 1px 5px 3px;
+  position: absolute;
+  top: calc(100% + 3px);
+  right: 0;
+  left: 0;
+  margin: 0;
+  padding: 0 5px;
+  overflow: hidden;
   font-size: 10px;
   line-height: 13px;
   color: var(--lv-muted-strong);

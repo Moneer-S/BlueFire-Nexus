@@ -7,7 +7,7 @@ import { ArrowRight, FileUp, Radio, RotateCcw } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, type RecordingSummary } from "../lib/api";
-import { loopTurns, originWords, ownRuns, pairsInOrder, recordedRaceWords, recordedRunPath, recordedScoreWords, recordedWhere, recordingKindWords } from "../lib/recorded-runs";
+import { loopTurns, originWords, ownRuns, pairsInOrder, recordedOutcomeWords, recordedRaceWords, recordedRunPath, recordedScoreWords, recordedWhere, recordingKindWords } from "../lib/recorded-runs";
 import { DefenderLoop, OtherComparisons } from "./DefenderLoop";
 import { Button, ErrorState, LoadingState, Panel } from "./Primitives";
 
@@ -135,6 +135,7 @@ function ScoreBar({ summary }: { summary: RecordingSummary }) {
 }
 
 function RecordedRunItem({ summary }: { summary: RecordingSummary }) {
+  const outcome = recordedOutcomeWords(summary);
   const race = recordedRaceWords(summary);
   return <li className={`recorded-run-item${summary.running ? " is-running" : ""}`}>
     <span className="recorded-run-symbol" aria-hidden="true"><Radio /></span>
@@ -149,6 +150,7 @@ function RecordedRunItem({ summary }: { summary: RecordingSummary }) {
       <p className="recorded-run-score">
         <ScoreBar summary={summary} />
         <span>{recordedScoreWords(summary)}</span>
+        {outcome ? <span className="recorded-run-outcome">{outcome}</span> : null}
         {race ? <span className="recorded-run-race">{race}</span> : null}
       </p>
     </div>

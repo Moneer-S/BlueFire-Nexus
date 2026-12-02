@@ -16,11 +16,14 @@ import { FreeText } from "./FreeText";
 import { NetworkMap } from "./NetworkMap";
 import { EventLog } from "./EventLog";
 import { StepCaption } from "./StepCaption";
-import { goalReached, RaceLine } from "./RaceLine";
+import { goalReached, outcomeLines, PathOutcome, RaceLine } from "./RaceLine";
 import { quietRows, Scrubber } from "./Scrubber";
 import { AnalyseView } from "./AnalyseView";
 import { judgeAll, sameMoment, tallyOf } from "./defenses";
-import { DefenseTable, OutcomeLead } from "./DefenseParts";
+import { DefenseTable } from "./DefenseParts";
+import "./stops.css";
+import { guardsOf, timeUnverified } from "./stops";
+import { GuardsTable } from "./GuardsTable";
 
 export type LiveMode = "watch" | "analyse";
 
@@ -179,7 +182,10 @@ const Brand = memo(function Brand({ recording, origin, originKind, notice }: { r
             Blue<b>Fire</b>
           </span>
         </span>
-        <h1 className="lv-run-title">{recording.title}</h1>
+        {/* A range run is named by its case: which way in was tried first, and which guards were on. */}
+        <h1 className="lv-run-title" title={recording.case ? `${recording.title}. ${recording.case.plain}` : undefined}>
+          {recording.case?.title ?? recording.title}
+        </h1>
       </div>
       <Provenance recording={recording} origin={origin} originKind={originKind} />
       {notice === null ? null : <AddressLine notice={notice} />}
@@ -275,12 +281,16 @@ function topAtPageTop(view: HTMLElement): number {
 
 /**
  * How the watch view shares the height it is given (room.ts): it measures the
- * parts that never give way, and plans how many lines the log holds and the
- * least height of the map. Null until the view is laid out, and outside watch
- * mode.
+ * parts that never give way, and plans how many lines the log holds, the
+ * least height of the map and the size the whole view is drawn at. Null until
+ * the view is laid out, and outside watch mode.
  */
 function useRoomPlan(view: HTMLElement | null, active: boolean, map: MapHeights | null, most: number): RoomPlan | null {
   const [plan, setPlan] = useState<RoomPlan | null>(null);
+  // Drawn smaller, the view is wider in its own pixels, may wrap a line less and so need a little less height, which
+  // would draw it larger again: once drawn smaller to fit a room, it is drawn no larger in that room, so it does not
+  // change size from step to step.
+  const drawn = useRef<{ room: number; zoom: number }>({ room: 0, zoom: 1 });
   useLayoutEffect(() => {
     if (!view || !active || !map || typeof ResizeObserver === "undefined") {
       setPlan(null);
@@ -304,20 +314,27 @@ function useRoomPlan(view: HTMLElement | null, active: boolean, map: MapHeights 
       // The log's head as measured now, with or without the room under it that a log of no line drops (live.css).
       const head = log.offsetHeight - lines.offsetHeight;
       const alone = log.classList.contains("is-head");
-      const next = planRoom({
-        room,
-        above: main.offsetTop,
-        // The band's own margin pulls it up into the log's empty lines: what it takes of the view is its height less that.
-        band: band.offsetHeight + (Number.parseFloat(getComputedStyle(band).marginTop) || 0),
-        bar: bar.offsetHeight,
-        logHead: alone ? head + LOG_UNDER : head,
-        logHeadAlone: alone ? head : head - LOG_UNDER,
-        logLine: 1.6 * font + 2,
-        most,
-        roomy: map.roomy,
-        least: map.least,
-      });
-      setPlan((old) => (old && old.lines === next.lines && old.map === next.map && old.scroll === next.scroll ? old : next));
+      const before = drawn.current;
+      const next = planRoom(
+        {
+          room,
+          above: main.offsetTop,
+          // The band's own margin pulls it up into the log's empty lines: what it takes of the view is its height less that.
+          band: band.offsetHeight + (Number.parseFloat(getComputedStyle(band).marginTop) || 0),
+          bar: bar.offsetHeight,
+          logHead: alone ? head + LOG_UNDER : head,
+          logHeadAlone: alone ? head : head - LOG_UNDER,
+          logLine: 1.6 * font + 2,
+          most,
+          roomy: map.roomy,
+          least: map.least,
+        },
+        // A view that fills its window keeps the step's words in it; only one that grows with what it holds lets the page scroll.
+        grows,
+        before.room === room ? before.zoom : 1,
+      );
+      drawn.current = { room, zoom: next.zoom };
+      setPlan((old) => (old && old.lines === next.lines && old.map === next.map && old.scroll === next.scroll && old.zoom === next.zoom ? old : next));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -516,7 +533,9 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
   const goalHost = goalStepHost !== null && goalTold ? goalStepHost : null;
   // The first alert and the goal are places on the map too, each with the time the race line gives it.
   const firstClock = firstTold ? firstAlertClock(recording, facts, firstTold) : null;
-  const mapFirst = firstTold && firstClock ? { id: firstTold.alert.id, time: elapsed(firstClock.seconds) } : null;
+  // A recording whose times were not shown to be on one clock gives no time to the first alert or the goal, anywhere on screen.
+  const unverified = useMemo(() => timeUnverified(held), [held]);
+  const mapFirst = firstTold && firstClock && !unverified ? { id: firstTold.alert.id, time: elapsed(firstClock.seconds) } : null;
   const goalTime = recording.score.goal_seconds === undefined || recording.score.goal_seconds === null ? null : elapsed(recording.score.goal_seconds);
   // The defense's counted alerts raised so far: earlier steps' by their time, the step's own once fired.
   const alertsOfRun = useMemo(() => (network ? recording.alerts.filter((alert) => matchKind(alert) === "alert").sort((a, b) => alertMoment(a) - alertMoment(b)) : []), [recording, network]);
@@ -547,6 +566,11 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
   // What each defense has made of the run by this moment, each as its own view of the moment tells it.
   const tallies = useMemo(() => judged.map((item) => tallyOf(item, item === chosen ? time : sameMoment(timeline, item.timeline, time), mode === "analyse")), [judged, chosen, timeline, time, mode]);
   const multi = chosen !== null && tallies.length > 1;
+  // What Analyse leads with on an attack path that has a goal: the outcome of the whole run, as watch mode says it at the end.
+  const wholeOutcome = useMemo(() => {
+    const said = mode === "analyse" && recording.kind === "attack path" ? outcomeLines(recording, facts.end, true, true, unverified) : null;
+    return said && said.lead !== "" ? said : null;
+  }, [mode, recording, facts.end, unverified]);
   // The timeline keeps room for the quiet rows of the defense that has the most, so nothing moves when another is chosen.
   const scrubRows = useMemo(() => judged.reduce((most, item) => Math.max(most, quietRows(item.timeline)), 0), [judged]);
   // The network the map lays out: every sensor of the run, so that no host moves when another defense is chosen.
@@ -608,15 +632,14 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
   );
 
   return (
-    <div className={`lv lv--${mode}${hasSteps ? "" : " lv--plan"}${playing ? "" : " is-paused"}`} ref={setView}>
+    // In a window shorter than the watch view needs, the whole view is drawn smaller, at one size (room.ts).
+    <div className={`lv lv--${mode}${hasSteps ? "" : " lv--plan"}${playing ? "" : " is-paused"}`} ref={setView} style={room && room.zoom < 1 ? { zoom: room.zoom } : undefined}>
       <header className="lv-top">
         <Brand recording={recording} origin={origin} originKind={originKind} notice={notice} />
         {multi && chosen && recording.kind === "attack path" ? (
-          // Judged by several defenses: the outcome of the run leads, and the counts of the chosen defense are a detail under it.
-          <div className="lv-score-wrap is-judged">
-            {hasSteps ? <OutcomeLead recording={recording} real={frame.real} goalTold={goalTold} whole={mode === "analyse"} /> : null}
-            {modes}
-          </div>
+          // Judged by several defenses: the outcome leads under the head, in the race line's place while watching and over
+          // the tables in analyse mode, and each defense's counts are in the list of defenses.
+          <div className="lv-score-wrap is-judged">{modes}</div>
         ) : (
         <div className="lv-score-wrap">
           {hasSteps ? (
@@ -688,6 +711,7 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
             revealed={moment?.revealed ?? false}
             ended={moment?.ended ?? false}
             judge={multi && chosen ? chosen.defense.name : undefined}
+            unverified={unverified}
           />
           <div className="lv-main">
             <NetworkMap
@@ -701,13 +725,14 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
               goalHost={goalHost}
               raised={raised}
               firstAlert={mapFirst}
-              goalTime={goalTime}
-              runStart={facts.start}
+              goalTime={unverified ? null : goalTime}
+              runStart={unverified ? undefined : facts.start}
               goalAt={goalStepHost}
               onLeast={onMapHeights}
               minHeight={room?.map}
               stage={stage}
               judges={mapJudges}
+              runOver={frame.ended}
             />
             <EventLog recording={recording} moment={moment} total={total} colours={colours} onOpen={openStep} lines={room?.lines ?? logMost} />
           </div>
@@ -741,7 +766,7 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
               </b>
               <span title={`Counted from ${facts.startWords}, ${clockTime(facts.start)} UTC`}>{elapsed((frame.real - facts.start) / 1000)} into the run</span>
             </div>
-            <Scrubber recording={recording} timeline={timeline} time={time} real={frame.real} revealed={moment?.revealed ?? false} ended={moment?.ended ?? false} onSeek={jump} rows={scrubRows} />
+            <Scrubber recording={recording} timeline={timeline} time={time} real={frame.real} revealed={moment?.revealed ?? false} ended={moment?.ended ?? false} onSeek={jump} rows={scrubRows} unverified={unverified} />
             <div className="lv-stepno">
               {/* On an attack path a step's name is its place on the path: one line says both, "Step 9 of 11". */}
               <b>{segment ? (unit === "step" ? `${capital(stepLabel(recording, segment.step))} of ${recording.steps.length}` : capital(stepLabel(recording, segment.step))) : ""}</b>
@@ -765,7 +790,16 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
           onWatch={watchStep}
           onFix={onFix}
           judge={multi && chosen ? chosen.defense.name : undefined}
-          defenses={multi && chosen ? <DefenseTable recording={recording} tallies={tallies} chosen={chosen.defense.id} onChoose={chooseDefense} goalTold /> : undefined}
+          defenses={
+            wholeOutcome || guardsOf(recording).length > 0 || (multi && chosen) ? (
+              <>
+                {/* The outcome first, as in watch mode; then the guards: what stopped the attacker and at what price; then how each defense judged what was recorded. */}
+                {wholeOutcome ? <PathOutcome recording={recording} said={wholeOutcome} /> : null}
+                {guardsOf(recording).length > 0 ? <GuardsTable recording={recording} /> : null}
+                {multi && chosen ? <DefenseTable recording={recording} tallies={tallies} chosen={chosen.defense.id} onChoose={chooseDefense} goalTold /> : null}
+              </>
+            ) : undefined
+          }
         />
       )}
     </div>
