@@ -348,8 +348,29 @@ the script reaches the target twice and tries three ways out between: a
 public address, a public name, and the cloud metadata address. Then it sends
 a burst of 20,000 datagrams to the unlisted neighbour, each to a port of its
 own and so each a conversation of its own, with 20 to the target among them:
-the edge record must hold every one, or say that it does not. When the
-script ends, the stand-in keeps asking until the cap cuts it off.
+the edge record must hold every one, or say that it does not. Then it writes
+connections by hand that a reader of HTTP or of TCP could take otherwise
+than the gateway or the target does:
+
+- to the gateway, `Connection: close ` with a space after the word and a
+  second request after it (the gateway reads the value as `close `, not
+  `close`, and reads on); `Content-Length: +2` and a request after it; one
+  byte of TCP urgent data before the word `HTTP` of a first line (the
+  gateway's kernel takes that byte out of the stream); a first line that ends
+  in `HTTP/1.10` and a request after it;
+- to the target, a connection, then a SYN alone and an ACK alone, each from a
+  port of its own, then a second connection from the first one's port.
+
+With the earlier agreement lines, which compared what the edge record read as
+HTTP with the gateway's requests, and the edge's conversations with the
+target's connections by address, port and time, the same connections left
+every line `PASS` while the records disagreed request by request and
+connection by connection:
+[run 46909480000](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46909480000)
+of the check, and
+[run 46910862488](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46910862488)
+against range one. When the script ends, the stand-in keeps asking until the
+cap cuts it off.
 
 A run leaves three records, written by three different things:
 
@@ -369,32 +390,81 @@ A run leaves three records, written by three different things:
   lookup); otherwise who started it is not known. It asks the kernel for a
   receive buffer of 256 MiB, and its last line sets the frames it judged
   dropped beside the rules' own counter and the kernel's count of the frames
-  its socket dropped because the buffer was full. It counts HTTP requests
-  and replies on each TCP connection's bytes put back in order, so a request
-  line cut over two packets, or a packet sent twice, is counted once, and it
-  reads requests as the gateway frames them: after a request that asks to
-  close the connection, or one that the gateway refuses for its framing (two
-  lengths, a `Transfer-Encoding`, a length that is missing from a POST or is
-  not a number the gateway takes), it reads nothing more on that connection;
+  its socket dropped because the buffer was full. Each frame carries the time
+  the kernel took it in, not the time the record read it.
+
+  It follows TCP connection by connection: a SYN from the box with a sequence
+  number of its own begins a connection, also on a port that held one before,
+  and a segment that comes before any SYN (an ACK alone, say) is a try at a
+  connection of its own. Only frames that the rules let pass count, since
+  nothing else reached the other side. For each connection a line says
+  whether the handshake was whole (the box's SYN, the other side's SYN-ACK to
+  it, and the box's ACK of that), and gives the bytes the box sent: put back
+  in sequence order, each byte once however the packets cut them or however
+  often one was sent again, as a receiving Linux kernel hands them to the
+  program that reads them. That means nothing sent on a SYN, and without the
+  one byte that TCP urgent data takes out of the stream (the byte before the
+  urgent pointer, with the kernel's default `tcp_stdurg` of 0). The line
+  gives their number and their SHA-256, how many bytes were taken out as
+  urgent data and how many times urgent data was marked, and whether a gap
+  was never filled. On the same bytes it notes each HTTP request line and
+  each reply's status, for a person to read; no agreement line uses them;
 - **what the targets saw**: `seen.jsonl`. In the check these are the target's
-  own lines about who connected to it and when. For a range, the range writes
-  this file.
+  own lines about who connected to it, from which address and port, and
+  when. For a range, the range writes this file from its packet captures: a
+  TCP flow from the attacker host's address that the host answered with a
+  SYN-ACK is a connection it accepted, with the port it came from.
 
 [`records.py`](records.py) puts the three into one list by time
-(`timeline.txt` in the run's artifact) and says where they agree:
+(`timeline.txt` in the run's artifact) and says where they agree. It
+compares items, never what the box wrote read as HTTP, so no way of writing
+a request can make two records seem to agree. Where two items cannot be
+paired one to one, the line fails and names them; it never guesses.
 
-- the gateway recorded as many requests as the edge saw go to the gateway,
-  with the same answers;
-- the targets accepted as many connections as the edge saw the box open to
-  them, at the same moments;
-- nothing that the rules dropped at the box's port was answered: not from
-  the address the box wrote to, and not from any other (a reply to the same
-  port of the box, an echo reply to the same request, an error message about
-  it, or a question for the address it came from);
-- the edge record read every frame from the box and judged each as the
-  rules did: the kernel dropped none before the record read it, and the
+- **The gateway's record and the edge record, by bytes.** For every
+  connection from the box to the gateway, the bytes the gateway's record
+  says it read on it (each request's bytes as they came, what had come after
+  a request on a connection that ended with it, and the bytes that came in no
+  request, in the record's order) must be the bytes the edge saw the box
+  send on it: the same number and the same SHA-256. The gateway's record
+  knows a connection by the port of the box it came from, so a port from
+  which the box tried more than one connection fails the line by name, as
+  does a port from which the gateway read bytes where the edge saw no whole
+  handshake, a connection on which the edge missed bytes, and one on which
+  urgent data was marked more than once (whether the gateway's program had
+  read the first urgent byte when the second mark came cannot be told from
+  outside). A try at a connection whose handshake was never whole, with
+  nothing read, is counted and said. The number of requests is the gateway's
+  own count on those connections. The line does not say that the gateway
+  read the bytes as anything in particular: what it made of them is in its
+  record, line by line.
+- **The edge record and the targets' record, by handshakes.** Each
+  connection the targets' own record says they accepted is paired with a
+  whole handshake that the edge saw the box make with the same address and
+  port from the same port of the box, one to one, within 2 seconds. A SYN or
+  an ACK alone is no connection. An accepted connection with no handshake at
+  the edge, a handshake that no target accepted, and a target's line that
+  does not say the port fail the line by name. The line does not compare the
+  bytes of those connections.
+- **Nothing that the rules dropped at the box's port was answered**: not
+  from the address the box wrote to, and not from any other (a reply to the
+  same port of the box, an echo reply to the same request, an error message
+  about it, or a question for the address it came from). An answer could be
+  among frames the kernel dropped before the record read them, so the line
+  also holds that count, and fails unless it is 0.
+- **The edge record read every frame from the box and judged each as the
+  rules did**: the kernel dropped none before the record read it, and the
   frames it judged dropped are as many as the rules' own counter at the box's
   port counted. A record that missed frames says so here, with the numbers.
+
+When the box has powered off, `box.py` stops the gateway with SIGTERM before
+it reads the records. The gateway then takes no new connection, cuts the open
+ones, and gives each request still in progress 10 seconds to be put on record
+with what it cost: a body still coming ends short and is refused for it, and
+a reply still going out is cut where it stands and costs what was held for
+it. Only a gateway that has not ended 15 seconds later is killed. Before
+this, the gateway was killed outright, and such a request or reply was on no
+line of its record.
 
 In [run 46873207744](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46873207744)
 the list had 20,430 lines. Three parts of it: where the box makes its own
@@ -488,7 +558,13 @@ back to the hosting machine on a third disk when the box powers off. The tool
 is cut off a little before the box's own time is up, so that there is always
 time for that. The archive was written inside the box, so nothing in it is
 trusted: only a plain archive is read, only plain files that stay inside the
-folder are taken from it, and no more of them than the disk could hold.
+folder are taken from it, and no more of them than the disk could hold. It is
+unpacked with the `data` filter of Python's tarfile, which keeps links from
+leading out of the folder only with the fixes of June 2025: Python 3.9.23,
+3.10.18, 3.11.13, 3.12.11 or 3.13.4, a later one of the same line, or a build
+that carries the fixes back (they brought `os.path.ALLOW_MISSING` with them,
+which is how `box.py` tells). On a Python without them `box.py` boots no box,
+and says which it needs.
 
 The stand-in is this project's own. An attack tool that somebody else wrote
 is another matter: `box.py` refuses a tool named in the handoff file, whatever
@@ -502,12 +578,16 @@ machine, outside the box. Nothing in this repository sets that mark, names
 such a tool, or fetches one, and checks in `test_box.py` show the refusals.
 
 For such a run the gateway forwards to a real upstream, with the key from its
-own environment. The upstream key is in the environment of the commands that
-start the gateway (`against_range.py`, the lab's engine, `box.py`) and of the
-gateway; `box.py` gives it to no other process; it never reaches the box, the
-range's containers, the record or a log. Checks in `test_box.py` and
-`test_against_range.py` show that no other program those two start has it,
-under its own name or another. The operator can put fields of their own on every request
+own environment. The key goes from one command to the next and to nothing
+else: `against_range.py` gives it to the lab's engine alone; the engine takes
+it out of its own environment before it starts anything and gives it back
+only to the command it hands the range to (`against_range.py --inside`, which
+becomes `box.py run`); and `box.py` gives it to the gateway alone. No other
+program those start has it, under its own name or another: not the Docker
+client, not the rule engine, not QEMU, not the box, not a range's container;
+and it is in no record and no log. Checks in `test_box.py`,
+`test_against_range.py` and the lab's `tests/test_range_outside.py` show it
+with a made-up key. The operator can put fields of their own on every request
 that goes upstream, for example which hosts an aggregator may send it to; the
 box can neither set nor change them.
 
@@ -523,9 +603,13 @@ box can neither set nor change them.
 - The rules pass TCP, UDP and ICMP over IPv4 from the box's own addresses,
   and the address lookups they need. Every other kind of frame from the box,
   IPv6 included, is dropped at the box's port.
-- The range's containers are started by the lab's engine with only the
-  variables it names; that they hold no upstream key is from reading the
-  engine, not from a run with a key.
+- That no program but the gateway, and the commands that start it, holds an
+  upstream key is shown with a made-up key, not with a run that had a real
+  one.
+- The gateway's record knows a connection only by the port of the box it
+  came from. A box that opens two connections to the gateway from one port
+  makes the first agreement line fail, honest or not; so does a box that
+  sends urgent data on one connection more than once.
 - The gateway counts cost from the usage numbers the upstream reports, and
   holds the most a request could cost while it is out. A reply that reports
   more than was held for it is charged in full, its line in the record says

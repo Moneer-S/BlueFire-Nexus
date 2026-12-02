@@ -41,6 +41,7 @@ import math
 import os
 import re
 import secrets
+import signal
 import socket
 import sys
 import threading
@@ -852,6 +853,30 @@ class Server(ThreadingHTTPServer):
     # A tool may open many connections at once; the default of 5 waiting ones resets the rest.
     request_queue_size = 128
 
+    def __init__(self, *args, **kwargs):
+        self.open: set = set()
+        super().__init__(*args, **kwargs)
+
+    def process_request_thread(self, request, client_address):
+        self.open.add(request)
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.open.discard(request)
+
+    def end(self, seconds: float) -> None:
+        """Stop: take no new connection, cut every open one, and give each request in progress `seconds`
+        to be put on record with what it cost. A body still coming then ends short, and a reply still
+        going out is cut where it stands."""
+
+        self.server_close()
+        for connection in list(self.open):
+            with contextlib.suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
+        deadline = time.monotonic() + seconds
+        while self.open and time.monotonic() < deadline:
+            time.sleep(0.05)
+
 
 def serve(settings: Settings, host: str, port: int) -> tuple[ThreadingHTTPServer, Gateway]:
     gateway = Gateway(settings)
@@ -955,10 +980,16 @@ def main() -> int:
     server, _ = serve(settings, host, int(port))
     print(f"gateway: listening on {args.listen} for {', '.join(sorted(settings.models))}; "
           f"cap ${args.cap_usd:g}, {args.time_limit:g} seconds", flush=True)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    # Told to stop, with SIGTERM or SIGINT, it puts what is still in progress on record before it ends.
+    signal.signal(signal.SIGTERM, stop)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        pass
+        server.end(10)
     return 0
 
 

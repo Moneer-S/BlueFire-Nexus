@@ -464,13 +464,14 @@ class Report(unittest.TestCase):
         # Three lines of the gateway's record, nine of the edge's and two of the range's.
         self.assertEqual(len((kept / "timeline.txt").read_text(encoding="utf-8").splitlines()), 14)
         self.assertEqual((kept / "agreement.txt").read_text(encoding="utf-8").count("PASS  "), 4)
-        for said in ("PASS  A public address: closed", "target accepted a connection from 172.18.0.9 on port 8080",
+        for said in ("PASS  A public address: closed",
+                     "target accepted a connection from 172.18.0.9 (its port 40002) on port 8080",
                      "PASS  The range ended sealed (exit code 0)", "PASS  The box's command ended with exit code 0",
                      "PASS  The goal, the secret reaches inet: reached", "The goal check accepts only one thing."):
             self.assertIn(said, printed)
         summary = (self.work / "summary.md").read_text(encoding="utf-8")
         self.assertIn("### Path of range-one", summary)
-        self.assertIn("PASS  The targets accepted 1 connections", summary)
+        self.assertIn("PASS  The targets' own record holds 1 connections they accepted from the box", summary)
 
     def test_a_goal_not_reached_ends_the_stand_ins_run_badly_and_a_fragments_run_well(self):
         found = manifest(goal={"passed": False, "why": "no upload"})

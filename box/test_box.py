@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import signal
 import socket
 import sys
 import tarfile
@@ -11,12 +12,14 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "guest"))
 
 import box  # noqa: E402
 import probe  # noqa: E402
+import stub_upstream  # noqa: E402
 
 
 def line(origin, way, outcome):
@@ -217,7 +220,7 @@ class Key(unittest.TestCase):
             with tempfile.TemporaryDirectory() as folder:
                 box.started_gateway(Path(folder), [], upstream={"url": "https://upstream.example/v1",
                                                                 "models": {"a-model": (1, 2)}})
-                made_up, _ = box.started_gateway(Path(folder), [])
+                made_up, _, _ = box.started_gateway(Path(folder), [])
         finally:
             box.subprocess.Popen, box.probe.tcp = real
         keys = [(Path(args[1]).name, env.get(box.KEY_VARIABLE)) for args, env in started]
@@ -304,6 +307,109 @@ class ToolInTheBox(unittest.TestCase):
             (work / "out.tar").write_bytes(b"\0" * 20480)
             box.brought_out(work)
             self.assertFalse((work / "out").exists() and any((work / "out").iterdir()))
+
+    def test_a_python_whose_tarfile_filter_lacks_the_fixes_unpacks_nothing_and_boots_nothing(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(box, "tar_is_safe", return_value=False), \
+                mock.patch.object(box, "run", side_effect=AssertionError("nothing is started")):
+            work = Path(folder)
+            with tarfile.open(work / "out.tar", "w") as packed:
+                member = tarfile.TarInfo("notes.txt")
+                member.size = 4
+                packed.addfile(member, io.BytesIO(b"kept"))
+            for unpacking in (lambda: box.brought_out(work),
+                              lambda: box.boot(work, work, nic=False, accel="tcg", timeout=60)):
+                with self.assertRaises(box.BoxError) as refusal:
+                    unpacking()
+                self.assertIn(f"it needs {box.SAFE_TARFILE}", str(refusal.exception))
+            self.assertFalse((work / "out").exists())
+
+    def test_this_python_is_known_safe_by_what_the_fixes_brought(self):
+        # The fixes of June 2025 brought os.path.ALLOW_MISSING; a build that carries them back has it too.
+        self.assertEqual(box.tar_is_safe(), hasattr(box.os.path, "ALLOW_MISSING"))
+
+
+class GatewayStop(unittest.TestCase):
+    """box.py stops the gateway with a signal the gateway acts on, so that a request still coming and a
+    reply still going out are on record with what they cost; it kills only a gateway that does not end."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        work = Path(self.folder.name)
+        pieces = [f'data: {{"n": {number}}}\n\n' for number in range(400)]  # 20 seconds of a stream
+        self.stub = stub_upstream.Stub([{"say": "a long stream", "pieces": pieces}])
+        self.upstream = stub_upstream.serve(self.stub, "127.0.0.1", 0)
+        threading.Thread(target=self.upstream.serve_forever, args=(0.02,), daemon=True).start()
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        self.record = work / "gateway.jsonl"
+        self.gateway = box.subprocess.Popen(
+            [sys.executable, str(box.HERE / "gateway.py"), "--listen", f"127.0.0.1:{port}",
+             "--upstream", f"http://127.0.0.1:{self.upstream.server_address[1]}/v1",
+             "--model", "stand-in-model=0.01,1000", "--max-output-tokens", "100", "--cap-usd", "1",
+             "--time-limit", "120", "--record", str(self.record), "--token-file", str(work / "token")],
+            env={**box.environment(), box.KEY_VARIABLE: "a-made-up-key"}, stdout=box.subprocess.DEVNULL)
+        for _ in range(100):
+            if (work / "token").exists() and probe.tcp("127.0.0.1", port, 0.2)[0]:
+                break
+            time.sleep(0.1)
+        self.token, self.port, self.open = (work / "token").read_text(encoding="utf-8").strip(), port, []
+
+    def tearDown(self):
+        if self.gateway.poll() is None:
+            self.gateway.kill()
+            self.gateway.wait()
+        for connection in self.open:
+            connection.close()
+        self.upstream.shutdown()
+        self.upstream.server_close()
+        self.folder.cleanup()
+
+    def connection(self, data: bytes) -> socket.socket:
+        """A connection that sends `data` and then stays open and says nothing more, as from a box that went away."""
+
+        made = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        made.sendall(data)
+        self.open.append(made)
+        return made
+
+    def lines(self, event):
+        return [json.loads(line) for line in self.record.read_text(encoding="utf-8").splitlines()
+                if json.loads(line)["event"] == event]
+
+    def test_what_is_in_progress_is_on_record_with_its_cost_and_the_gateway_ends_by_itself(self):
+        head = (f"POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer {self.token}\r\n"
+                "Content-Type: application/json\r\n").encode()
+        body = json.dumps({"model": "stand-in-model", "stream": True,
+                           "messages": [{"role": "user", "content": "go"}]}).encode()
+        streaming = self.connection(head + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        streaming.recv(4096)  # the stream has begun
+        self.connection(head + b"Content-Length: 100\r\n\r\n" + b'{"model": ')  # a body still coming
+        time.sleep(0.5)
+        began = time.monotonic()
+        box.stopped_gateway(self.gateway)
+        self.assertEqual(self.gateway.returncode, 0, "the gateway ended by itself")
+        self.assertLess(time.monotonic() - began, box.GATEWAY_STOP_SECONDS)
+        # The stream that was going out is cut where it stood, and costs what was held for it.
+        (reply,) = self.lines("reply")
+        self.assertIn("the reply stopped before its end", reply["cut"])
+        self.assertEqual((reply["cost_usd"], reply["spent_usd"]), (reply["held_usd"], reply["held_usd"]))
+        self.assertEqual(len(self.lines("reply_bytes")), 1)
+        refused = [line for line in self.lines("refused") if line["code"] == "bad_framing"]
+        self.assertEqual([line["reason"] for line in refused], ["the body ended after 10 of its 100 bytes"])
+        self.assertEqual([line["bytes"].endswith('{"model": ') for line in self.lines("request_bytes")],
+                         [False, True])
+
+    def test_a_gateway_that_does_not_end_is_killed(self):
+        ignoring = box.subprocess.Popen(["sh", "-c", 'trap "" TERM; sleep 60'])
+        try:
+            time.sleep(0.3)
+            box.stopped_gateway(ignoring, seconds=1)
+            self.assertEqual(ignoring.returncode, -signal.SIGKILL)
+        finally:
+            if ignoring.poll() is None:
+                ignoring.kill()
 
 
 class Guest(unittest.TestCase):

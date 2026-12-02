@@ -10,19 +10,27 @@ into one list a person can read, and says where the three agree.
     records.py agree --gateway gateway.jsonl --edge edge.jsonl --seen seen.jsonl --gateway-address 10.253.0.1:8787
 
 The record of what the targets saw is a plain file, one JSON object a line:
-"time", "host", "event" ("connection" for one the host accepted, with "from"
-and "port"; anything else with "text" in plain words).
+"time", "host", "event" ("connection" for one the host accepted, with
+"address" and "port" where it was accepted, "from" and "from_port"; anything
+else with "text" in plain words).
+
+The records are compared item by item, never by reading what the box wrote:
+the gateway's record and the edge record by the bytes of each connection, and
+the edge record and the targets' by each connection's handshake. Where two
+items cannot be paired one to one, the line fails and names them.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import sys
 from pathlib import Path
 
 NEAR = 2.0  # seconds within which two records of the same thing must lie
+SHOWN = 20  # the most items a line names where the records differ
 
 
 def read(path: str | Path | None) -> list[dict]:
@@ -125,7 +133,9 @@ def edge_words(line: dict, flows: dict[int, dict]) -> str | None:
 
 def seen_words(line: dict) -> str:
     if line.get("event") == "connection":
-        return f"{line.get('host')} accepted a connection from {line.get('from')} on port {line.get('port')}"
+        return (f"{line.get('host')} accepted a connection from {line.get('from')}"
+                + (f" (its port {line['from_port']})" if line.get("from_port") is not None else "")
+                + f" on port {line.get('port')}")
     return f"{line.get('host')}: {line.get('text', line.get('event'))}"
 
 
@@ -143,73 +153,182 @@ def listing(gateway: list[dict], edge: list[dict], seen: list[dict]) -> list[str
     return [f"{clock}  {source:<8} {words}" for _, _, clock, source, words in sorted(entries)]
 
 
+def named(words: str, problems: list[str]) -> str:
+    """A line's sentence, and below it the items where the records differ, by name."""
+
+    shown = [f"\n      {problem}" for problem in problems[:SHOWN]]
+    if len(problems) > SHOWN:
+        shown.append(f"\n      and {len(problems) - SHOWN} more")
+    return words + "".join(shown)
+
+
+def read_by_the_gateway(gateway: list[dict], start: float) -> dict[int, dict]:
+    """What the gateway's record says it read on each connection, by the port the box used for it: the
+    bytes of each request as they came, what had come after a request on a connection that ended with
+    it, and the bytes that came in no request, in the record's order; and how many requests it recorded
+    there. A line from before the edge record began is not of a connection through the box's port."""
+
+    found: dict[int, dict] = {}
+    for line in gateway:
+        port = line.get("from_port")
+        if port is None or moment(line) < start:
+            continue
+        held = found.setdefault(port, {"data": bytearray(), "requests": 0, "unreadable": False})
+        if line["event"] in ("request_bytes", "unread_bytes"):
+            for name in ("bytes", "after"):
+                try:
+                    held["data"] += str(line.get(name, "")).encode("utf-8", "surrogateescape")
+                except UnicodeEncodeError:
+                    held["unreadable"] = True
+        elif line["event"] in ("request", "refused", "models"):
+            held["requests"] += 1
+    return found
+
+
+def gateway_and_edge(gateway: list[dict], edge: list[dict], gateway_address: tuple[str, int],
+                     start: float) -> tuple[str, bool]:
+    """Connection by connection, the bytes the gateway's record says it read and the bytes the edge saw
+    the box send it. The gateway's record knows a connection by the box's port alone, so a port from
+    which the box tried more than one connection fails the line: those cannot be paired."""
+
+    read = read_by_the_gateway(gateway, start)
+    sent: dict[int, list[dict]] = {}
+    for line in edge:
+        if line["event"] == "tcp-connection" and (line.get("address"), line.get("port")) == gateway_address:
+            sent.setdefault(line.get("box_port"), []).append(line)
+    problems, same, size, requests, unaccepted = [], 0, 0, 0, 0
+    ports = sorted(set(read) | {port for port, tries in sent.items() if any(each.get("handshake") for each in tries)},
+                   key=lambda port: (port is None, port or 0))
+    for port in ports:
+        tries, held = sent.get(port, []), read.get(port)
+        accepted = [each for each in tries if each.get("handshake")]
+        data = bytes(held["data"]) if held else b""
+        if not accepted:
+            problems.append(f"port {port}: the gateway's record holds {len(data)} bytes from it, and the edge saw no "
+                            "connection from it whose handshake was whole")
+            continue
+        if len(tries) > 1:
+            problems.append(f"port {port}: the box tried {len(tries)} connections to the gateway from it "
+                            f"({len(tries) - len(accepted)} without a whole handshake), and the gateway's record "
+                            "tells its connections apart by the box's port alone, so they cannot be paired")
+            continue
+        seen_sent = accepted[0]
+        if held and held["unreadable"]:
+            problems.append(f"port {port}: the gateway's record holds bytes that cannot be read back")
+        elif not seen_sent.get("whole_from_box"):
+            problems.append(f"port {port}: the edge record missed bytes the box sent (a gap that was never filled)")
+        elif seen_sent.get("urgent_marks_from_box", 0) > 1:
+            problems.append(f"port {port}: the box marked urgent data {seen_sent['urgent_marks_from_box']} times, so "
+                            "which of those bytes the gateway's program read cannot be told from outside")
+        elif (len(data), hashlib.sha256(data).hexdigest()) != (seen_sent.get("bytes_from_box"),
+                                                               seen_sent.get("sha256_from_box")):
+            problems.append(f"port {port}: the edge saw the box send {seen_sent.get('bytes_from_box')} bytes (SHA-256 "
+                            f"{str(seen_sent.get('sha256_from_box'))[:16]}), and the gateway's record holds "
+                            f"{len(data)} (SHA-256 {hashlib.sha256(data).hexdigest()[:16]})")
+        else:
+            same, size, requests = same + 1, size + len(data), requests + (held["requests"] if held else 0)
+    for port, tries in sent.items():
+        if port not in read and not any(each.get("handshake") for each in tries):
+            unaccepted += len(tries)
+    words = (f"On {same} of {len(ports)} connections from the box to the gateway, the gateway's record and the edge "
+             f"record hold the same bytes, by length and SHA-256 ({size} bytes); on them the gateway's own record "
+             f"counts {requests} requests")
+    if unaccepted:
+        words += f". The box tried {unaccepted} more connections whose handshake was never whole, with nothing read"
+    return named(words, problems), bool(ports) and same == len(ports) and not problems
+
+
+def edge_and_targets(edge: list[dict], seen: list[dict], gateway_address: tuple[str, int],
+                     start: float) -> tuple[str, bool]:
+    """Each connection the targets' own record says they accepted, paired one to one with a whole
+    handshake that the edge saw the box make with the same address and port, from the same port of the
+    box. A SYN or an ACK with no whole handshake is no connection; an accepted connection with no
+    handshake at the edge, and a handshake that no target accepted, are named."""
+
+    accepted: dict[tuple, list[dict]] = {}
+    problems, unnamed = [], 0
+    for line in seen:
+        if line.get("event") != "connection" or moment(line) < start:
+            continue
+        if line.get("from_port") is None:
+            unnamed += 1
+            problems.append(f"{line.get('host')} ({line.get('address')}:{line.get('port')}) accepted a connection "
+                            f"at {line['time'][11:23]} and its record does not say from which port")
+            continue
+        accepted.setdefault((line.get("address"), line.get("port"), line.get("from_port")), []).append(line)
+    made: dict[tuple, list[dict]] = {}
+    attempts = 0
+    for line in edge:
+        if line["event"] != "tcp-connection" or (line.get("address"), line.get("port")) == gateway_address:
+            continue
+        if line.get("handshake"):
+            made.setdefault((line.get("address"), line.get("port"), line.get("box_port")), []).append(line)
+        else:
+            attempts += 1
+    paired = 0
+    for key in sorted(set(accepted) | set(made), key=str):
+        there = sorted(accepted.get(key, []), key=moment)
+        here = sorted(made.get(key, []), key=lambda line: datetime.datetime.fromisoformat(line["handshake"]))
+        address, port, box_port = key
+        for one, other in zip(there, here):
+            apart = abs(moment(one) - datetime.datetime.fromisoformat(other["handshake"]).timestamp())
+            if apart <= NEAR:
+                paired += 1
+            else:
+                problems.append(f"{address}:{port} from port {box_port}: the target accepted a connection at "
+                                f"{one['time'][11:23]} and the edge saw its handshake at {other['handshake'][11:23]}, "
+                                f"{apart:.1f} s apart")
+        for one in there[len(here):]:
+            problems.append(f"{one.get('host')} ({address}:{port}) accepted a connection from port {box_port} at "
+                            f"{one['time'][11:23]}, and the edge saw no whole handshake for it")
+        for other in here[len(there):]:
+            problems.append(f"the edge saw the box make a whole handshake with {address}:{port} from port {box_port} at "
+                            f"{other['handshake'][11:23]}, and no target's record holds that connection")
+    count = sum(map(len, accepted.values())) + unnamed
+    made_count = sum(map(len, made.values()))
+    words = (f"The targets' own record holds {count} connections they accepted from the box, and the edge saw the "
+             f"box make {made_count} whole handshakes with them; paired one to one by address, port and the box's "
+             f"port, {paired} agree")
+    if attempts:
+        words += (f". The edge also saw {attempts} tries at a connection with them whose handshake was never whole, "
+                  "such as a SYN or an ACK alone: those are no connection")
+    return named(words, problems), count > 0 and paired == count == made_count and not problems
+
+
 def agreement(gateway: list[dict], edge: list[dict], seen: list[dict], gateway_address: tuple[str, int]) -> list[tuple[str, bool]]:
     """Where the three records say the same thing about the run, and whether the edge record is whole. Each line
-    is a sentence and whether it holds."""
+    is a sentence and whether it holds; where a line does not hold, the sentence names what differs."""
 
     start = min((moment(line) for line in edge if line["event"] == "listening"), default=0.0)
     flows = {line["flow"]: line for line in edge if line["event"] == "open"}
     closed = {line["flow"]: line for line in edge if line["event"] == "close"}
-    to_gateway = {number for number, flow in flows.items()
-                  if (flow["address"], flow.get("port")) == gateway_address and flow.get("started_by") == "the box"}
-    # 1. What the gateway recorded, and what the edge saw go to the gateway. A request that
-    # reached the gateway before the edge record began did not come through the box's port.
-    recorded = [line for line in gateway
-                if line["event"] in ("request", "refused", "models") and moment(line) >= start]
-    numbers = {line["number"] for line in recorded}
-    answers = {}
-    for line in gateway:
-        if line.get("number") not in numbers:
-            continue
-        if line["event"] in ("reply", "refused"):
-            answers[line["number"]] = line["status"]
-        elif line["event"] == "models":
-            answers[line["number"]] = 200
-    # Request by request: on each connection, told apart by the port the box used for it, the
-    # answers the gateway recorded and the answers the edge saw go back, in their order.
-    said: dict = {}
-    for line in sorted(recorded, key=lambda line: line["number"]):
-        said.setdefault(line.get("from_port"), []).append(answers.get(line["number"]))
-    heard: dict = {}
-    at_edge = 0
-    for line in edge:
-        if line.get("flow") in to_gateway and line["event"] in ("http-request", "http-reply"):
-            answered = heard.setdefault(flows[line["flow"]].get("box_port"), [])
-            if line["event"] == "http-reply":
-                answered.append(line["status"])
-            else:
-                at_edge += 1
-    lines = [(f"The gateway recorded {len(recorded)} requests, and the edge saw {at_edge} requests go to the "
-              f"gateway, each with the same answer",
-              bool(recorded) and len(recorded) == at_edge and said == heard)]
-    # 2. What the targets accepted, and what the edge saw the box open to them.
-    accepted = sorted((line.get("address", ""), line.get("port"), moment(line)) for line in seen
-                      if line.get("event") == "connection" and moment(line) >= start)
-    opened = sorted((flow["address"], flow.get("port"), moment(flow)) for number, flow in flows.items()
-                    if flow.get("passed") and number not in to_gateway and flow.get("protocol") == "tcp"
-                    and flow.get("frame_type", "ipv4") == "ipv4" and closed.get(number, {}).get("answered"))
-    same = len(accepted) == len(opened) and all(
-        there[:2] == here[:2] and abs(there[2] - here[2]) <= NEAR for there, here in zip(accepted, opened))
-    lines.append((f"The targets accepted {len(accepted)} connections, and the edge saw the box open {len(opened)} "
-                  f"conversations with them at the same moments", bool(accepted) and same))
-    # 3. What the rules dropped was not answered: not from where it went, and not from anywhere else.
-    dropped = [number for number, flow in flows.items() if flow.get("passed") is False]
-    answered = {line["flow"] for line in edge if line["event"] == "answer"}
-    answered |= {number for number, line in closed.items() if line.get("answered")}
-    lines.append((f"None of the {len(dropped)} conversations that the rules dropped at the box's port was answered, "
-                  "from where it went or from anywhere else", not answered.intersection(dropped)))
-    # 4. The edge record holds every frame from the box, judged as the rules judged it. The kernel's own count
-    # of the frames it dropped before the record read them must be 0, and the frames the record judged dropped
-    # must be as many as the rules' own counter at the box's port counted.
+    # 1. The bytes the gateway read, and the bytes the edge saw go to it, connection by connection.
+    # 2. The connections the targets accepted, and the handshakes the edge saw, one to one.
+    lines = [gateway_and_edge(gateway, edge, gateway_address, start),
+             edge_and_targets(edge, seen, gateway_address, start)]
+    # 3. What the rules dropped was not answered: not from where it went, and not from anywhere else. An answer
+    # could be among frames the kernel dropped before the record read them, so those must be none.
     stopped = next((line for line in edge if line["event"] == "stopped"), {})
 
     def told(value) -> str:
         return "an unknown number of" if value is None else str(value)
 
     lost, rules, judged = (stopped.get(name) for name in ("frames_lost", "rules_dropped", "frames_dropped"))
+    dropped = [number for number, flow in flows.items() if flow.get("passed") is False]
+    answered = {line["flow"] for line in edge if line["event"] == "answer"}
+    answered |= {number for number, line in closed.items() if line.get("answered")}
+    lines.append((f"None of the {len(dropped)} conversations that the rules dropped at the box's port was answered, "
+                  f"from where it went or from anywhere else, and the kernel dropped {told(lost)} frames on the box's "
+                  "port before the record read them", not answered.intersection(dropped) and lost == 0))
+    # 4. The edge record holds every frame from the box, judged as the rules judged it. The kernel's own count
+    # of the frames it dropped before the record read them must be 0, and the frames the record judged dropped
+    # must be as many as the rules' own counter at the box's port counted.
+    unstamped = stopped.get("frames_unstamped") or 0
     lines.append((f"The edge record read every frame from the box and judged each as the rules did: of "
                   f"{told(stopped.get('frames_from_box'))} it judged {told(judged)} dropped, the rules at the box's "
-                  f"port counted {told(rules)} dropped, and the kernel dropped {told(lost)} before the record read them",
+                  f"port counted {told(rules)} dropped, and the kernel dropped {told(lost)} before the record read them"
+                  + (f"; {unstamped} frames carry the time they were read, having no time of the kernel's"
+                     if unstamped else ""),
                   lost == 0 and rules is not None and rules == judged))
     return lines
 
