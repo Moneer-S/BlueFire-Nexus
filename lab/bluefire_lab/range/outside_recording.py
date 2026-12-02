@@ -36,7 +36,8 @@ that comes first):
   step, an accepted SSH login or a program started in such a session, and it
   names the account of that login (`account`); or it comes from that host's
   address and is on a host that a program of that session named (`address`).
-  From there the chain goes on the same way, login by login.
+  From there the chain goes on the same way, login by login, each link from
+  the moment the chain reached its host.
 
 An event that only shares a step's time is counted apart and is never the
 step's. A step says how sure its tie is (`tied_by`): `address` when every
@@ -506,30 +507,33 @@ def through(
     """The login chain of one action: the hosts it went on through, and the (host, account) pairs it used.
 
     A host is on the chain when, from `start` to `end`, a login on it came
-    from an address of the attacker's host, or of a host already on the
-    chain. Each has where its login came from (`from`), and the hosts that the
-    command lines of its session name (`to`).
+    from an address of the attacker's host, or, once a host was on the
+    chain, from that host's address. Each has where its login came from
+    (`from`), when the chain first reached it (`since_ns`), and the hosts that
+    the command lines of its session name (`to`). A login that came from a
+    host before the chain reached that host is not the chain's.
     """
 
     inside = found[bisect.bisect_left(times, start) : bisect.bisect_right(times, end)]
     hops, accounts = [], set()
-    reached, waiting = {attacker}, [attacker]
+    reached, waiting = {attacker: start}, [attacker]
     while waiting:
         origin = waiting.pop(0)
-        own = set(addresses.get(origin, ()))
-        logged: dict[str, list[tuple[str, str]]] = {}
-        for _, host, client, account, command in inside:
-            if client in own and host not in reached:
-                logged.setdefault(host, []).append((account, command))
+        own, since = set(addresses.get(origin, ())), reached[origin]
+        logged: dict[str, list[tuple[float, str, str]]] = {}
+        for when, host, client, account, command in inside:
+            if client in own and host not in reached and when >= since:
+                logged.setdefault(host, []).append((when, account, command))
         for host, entries in logged.items():
-            reached.add(host)
+            reached[host] = entries[0][0]
             waiting.append(host)
-            accounts |= {(host, account) for account, _ in entries if account}
-            commands = [command for _, command in entries if command]
+            accounts |= {(host, account) for _, account, _ in entries if account}
+            commands = [command for _, _, command in entries if command]
             hops.append(
                 {
                     "host": host,
                     "from": origin,
+                    "since_ns": int(entries[0][0] * 1e9),
                     "to": [
                         other
                         for other, pattern in names.items()
@@ -1275,7 +1279,7 @@ def notes(
         "(address). Or it rests on a login chain that starts there: it names the account of a login that "
         "came from that address during the step (account), or it comes from the address of the host of "
         "such a login and is on a host that a program of that login named (address), and so on from login "
-        "to login. A step's tied_by is address when every event of it shows the box's own address, session "
+        "to login, each link from the moment the chain reached its host. A step's tied_by is address when every event of it shows the box's own address, session "
         "when some rest on the login chain, and moment when events only share its time: those are counted "
         "in the step's basis and are not in the recording.",
         "Whether a step took effect is not known, because nothing checked it: every step happened "

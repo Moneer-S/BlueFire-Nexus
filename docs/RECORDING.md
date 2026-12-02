@@ -288,8 +288,11 @@ address. A login chain starts there: on a host where a login from that address
 is on record during the step, an event that names the account of that login is
 tied by `account`, and an event that comes from that host's address, on a host
 that a program of that login named, by `address`; and so on from login to
-login. An event that only shares a step's time is counted in the step's
-`visibility.basis` and is not in the recording.
+login. Each link counts from the moment the chain reached its host: a login
+that came from a host before the chain reached it is not the chain's, and
+nothing on a host before then is tied through it. An event that only shares a
+step's time is counted in the step's `visibility.basis` and is not in the
+recording.
 
 **What happened is not known, so the scores count actions.** Nothing checked
 whether an action took effect, so every such step has `happened.answer`

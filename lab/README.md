@@ -1892,9 +1892,10 @@ bluefire-lab range outside <run folder> --gateway gateway.jsonl --edge edge.json
   line names that address; or it rests on a login chain that starts there. A
   host is on the chain when an SSH login on it, or a program started in an SSH
   session on it, came from that address during the step, and then from a host
-  already on the chain. On such a host a line that names the login's account
-  is the step's, and so is an event from that host's address on a host that a
-  command line of the login names. An event that only shares the step's time
+  already on the chain, after the chain reached it. On such a host, from that
+  moment, a line that names the login's account is the step's, and so is an
+  event from that host's address on a host that a command line of the login
+  names. An event that only shares the step's time
   is counted apart and is never the step's.
 - **The defenses judge the steps** as they judge the engine's own: the scorer
   takes the actions in place of the path's steps, and nothing from the spec's

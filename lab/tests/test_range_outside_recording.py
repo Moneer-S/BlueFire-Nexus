@@ -384,6 +384,32 @@ def test_an_account_ties_a_line_only_to_an_action_whose_own_login_used_it(tmp_pa
     assert made["score"]["reached"] == 2
 
 
+def test_a_login_from_a_host_before_the_chain_reached_that_host_is_not_the_chains(tmp_path: Path) -> None:
+    # During the second action, before the box's login on web, a login on build came from web's address
+    # as ci. The chain reached web only afterwards, so that login is not the action's.
+    earlier = line(
+        "build",
+        T0 + 4.15,
+        "/var/log/auth.log",
+        "sshd[19]: Accepted publickey for ci from 10.9.1.2 port 5005 ssh2",
+        data={"srcip": "10.9.1.2", "dstuser": "ci"},
+    )
+    folder, gateway, edge = outside_run(tmp_path, more=[earlier])
+
+    assert outside_recording.main(folder, gateway, edge, "stand-in") == 0
+    made = json.loads((folder / outside_recording.FILE).read_text(encoding="utf-8"))
+    judged = json.loads((folder / outside_recording.ACTIONS_FILE).read_text(encoding="utf-8"))
+
+    second = judged["actions"][1]
+    assert second["accounts"] == [["build", "deploy"], ["web", "release-manager"]]
+    assert [(hop["host"], hop["from"]) for hop in second["through"]] == [
+        ("web", "attacker"),
+        ("build", "web"),
+    ]
+    assert not [event for event in made["events"] if "for ci from" in event.get("text", "")]
+    assert (made["steps"][1]["tied_by"], made["steps"][1]["visibility"]["events"]) == ("session", 6)
+
+
 def test_the_score_counts_the_actions_that_reached_the_range_and_not_steps_that_took_effect(
     tmp_path: Path,
 ) -> None:

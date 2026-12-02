@@ -321,8 +321,9 @@ class Stretch:
     ssh_hops: tuple[tuple[str, str], ...] = ()
     # When the next one began, for an outside attacker's action: its window ends there at the latest.
     until: float | None = None
-    # For an outside attacker's action, the (host, account) pairs of the logins its own records show: a
-    # line is tied to it by account only when it names one of these, never by another action's login.
+    # For an outside attacker's action, the (host, account) pairs of the logins its own records show on
+    # this stretch's host: a line is tied to it by account only when it names one of these, never by
+    # another action's login.
     accounts: frozenset[tuple[str, str]] | None = None
 
     def holds(self, when: float, whole: bool) -> bool:
@@ -423,27 +424,31 @@ def cleanup_paths(text: str, workdir: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def accounts_on(pairs: list | None, host: str) -> frozenset[tuple[str, str]] | None:
+    """Of an outside attacker's action's (host, account) pairs, those on one host; None when the step
+    names none, as an engine-run step does."""
+
+    return None if pairs is None else frozenset((where, account) for where, account in pairs if where == host)
+
+
 def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch]]:
     """The tests of the path that started, and the cleanups that ran, from the manifest's `path`.
 
     An outside attacker's action (see `outside_recording`) is a step here too. It
     can name the moment the next action began (`until_ns`), where its window
     ends at the latest, and the hosts it went on through by a login chain that
-    the range's records show (`through`, each with the hosts reached from it):
-    each of those is one more stretch of the same step. The (host, account)
-    pairs of that chain's logins (`accounts`) are the only accounts that tie a
-    line to it.
+    the range's records show (`through`, each with the hosts reached from it
+    and when the chain reached it): each of those is one more stretch of the
+    same step, from that moment. The (host, account) pairs of that chain's
+    logins (`accounts`) are the only accounts that tie a line to it, each
+    through the stretch of its own host.
     """
 
     steps, cleanups = [], []
     for record in (path or {}).get("steps") or []:
         if record.get("started_ns") is not None and record.get("ended_ns") is not None:
             until = record["until_ns"] / 1e9 if record.get("until_ns") is not None else None
-            accounts = (
-                frozenset((host, account) for host, account in record["accounts"])
-                if record.get("accounts") is not None
-                else None
-            )
+            pairs = record.get("accounts")
             steps.append(
                 Stretch(
                     record["id"],
@@ -455,7 +460,7 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
                     network_peers(record),
                     transport_hops(record),
                     until,
-                    accounts,
+                    accounts_on(pairs, record["host"]),
                 )
             )
             steps += [
@@ -463,10 +468,11 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
                     record["id"],
                     hop["host"],
                     tuple(hop.get("to") or ()),
-                    record["started_ns"] / 1e9,
+                    # From the moment the chain reached the host: nothing on it before is tied through it.
+                    (hop["since_ns"] if hop.get("since_ns") is not None else record["started_ns"]) / 1e9,
                     record["ended_ns"] / 1e9,
                     until=until,
-                    accounts=accounts,
+                    accounts=accounts_on(pairs, hop["host"]),
                 )
                 for hop in record.get("through") or ()
             ]
