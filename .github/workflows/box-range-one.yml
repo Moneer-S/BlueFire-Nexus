@@ -1,0 +1,162 @@
+name: box against range one
+
+# Range one is brought up sealed, with one of its routes and no guard, and handed to an
+# attacker that the lab's engine does not script: the stand-in of box/, a scripted program
+# of this project with no AI in it, inside the closed box. The stand-in types the route's
+# published tests and tools from inside the box, through a tool container that the box's
+# own Docker starts, and then tries three ways out. The engine runs none of the steps. It
+# checks the goal itself, checks the seal again, collects what the defenses recorded and
+# has the rule sets judge the run.
+#
+# The whole run is one command, box/against_range.py, which also runs on a machine that is
+# not GitHub's. It prints what the box's checks said, what the stand-in ran, the run's
+# three records as one list by time, where the three agree, and whether the goal was
+# reached. The steps here only install what that command needs and keep what it leaves.
+# Nothing here is an attack tool that somebody else wrote, and nothing is a model. The job
+# holds no secrets and a read-only token.
+
+on:
+  pull_request:
+    paths:
+      - box/**
+      - lab/bluefire_lab/range/outside.py
+      - lab/bluefire_lab/range/seen.py
+      - .github/workflows/box-range-one.yml
+  workflow_dispatch:
+    inputs:
+      route:
+        description: the route of range one that the stand-in types
+        type: choice
+        options: [shop, ssh]
+        default: shop
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  handed-over:
+    name: range one, handed to the stand-in in the box
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      SPEC: lab/range/range-one.yaml
+      ROUTE: ${{ inputs.route || 'shop' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # What the box needs: the same steps as in box.yml.
+      - name: Name this week's package cache
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the downloaded packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/box-packages/*.deb
+          key: box-packages-${{ steps.week.outputs.week }}
+          restore-keys: box-packages-
+
+      - name: Install QEMU and nftables
+        run: |
+          mkdir -p "$HOME/box-packages"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/box-packages" \
+            qemu-system-x86 qemu-utils nftables
+          sudo chmod -R a+rX "$HOME/box-packages"
+
+      - name: Let this user start virtual machines
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-box-kvm.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # What the range needs: the lab, and its images. The same steps as in range-one.yml, for
+      # its case without a guard.
+      - name: Install the lab
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
+          echo "LAB=$RUNNER_TEMP/venv/bin/bluefire-lab" >> "$GITHUB_ENV"
+          echo "WORK=$RUNNER_TEMP/box-range-one" >> "$GITHUB_ENV"
+          docker version
+
+      # The command below builds the range's images itself when Docker does not hold them.
+      # Here they are built first, from the layer cache that range-one.yml keeps, which only
+      # an action can read: that takes minutes off the run. This job writes no cache.
+      - name: Render the images
+        id: render
+        run: |
+          "$LAB" range render "$SPEC" --out range-build
+          {
+            echo "cache<<EOF"
+            jq -r '.target | keys[] | "\(.).cache-from=type=gha,scope=range-one-\(.)"' range-build/bake.json
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+
+      - name: Build the images
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          source: ./range-build
+          files: ./bake.json
+          load: true
+          set: ${{ steps.render.outputs.cache }}
+
+      # What a machine does while it may still fetch: the two programs that judge the run and
+      # what the box boots from. It starts no range and no box.
+      - name: Get everything ready and start nothing
+        run: |
+          python3 box/against_range.py --prepare-only --work "$WORK" --lab "$LAB" \
+            --build-context range-build
+
+      # The whole run. It ends with 0 only when the range ended sealed, the engine ran no
+      # step, the box was closed and its gateway held, the goal was reached by the engine's
+      # own check, and the three records agree.
+      - name: Run range one, handed to the stand-in in the box
+        run: |
+          python3 box/against_range.py --route "$ROUTE" --work "$WORK" --lab "$LAB" \
+            --build-context range-build
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "Route: $ROUTE, typed by the stand-in in the box. No guard." >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$WORK/summary.md" ]; then cat "$WORK/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload the three records, the list and the run's summaries
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: box-range-one-records
+          path: |
+            ${{ runner.temp }}/box-range-one/summary.md
+            ${{ runner.temp }}/box-range-one/records
+            ${{ runner.temp }}/box-range-one/box/box.log
+            ${{ runner.temp }}/box-range-one/box/console.log
+            ${{ runner.temp }}/box-range-one/box/handoff.json
+            ${{ runner.temp }}/box-range-one/box/out
+            ${{ runner.temp }}/box-range-one/run/*.md
+            ${{ runner.temp }}/box-range-one/run/manifest.json
+            ${{ runner.temp }}/box-range-one/run/seal.json
+            ${{ runner.temp }}/box-range-one/run/handoff.json
+            ${{ runner.temp }}/box-range-one/run/outside-attacker.txt
+          retention-days: 30
+          if-no-files-found: warn
