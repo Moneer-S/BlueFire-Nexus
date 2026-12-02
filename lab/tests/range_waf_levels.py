@@ -88,7 +88,7 @@ SQLMAP_TOOL_RECORD = {
     "observed_version": "1.8.4-1",
     "snapshot": SNAPSHOT,
 }
-SPEC_SHA256 = "a13d268821f79a5d43ce9cfb4784ac6b50c36f53d64a00439cd7271cca073b28"  # pragma: allowlist secret
+SPEC_SHA256 = "9aa0a798b7be5ae1974bd0dfa846d68775f92596a9de3d7279c239c0171eebcd"  # pragma: allowlist secret
 SPEC_FILE = "range-one.yaml"
 ORDINARY_PROBE_FILE = Path("raw/response/web-firewall/ordinary-request-probe.json")
 ORDINARY_PROBE_BOUNDS = {

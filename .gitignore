@@ -74,6 +74,8 @@ frontend/*.tsbuildinfo
 
 # Archives and temp files
 *.tar.gz
+# One archive is tracked: a publisher's rule set, kept unchanged (lab/rules/et-open/SOURCE.md)
+!lab/rules/et-open/emerging.rules.tar.gz
 *.zip
 *.rar
 *.7z
