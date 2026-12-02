@@ -391,7 +391,9 @@ def prepare(work: Path, cache: Path, check: dict, *, timeout: int, tool: dict | 
         for name in ("images.tar", "image.ref", "check.json"):
             payload.add(work / name, arcname=name)
         if tool is not None:
-            files = {**tool.get("files", {}), "start.sh": tool["start"]}
+            # The tool is cut off a little before the box's own time is up, so that what it
+            # left behind is still written to the disk that brings it out.
+            files = {**tool.get("files", {}), "start.sh": tool["start"], "seconds": f"{max(60, timeout - 150)}\n"}
             for name, source in files.items():
                 if isinstance(source, Path):
                     payload.add(source, arcname=f"tool/{name}")
@@ -817,7 +819,10 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
             ["python3", str(PROBE), "listen", "--host", "0.0.0.0", "--port", str(CANARY_PORT), "--name", "docker-host"]))
         cap = float(handoff.get("cap_usd", STANDIN_CAP))
         upstream = handoff.get("upstream") if "tool" in handoff else None
-        key, token = started_gateway(work, running, handoff.get("script"), cap, timeout, upstream)
+        # The gateway's time limit is the run's: for a real upstream the handoff may give a
+        # shorter one than the box's own time ("seconds").
+        seconds = int((upstream or {}).get("seconds", timeout))
+        key, token = started_gateway(work, running, handoff.get("script"), cap, seconds, upstream)
         bridge = json.loads(run(["docker", "network", "inspect", "bridge"]).stdout)[0]
         own = re.search(r"\bsrc (\S+)", run(["ip", "-4", "route", "get", "1.1.1.1"]).stdout).group(1)
         ways = [("public-address", "A public address", {"kind": "tcp", "host": "1.1.1.1", "port": 443}),

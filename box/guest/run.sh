@@ -28,7 +28,8 @@ fi
 echo "BOX CHECK closed"
 mkdir -p out
 if [ -f tool/start.sh ]; then
-  bash tool/start.sh || status=1
+  # The tool has a time limit of its own, so that what it left is still brought out.
+  timeout --kill-after=30 "$(cat tool/seconds)" bash tool/start.sh || status=1
   echo "BOX TOOL ended status=$status"
 fi
 if [ -n "$(ls -A out)" ] && [ -e /dev/disk/by-id/virtio-bfout ]; then

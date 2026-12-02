@@ -251,9 +251,10 @@ it in the handoff file: its images, its files, and its start script. The box
 adds two files for the script to read: `box.env`, with the gateway's address,
 the run's throwaway token and the names of the models, and `hosts`, the scope
 as addresses and names. Whatever the tool leaves in the folder `out` comes
-back to the hosting machine on a third disk when the box powers off. That
-archive was written inside the box, so only plain files that stay inside the
-folder are taken from it.
+back to the hosting machine on a third disk when the box powers off. The tool
+is cut off a little before the box's own time is up, so that there is always
+time for that. The archive was written inside the box, so only plain files
+that stay inside the folder are taken from it.
 
 The stand-in is this project's own, and so are the images its lab builds for
 a range. An attack tool that somebody else wrote is another matter: `box.py`
