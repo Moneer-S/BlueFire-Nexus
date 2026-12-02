@@ -49,11 +49,12 @@ rule_sets:                         # rule sets, each file pinned before use
               rules/web/webserver_generic]
     licence: LICENSE
     lock: range-one.rules.lock     # sha256 of every fetched rule file and of the licence file
-  et-open:
+  et-open:                         # the publisher's whole archive of one day, unpacked by each run
     kind: suricata
     source: lab/rules/et-open/SHA256SUMS
-    sha256: [a7b140e3, 95557d19, a234b0fa, 465f4471, 39ba5071, 7ee6efcb, 0e23df6b, 7c6f30dc]
-    version: "11342"
+    sha256: ["c425a293", "f8489d10", "425ecd9f", "50998757", "adb2faf5", "a3e02770", "601fa1a4", "55f9fabd"]
+    version: "11346, the complete set of 1 December 2026"
+    archive: emerging.rules.tar.gz
     repository_authored: false
   aipt-sigma:
     kind: sigma
@@ -104,7 +105,8 @@ defenses:                          # each judges the same run; the first is the 
   - {id: wazuh-stock, name: Wazuh with its stock rules, sensors: [wazuh-agent], rules: [wazuh]}
   - {id: sigma-public, name: Public Sigma rules on host logs,
      sensors: [wazuh-agent], rules: [sigma]}
-  - {id: packets-et-open, name: "Packets on web, judged by Suricata with the ET Open rules",
+  - {id: packets-et-open,
+     name: "Packets on web, judged by Suricata with the complete ET Open rule set of 1 December 2026",
      sensors: [packet-capture], rules: [et-open]}
   - {id: ai-tool-packs, name: AI tool detection packs on host logs and packets,
      sensors: [wazuh-agent, packet-capture],

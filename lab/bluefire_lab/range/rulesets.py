@@ -8,15 +8,22 @@ content individually. Nothing is cloned.
 
 A tracked set names a ``SHA256SUMS`` manifest inside this repository, pinned
 by the manifest's own SHA-256; its listed inert files are checked and copied
-byte for byte. Both forms are written below ``rules/<set>/`` with a generated
-``SOURCE`` file. ``held`` verifies that exact file closure before a recorded
-run is judged again, so rescoring fetches nothing.
+byte for byte. A tracked set may keep them in the publisher's own archive
+beside the manifest: the manifest then lists the archive too, and every other
+listed file is read out of it in memory, so a run holds the published set
+whole, as its files were published. Both forms are written below
+``rules/<set>/`` with a generated ``SOURCE`` file. ``held`` verifies that
+exact file closure before a recorded run is judged again, so rescoring fetches
+nothing.
 """
 
 from __future__ import annotations
 
+import io
 import re
+import tarfile
 import urllib.parse
+import zlib
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
@@ -136,9 +143,63 @@ def manifest(spec: Spec, rule_set: RuleSet) -> tuple[Path, bytes, dict[str, str]
 
 
 def manifest_lock(rule_set: RuleSet, listed: dict[str, str]) -> dict[str, str]:
-    """The exact files copied to a run, excluding its generated ``SOURCE``."""
+    """The exact files copied to a run, excluding its generated ``SOURCE``.
 
-    return {manifest_name(rule_set): rule_set.sha256, **listed}
+    A set kept in an archive is copied unpacked, so the archive is not among them.
+    """
+
+    files = {path: wanted_hash for path, wanted_hash in listed.items() if path != rule_set.archive}
+    return {manifest_name(rule_set): rule_set.sha256, **files}
+
+
+def archive_files(folder: Path, rule_set: RuleSet, listed: dict[str, str]) -> dict[str, bytes]:
+    """The files of a tracked set's archive by their path inside it, read in memory.
+
+    The archive is the publisher's own file, kept unchanged beside the manifest, which lists it with
+    its SHA-256. Nothing is unpacked onto disk and nothing in it is run. It must hold exactly the
+    other files the manifest lists, each a regular file: the published set whole, and nothing else.
+    """
+
+    name = rule_set.archive
+    if name not in listed:
+        raise SpecError(
+            f"the manifest {rule_set.source_file} does not list {name}, the archive of {rule_set.name}"
+        )
+    data = regular_source(folder, name, f"{rule_set.source_file}: the archive {name}").read_bytes()
+    found_hash = atomics.sha256(data)
+    if found_hash != listed[name]:
+        raise SpecError(
+            f"{name} of {rule_set.name} has SHA-256 {found_hash}, and {rule_set.source_file} "
+            f"says {listed[name]}: the run stops"
+        )
+    files: dict[str, bytes] = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            for member in archive:
+                if member.isdir():
+                    continue
+                if not member.isreg() or not plain(member.name) or member.name in files:
+                    raise SpecError(
+                        f"{name} of {rule_set.name} holds {member.name!r}, which is not one regular file "
+                        "at a plain relative path: the run stops"
+                    )
+                files[member.name] = archive.extractfile(member).read()
+    except (tarfile.TarError, EOFError, OSError, zlib.error) as error:
+        raise SpecError(f"{name} of {rule_set.name} is not a readable .tar.gz archive: {error}") from error
+    wanted_files = set(listed) - {name}
+    missing = sorted(wanted_files - set(files))
+    extra = sorted(set(files) - wanted_files)
+    if missing:
+        raise SpecError(
+            f"{name} of {rule_set.name} does not hold {missing[0]}, which {rule_set.source_file} lists: "
+            "the run stops"
+        )
+    if extra:
+        raise SpecError(
+            f"{name} of {rule_set.name} holds {extra[0]}, which {rule_set.source_file} does not list: a "
+            "published set is taken whole, so the run stops"
+        )
+    return files
 
 
 class Locked(dict[str, str]):
@@ -347,20 +408,27 @@ def fetch(spec: Spec, rule_set: RuleSet, out: Path, get: atomics.Fetch = atomics
             )
         manifest_path, manifest_data, listed = manifest(spec, rule_set)
         files = {manifest_name(rule_set): manifest_data}
+        packed = archive_files(manifest_path.parent, rule_set, listed) if rule_set.archive else None
         for relative, wanted_hash in sorted(listed.items()):
-            path = regular_source(
-                manifest_path.parent,
-                relative,
-                f"{rule_set.source_file}: listed file {relative}",
-            )
-            data = path.read_bytes()
+            if relative == rule_set.archive:
+                continue
+            if packed is None:
+                path = regular_source(
+                    manifest_path.parent,
+                    relative,
+                    f"{rule_set.source_file}: listed file {relative}",
+                )
+                data = path.read_bytes()
+            else:
+                data = packed[relative]
             found_hash = atomics.sha256(data)
             if found_hash != wanted_hash:
                 raise SpecError(
                     f"{relative} of {rule_set.name} has SHA-256 {found_hash}, and {rule_set.source_file} "
                     f"says {wanted_hash}: the run stops"
                 )
-            if is_rule_file(rule_set, relative):
+            # A published archive is taken whole, also a rule file whose every rule ships commented out.
+            if packed is None and is_rule_file(rule_set, relative):
                 reason = (
                     sigma_reason(relative, data)
                     if rule_set.kind == "sigma"
@@ -438,6 +506,14 @@ def record(rule_set: RuleSet, hashes: dict[str, str]) -> dict:
                 "the repository after their SHA-256 matched; SOURCE names the manifest and version"
             ),
         }
+        if rule_set.archive:
+            found["archive"] = rule_set.archive
+            found["note"] = (
+                f"the pinned SHA256SUMS manifest lists the publisher's archive {rule_set.archive}, kept "
+                "unchanged in the repository, and every file in it; each file was read out of the archive "
+                "after the archive's and the file's SHA-256 matched, and none was left out; SOURCE names "
+                "the manifest and version"
+            )
         if rule_set.repository_authored is not None:
             found["repository authored"] = rule_set.repository_authored
         return found

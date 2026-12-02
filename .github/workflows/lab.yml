@@ -57,8 +57,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # -I leaves binary files out: a kept archive or packet capture holds no sentence, and its
+      # bytes can spell the dash by chance.
       - name: No em dash in what the lab writes
-        run: if grep -rn --exclude-dir=fixtures $'\xe2\x80\x94' lab; then echo "write the sentence without the em dash"; exit 1; fi
+        run: if grep -rnI --exclude-dir=fixtures $'\xe2\x80\x94' lab; then echo "write the sentence without the em dash"; exit 1; fi
 
       # The rule engine too, so that the tests of the lab's own rules evaluate them as a run does.
       - name: Install

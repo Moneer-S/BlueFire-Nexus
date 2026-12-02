@@ -838,8 +838,9 @@ uploaded them to the stand-in internet: the goal, "build's signing secret
 reaches inet", was reached 11:57.8 into the run, 10 min 53 s after Wazuh's
 first alert. The tuned ordered rule also alerted, at 11:46.8, after joining
 evidence from s06, s07 and s08. Public Sigma, ET Open and the combined AI-tool
-packs raised no counting alert. None of the five defenses stopped the path,
-and none raised a false alert on the ordinary work beside it
+packs raised no counting alert; for ET Open, this run judged with 8 of its rule
+files (1,553 rules), not with the complete set. None of the five defenses
+stopped the path, and none raised a false alert on the ordinary work beside it
 ([CI run 46056792800](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46056792800)).
 
 Watch this run in the app: start it with [`docker compose up app`](INSTALLATION.md#look-at-the-current-source-with-docker), open the address it prints, then **Runs**, where it is listed first. Or open `docs/live-view/attack-path.html` from a clone in any browser, with nothing installed: double-click it, or drag it onto a browser window.
