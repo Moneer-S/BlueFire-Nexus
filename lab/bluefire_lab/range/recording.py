@@ -77,6 +77,8 @@ COUNTING = ("high", "critical")
 # The level the format's counting words start at: a score at another level cannot be written in them.
 FORMAT_LEVEL = min(low for low, _, word in WORDS if word in COUNTING)
 RULES_LOADED = re.compile(r"Total rules enabled: '([0-9]+)'")
+# The folder under the manager's logs where it keeps the logs of its own that it moved at midnight.
+ROTATED_LOGS = "wazuh"
 KINDS = {"creation": "file created", "change": "file changed", "deletion": "file deleted"}
 DATABASE_LINE = "database error log line"
 # Only these response components may positively prove that an executed step was blocked.
@@ -160,11 +162,26 @@ def run_times(folder: Path, manifest: dict | None = None) -> tuple[str, str]:
 
 
 def rules_loaded(folder: Path, manager: str) -> int:
-    log = folder / "raw" / "hosts" / manager / "var" / "ossec" / "logs" / "ossec.log"
-    found = RULES_LOADED.findall(log.read_text(encoding="utf-8", errors="replace")) if log.is_file() else []
-    if not found:
-        raise ValueError("the manager's ossec.log does not say how many rules it loaded")
-    return int(found[-1])
+    """How many rules the manager said it loaded, from its own log as the run copied it out.
+
+    The manager says so once, when it starts. At midnight UTC it moves its log
+    to logs/wazuh/<year>/<month>/ossec-<day>.log, gzips it and starts a new
+    one, so for a run that crossed midnight the line is in the log it moved.
+    """
+
+    logs = folder / "raw" / "hosts" / manager / "var" / "ossec" / "logs"
+    moved = sorted((logs / ROTATED_LOGS).rglob("ossec-*.log*"), reverse=True)
+    for log in (logs / "ossec.log", *moved):
+        if not log.is_file():
+            continue
+        opener = gzip.open if log.suffix == ".gz" else open
+        with opener(log, "rt", encoding="utf-8", errors="replace") as source:
+            found = RULES_LOADED.findall(source.read())
+        if found:
+            return int(found[-1])
+    raise ValueError(
+        "neither the manager's ossec.log nor a log it moved at midnight says how many rules it loaded"
+    )
 
 
 def installed(folder: Path, hosts: list[str], package: str) -> str | None:

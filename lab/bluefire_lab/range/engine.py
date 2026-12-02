@@ -3316,6 +3316,9 @@ class Run:
                 "/var/ossec/logs/archives",
                 "/var/ossec/logs/alerts",
                 wazuh.OSSEC_LOG,
+                # Where the manager moves its own log at midnight UTC: a run that crosses midnight has
+                # the manager's start, with the number of rules it loaded, there and not in ossec.log.
+                f"/var/ossec/logs/{range_recording.ROTATED_LOGS}",
                 "/var/ossec/logs/active-responses.log",
                 "/var/ossec/var/run",
                 build.OSSEC_CONF,

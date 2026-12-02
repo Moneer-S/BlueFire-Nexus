@@ -662,6 +662,31 @@ def test_the_recording_holds_the_network_the_steps_their_events_and_the_race(tmp
     assert made["score"]["false_alerts"] == 0
 
 
+def test_a_run_that_crossed_midnight_reads_its_rule_count_from_the_log_the_manager_moved(
+    tmp_path: Path,
+) -> None:
+    folder = small_run(tmp_path)
+    logs = folder / "raw" / "hosts" / "manager" / "var" / "ossec" / "logs"
+    started = (logs / "ossec.log").read_text()
+    # At midnight UTC the manager moves its log away, gzips it and starts a new one with this line alone.
+    (logs / "ossec.log").write_text(
+        "2026/11/02 00:00:10 wazuh-monitord: INFO: Starting new log after rotation.\n"
+    )
+
+    assert engine.rescore(folder) == 1
+    error = json.loads((folder / "manifest.json").read_text())["recording"]["error"]
+    assert "says how many rules it loaded" in error
+
+    moved = logs / "wazuh" / "2026" / "Nov" / "ossec-01.log.gz"
+    moved.parent.mkdir(parents=True)
+    with gzip.open(moved, "wt", encoding="utf-8") as target:
+        target.write(started)
+    scored(folder)
+
+    made = json.loads((folder / recording.FILE).read_text())
+    assert made["network"]["detectors"][0]["rules"] == 100
+
+
 def test_named_recording_uses_only_the_selected_routes_ordered_step_ids() -> None:
     spec = {
         "path": {
