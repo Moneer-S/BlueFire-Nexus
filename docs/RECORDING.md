@@ -291,22 +291,38 @@ that a program of that login named, by `address`; and so on from login to
 login. An event that only shares a step's time is counted in the step's
 `visibility.basis` and is not in the recording.
 
-**What happened is not known.** Nothing checked whether an action took
-effect, so every such step has `happened.answer` `inconclusive`, and its
-`basis` says what the records hold: how what came back to the model began, how
-many of the conversations it opened the box's port dropped, how many that
-passed got no answer, and how many of its HTTP requests were answered 403. By
-the rules under [A step](#a-step) its `outcome` is `alerted`, `seen` or
-`inconclusive`, never `unseen`, and the `score`'s counts of steps that took
-effect are zero. `score.goal_reached` is the engine's own check of the range
+**What happened is not known, so the scores count actions.** Nothing checked
+whether an action took effect, so every such step has `happened.answer`
+`inconclusive`, and its `basis` says what the records hold: how what came back
+to the model began, how many of the conversations it opened the box's port
+dropped, how many that passed got no answer, and how many of its HTTP requests
+were answered 403. What is known of an action is whether it **reached the
+network**: its `tied_by` is `address` or `session`, which is to say that the
+network's records hold something of it. Such a step is `alerted`, `seen`, or,
+in the view of a defense whose own sensors recorded nothing of it, `unseen`
+(see the rules under [A step](#a-step)). A step that reached nothing is
+`inconclusive`.
+
+The `score`, the top level's and each defense's, then says `"counts":
+"actions"`: its `alerted`, `seen` and `unseen` are counted over the steps of
+role `test` that reached the network, and `reached` says how many those are.
+The steps that reached nothing are not counted: `steps` less `reached` is
+their number, and a note says it. `took_effect` stays what it is everywhere,
+the number of steps whose `happened.answer` is `took effect`, so here it is 0:
+a reader words such a score by `reached` ("alerted on 1 of 11 actions"), never
+by `took_effect`. `score.goal_reached` is the engine's own check of the range
 after the attacker had ended. The lab marks no step of such a recording
 `stopped`: with no check of an action's effect it cannot show that a guard
 stopped one, and what a guard refused shows in the step's `edge` and `basis`.
 
-**No times are compared.** The steps' times are the gateway's and the events'
-and alerts' the range's own, and nothing in the recording shows that the two
-clocks agree. So `source.setup.time_comparison` is `unverified`, and no score
-holds `first_alert_seconds` or `goal_seconds`.
+**No times are compared.** The steps' times are the gateway's, and the events'
+and alerts' the range's own. A range run whose steps the engine runs checks
+its clocks by the program starts that carry the engine's tag for a step, which
+ties them to the step without their time: each must fall inside the step's
+times. An attacker's own programs carry no tag, and every tie of such a
+recording uses the step's time already, so that check has nothing to place.
+So `source.setup.time_comparison` is `unverified`, and no score holds
+`first_alert_seconds` or `goal_seconds`.
 
 **`stages`** are computed from where the attacker acted. A step's `host` is
 the deepest host its records reach: the host at the end of its login chain, or
@@ -413,12 +429,13 @@ no race.
 2. `no effect`: `happened.answer` is `attempted without effect` or `not attempted`.
 3. `alerted`: `visibility.answer` is `alert`: a pinned rule in the defense that counts as an alert matched an event of the step.
 4. `seen`: `visibility.answer` is `telemetry only`: a sensor recorded the step, and no pinned rule in the defense that counts as an alert matched it.
-5. `unseen`: `happened.answer` is `took effect` and `visibility.answer` is `no telemetry`.
+5. `unseen`: `visibility.answer` is `no telemetry`, and `happened.answer` is `took effect` or the step is an attacker's own action that reached the network (it has `agent`, and its `tied_by` is `address` or `session`: see [A run that nobody scripted](#a-run-that-nobody-scripted)).
 6. `inconclusive`: anything else, for example `happened.answer` `inconclusive` with `visibility.answer` `no telemetry`, or `visibility.answer` `inconclusive`.
 
 A step whose `happened.answer` is `inconclusive` is scored by what the sensors
 saw: `alerted` or `seen`, or else `inconclusive`. It is never `unseen`, which
-needs the step to have taken effect. `outcome_with_lab_rules` follows the same
+needs the step to have taken effect, or, for an attacker's own action, to have
+reached the network. `outcome_with_lab_rules` follows the same
 rules, with an alert of an ad hoc lab rule counted as an alert too.
 
 ## An event
@@ -528,9 +545,11 @@ alert.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
+| `counts` | string | Optional. What `alerted`, `seen` and `unseen` count. Absent: the steps that took effect. `actions`, the only value: the attacker's own actions that reached the network, for a run that nobody scripted, where nothing checked whether an action took effect. Never on a `scripted` attacker's score. See [A run that nobody scripted](#a-run-that-nobody-scripted). |
 | `steps` | number | Steps with role `test`. |
-| `took_effect` | number | Of those, how many took effect. |
-| `alerted`, `seen`, `unseen` | number | Of those that took effect, how many have each outcome. |
+| `reached` | number | Only with `counts` `actions`, and then always: of those, how many reached the network (`tied_by` `address` or `session`). |
+| `took_effect` | number | Of the steps with role `test`, how many took effect. |
+| `alerted`, `seen`, `unseen` | number | Of those that took effect, how many have each outcome. With `counts` `actions`: of those that reached the network. |
 | `alerted_with_lab_rules` | number | Optional. The same count of alerted steps when ad hoc local rules count too. Present when the run evaluated such rules. |
 | `stopped` | number | Steps of any role with outcome `stopped`. |
 | `first_alert_seconds` | number | Optional, attack path only: seconds from the `started` of the first step, which is of role `test`, to the first alert of a pinned rule in the defense on a step of role `test`, and zero when that alert's stamp is a moment earlier. An alert counts from its `raised` time when its detector ran live, and from its `time` when the rules ran after the run. Not written for a test list, whose steps do not build on each other: read each step's `first_alert` there. |
@@ -772,7 +791,10 @@ follows this format and its parts agree with each other:
   gives a live alert's `time` instead is refused with both times named.
   `first_alert_with_lab_rules` is the same over every counting alert, on a step
   with `outcome_with_lab_rules` only.
-- The counts of `score` are the ones its steps give. `false_alerts` is there
+- The counts of `score` are the ones its steps give: over the steps that took
+  effect, or, when the score says `"counts": "actions"`, over the attacker's
+  own actions that reached the network, with `reached` their number. A score
+  says so only for an attacker that is not `scripted`. `false_alerts` is there
   only with `ordinary`, and is the number of rules of `ordinary.matches` at a
   level that counts; each rule is listed there once, with no more events than
   `ordinary.events`. A test list has no `first_alert_seconds` or

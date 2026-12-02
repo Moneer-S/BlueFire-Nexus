@@ -174,7 +174,7 @@ jobs:
             "$WORK/run/recording.json"
           jq -e '
             .attacker.kind == "stand-in" and .box.closed == true and .gateway.requests > 0
-            and (.steps | length) > 0
+            and (.steps | length) > 0 and .score.counts == "actions" and .score.reached > 0
             and all(.steps[]; (.agent.ran | length) > 0 and (.edge | type) == "array"
                               and .happened.answer == "inconclusive" and (.technique | not))
           ' "$WORK/run/recording.json" > /dev/null

@@ -1786,9 +1786,18 @@ bluefire-lab range outside <run folder> --gateway gateway.jsonl --edge edge.json
 - **The defenses judge the steps** as they judge the engine's own: the scorer
   takes the actions in place of the path's steps, and nothing from the spec's
   route. Nothing checked whether an action took effect, so each step happened
-  `inconclusive` and is `alerted`, `seen` or `inconclusive`. The goal is the
-  engine's own check. The steps' times are the gateway's, and the recording
-  compares no times.
+  `inconclusive`, and the scores count actions and say so (`"counts":
+  "actions"`): an action that reached the range, one that the range's records
+  tie something to, is `alerted`, `seen`, or `unseen` by a defense whose own
+  sensors recorded nothing of it, and each defense's counts are over those
+  (`reached`). An action that reached nothing is `inconclusive` and not
+  counted. The goal is the engine's own check (`score.goal_reached`).
+- **No times are compared.** The steps' times are the gateway's. The clock
+  check of an engine-run path places the program starts that carry the
+  engine's tag for a step inside that step's times; an outside attacker's
+  programs carry no tag, and every tie here uses the step's time already, so
+  the check has nothing to place and the recording's time comparison is
+  `unverified`.
 - **A step's host** is the deepest host its records reach, and steps one after
   another at the same place are one stage.
 

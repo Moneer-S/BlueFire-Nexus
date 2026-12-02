@@ -325,6 +325,19 @@ describe("a run whose steps are an attacker's own actions", () => {
     expect(read.steps[0]?.tied_by).toBe("address");
   });
 
+  it("reads a score that counts the actions that reached the network, and refuses their number without that word", () => {
+    const counted = outside();
+    const bare = outside();
+    if (!isHolder(counted.score) || !isHolder(bare.score)) throw new Error("fixture has no score");
+    Object.assign(counted.score, { counts: "actions", reached: 1 });
+    Object.assign(bare.score, { reached: 1 });
+
+    const read = readRecording(counted);
+
+    expect([read.score.counts, read.score.reached]).toEqual(["actions", 1]);
+    expect(refusal(bare)).toBe("The score's reached is set, but the score does not say that it counts actions.");
+  });
+
   it("refuses a tie it does not know, and a row of the box's port that names no host of the network", () => {
     const tie = outside();
     const row = outside();

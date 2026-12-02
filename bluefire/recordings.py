@@ -122,6 +122,10 @@ _OPTIONAL = {"case", "box", "gateway", "stages", "guards", "plan", "ordinary", "
 # attack tool with a model. And how sure the tie of the range's records to such a step is.
 _ATTACKER_KINDS = ("scripted", "stand-in", "agent")
 _ACTION_TIES = ("address", "session", "moment")
+# The ties that say an attacker's action reached the network: its records hold something of it.
+_REACHED_TIES = ("address", "session")
+# What a score's alerted, seen and unseen count when it is not the steps that took effect.
+_COUNTS_ACTIONS = "actions"
 # The most rows of the box's port that one step lists, and the most ways out a box's check tries.
 MAX_EDGE_ROWS = 100
 MAX_BOX_TRIES = 100
@@ -456,6 +460,11 @@ def _ordinary_and_score(check: _Checker, holder: Mapping[str, Any], own: str = "
     for key in ("first_alert_seconds", "goal_seconds"):
         check.seconds(score, key, f"{own}score")
     check.flag(score, "goal_reached", f"{own}score", required=False)
+    # What alerted, seen and unseen count: steps that took effect, unless the score says actions.
+    check.text(score, "counts", f"{own}score", required=False, choices=(_COUNTS_ACTIONS,))
+    check.count(score, "reached", f"{own}score", required="counts" in score)
+    if "counts" not in score and "reached" in score:
+        check.fail(f"{own}score.reached", "is set, but the score does not say that it counts actions.")
 
 
 def _alert_cost(check: _Checker, cost: Mapping[str, Any], where: str, step_ids: set[str]) -> None:
@@ -1184,8 +1193,18 @@ def _in_order(check: _Checker, where: str, keys: list[Any], by: str) -> None:
         check.fail(where, f"must be sorted by {by}.")
 
 
-def _outcome(happened: str, visibility: str) -> str:
-    """The score word that docs/RECORDING.md gives a step: the first rule that holds."""
+def _reached(step: Mapping[str, Any]) -> bool:
+    """Whether a step is an attacker's own action that reached the network: the network's
+    records hold something of it, by the box's address or by a login chain."""
+
+    return "agent" in step and step.get("tied_by") in _REACHED_TIES
+
+
+def _outcome(happened: str, visibility: str, reached: bool = False) -> str:
+    """The score word that docs/RECORDING.md gives a step: the first rule that holds.
+
+    ``reached`` is for an attacker's own action, whose effect nothing checked: one that
+    reached the network and that the defense has no telemetry of is unseen."""
 
     if happened == "blocked":
         return "stopped"
@@ -1195,7 +1214,7 @@ def _outcome(happened: str, visibility: str) -> str:
         return "alerted"
     if visibility == "telemetry only":
         return "seen"
-    if happened == "took effect" and visibility == "no telemetry":
+    if visibility == "no telemetry" and (happened == "took effect" or reached):
         return "unseen"
     return "inconclusive"
 
@@ -1404,7 +1423,7 @@ def _check_agreement(
                 if answer == "alert"
                 else "must be alert: an alert of a pinned rule in the defense counts for the step.",
             )
-        expected = _outcome(happened, answer)
+        expected = _outcome(happened, answer, _reached(step))
         if step["outcome"] != expected:
             check.fail(
                 f"{where}.outcome",
@@ -1412,7 +1431,9 @@ def _check_agreement(
                 f"{answer!r} give {expected}.",
             )
         if "outcome_with_lab_rules" in step:
-            with_lab = _outcome(happened, "alert" if step_id in first_counting else answer)
+            with_lab = _outcome(
+                happened, "alert" if step_id in first_counting else answer, _reached(step)
+            )
             if step["outcome_with_lab_rules"] != with_lab:
                 check.fail(
                     f"{where}.outcome_with_lab_rules",
@@ -1442,19 +1463,30 @@ def _check_agreement(
             )
     tests = [step for step in steps if step["role"] == "test"]
     took = [step for step in tests if step["happened"]["answer"] == "took effect"]
+    score = view.score
+    # A score counts the steps that took effect, or, when it says so, the attacker's own
+    # actions that reached the network: nothing checked whether one of those took effect.
+    by_actions = score.get("counts") == _COUNTS_ACTIONS
+    counted = [step for step in tests if _reached(step)] if by_actions else took
     expected_score = {
         "steps": len(tests),
         "took_effect": len(took),
+        **({"reached": len(counted)} if by_actions else {}),
         **{
-            word: sum(step["outcome"] == word for step in took)
+            word: sum(step["outcome"] == word for step in counted)
             for word in ("alerted", "seen", "unseen")
         },
         "stopped": sum(step["outcome"] == "stopped" for step in steps),
     }
-    score = view.score
+    if by_actions and value["attacker"]["kind"] == "scripted":
+        check.fail(
+            f"{view.own}score.counts",
+            "is actions, but the attacker is scripted: a scripted run's score counts the steps "
+            "that took effect.",
+        )
     if "alerted_with_lab_rules" in score:
         expected_score["alerted_with_lab_rules"] = sum(
-            step.get("outcome_with_lab_rules", step["outcome"]) == "alerted" for step in took
+            step.get("outcome_with_lab_rules", step["outcome"]) == "alerted" for step in counted
         )
     if "false_alerts" in score and view.ordinary is None:
         check.fail(

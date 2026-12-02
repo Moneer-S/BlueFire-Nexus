@@ -309,6 +309,15 @@ export interface Ordinary {
 }
 
 export interface Score {
+  /**
+   * What `alerted`, `seen` and `unseen` count. Absent: the steps that took effect.
+   * `actions`: the attacker's own actions that reached the network, `reached` of
+   * them, since nothing checked whether such an action took effect. A reader then
+   * words the score by `reached`, never by `took_effect`.
+   */
+  counts?: "actions";
+  /** With `counts` `actions`: how many of the steps reached the network. */
+  reached?: number;
   steps: number;
   took_effect: number;
   alerted: number;
@@ -841,6 +850,12 @@ function ordinaryAndScore(holder: Fields, of = ""): void {
   for (const key of ["alerted_with_lab_rules", "first_alert_seconds", "goal_seconds", "false_alerts"]) optionalNumber(score[key], named(key));
   if (score.goal_reached !== undefined) bool(score.goal_reached, named("goal_reached"));
   if (score.goal_reached === false && score.goal_seconds !== undefined) fail(`${named("goal_seconds")} is set, but goal_reached says the goal was not reached.`);
+  if (score.counts !== undefined) {
+    oneOf(score.counts, ["actions"] as const, named("counts"));
+    number(score.reached, named("reached"));
+  } else if (score.reached !== undefined) {
+    fail(`${named("reached")} is set, but the score does not say that it counts actions.`);
+  }
 }
 
 /**

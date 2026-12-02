@@ -88,6 +88,107 @@ def test_an_action_that_talked_to_nothing_has_an_empty_edge() -> None:
     assert recordings.validate_recording(recording) is recording
 
 
+def counted_by_actions() -> dict[str, Any]:
+    """The same two actions with nothing known of their effect: the score counts the actions
+    that reached the network. The first was alerted on, and the second, which another
+    defense's sensors recorded, left this one's nothing."""
+
+    value = stand_in_run()
+    first, second = value["steps"]
+    for step in (first, second):
+        step["happened"] = {"answer": "inconclusive", "basis": "nothing checked its effect"}
+    second.update(
+        visibility={"answer": "no telemetry", "basis": "no event of these sensors", "events": 0},
+        outcome="unseen",
+        tied_by="session",
+    )
+    del second["first_event"]
+    value["events"] = [event for event in value["events"] if event["step"] != "2"]
+    value["score"] = {
+        "counts": "actions",
+        "steps": 2,
+        "reached": 2,
+        "took_effect": 0,
+        "alerted": 1,
+        "seen": 0,
+        "unseen": 1,
+        "stopped": 0,
+    }
+    return value
+
+
+def test_a_score_can_count_the_actions_that_reached_the_network_whatever_their_effect() -> None:
+    recording = counted_by_actions()
+
+    assert recordings.validate_recording(recording) is recording
+
+
+def test_an_action_that_reached_nothing_is_not_counted_and_is_never_unseen() -> None:
+    recording = counted_by_actions()
+    del recording["steps"][1]["tied_by"]
+    recording["steps"][1]["outcome"] = "inconclusive"
+    recording["score"].update(reached=1, unseen=0)
+
+    assert recordings.validate_recording(recording) is recording
+
+    recording["steps"][1]["outcome"] = "unseen"
+    assert problems_of(recording) == [
+        "steps[1].outcome is unseen, but happened 'inconclusive' and visibility 'no telemetry' "
+        "give inconclusive."
+    ]
+
+
+def _a_count_of_actions_that_the_steps_do_not_give(value: dict[str, Any]) -> list[str]:
+    value["score"]["reached"] = 1
+    return ["score.reached is 1, but the steps give 2."]
+
+
+def _a_score_that_counts_actions_without_saying_how_many_reached(value: dict[str, Any]) -> list[str]:
+    del value["score"]["reached"]
+    return ["score.reached is missing."]
+
+
+def _a_scripted_run_that_counts_actions(value: dict[str, Any]) -> list[str]:
+    value["attacker"]["kind"] = "scripted"
+    return [
+        "score.counts is actions, but the attacker is scripted: a scripted run's score counts the "
+        "steps that took effect."
+    ]
+
+
+def _a_word_for_what_is_counted_that_the_format_lacks(value: dict[str, Any]) -> list[str]:
+    value["score"]["counts"] = "replies"
+    return ["score.counts must be one of: actions."]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _a_count_of_actions_that_the_steps_do_not_give,
+        _a_score_that_counts_actions_without_saying_how_many_reached,
+        _a_scripted_run_that_counts_actions,
+        _a_word_for_what_is_counted_that_the_format_lacks,
+    ],
+    ids=lambda change: change.__name__.strip("_").replace("_", " "),
+)
+def test_a_score_that_counts_actions_is_refused_when_it_does_not_agree_with_its_steps(
+    change: Callable[[dict[str, Any]], list[str]],
+) -> None:
+    recording = counted_by_actions()
+    expected = change(recording)
+
+    assert problems_of(recording) == expected
+
+
+def test_a_score_that_does_not_say_it_counts_actions_counts_steps_that_took_effect() -> None:
+    recording = counted_by_actions()
+    del recording["score"]["counts"]
+
+    assert "score.reached is set, but the score does not say that it counts actions." in problems_of(
+        recording
+    )
+
+
 def _an_attacker_of_an_unknown_kind(value: dict[str, Any]) -> list[str]:
     value["attacker"]["kind"] = "harness"
     return ["attacker.kind must be one of: scripted, stand-in, agent."]

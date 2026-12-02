@@ -354,17 +354,64 @@ def test_an_event_is_a_steps_by_the_boxs_address_or_by_a_login_chain_and_never_b
         0,
     )
     assert "1 more fell only inside the step's time span" in third["visibility"]["basis"]
+    assert made["source"]["setup"]["time_comparison"] == "unverified"
+
+
+def test_the_score_counts_the_actions_that_reached_the_range_and_not_steps_that_took_effect(
+    tmp_path: Path,
+) -> None:
+    made = recorded(tmp_path)
+
+    # Nothing checked whether an action took effect, so none is said to have.
     assert all(step["happened"]["answer"] == "inconclusive" for step in made["steps"])
+    # Two of the three actions reached the range. The third reached nothing and is not counted.
     assert made["score"] == {
+        "counts": "actions",
         "steps": 3,
+        "reached": 2,
         "took_effect": 0,
         "alerted": 0,
-        "seen": 0,
+        "seen": 2,
         "unseen": 0,
         "stopped": 0,
         "goal_reached": True,
     }
-    assert made["source"]["setup"]["time_comparison"] == "unverified"
+    assert made["defenses"][0]["score"] == made["score"]
+    assert any("2 reached the range" in note and "other 1 are not counted" in note for note in made["notes"])
+
+
+def test_an_action_that_reached_the_range_and_that_a_defense_recorded_nothing_of_is_unseen_by_it() -> None:
+    judged = [
+        {
+            "steps": [
+                {"id": "a01", "visibility": "telemetry only", "outcome": "seen"},
+                {"id": "a02", "visibility": "no telemetry", "outcome": "inconclusive"},
+                {"id": "a03", "visibility": "no telemetry", "outcome": "inconclusive"},
+            ],
+            "outcomes": {"alerted": 0, "seen": 1, "unseen": 0, "inconclusive": 2},
+        }
+    ]
+
+    outside_recording.unseen_where_reached(judged, {"a01": "address", "a02": "session", "a03": "moment"})
+
+    # Another defense's sensors recorded a02, so it reached the range; a03 only shares a time.
+    assert [verdict["outcome"] for verdict in judged[0]["steps"]] == ["seen", "unseen", "inconclusive"]
+    assert judged[0]["outcomes"] == {"alerted": 0, "seen": 1, "unseen": 1, "inconclusive": 1}
+    steps = [{"id": "a01", "tied_by": "address"}, {"id": "a02", "tied_by": "session"}, {"id": "a03"}]
+    view = {
+        "steps": {verdict["id"]: verdict for verdict in judged[0]["steps"]},
+        "score": {"steps": 3, "took_effect": 0, "alerted": 0, "seen": 0, "unseen": 0, "stopped": 0},
+    }
+    assert outside_recording.counted_by_actions(view, steps)["score"] == {
+        "counts": "actions",
+        "steps": 3,
+        "reached": 2,
+        "took_effect": 0,
+        "alerted": 0,
+        "seen": 1,
+        "unseen": 1,
+        "stopped": 0,
+    }
 
 
 def test_an_alert_on_an_event_of_the_login_chain_makes_its_action_alerted(tmp_path: Path) -> None:
@@ -377,6 +424,7 @@ def test_an_alert_on_an_event_of_the_login_chain_makes_its_action_alerted(tmp_pa
     assert [(alert["step"], alert["host"], alert["counts"]) for alert in made["alerts"]] == [
         ("a02", "build", True)
     ]
+    assert (made["score"]["alerted"], made["score"]["seen"], made["score"]["reached"]) == (1, 1, 2)
 
 
 def test_a_step_is_at_the_deepest_host_its_records_reach_and_steps_at_one_place_are_a_stage(
