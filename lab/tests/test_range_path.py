@@ -538,13 +538,36 @@ def test_a_guessing_tests_receipt_counts_the_refused_connections_in_its_own_outp
     assert range_path.ssh_denial_receipt(255, GUESSING_OUTPUT, phase="step") is None
 
 
+def test_a_guessing_test_that_the_time_limit_ended_says_so_when_its_output_holds_no_refusal() -> None:
+    # A ban that begins while a connection is open leaves the test waiting in it, with no refusal.
+    assert range_path.guessing_receipt(WAITING_OUTPUT, True) == WAITING_DENIAL
+    assert range_path.guessing_receipt(WAITING_OUTPUT, False) is None
+    # Refused connections are counted whether or not the limit ended the test.
+    assert range_path.guessing_receipt(GUESSING_OUTPUT, True) == GUESSING_DENIAL
+
+
+WAITING_OUTPUT = (
+    "Pseudo-terminal will not be allocated because stdin is not a terminal.\n"
+    "Permission denied, please try again.\n"
+) * 5 + "Pseudo-terminal will not be allocated because stdin is not a terminal.\n"
+WAITING_DENIAL = {
+    "phase": "step",
+    "target_host": "web",
+    "target_port": 22,
+    "reason": "ended-by-time-limit",
+    "refused_connections": 0,
+}
+
+
 def guessing_step(tmp_path: Path) -> range_path.Step:
     document = {"steps": [{**entry_step(), "blocked_by": "fail2ban-sshd", "cleanup": "none"}]}
     return range_path.load(transport_spec(), document, technique(tmp_path, DOWNLOAD)).steps[0]
 
 
-def run_guessing_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str, proof):
-    """One banned guessing step that the lab's time limit ended, with the engine's fail2ban hooks."""
+def run_guessing_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str, proof, timed_out: bool = True
+):
+    """One guessing step with the engine's fail2ban hooks, ended by the lab's time limit or by itself."""
 
     step = guessing_step(tmp_path)
     watch = engine.Watch("bluefire-lab-r1", tmp_path / "events.ndjson", inspect=lambda _: None)
@@ -573,8 +596,8 @@ def run_guessing_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: s
         (folder / f"{name}.stderr").write_text(stderr, encoding="utf-8")
         return {
             "command": ["docker", "exec", *argv],
-            "exit_code": 137,
-            "timed_out": True,
+            "exit_code": 137 if timed_out else 255,
+            "timed_out": timed_out,
             "stopped": False,
             "stderr": stderr,
             "started_ns": 1_000_000_000,
@@ -609,20 +632,39 @@ def test_a_banned_guessing_step_is_blocked_at_web_although_the_time_limit_ended_
     assert "refused the test's next 3 connections" in record["why"]
 
 
+def test_a_banned_guessing_step_left_waiting_in_a_connection_is_blocked_when_the_limit_ends_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record, order = run_guessing_step(
+        tmp_path,
+        monkeypatch,
+        WAITING_OUTPUT,
+        lambda identity: {"response_id": "fail2ban-sshd", "ssh_denial": identity["ssh_denial"]},
+    )
+
+    assert order == ["cursor", ("exec", "attack"), "finish", ("proof", WAITING_DENIAL)]
+    assert record["happened"] == range_path.BLOCKED
+    assert record["block"]["at"] == "web" and record["block"]["result"] == "pass"
+    assert "still waiting when the lab's time limit ended it" in record["why"]
+
+
 def test_a_guessing_step_that_met_no_refusal_or_no_ban_is_not_blocked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def unreachable(_identity):
-        raise AssertionError("an output without a refused connection must not reach the runtime proof")
+        raise AssertionError("a test that ended by itself with no refusal must not reach the runtime proof")
 
     quiet, order = run_guessing_step(
-        tmp_path / "quiet", monkeypatch, "Permission denied, please try again.\n", unreachable
+        tmp_path / "quiet", monkeypatch, "Permission denied, please try again.\n", unreachable, False
     )
     unbanned, _ = run_guessing_step(tmp_path / "unbanned", monkeypatch, GUESSING_OUTPUT, lambda _: None)
+    # The time limit alone stops nothing: without a ban that the runtime proves, the step is not blocked.
+    slow, _ = run_guessing_step(tmp_path / "slow", monkeypatch, WAITING_OUTPUT, lambda _: None)
 
     assert order == ["cursor", ("exec", "attack"), "finish"]
     assert quiet["happened"] == range_path.NO_EFFECT and quiet["block"]["result"] == "fail"
     assert unbanned["happened"] == range_path.NO_EFFECT and unbanned["block"]["result"] == "fail"
+    assert slow["happened"] == range_path.NO_EFFECT and slow["block"]["result"] == "fail"
 
 
 def test_s09_prerequisite_denial_uses_its_real_fail2ban_window_and_absent_effect(

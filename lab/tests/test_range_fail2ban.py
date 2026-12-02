@@ -682,8 +682,16 @@ def test_a_guessing_test_is_stopped_when_the_ban_began_in_it_still_held_and_web_
     assert prove(journal_lines(source) + "\n" + accepted) is None
     # A ban that was already there did not begin during this guessing.
     assert prove("", before=True) is None
+    # The ban began while a connection of the test was open: the test waited in it, with no refusal
+    # in its output, until the lab's time limit ended it.
+    waiting = guessing_denial(reason="ended-by-time-limit", refused_connections=0)
+    waited = prove(journal_lines(source), receipt=waiting)
+    assert waited is not None and waited["proved"] is True and waited["ssh_denial"] == waiting
+    assert prove(journal_lines(source) + "\n" + accepted, receipt=waiting) is None
     with pytest.raises(fail2ban.EvidenceError, match="counts no refused connection"):
         prove(journal_lines(source), receipt=guessing_denial(refused_connections=0))
+    with pytest.raises(fail2ban.EvidenceError, match="counts no refused connection"):
+        prove(journal_lines(source), receipt=guessing_denial(reason="ended-by-time-limit"))
     with pytest.raises(fail2ban.EvidenceError, match="wrong fields"):
         prove(journal_lines(source), receipt=guessing_denial(exit_code=255))
 

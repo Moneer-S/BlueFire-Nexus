@@ -125,24 +125,28 @@ def ssh_denial_receipt(
     }
 
 
-def guessing_receipt(stderr: object) -> dict[str, object] | None:
-    """How many of a guessing test's own SSH connections web refused, from the test's own output.
+def guessing_receipt(stderr: object, timed_out: bool = False) -> dict[str, object] | None:
+    """What a guessing test's own run shows of web no longer answering it.
 
     A published test that tries many logins prints one line for each try, so
-    its output is never the single refusal of `ssh_denial_receipt`. None when
-    it holds no refused connection at all.
+    its output is never the single refusal of `ssh_denial_receipt`. A ban
+    that begins between two of its connections refuses every later one, and
+    the receipt counts those lines. A ban that begins while a connection is
+    open leaves that connection without an answer: the test waits in it, and
+    the lab's time limit ends the test. None when the output holds no refused
+    connection and the test ended by itself.
     """
 
     if not isinstance(stderr, str):
         return None
     refused = sum(1 for line in stderr.splitlines() if line.rstrip("\r") == SSH_CONNECTION_REFUSED)
-    if not refused:
+    if not refused and not timed_out:
         return None
     return {
         "phase": "step",
         "target_host": "web",
         "target_port": 22,
-        "reason": "connection-refused",
+        "reason": "connection-refused" if refused else block_proof.GUESSING_TIME_LIMIT,
         "refused_connections": refused,
     }
 
@@ -2017,7 +2021,7 @@ class Executor:
                 and not docker_error(code, stderr_text)
             ):
                 denial = (
-                    guessing_receipt(stderr_text)
+                    guessing_receipt(stderr_text, attempt_found["timed_out"])
                     if guessing
                     else ssh_denial_receipt(
                         code,

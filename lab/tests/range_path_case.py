@@ -111,11 +111,22 @@ def stopped_guessing(step: dict) -> None:
     )
     effect = evidence[0]
     denial, ticket = effect.get("ssh_denial"), effect.get("ticket")
+    # The ban refuses the test's later connections, or leaves the one that was open without an
+    # answer until the lab's time limit ends the test. Which of the two is a matter of timing, and
+    # both are the same stop.
+    refused = denial.get("refused_connections") if isinstance(denial, dict) else None
     need(
-        isinstance(denial, dict)
-        and type(denial.get("refused_connections")) is int
-        and denial["refused_connections"] >= 1,
-        "s01's proof counts no refused connection of the guessing test itself",
+        type(refused) is int
+        and (
+            (denial.get("reason") == "connection-refused" and refused >= 1)
+            or (
+                denial.get("reason") == "ended-by-time-limit"
+                and refused == 0
+                and step.get("stopped_by_timeout") is True
+                and (effect.get("effect") or {}).get("attacker_tcp22") == "denied"
+            )
+        ),
+        "s01's proof shows neither a refused connection of the guessing test nor its end by the time limit",
     )
     need(
         isinstance(ticket, dict)

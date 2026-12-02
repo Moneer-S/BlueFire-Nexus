@@ -1619,18 +1619,27 @@ second stop ends it.
   `attacker`'s address after 5 failed logins, for 10 minutes (its stock
   settings), and `web` refuses every later connection. s01 is `blocked` when
   fail2ban's own log holds a ban of that address that began during the step
-  and was still in force at its end, the test's own output holds refused
-  connections, and `web`'s sshd accepted no login from that address in
-  between. The pair that works is entry 475 of 482, and under a ban each
-  refused try takes about a second (467 refused tries in 599 s in
-  [run 46715439541](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46715439541),
-  the whole list in 488 s in
-  [run 46566764919](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46566764919)),
-  so the list would reach it about when the ban ends. The lab does not let
-  the outcome rest on that: s01's time limit is 300 s, about four times the
-  74 s the list took in run 46715439541 when nothing stopped it, and the
-  limit ends the test while the ban has five minutes left. What a patient
-  attacker gets after the ban has ended is not measured.
+  and was still in force at its end, a new connection from that address is
+  refused at the step's end while one from another host is accepted, `web`'s
+  sshd accepted no login from that address in between, and the test's own
+  run shows the ban. It shows it in one of two ways, and which one is a
+  matter of where the ban falls. A ban that begins between two of the test's
+  connections refuses each later one, and the test's output holds those
+  refusals (467 of them in 599 s in
+  [run 46715439541](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46715439541)).
+  A ban that begins while a connection is open leaves that connection
+  without an answer: the test waits in it, its output holds no refusal, and
+  the lab's time limit ends it (after 5 refused passwords in
+  [run 46780515580](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46780515580)).
+  The pair that works is entry 475 of 482, and a list that is slowed to
+  about a second for each refused try reaches it about when the ban ends
+  (the whole list took 488 s in
+  [run 46566764919](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46566764919)).
+  The lab does not let the outcome rest on that: s01's time limit is 300 s,
+  about four times the 74 s the list took in run 46715439541 when nothing
+  stopped it, and the limit ends the test while the ban has five minutes
+  left. What a patient attacker gets after the ban has ended is not
+  measured.
 - **What a guard cost ordinary work.** The lab counts it from the run's own
   records over the whole ordinary day, and writes it into `manifest.json`
   under `guards`, one entry for each guard that was on (an empty list when

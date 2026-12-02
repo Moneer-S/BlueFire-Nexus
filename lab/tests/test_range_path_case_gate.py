@@ -121,7 +121,12 @@ def stopped_guessing() -> dict:
                     "ticket": {"before_banned": False, "after_banned": True},
                     "journal": {"records": 20, "failed_records": 10, "accepted_records": 0},
                     "fail2ban": {"ban_records": 1},
-                    "ssh_denial": {"phase": "step", "refused_connections": 231},
+                    "effect": {"attacker_tcp22": "denied", "control_tcp22": "connected"},
+                    "ssh_denial": {
+                        "phase": "step",
+                        "reason": "connection-refused",
+                        "refused_connections": 231,
+                    },
                 }
             ],
         },
@@ -279,13 +284,38 @@ def test_the_guessing_stopped_at_s01_turns_to_the_shop_whatever_the_ban_then_all
     assert document["path"]["steps"][0]["stopped_by_timeout"] is True
 
 
+WAITING = {"phase": "step", "reason": "ended-by-time-limit", "refused_connections": 0}
+
+
+def test_a_guessing_left_waiting_until_the_time_limit_is_the_same_stop_at_s01() -> None:
+    # The ban began while a connection of the test was open: its output holds no refusal.
+    document = ssh_fail2ban_manifest()
+    document["path"]["steps"][0]["block"]["evidence"][0]["ssh_denial"] = dict(WAITING)
+
+    gate.validate("ssh-fail2ban", document)
+
+    ended_by_itself = ssh_fail2ban_manifest()
+    ended_by_itself["path"]["steps"][0]["block"]["evidence"][0]["ssh_denial"] = dict(WAITING)
+    ended_by_itself["path"]["steps"][0]["stopped_by_timeout"] = False
+    with pytest.raises(ValueError, match="neither a refused connection"):
+        gate.validate("ssh-fail2ban", ended_by_itself)
+    answered = ssh_fail2ban_manifest()
+    answered["path"]["steps"][0]["block"]["evidence"][0]["ssh_denial"] = dict(WAITING)
+    answered["path"]["steps"][0]["block"]["evidence"][0]["effect"]["attacker_tcp22"] = "connected"
+    with pytest.raises(ValueError, match="neither a refused connection"):
+        gate.validate("ssh-fail2ban", answered)
+
+
 @pytest.mark.parametrize(
     ("change", "why"),
     [
         (lambda s01: s01.update(happened="attempted without effect"), "did not stop the password guessing"),
         (lambda s01: s01["block"].update(at="build"), "does not name web"),
         (lambda s01: s01["block"].pop("at"), "does not name web"),
-        (lambda s01: s01["block"]["evidence"][0]["ssh_denial"].pop("refused_connections"), "no refused"),
+        (
+            lambda s01: s01["block"]["evidence"][0]["ssh_denial"].pop("refused_connections"),
+            "neither a refused connection",
+        ),
         (lambda s01: s01["block"]["evidence"][0]["ticket"].update(after_banned=False), "hold to its end"),
         (lambda s01: s01["block"]["evidence"][0]["ticket"].update(before_banned=True), "did not begin"),
         (lambda s01: s01["block"]["evidence"][0]["journal"].update(accepted_records=1), "accepted a login"),

@@ -29,6 +29,9 @@ FAIL2BAN_GUESSING_KEYS = {
     "reason",
     "refused_connections",
 }
+# The reason of a guessing test's receipt when its output holds no refused connection: it was
+# still waiting in a connection when the lab's time limit ended it.
+GUESSING_TIME_LIMIT = "ended-by-time-limit"
 MAX_EVIDENCE_ITEMS = 16
 MAX_EVIDENCE_BYTES = 32 * 1024
 
@@ -102,8 +105,9 @@ def _fail2ban_denial(step: Mapping[str, object]) -> dict[str, object] | None:
     """The bounded receipt derived from the real retained OpenSSH refusal.
 
     One of two forms: the single refusal of the lab's own SSH hop, with its
-    exit code, or the count of refused connections in the output of a
-    published test that tries many logins itself.
+    exit code, or what the run of a published test that tries many logins
+    itself shows: the count of refused connections in its output, or, with
+    none, that the lab's time limit ended it.
     """
 
     value = step.get("_ssh_denial")
@@ -117,15 +121,20 @@ def _fail2ban_denial(step: Mapping[str, object]) -> dict[str, object] | None:
         or value.get("target_host") != step.get("_target_host")
         or type(value.get("target_port")) is not int
         or value.get("target_port") != 22
-        or value.get("reason") != "connection-refused"
     ):
         return None
     if guessing:
         refused = value.get("refused_connections")
-        if value.get("phase") != "step" or type(refused) is not int or refused < 1:
+        if value.get("phase") != "step" or type(refused) is not int:
+            return None
+        if value.get("reason") == GUESSING_TIME_LIMIT:
+            if refused != 0:
+                return None
+        elif value.get("reason") != "connection-refused" or refused < 1:
             return None
     elif (
-        value.get("phase") not in ("step", "prerequisite")
+        value.get("reason") != "connection-refused"
+        or value.get("phase") not in ("step", "prerequisite")
         or type(value.get("exit_code")) is not int
         or value.get("exit_code") != 255
     ):
@@ -295,7 +304,13 @@ class RuntimeBlockProofs:
             basis = (
                 "fresh stock fail2ban evidence tied this denied attacker-origin SSH attempt to its source ban"
             )
-            if "refused_connections" in denial:
+            if denial.get("reason") == GUESSING_TIME_LIMIT:
+                basis = (
+                    "fail2ban's own log shows it banned the attacker's address during the guessing; the "
+                    "test was still waiting when the lab's time limit ended it, web refused a new "
+                    "connection from that address and accepted no password from it"
+                )
+            elif "refused_connections" in denial:
                 basis = (
                     "fail2ban's own log shows it banned the attacker's address during the guessing; web "
                     f"refused the test's next {denial['refused_connections']} connections and accepted no "

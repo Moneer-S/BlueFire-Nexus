@@ -957,6 +957,8 @@ def parse_attempt(
 
 _SSH_DENIAL_KEYS = {"phase", "target_host", "target_port", "exit_code", "reason"}
 _GUESSING_KEYS = {"phase", "target_host", "target_port", "reason", "refused_connections"}
+# The reason of a guessing test's receipt whose output holds no refused connection.
+GUESSING_TIME_LIMIT = "ended-by-time-limit"
 
 
 def guessing(ssh_denial: object) -> bool:
@@ -966,31 +968,43 @@ def guessing(ssh_denial: object) -> bool:
 
 
 def published_ssh_denial(value: Mapping) -> dict:
-    """The receipt of the step's own refused SSH, in one of its two exact forms.
+    """The receipt of the step's own refused SSH, in one of its exact forms.
 
     The lab's SSH hop ends with one refusal and OpenSSH's exit code 255. A
     published test that tries many logins itself prints one line for each, so
-    its receipt counts the refused connections in its own output.
+    its receipt counts the refused connections in its own output. When a ban
+    begins while one of its connections is open, that connection gets no
+    further answer and the output holds no refusal: the receipt then says that
+    the lab's time limit ended the test, with a count of 0.
     """
 
     if not isinstance(value, Mapping) or set(value) not in (_SSH_DENIAL_KEYS, _GUESSING_KEYS):
         raise EvidenceError("the published SSH denial receipt has the wrong fields")
     phase = value.get("phase")
+    reason = value.get("reason")
     if (
         phase not in {"step", "prerequisite"}
         or value.get("target_host") != HOST
         or type(value.get("target_port")) is not int
         or value.get("target_port") != PORT
-        or value.get("reason") != "connection-refused"
+        or reason not in ("connection-refused", GUESSING_TIME_LIMIT)
     ):
         raise EvidenceError("the published SSH denial receipt is not an exact web TCP/22 refusal")
-    found = {"phase": phase, "target_host": HOST, "target_port": PORT, "reason": "connection-refused"}
+    found = {"phase": phase, "target_host": HOST, "target_port": PORT, "reason": reason}
     if guessing(value):
         refused = value.get("refused_connections")
-        if phase != "step" or type(refused) is not int or refused < 1:
+        if (
+            phase != "step"
+            or type(refused) is not int
+            or (refused < 1 if reason == "connection-refused" else refused != 0)
+        ):
             raise EvidenceError("the guessing test's receipt counts no refused connection of its own")
         return {**found, "refused_connections": refused}
-    if type(value.get("exit_code")) is not int or value.get("exit_code") != 255:
+    if (
+        reason != "connection-refused"
+        or type(value.get("exit_code")) is not int
+        or value.get("exit_code") != 255
+    ):
         raise EvidenceError("the published SSH denial receipt is not an exact web TCP/22 refusal")
     return {
         "phase": phase,
@@ -1050,10 +1064,14 @@ def prove_attempt(
         # A test that tries many logins is stopped by the ban only when the ban began while it ran, was
         # still in force when it ended, and web accepted no login from the address in between.
         journal = attempt.get("journal")
+        daemon = attempt.get("fail2ban")
         if (
             ticket.get("before_banned") is not False
             or not isinstance(journal, Mapping)
             or journal.get("accepted_records") != 0
+            or not isinstance(daemon, Mapping)
+            or type(daemon.get("ban_records")) is not int
+            or daemon["ban_records"] < 1
         ):
             return None
     proved_attempt = dict(attempt)

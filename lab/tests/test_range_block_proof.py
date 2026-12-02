@@ -127,10 +127,26 @@ def test_a_guessing_tests_count_of_refused_connections_proves_its_block_in_plain
     assert extra is not None and extra.result == "error"
 
 
+def test_a_guessing_test_that_waited_until_the_time_limit_proves_its_block_in_plain_words() -> None:
+    waiting = {**GUESSING_DENIAL, "reason": "ended-by-time-limit", "refused_connections": 0}
+
+    proof = guessing_proof(waiting, lambda denial: {"response_id": "fail2ban-sshd", "ssh_denial": denial})
+
+    assert proof is not None and proof.result == "pass"
+    assert proof.basis == (
+        "fail2ban's own log shows it banned the attacker's address during the guessing; the test was "
+        "still waiting when the lab's time limit ended it, web refused a new connection from that "
+        "address and accepted no password from it"
+    )
+    assert proof.evidence[0]["ssh_denial"] == waiting
+
+
 @pytest.mark.parametrize(
     "receipt",
     [
         {**GUESSING_DENIAL, "refused_connections": 0},
+        {**GUESSING_DENIAL, "reason": "ended-by-time-limit"},
+        {**GUESSING_DENIAL, "reason": "timeout", "refused_connections": 0},
         {**GUESSING_DENIAL, "refused_connections": True},
         {**GUESSING_DENIAL, "phase": "prerequisite"},
         {**GUESSING_DENIAL, "target_host": "build"},
