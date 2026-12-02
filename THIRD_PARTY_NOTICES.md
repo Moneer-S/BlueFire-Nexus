@@ -493,6 +493,14 @@ files.
 | [ThreatDefence Agentic Attack Detections](https://github.com/ThreatDefence/agentic-attack-detections) | commit `["12e37af3", "bcce482d", "0053e724", "1a31ba43", "a7ce0e64"]`: 349 Sigma documents and 74 active Suricata rule files, plus `LICENSE`, each checked by `lab/range/range-one.rules.lock` | MIT, Copyright (c) 2026 ThreatDefence Pty Ltd and contributors; the fetched complete licence remains with every run copy | The `agentic-sigma` and `agentic-suricata` inputs of the `ai-tool-packs` defense. Files are fetched separately at the commit; 77 `.rules` candidates without an active signature stay out. No source file is committed here |
 | [Zircolite](https://github.com/wagga40/Zircolite) | 4.7.1, the release archive checked against the SHA-256 that `.github/workflows/range-one.yml` gives, the same as `lab.yml` | LGPL-3.0-or-later | The rule engine of range one's public Sigma rules: a separate program, run after the run over the run's files and never inside the range |
 
+`lab/rules/wazuh-raised/raised_rules.xml` holds two rule definitions copied from
+`ruleset/rules/0245-web_rules.xml` of Wazuh 4.14.10 (Web access rules. Author: Daniel Cid. Updated by
+Wazuh, Inc. Copyright (C) 2015, Wazuh Inc. Copyright (C) 2009 Trend Micro Inc.; free software under
+the terms of GPLv2), rules 31106 and 31171, each with its level changed from 6 to 12 and
+`overwrite="yes"` added. The file is a changed copy of that GPLv2 text and stays under GPLv2. A range
+run that asks for it gives it to the Wazuh manager as a local rules file; it is not part of any
+BlueFire program, and BlueFire's license does not replace its terms.
+
 The tests in `lab/tests/fixtures/range/wazuh/` hold short excerpts of the stock `ossec.conf` files
 that the pinned agent package and manager image install (Wazuh, GPL-2.0), as test data for the
 lab's edits of them, and lines and events trimmed from one run of a range with one agent host.

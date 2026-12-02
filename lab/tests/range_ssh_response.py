@@ -27,6 +27,7 @@ ALERTS = Path("live/alerts.json")
 CASES = {
     "ssh-open",
     "shop-open",
+    "shop-raised-rules",
     "ssh-account",
     "both-guards",
     "ssh-fail2ban",
