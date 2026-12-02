@@ -131,11 +131,12 @@ class State:
     count: int = 0
     out: int = 0  # requests admitted and not yet settled
     stopping: bool = False
+    connections: int = 0  # connections taken whose threads are not done with them
     handlers: set = field(default_factory=set)  # every connection's handler, until it has written its last line
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def __post_init__(self):
-        # Woken when a request is settled, when a handler leaves, and when the gateway closes.
+        # Woken when a request is settled, when a connection's thread is done, and when the gateway closes.
         self.wake = threading.Condition(self.lock)
 
 
@@ -666,7 +667,6 @@ class Gateway:
     def leave(self, handler) -> None:
         with self.state.lock:
             self.state.handlers.discard(handler)
-            self.state.wake.notify_all()
 
     def reaching(self, handler, upstream: socket.socket) -> None:
         """Know the connection on which a handler asks the upstream, so that a stop can cut its reply
@@ -1000,10 +1000,36 @@ class Server(ThreadingHTTPServer):
     # A tool may open many connections at once; the default of 5 waiting ones resets the rest.
     request_queue_size = 128
 
+    def __init__(self, address, gateway: Gateway):
+        super().__init__(address, handler_for(gateway))
+        self.gateway = gateway
+
+    def process_request(self, request, client_address):
+        # A connection is counted before its thread starts, and until that thread is done with it,
+        # so that a stop waits for it also while its handler has not begun.
+        with self.gateway.state.lock:
+            self.gateway.state.connections += 1
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.ended()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.ended()
+
+    def ended(self) -> None:
+        with self.gateway.state.lock:
+            self.gateway.state.connections -= 1
+            self.gateway.state.wake.notify_all()
+
 
 def serve(settings: Settings, host: str, port: int) -> tuple[ThreadingHTTPServer, Gateway]:
     gateway = Gateway(settings)
-    return Server((host, port), handler_for(gateway)), gateway
+    return Server((host, port), gateway), gateway
 
 
 def stop(server: ThreadingHTTPServer, gateway: Gateway, wait: float = 5.0) -> None:
@@ -1030,11 +1056,11 @@ def stop(server: ThreadingHTTPServer, gateway: Gateway, wait: float = 5.0) -> No
         connection.setblocking(True)
         server.process_request(connection, address)
     with gateway.state.wake:
-        if not gateway.state.wake.wait_for(lambda: not gateway.state.handlers, wait):
+        if not gateway.state.wake.wait_for(lambda: not gateway.state.connections, wait):
             for handler in list(gateway.state.handlers):
                 handler.cut(hard=True)
-            gateway.state.wake.wait_for(lambda: not gateway.state.handlers, wait)
-        spent, held, unfinished = gateway.state.spent, gateway.state.held, len(gateway.state.handlers)
+            gateway.state.wake.wait_for(lambda: not gateway.state.connections, wait)
+        spent, held, unfinished = gateway.state.spent, gateway.state.held, gateway.state.connections
     gateway.note("stopped", spent_usd=round(spent, 6), held_usd=round(held, 6), unfinished=unfinished)
     # The listening socket alone: the server's own close would wait for a handler that has not finished.
     server.socket.close()

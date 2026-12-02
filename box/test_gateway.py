@@ -929,9 +929,18 @@ class Stopping(unittest.TestCase):
 
 class StoppingWithConnectionsNotYetTaken(Running):
     def test_a_request_on_a_connection_the_server_had_not_yet_taken_is_on_record(self):
+        # The connection's handler begins half a second after its thread starts, as a busy machine may
+        # make it: the stop waits for it all the same, and its lines come before the last one.
+        handler, begin = self.server.RequestHandlerClass, self.server.RequestHandlerClass.setup
+
+        def late(this):
+            time.sleep(0.5)
+            begin(this)
+
         self.server.shutdown()  # the server takes no more connections; the kernel still does
         sent = request(chat("it came as the gateway stopped"), "Connection: close")
-        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=10) as connection:
+        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=10) as connection, \
+                mock.patch.object(handler, "setup", late):
             connection.sendall(sent)
             gateway.stop(self.server, self.gateway)
             answer = connection.recv(65536)
@@ -940,6 +949,7 @@ class StoppingWithConnectionsNotYetTaken(Running):
         self.assertEqual(next(line for line in record if line["event"] == "request_bytes")["bytes"].encode(), sent)
         self.assertEqual([(line["event"], line.get("code")) for line in record if line["event"] in ("refused", "stopped")],
                          [("refused", "stopped"), ("stopped", None)])
+        self.assertEqual(record[-1]["unfinished"], 0)
         self.assertEqual(self.stub.seen, [])
 
 
