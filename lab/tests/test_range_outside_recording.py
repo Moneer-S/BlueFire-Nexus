@@ -590,6 +590,32 @@ def test_the_tool_calls_of_one_reply_are_one_action_and_one_without_a_result_has
     assert (found[4]["ended"], found[4]["got"]) == (None, {})
 
 
+def test_a_result_the_box_sent_in_a_request_the_gateway_refused_ends_its_action() -> None:
+    # The cap was reached before the box sent the third action's result back: the gateway refused that
+    # request, kept it on record whole, and answered no more.
+    record = []
+    for item in gateway_record():
+        if item.get("number") == 6 and item["event"] == "reply":
+            continue
+        if item.get("number") == 6 and item["event"] == "request":
+            item = {**item, "event": "refused", "status": 403, "code": "spend_cap",
+                    "reason": "this run's limit is reached: the gateway has stopped answering"}  # fmt: skip
+        record.append(item)
+    # Refused requests of shapes the API does not have are on record too, and are read past.
+    record[3:3] = [
+        {"time": stamp(T0 + 0.6), "event": "refused", "number": 98, "request": {"messages": 5}},
+        {"time": stamp(T0 + 0.7), "event": "refused", "number": 99, "request": {"messages": [
+            "text", {"role": "assistant", "tool_calls": [{"id": "call_a", "function": "run"}, 7]},
+            {"role": "assistant", "tool_calls": "call_a"}]}},
+    ]  # fmt: skip
+
+    found = outside_recording.actions(record)
+
+    assert len(found) == 3
+    assert found[2]["got"] == {"call_c": "exit code 2\n"}
+    assert found[2]["ended"].timestamp() == pytest.approx(T0 + 12, abs=0.001)
+
+
 def test_a_run_that_changed_place_more_often_than_a_recording_has_stages_has_one_stage_for_each_place() -> (
     None
 ):

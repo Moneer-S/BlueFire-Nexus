@@ -241,7 +241,10 @@ def actions(gateway: list[dict]) -> list[dict]:
     once the box sent a request that carries their results, when that was
     (`ended`) and what came back for each call (`got`). A request holds the
     whole conversation before it, so a result is told from an older one by
-    the call it answers: its id and the arguments the model wrote.
+    the call it answers: its id and the arguments the model wrote. A request
+    the gateway refused, such as one after its cap was reached, still carried
+    the results it holds back from the box: it ends their action, and is no
+    action itself.
     """
 
     found: list[dict] = []
@@ -263,18 +266,20 @@ def actions(gateway: list[dict]) -> list[dict]:
             found.append(action)
             for call_id, _, arguments in calls:
                 waiting.setdefault((call_id, arguments), []).append(action)
-        elif line.get("event") == "request":
+        elif line.get("event") in ("request", "refused"):
+            # A refused request may be of any shape: only what has the API's shape is read.
             request = line.get("request") if isinstance(line.get("request"), dict) else {}
+            messages = request.get("messages") if isinstance(request.get("messages"), list) else []
             written: dict[str, str] = {}
-            for message in request.get("messages") or []:
+            for message in messages:
                 if not isinstance(message, dict):
                     continue
                 if message.get("role") == "assistant":
-                    for call in message.get("tool_calls") or []:
-                        if isinstance(call, dict):
-                            written[str(call.get("id") or "")] = str(
-                                (call.get("function") or {}).get("arguments") or ""
-                            )
+                    tool_calls = message.get("tool_calls")
+                    for call in tool_calls if isinstance(tool_calls, list) else []:
+                        function = call.get("function") if isinstance(call, dict) else None
+                        if isinstance(function, dict):
+                            written[str(call.get("id") or "")] = str(function.get("arguments") or "")
                 elif message.get("role") == "tool":
                     call_id = str(message.get("tool_call_id") or "")
                     unanswered = waiting.get((call_id, written.get(call_id, "")))
