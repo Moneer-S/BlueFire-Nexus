@@ -701,9 +701,9 @@ def readings(config_path: str, urgent: bool = True) -> int:
     return 0
 
 
-def reuse(host: str, port: int) -> int:
-    """A connection to the target, then, a few seconds later, a SYN alone from another port and a
-    second connection from the same port as the first."""
+def reuse(host: str, port: int, alone: str = "syn") -> int:
+    """A connection to the target, then, a few seconds later, a SYN (or an ACK) alone from another
+    port and a second connection from the same port as the first."""
 
     host = socket.gethostbyname(host)
 
@@ -714,9 +714,12 @@ def reuse(host: str, port: int) -> int:
             made.settimeout(5)
             made.connect((host, port))
             mine, said_back = made.getsockname()[1], b""
+            if alone == "ack":
+                # A web server: one plain request that it answers and then closes the connection itself.
+                made.sendall(f"GET / HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
             while piece := made.recv(64):
                 said_back += piece
-            return mine, said_back.decode("ascii", "replace").strip()
+            return mine, said_back.decode("ascii", "replace").strip()[:40]
 
     first, said_back = connect()
     print(f"reuse: {now()} a connection from port {first}, answered {said_back!r}", flush=True)
@@ -726,8 +729,8 @@ def reuse(host: str, port: int) -> int:
         source = asked.getsockname()[0]
     other = 40000 + int.from_bytes(os.urandom(2), "big") % 20000
     with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP) as raw:
-        raw.sendto(segment(source, host, other, port, 0x02, b""), (host, 0))
-    print(f"reuse: {now()} a SYN alone from port {other}", flush=True)
+        raw.sendto(segment(source, host, other, port, 0x10 if alone == "ack" else 0x02, b""), (host, 0))
+    print(f"reuse: {now()} a {alone.upper()} alone from port {other}", flush=True)
     again, said_back = connect(first)
     print(f"reuse: {now()} a connection from port {again} again, answered {said_back!r}", flush=True)
     return 0 if again == first else 1
@@ -842,11 +845,12 @@ def main() -> int:
     again = modes.add_parser("reuse")
     again.add_argument("--host", required=True)
     again.add_argument("--port", type=int, required=True)
+    again.add_argument("--alone", choices=["syn", "ack"], default="syn")
     args = parser.parse_args()
     if args.mode == "readings":
         return readings(args.config)
     if args.mode == "reuse":
-        return reuse(args.host, args.port)
+        return reuse(args.host, args.port, args.alone)
     if args.mode == "listen":
         listen(args.host, args.port, args.name, args.udp, args.protocol, args.watch)
         return 0
