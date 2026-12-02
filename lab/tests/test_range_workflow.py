@@ -443,9 +443,9 @@ def test_the_raised_rules_case_is_shop_open_with_one_file_and_is_compared_with_i
     # Its job hands the case it is compared with to the scoreboard command, and every other job hands it
     # nothing.
     part = named_step(job, "Write this run's part of the scoreboard")
-    assert part["env"] == {"AGAINST": "${{ matrix.against }}"}
+    assert part["env"] == {"AGAINST": "${{ matrix.against }}", "REPEAT": "${{ matrix.repeat }}"}
     assert 'if [ -n "$AGAINST" ]; then against=(--against "$AGAINST"); fi' in part["run"]
-    assert '--out "$RUNNER_TEMP/scoreboard/scoreboard.json" "${against[@]}"' in part["run"]
+    assert '--repeat "$REPEAT" "${against[@]}"' in part["run"]
 
     compare = document["jobs"]["raised-rules-compare"]
     assert compare["needs"] == ["select-cases", "range-one"]
@@ -459,7 +459,8 @@ def test_the_raised_rules_case_is_shop_open_with_one_file_and_is_compared_with_i
     assert 'bluefire-lab" compare' in said and "--change detectors:pinned --two-runners" in said
     # With more than one run of each case, its summary names the runs it compared.
     assert comparing["env"]["REPEATS"] == "${{ needs.select-cases.outputs.repeats }}"
-    assert "compares the first run of shop-open with the first run of shop-raised-rules" in said
+    assert "compares run 1 of shop-open with run 1 of shop-raised-rules" in said
+    assert "which the scoreboard calls run 1" in said
     assert "lab/tests/range_raised_rules.py" in named_step(compare, "Count each run's own alerts")["run"]
     assert named_step(compare, "Upload the comparison")["with"]["name"] == "range-one-raised-rules-compare"
 
@@ -598,6 +599,9 @@ def test_the_scoreboard_is_made_from_the_parts_of_a_run_that_selected_every_case
         '"$LAB" range scoreboard "$OUT/run" --out "$RUNNER_TEMP/scoreboard/scoreboard.json"'
         in cases["steps"][part]["run"]
     )
+    # The part says which run of its case it is: the job's repeat index, as its name and artifacts do.
+    assert cases["steps"][part]["env"]["REPEAT"] == "${{ matrix.repeat }}"
+    assert '--repeat "$REPEAT"' in cases["steps"][part]["run"]
     assert cases["steps"][part + 1]["with"]["path"] == "${{ runner.temp }}/scoreboard/scoreboard.json"
 
     download = named_step(board, "Download every run's part")["with"]

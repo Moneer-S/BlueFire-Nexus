@@ -21,12 +21,18 @@ The scoreboard is made from run folders, of which it reads `manifest.json` and
 `recording.json` alone, and from scoreboards made earlier, which it joins. So
 a workflow has each case's job make the scoreboard of its one run, a few
 kilobytes, and a last job join them.
+
+A run's place among the runs of its case is its repeat index, the number the
+workflow gave the job that made it ("run 2 of 3"), which the job hands to its
+part of the scoreboard (`repeat`). The runs of a case are in that order, and a
+sentence that says "run 2" means that run, wherever the scoreboard is read.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from itertools import pairwise
 from pathlib import Path
 
 from .. import recording as lab
@@ -117,19 +123,22 @@ def first_alert_step(view: dict, steps: list[dict]) -> str | None:
     return min(found)[2] if found else None
 
 
-def run_entry(told: dict, sha256: str | None, plain: str | None = None, own: bool = False) -> dict:
+def run_entry(
+    told: dict, sha256: str | None, plain: str | None = None, own: bool = False, repeat: int = 1
+) -> dict:
     """One run of a case as the scoreboard holds it, from its recording (`told`).
 
-    `sha256` is the recording file's. For a run that wrote none it is None,
-    `told` is the run's outline and `plain` says why there is no recording.
-    With `own`, each of the run's defenses carries its `name` and how it
-    judged: the run is of a case whose defenses are not those of the others.
+    `repeat` is the run's place among the runs of its case, the repeat index of
+    the job that made it. `sha256` is the recording file's. For a run that wrote
+    none it is None, `told` is the run's outline and `plain` says why there is no
+    recording. With `own`, each of the run's defenses carries its `name` and how
+    it judged: the run is of a case whose defenses are not those of the others.
     """
 
     steps = told.get("steps") or []
     views = told.get("defenses") or []
     score = told.get("score") or {}
-    made: dict = {"run_id": told["id"], "recording_sha256": sha256}
+    made: dict = {"repeat": repeat, "run_id": told["id"], "recording_sha256": sha256}
     if plain:
         made["plain"] = plain
     comparison = ((told.get("source") or {}).get("setup") or {}).get("time_comparison")
@@ -206,11 +215,12 @@ def change_of(manifest: dict, against: str | None) -> dict | None:
     )
 
 
-def from_run(folder: Path, against: str | None = None) -> dict:
+def from_run(folder: Path, against: str | None = None, repeat: int = 1) -> dict:
     """The scoreboard of one run folder: one case with one run, or a run left out with the reason.
 
     `against` names the case that the run's case is compared with, for a run
-    that changed a defense (`change_of`).
+    that changed a defense (`change_of`). `repeat` is the run's place among the
+    runs of its case, the repeat index the workflow gave its job.
     """
 
     manifest = _load(folder / "manifest.json")
@@ -236,6 +246,7 @@ def from_run(folder: Path, against: str | None = None) -> dict:
         part["left_out"].append(
             {
                 "case": name,
+                "repeat": repeat,
                 "run_id": run_id,
                 "plain": f"The run ended {manifest.get('result')} (exit code {manifest.get('exit_code')}){why}. "
                 "It is not a result, and nothing of it is counted.",
@@ -262,7 +273,7 @@ def from_run(folder: Path, against: str | None = None) -> dict:
             )
         change = change_of(manifest, against)
         # The defenses of a case with a change are its own: its runs name them.
-        entry = run_entry(told, sha256, plain, own=change is not None)
+        entry = run_entry(told, sha256, plain, own=change is not None, repeat=repeat)
     except ScoreboardError:
         raise
     except (KeyError, TypeError, ValueError, SpecError) as error:
@@ -402,7 +413,8 @@ def agreement(runs: list[dict], expected: int | None = None, names: Names | None
     """Where the runs of one case agreed and where they did not.
 
     `runs` are the case's entries in order; a sentence names a run by its
-    place among them, from 1. `same_stops`, `same_goal` and `same_verdicts`
+    `repeat`, or, for an entry without one, by its place among them, from 1.
+    `same_stops`, `same_goal` and `same_verdicts`
     are there only when two runs or more can be compared. `same_verdicts` is
     true when the same steps ran, the same happened at each, and every defense
     made the same of each. Two more things are said when they differ and are
@@ -422,7 +434,7 @@ def agreement(runs: list[dict], expected: int | None = None, names: Names | None
             f"{'is' if len(runs) == 1 else 'are'} in the scoreboard."
         )
     if len(runs) >= 2:
-        numbered = dict(enumerate(runs, start=1))
+        numbered = {run.get("repeat", place): run for place, run in enumerate(runs, start=1)}
         stops = _said(
             "Where the attacker was stopped differed",
             {number: _stops(run) for number, run in numbered.items()},
@@ -515,7 +527,8 @@ def join(
     `cases` gives the cases the workflow run was to have, in its order: a case
     with no run is then listed with none. Without it the cases are those
     found, by name. `repeats` is how often each case was to run. The parts
-    must be of one range and of one workflow run.
+    must be of one range and of one workflow run. A case's runs are in the
+    order of their `repeat`, and two runs of one case in one place are refused.
     """
 
     sources = [part.get("source") or {} for part in parts]
@@ -568,8 +581,14 @@ def join(
     listed = []
     for name in order:
         case = by_case.get(name) or {"runs": {}}
-        # A run's id begins with the time it started, so this is the order the runs were made in.
-        runs = [case["runs"][run_id] for run_id in sorted(case["runs"])]
+        # A run's place is its repeat index, the number the workflow gave its job, not when it started.
+        runs = sorted(case["runs"].values(), key=lambda run: (run["repeat"], run["run_id"]))
+        for first, second in pairwise(runs):
+            if first["repeat"] == second["repeat"]:
+                raise ScoreboardError(
+                    f"the runs {first['run_id']} and {second['run_id']} of the case {name} are both run "
+                    f"{first['repeat']}: write each run's part with its own place (range scoreboard --repeat)"
+                )
         said = agreement(runs, repeats, case_names(plan, stages, defenses, {**case, "runs": runs}))
         if not runs:
             left = sum(1 for entry in left_out.values() if entry["case"] == name)
@@ -600,7 +619,9 @@ def join(
         plan=plan or None,
         defenses=defenses,
         cases=listed,
-        left_out=sorted(left_out.values(), key=lambda entry: (entry["case"], entry["run_id"])),
+        left_out=sorted(
+            left_out.values(), key=lambda entry: (entry["case"], entry["repeat"], entry["run_id"])
+        ),
     )
 
 
@@ -657,10 +678,12 @@ def found_in(paths: list[Path]) -> tuple[list[Path], list[Path]]:
     return list(dict.fromkeys(runs)), list(dict.fromkeys(boards))
 
 
-def build(paths: list[Path], against: str | None = None, **options) -> dict:
+def build(paths: list[Path], against: str | None = None, repeat: int | None = None, **options) -> dict:
     """The scoreboard of every run folder and scoreboard found in `paths`, checked against its schema.
 
     `against` is for the one run folder of a case with a change: the case it is compared with.
+    `repeat` is for one run folder: its place among the runs of its case. A run folder given
+    without it is run 1 of its case.
     """
 
     runs, boards = found_in(paths)
@@ -673,7 +696,14 @@ def build(paths: list[Path], against: str | None = None, **options) -> dict:
         )
     if against is not None and not recording.valid_case(against):
         raise ScoreboardError(f"the case to compare against is not a case's name: {recording.CASE_FORM}")
-    parts = [from_run(folder, against) for folder in runs]
+    if repeat is not None and (len(runs) != 1 or boards):
+        raise ScoreboardError(
+            "a run's place among the runs of its case is given with that run's folder alone, where its job "
+            "writes its part of the scoreboard"
+        )
+    if repeat is not None and repeat < 1:
+        raise ScoreboardError(f"a run's place among the runs of its case is counted from 1, not {repeat}")
+    parts = [from_run(folder, against, repeat or 1) for folder in runs]
     for file in boards:
         part = _load(file)
         if part.get("schema") != SCHEMA:
@@ -716,7 +746,10 @@ def markdown(scoreboard: dict) -> str:
     left = scoreboard.get("left_out") or []
     if left:
         lines += ["", "Not counted:", ""]
-        lines += [f"- `{entry['case']}`, run {entry['run_id']}: {entry['plain']}" for entry in left]
+        lines += [
+            f"- `{entry['case']}`, run {entry['repeat']} ({entry['run_id']}): {entry['plain']}"
+            for entry in left
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -730,6 +763,7 @@ def main(
     commit: str | None = None,
     summary: Path | None = None,
     against: str | None = None,
+    repeat: int | None = None,
 ) -> int:
     """Write the scoreboard of the run folders and scoreboards in `paths` to `out`, and print its summary."""
 
@@ -737,6 +771,7 @@ def main(
         made = build(
             [Path(path) for path in paths],
             against,
+            repeat,
             cases=[name for name in (cases or "").split(",") if name] or None,
             repeats=repeats,
             repository=repository,
