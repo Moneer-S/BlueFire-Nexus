@@ -1193,3 +1193,95 @@ does not hold is written `not recorded`. Under a `limit`, each run counted its
 ordinary activity on a runner of its own, so what differs between the two
 counts is not the change's price: the price is `price not known`, and gives
 both counts as each run's own.
+
+## A scoreboard
+
+A scoreboard lays the cases of one workflow run of a range side by side. For
+each run of each case it says what stopped the attacker and where, whether the
+attacker reached its goal, what each defense made of each step, what each
+guard cost ordinary work, and what each defense gave its reader to read. Where
+a case ran more than once, it says where its runs agreed. It is not a
+recording and replaces none: every run in it names its run id and the SHA-256
+of its recording, and every value of a run is copied from that recording.
+
+`bluefire-lab range scoreboard <path>... --out <file> [--cases <a,b,c>]
+[--repeats <1|2|3>] [--repository <owner/name>] [--commit <sha>] [--summary
+<file>]` writes it, and starts nothing. A path is a run folder, of which the
+command reads `manifest.json` and `recording.json` alone, a scoreboard written
+earlier, or a folder that holds either up to two folders deep. In the range's
+workflow each case's job writes the scoreboard of its own run, a few
+kilobytes, once every check of the job has passed, and the last job joins
+those into the artifact `range-one-scoreboard`. That job runs only in a
+workflow run that selected every case, which is one started by hand: a push
+starts only the cases its changed files can affect. A run started by hand can
+make every case two or three times (its input `repeats`).
+
+The command checks what it writes, and every scoreboard it is given, against
+the JSON schema in `lab/bluefire_lab/range/scoreboard.schema.json`, and writes
+nothing that does not follow it. It refuses runs of two ranges or of two
+workflow runs, a run that was given no case, and, with `--cases`, a run of a
+case that is not among them.
+
+The format is JSON, UTF-8, one object. Its `schema` is `bluefire.scoreboard/1`.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `schema` | string | `bluefire.scoreboard/1` |
+| `title` | string | The range and how many cases it has here, such as "Range one: ten cases". |
+| `range` | string | Optional. The range's name in its spec. |
+| `source` | object | `{ "repository", "run_url", "commit", "started", "finished", "repeats" }`. `repeats` is how many runs of each case were to be made, or, when the command was not told, the most runs any case has. The others are optional: the repository and the commit as the command was given them, the workflow run's address as the runs' manifests hold it, and the earliest `source.started` and the latest `source.finished` of the runs' recordings. |
+| `stages` | array | The stages the runs entered, each once and as in a recording, in the order the cases first enter them. |
+| `defenses` | array | Each defense that judged a run, once: `{ "id", "name", "judged" }` as in a recording. `judged` is `live` or `after`, and absent where the recording does not say. |
+| `cases` | array | The cases, in the order `--cases` gave them, or by id. See below. |
+| `left_out` | array | Each run that did not end sealed with exit code 0: `{ "case", "run_id", "plain" }`, where `plain` says how it ended and why. Such a run is not a result, and nothing of it is under `cases`. |
+
+**A case** has:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The case's name, a recording's `case.id`. |
+| `title`, `plain` | string | The recording's `case.title` and `case.plain`, from the first run of the case. Absent for a case with no run. |
+| `first_stage` | string | The id of the stage the case's runs began on. Absent for a case with no run. |
+| `guards` | array | The guards that were on, each as in a recording without its `cost`. Empty when none was on, and absent for a case with no run. |
+| `runs` | array | One entry for each run of the case, in the order the runs started. |
+| `agreement` | object | Where the runs agreed. See below. |
+
+A guard is listed with its case, not once for the whole scoreboard, because
+two cases can word one guard differently: the web firewall has one id, and its
+name gives the paranoia level, which is 1 in some cases and 2 in others.
+
+**A run** has:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `run_id` | string | The run's id, which is its recording's `id`. |
+| `recording_sha256` | string or null | The SHA-256 of the run's `recording.json`. Null when the run wrote none: the entry is then what the run's manifest alone says, with no verdict and no defense, and `plain` says why there is no recording. |
+| `plain` | string | Only beside a null `recording_sha256`. |
+| `time_comparison` | string | Only `unverified`, as in the recording's `source.setup`. The run then has no seconds. |
+| `goal_reached` | boolean | The recording's `score.goal_reached`. |
+| `goal_seconds` | number or null | The recording's `score.goal_seconds`, null where it has none. |
+| `stops` | array | Each step a guard stopped, in order: `{ "step", "stage", "guard", "at" }`, from the step's `stage` and `stopped_by`. All but `step` are optional. Empty when nothing was stopped. |
+| `steps` | array | Each step that ran, in order: `{ "id", "stage", "happened", "verdicts" }`. `happened` is the step's `happened.answer`, and `verdicts` holds each defense's `outcome` for the step under the defense's id. |
+| `not_reached` | array of strings | The ids of the planned steps that did not run. Absent when the recording has no `plan`. |
+| `guard_costs` | array | `{ "guard", "plain", "ordinary" }` for each guard whose `cost` the recording holds. Empty when it holds none, which does not mean that the guards cost nothing. |
+| `defenses` | array | For each defense of the recording, `{ "id", "alerted", "seen", "unseen", "false_alerts", "first_alert_seconds", "alert_cost" }`, from its `score` and its `alert_cost`. `false_alerts` and `first_alert_seconds` are null where the recording has none. |
+
+**`agreement`** is `{ "runs", "same_stops", "same_goal", "same_verdicts",
+"differences" }`. `runs` is how many runs of the case the scoreboard holds. The
+three booleans are there only when it holds two or more, since one run has
+nothing to agree with:
+
+- `same_stops`: the same steps were stopped, by the same guards, at the same
+  hosts;
+- `same_goal`: `goal_reached` is the same;
+- `same_verdicts`: the same steps ran, the same happened at each, and every
+  defense made the same of each.
+
+`differences` has one plain sentence for each thing that differed, and names a
+run by its place in `runs`, from 1: "Where the attacker was stopped differed:
+at s01 (by fail2ban-sshd at web) in runs 1 and 3; nowhere in run 2." Two more
+things are said there when they differ, and are no verdict: the most severe
+level at which a defense matched a step, and how many false alerts a defense
+raised. It also says when the scoreboard holds fewer runs of the case than were
+to be made, or none. Times, and the counts at each level, differ between any
+two runs and are not compared.

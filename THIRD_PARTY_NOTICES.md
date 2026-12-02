@@ -518,8 +518,9 @@ and [docker/bake-action](https://github.com/docker/bake-action) (Apache-2.0), pi
 and runs [BuildKit](https://github.com/moby/buildkit) (Apache-2.0) from the image
 `moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe`.
 
-The lab's Python package depends on [PyYAML](https://github.com/yaml/pyyaml) (MIT), installed
-from PyPI. Its tests and lint use [pytest](https://github.com/pytest-dev/pytest) (MIT) and
+The lab's Python package depends on [PyYAML](https://github.com/yaml/pyyaml) (MIT) and on
+[jsonschema](https://github.com/python-jsonschema/jsonschema) (MIT), which checks a scoreboard
+against its schema, both installed from PyPI. Its tests and lint use [pytest](https://github.com/pytest-dev/pytest) (MIT) and
 [Ruff](https://github.com/astral-sh/ruff) (MIT), installed the same way in CI.
 
 The checks in `.github/workflows/checks.yml` run [gitleaks](https://github.com/gitleaks/gitleaks)
