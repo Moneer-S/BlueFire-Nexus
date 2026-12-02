@@ -463,7 +463,7 @@ same things as on one host, laid out for a network:
   1,404 kept" where the recording kept fewer of the step's events than were
   recorded. Every sensor that recorded the step is counted, the agent of the
   host it ran from too, and the log's key names each by its host ("Wazuh agent
-  on web 3", "Wazuh agent on build 17" at step 9).
+  on web 21", "Wazuh agent on build 17" at step 9).
 - **An alert is told the same way everywhere.** The rule engine names it as an
   alert ("ALERT · HIGH", its title, where it was raised: host, step and rule
   number). An alert raised after its step ended says so in one wording, on the
@@ -655,11 +655,11 @@ A map of one host is drawn as before.
   its group, in the order of its first match, with the number of different
   events it matched, as the card of the same rule on the step's fix page
   counts them. On that step "sshd: Attempt to login using a non-existent
-  user" stands once, "796 events · first at 05:44:50.877", with "18 of its 796
+  user" stands once, "797 events · first at 18:47:15.696", with "4 of its 797
   matches were raised after the step ended." under it. A rule that matched
-  once keeps its event and its time ("1 event · 05:46:06.940"), and where that
-  match was raised after the step ended it says how long after ("Raised 280
-  ms after the step ended."). The table and the detail beside it let their last visible lines fade
+  once keeps its event and its time ("1 event · 18:47:15.764"), and where that
+  match was raised after the step ended it says how long after: on step 3,
+  the alert of rule 40112 says "Raised 176 ms after the step ended.". The table and the detail beside it let their last visible lines fade
   out at their foot, with as much room after their end, so no row or line is
   cut hard by an edge. When the table scrolls to the chosen row, it stands at
   a row's edge under its head with the chosen row whole, and it finds that
