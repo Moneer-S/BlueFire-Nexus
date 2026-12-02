@@ -32,6 +32,16 @@ ALL_CASES = [
         "waf_comparison": False,
     },
     {
+        "case": "shop-raised-rules",
+        "route": "shop",
+        "ssh_response": "off",
+        "web_firewall": "detection",
+        "web_firewall_pl": 1,
+        "fail2ban": "off",
+        "waf_comparison": False,
+        "wazuh_raised_rules": "lab/rules/wazuh-raised/raised_rules.xml",
+    },
+    {
         "case": "ssh-account",
         "route": "ssh",
         "ssh_response": "account",
@@ -374,6 +384,46 @@ def test_each_named_route_runs_every_hosted_range_gate() -> None:
     assert "($phases | length) == 1" in host_gate
     assert "($probes | length) == 3" in host_gate
     assert '| sort) == ["left", "middle", "right"]' in host_gate
+
+
+def test_the_raised_rules_case_is_shop_open_with_one_file_and_is_compared_with_it() -> None:
+    document = workflow()
+    by_name = {item["case"]: item for item in ALL_CASES}
+    stock, raised = by_name["shop-open"], dict(by_name["shop-raised-rules"])
+
+    # The one difference between the two cases is the lab's file of raised rules, which is in the repository.
+    rules_file = raised.pop("wazuh_raised_rules")
+    assert {**raised, "case": "shop-open"} == stock
+    assert (ROOT / rules_file).is_file()
+
+    job = document["jobs"]["range-one"]
+    assert job["env"]["WAZUH_RAISED_RULES"] == "${{ matrix.wazuh_raised_rules }}"
+    for name in ("Render the images", "Run the range"):
+        script = named_step(job, name)["run"]
+        assert (
+            'if [ -n "$WAZUH_RAISED_RULES" ]; then raised=(--wazuh-raised-rules "$WAZUH_RAISED_RULES"); fi'
+            in script
+        )
+        assert '"${raised[@]}"' in script
+    in_place = named_step(
+        job, "The raised Wazuh rules were in place, and the records name the defense for them"
+    )
+    assert in_place["if"] == "matrix.wazuh_raised_rules"
+    assert ".defense.raised_rules.in_place == true" in in_place["run"]
+    # The gate asks that the change was made and named, never that it alerted on anything.
+    assert "alerted" not in in_place["run"] and "outcome" not in in_place["run"]
+
+    compare = document["jobs"]["raised-rules-compare"]
+    assert compare["needs"] == ["select-cases", "range-one"]
+    assert '"case":"shop-open"' in compare["if"] and '"case":"shop-raised-rules"' in compare["if"]
+    downloads = [
+        step["with"]["name"] for step in compare["steps"] if "download-artifact" in step.get("uses", "")
+    ]
+    assert downloads == ["range-one-shop-open-run", "range-one-shop-raised-rules-run"]
+    said = named_step(compare, "Compare the two recordings")["run"]
+    assert 'bluefire-lab" compare' in said and "--change detectors:pinned --two-runners" in said
+    assert "lab/tests/range_raised_rules.py" in named_step(compare, "Count each run's own alerts")["run"]
+    assert named_step(compare, "Upload the comparison")["with"]["name"] == "range-one-raised-rules-compare"
 
 
 def test_pr_triggers_and_concurrency_keep_each_head_push_independent() -> None:

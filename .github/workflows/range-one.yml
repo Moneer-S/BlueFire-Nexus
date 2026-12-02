@@ -353,6 +353,8 @@ jobs:
           all_cases = [
               {"case": "ssh-open", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "shop-open", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
+              # shop-open again with one change: the manager loads the lab's file that raises two stock rules.
+              {"case": "shop-raised-rules", "route": "shop", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False, "wazuh_raised_rules": "lab/rules/wazuh-raised/raised_rules.xml"},
               {"case": "ssh-account", "route": "ssh", "ssh_response": "account", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "both-guards", "route": "ssh", "ssh_response": "account", "web_firewall": "blocking", "web_firewall_pl": 1, "fail2ban": "off", "waf_comparison": False},
               {"case": "ssh-fail2ban", "route": "ssh", "ssh_response": "off", "web_firewall": "detection", "web_firewall_pl": 1, "fail2ban": "sshd", "waf_comparison": False},
@@ -510,6 +512,8 @@ jobs:
       WEB_FIREWALL: ${{ matrix.web_firewall }}
       WEB_FIREWALL_PL: ${{ matrix.web_firewall_pl }}
       FAIL2BAN: ${{ matrix.fail2ban }}
+      # Empty in every case but the one that raises stock Wazuh rules: there, the lab's rules file.
+      WAZUH_RAISED_RULES: ${{ matrix.wazuh_raised_rules }}
       # The rule engine, the same program at the same address and digest as in lab.yml.
       ZIRCOLITE_URL: https://github.com/wagga40/Zircolite/releases/download/v4.7.1/Zircolite-4.7.1-linux-x64.zip
       ZIRCOLITE_DIGEST: sha256:f09d3ba377ef0bf4899bba71b63ffca38d714f71765a716e46ad3549da5e316a
@@ -552,9 +556,11 @@ jobs:
       - name: Render the images
         id: render
         run: |
+          raised=()
+          if [ -n "$WAZUH_RAISED_RULES" ]; then raised=(--wazuh-raised-rules "$WAZUH_RAISED_RULES"); fi
           "$LAB" range render "$SPEC" --out range-build \
             --ssh-response-mode "$SSH_RESPONSE" --web-firewall-mode "$WEB_FIREWALL" \
-            --fail2ban-mode "$FAIL2BAN"
+            --fail2ban-mode "$FAIL2BAN" "${raised[@]}"
           {
             echo "cache<<EOF"
             jq -r '.target | keys[] | "\(.).cache-from=type=gha,scope=range-one-\(.)",
@@ -607,10 +613,12 @@ jobs:
       # rule engine, the defenses whose rules run after the run judge it too.
       - name: Run the range
         run: |
+          raised=()
+          if [ -n "$WAZUH_RAISED_RULES" ]; then raised=(--wazuh-raised-rules "$WAZUH_RAISED_RULES"); fi
           "$LAB" range run "$SPEC" --route "$ROUTE" --out "$OUT/run" --engine "$ENGINE" \
             --suricata-image "$SURICATA_IMAGE" --ssh-response-mode "$SSH_RESPONSE" \
             --web-firewall-mode "$WEB_FIREWALL" --web-firewall-paranoia-level "$WEB_FIREWALL_PL" \
-            --fail2ban-mode "$FAIL2BAN" \
+            --fail2ban-mode "$FAIL2BAN" "${raised[@]}" \
             --build-context range-build
 
       # Open paths reach the matching-upload goal. A guarded path may turn only after a
@@ -1074,6 +1082,31 @@ jobs:
             and all(.notes[]; contains("The detector ordered-credential is the public rule set") | not)
           ' "$OUT/run/recording.json" > /dev/null
 
+      # The case that raises stock Wazuh rules is that case only when the manager held the lab's
+      # file, byte for byte, and no record calls its first defense stock. Whether a raised rule
+      # then alerted on anything is the result: no gate asks for it.
+      - name: The raised Wazuh rules were in place, and the records name the defense for them
+        if: matrix.wazuh_raised_rules
+        run: |
+          expected=$(sha256sum -- "$WAZUH_RAISED_RULES")
+          expected=${expected%% *}
+          if ! jq -e --arg sha "$expected" --slurpfile recording "$OUT/run/recording.json" '
+            .defense.raised_rules.sha256 == $sha
+            and .defense.raised_rules.observed_sha256 == $sha
+            and .defense.raised_rules.in_place == true
+            and (.defense.local_rules | has("bluefire_raised_rules.xml"))
+            and .score.defenses[0].id == .defense.raised_rules.defense.id
+            and .score.defenses[0].name == .defense.raised_rules.defense.name
+            and $recording[0].defenses[0].id == .defense.raised_rules.defense.id
+            and ([.score.defenses[].name, $recording[0].defenses[].name] | all(test("stock") | not))
+            and ([$recording[0].network.detectors[] | select(.id == "pinned") | .name]
+              | length == 1 and all(contains("stock rules but for")))
+          ' "$OUT/run/manifest.json" > /dev/null; then
+            jq '{raised_rules: .defense.raised_rules, local_rules: .defense.local_rules,
+              defenses: [.score.defenses[]? | {id, name}]}' "$OUT/run/manifest.json"
+            exit 1
+          fi
+
       # Measure after replay.html and all score artifacts exist: this is the folder uploaded below.
       - name: The complete run artifact stays bounded
         run: |
@@ -1130,5 +1163,68 @@ jobs:
         with:
           name: range-one-${{ matrix.case }}-run
           path: ${{ runner.temp }}/range-one-${{ matrix.case }}
+          retention-days: 30
+          if-no-files-found: error
+
+  # The one change of the case shop-raised-rules, before against after: the case shop-open of
+  # this same workflow run is the before. The lab's own comparison of the two recordings says
+  # what it can credit to the change and what it cannot, and the two runs' own alert lines are
+  # counted beside it. It runs whenever both cases ran, whatever else this start selected.
+  raised-rules-compare:
+    name: raised Wazuh rules, before against after
+    needs: [select-cases, range-one]
+    if: >-
+      ${{ !cancelled()
+      && contains(needs.select-cases.outputs.matrix, '"case":"shop-open"')
+      && contains(needs.select-cases.outputs.matrix, '"case":"shop-raised-rules"') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the lab
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
+
+      - name: Download the run with the stock rules
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: range-one-shop-open-run
+          path: ${{ runner.temp }}/before
+
+      - name: Download the run with the raised rules
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: range-one-shop-raised-rules-run
+          path: ${{ runner.temp }}/after
+
+      # The declared change is the rules of the manager's detector, and the two runs were made
+      # side by side. Where the comparison refuses a verdict, delta.md says why.
+      - name: Compare the two recordings
+        run: |
+          mkdir -p "$RUNNER_TEMP/compare/before" "$RUNNER_TEMP/compare/after"
+          cp "$RUNNER_TEMP/before/run/recording.json" "$RUNNER_TEMP/compare/before/recording.json"
+          cp "$RUNNER_TEMP/after/run/recording.json" "$RUNNER_TEMP/compare/after/recording.json"
+          "$RUNNER_TEMP/venv/bin/bluefire-lab" compare "$RUNNER_TEMP/compare/before/recording.json" \
+            "$RUNNER_TEMP/compare/after/recording.json" --out "$RUNNER_TEMP/compare" \
+            --change detectors:pinned --two-runners
+          cat "$RUNNER_TEMP/compare/delta.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Count each run's own alerts
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_raised_rules.py "$RUNNER_TEMP/before/run" \
+            "$RUNNER_TEMP/after/run" "$RUNNER_TEMP/compare/raised-rules-counts.json" \
+            | tee "$RUNNER_TEMP/compare/raised-rules-counts.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the comparison
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: range-one-raised-rules-compare
+          path: ${{ runner.temp }}/compare
           retention-days: 30
           if-no-files-found: error
