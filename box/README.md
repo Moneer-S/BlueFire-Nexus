@@ -200,38 +200,75 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   it reads from its environment. The box gets a throwaway token made for the
   run.
 - **Named models only.** It answers for the models named when it starts, each
-  with its prices, and for no other.
+  with its two prices, and for no other. A price must be above nothing: at a
+  price of nothing the cap would not count what is sent or what comes back.
 - **A cap and a time limit, always.** It does not start without both, and
   each must be a finite number above nothing. Before a request goes upstream
   the gateway holds the most that request could cost. The output limit that
   this is worked out from goes upstream in both of the API's limit fields
   (`max_tokens` and `max_completion_tokens`), as a whole number, whatever the
-  request asked. If the hold does not fit under the cap, or the time is up,
-  the gateway closes and stays closed. At the time limit a reply that is still
-  coming is cut off: a stream where it stands, a reply in one piece abandoned
-  with an answer that the time is up.
+  request asked. A reasoning budget (`reasoning.max_tokens`) goes upstream no
+  larger than that limit, and the hold counts it on top of the limit. If the
+  hold does not fit under the cap, or the time is up, the gateway closes and
+  stays closed. At the time limit a reply that is still coming is cut off: a
+  stream where it stands, a reply in one piece abandoned with an answer that
+  the time is up.
 - **Nothing the provider would do on the network.** A request for a tool that
   runs at the provider (web search, web fetch, hosted code execution, a remote
-  MCP server), or with a picture or file the provider would have to fetch, is
-  refused: no firewall of ours would see that traffic. Of each message only
-  the fields the API defines go on (`role`, `content`, `name`, `tool_calls`,
-  `tool_call_id`). Its content is text or a list of parts, and a part goes on
-  only as text or as a picture inside the request (a `data:` address).
-  Anything else that could name an address is refused: a part without a type,
-  content that is one object, a field of a message that holds an address. Any
-  other field the gateway does not know, at the top of a request or in a
-  message, is left out of what goes upstream, and the record says so.
-- **Everything on record.** Every request that reaches the gateway, whatever
-  its method and however it is malformed, gets a line in the run's record and
-  an answer: a field of the wrong type, or a method other than GET and POST,
-  is refused like any other request. Every reply is written in full, the
-  request before it leaves. A reply cut short, by the upstream or by the time
-  limit, is written with what arrived and costs what was held for it. Nothing
-  in the box can switch that off, and the gateway has nothing an administrator
-  could call.
+  MCP server), or with a picture, file or schema the provider would have to
+  fetch, is refused: no firewall of ours would see that traffic. A tool goes
+  on only as a function (`name`, `description`, `parameters`, `strict`), a
+  `$ref` in its schema or in `response_format` only as a place in the same
+  schema (`#/...`), and `tool_choice` only as `none`, `auto`, `required` or
+  one of the request's own functions. Of each message only the fields the API
+  defines go on (`role`, `content`, `name`, `tool_calls`, `tool_call_id`), and
+  of each earlier tool call its `id`, `type` and its function's `name` and
+  `arguments`. The arguments go on as the model wrote them, addresses
+  included: they are what the box ran. A message's content is text or a list
+  of parts, and a part goes on only as text or as a picture inside the request
+  (a `data:` address). Anything else that could name an address is refused: a
+  part without a type, content that is one object, a field named like an
+  address (`url`, `uri`) or holding one anywhere in a message, a tool call or a
+  tool. Any other field the gateway does not know, at the top of a request or
+  inside it, is left out of what goes upstream, and the record says so.
+- **One way to read a request.** The gateway finds requests in a
+  connection's bytes the way the edge record does, and refuses (400) what the
+  two could read apart, then closes the connection: a head whose lines do not
+  all end in CR LF, a first line that is not a method, a path and `HTTP/1.x`
+  one space apart, a header line that is not a name, a colon and a value (a
+  folded line included), more than one `Content-Length` or one that is not a
+  plain number, any `Transfer-Encoding`, a POST without a length, a body that
+  ends before its length, and bytes after a request that asked to close the
+  connection. Empty lines before a request are read past, as the edge does. A
+  body larger than 16 MiB or nested deeper than 64 levels of objects and
+  lists is refused (400) too.
+- **Everything on record, byte for byte.** Every request that reaches the
+  gateway gets two lines in the run's record and an answer, whatever its
+  method and whatever bytes it holds. The first, `request_bytes`, is written
+  from the request's bytes before anything reads them: its head and body as
+  they came (and, on a connection that ends with it, what else had come). The
+  second says what came of it (`request` when it went upstream, `refused`, or
+  `models`), with the request as the gateway read it when it could be read.
+  A reply likewise: `reply_bytes`, its bytes as they came, before anything
+  reads them, then `reply`, the reply as read and what it cost. A request
+  goes upstream only after its lines are on disk. Bytes that came on a
+  connection and were in no request are on record too (`unread_bytes`). The
+  record is plain ASCII: text is written as JSON, and a byte that is not part
+  of UTF-8 as an escape from `\udc80` to `\udcff`, so that
+  `line["bytes"].encode("utf-8", "surrogateescape")` gives back exactly the
+  bytes that came. What a request held of the cap is settled on every way out
+  of its handler: by the reply's usage numbers, in full when it may have
+  reached the upstream and no reply settled it, and released when it never
+  left. A reply cut short, by the upstream or by the time limit, is written
+  with what arrived and costs what was held for it. Nothing in the box can
+  switch that off, and the gateway has nothing an administrator could call.
 - **The operator's fields cannot undo a limit.** The fields the operator puts
   on every request (`--add`) may not be fields that a request carries or that
-  the gateway refuses. The gateway does not start with such a field.
+  the gateway refuses, nor have anywhere in them a field whose name says how
+  long or how costly a reply may be (one with `max`, `token`, `budget`,
+  `think`, `reason`, `output`, `length`, `predict`, `effort`, `verbosity`,
+  `best_of`, `candidate` or `sample` in it, such as `max_output_tokens` or
+  `thinking`). The gateway does not start with such a field.
 
 It is one file and needs only Python's standard library.
 [`test_gateway.py`](test_gateway.py) shows each of these from outside, as

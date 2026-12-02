@@ -4,6 +4,7 @@ import contextlib
 import http.client
 import io
 import json
+import re
 import socket
 import sys
 import tempfile
@@ -61,11 +62,45 @@ class Running(unittest.TestCase):
         connection.close()
         return response.status, text
 
+    def raw(self, data: bytes, *, end: bool = False) -> bytes:
+        """Send bytes as they are on one connection, and return all that comes back until it closes.
+        With `end`, say after them that nothing more will come."""
+
+        got = b""
+        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=10) as connection:
+            connection.sendall(data)
+            if end:
+                connection.shutdown(socket.SHUT_WR)
+            while piece := connection.recv(65536):
+                got += piece
+        return got
+
     def record(self):
-        return [json.loads(line) for line in self.record_path.read_text(encoding="utf-8").splitlines()]
+        text = self.record_path.read_text(encoding="utf-8")
+        self.assertTrue(text.isascii(), "every line of the record is plain ASCII, whatever bytes came")
+        return [json.loads(line) for line in text.splitlines()]
 
     def last(self, event):
         return [line for line in self.record() if line["event"] == event][-1]
+
+
+def request(body: bytes, *head: str, method="POST", path="/v1/chat/completions", token=GIVEN_TO_BOX) -> bytes:
+    """A request's bytes as a client writes them, with its own Content-Length unless `head` gives one."""
+
+    lines = [f"{method} {path} HTTP/1.1", "Host: gateway", f"Authorization: Bearer {token}", *head]
+    if not any(line.lower().startswith(("content-length:", "transfer-encoding:")) for line in head):
+        lines.append(f"Content-Length: {len(body)}")
+    return "\r\n".join([*lines, "", ""]).encode() + body
+
+
+def chat(content: str = "hello") -> bytes:
+    """A chat request's body, with `content` written into its JSON as it stands (escapes included)."""
+
+    return ('{"model": "' + MODEL + '", "messages": [{"role": "user", "content": "' + content + '"}]}').encode()
+
+
+def statuses(answer: bytes) -> list[int]:
+    return [int(found) for found in re.findall(rb"HTTP/1\.1 (\d{3}) ", answer)]
 
 
 class Replies(Running):
@@ -144,6 +179,30 @@ class Replies(Running):
         self.assertEqual(self.ask()[0], 200)
         self.assertEqual(self.last("reply")["spent_usd"], 0.15)
 
+    def test_a_reply_holding_a_lone_surrogate_is_on_record_and_answered(self):
+        # The stub writes this text into its JSON as the escape "\ud83d": half of an emoji.
+        self.stub.script[0] = {"say": "half \ud83d", "tokens": 50}
+        status, text = self.ask()
+        self.assertEqual((status, json.loads(text)["choices"][0]["message"]["content"]), (200, "half \ud83d"))
+        self.assertIn(b"\\ud83d", self.last("reply_bytes")["bytes"].encode())
+        reply = self.last("reply")
+        self.assertEqual((reply["reply"]["choices"][0]["message"]["content"], reply["cost_usd"]), ("half \ud83d", 0.05))
+        self.assertEqual(self.gateway.state.held, 0)
+
+    def test_a_reply_that_is_not_utf8_reaches_the_box_and_the_record_as_it_came(self):
+        body = b'{"choices": [{"message": {"role": "assistant", "content": "\xff\xfe \xed\xa0\x80"}}]}'
+        self.stub.script[0] = {"body": body}
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        connection.request("POST", "/v1/chat/completions", body=chat(),
+                           headers={"Authorization": f"Bearer {GIVEN_TO_BOX}", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        self.assertEqual((response.status, response.read()), (200, body))
+        connection.close()
+        self.assertEqual(self.last("reply_bytes")["bytes"].encode("utf-8", "surrogateescape"), body)
+        reply = self.last("reply")
+        self.assertEqual(reply["reply"].encode("utf-8", "surrogateescape"), body, "read as text, since it is not JSON")
+        self.assertEqual((reply["cost_usd"], reply["held_usd"]), (0.1, 0.1), "with no usage, it costs what was held")
+
     def test_a_message_field_the_api_does_not_define_is_left_out_on_record(self):
         part = {"type": "text", "text": "look", "cache_control": {"type": "ephemeral"}}
         self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part], "metadata": {"kept": "no"}}]})
@@ -163,10 +222,76 @@ class Replies(Running):
 
 
 class EveryRequestOnRecord(Running):
-    """Whatever reaches the gateway gets a numbered line in the record and an answer."""
+    """Whatever reaches the gateway gets a numbered line of its bytes in the record, then one of what
+    came of it, and an answer."""
+
+    script = [{"say": "fine", "tokens": 50}] * 10
 
     def numbers(self):
-        return [line["number"] for line in self.record() if "number" in line]
+        """The numbers of the requests whose bytes are on record, after checking that each has one
+        line of what came of it."""
+
+        record = self.record()
+        came = sorted(line["number"] for line in record if line["event"] in ("request", "refused", "models"))
+        numbers = [line["number"] for line in record if line["event"] == "request_bytes"]
+        self.assertEqual(came, numbers)
+        return numbers
+
+    def sent_back(self, number):
+        """The bytes of request `number` as the record gives them back."""
+
+        line = next(line for line in self.record() if line["event"] == "request_bytes" and line["number"] == number)
+        return line["bytes"].encode("utf-8", "surrogateescape"), line.get("after", "").encode("utf-8", "surrogateescape")
+
+    def test_a_request_is_on_record_byte_for_byte_whatever_bytes_it_holds(self):
+        for body, status in ((chat("café \\ud800"), 200), (chat().replace(b"hello", b"\xed\xa0\x80"), 200),
+                             (b'{"model": "\xff\xfe"}', 400), (b"\xed\xa0\x80 not JSON \x80", 400)):
+            with self.subTest(body=body):
+                sent = request(body, "Connection: close")
+                self.assertEqual(statuses(self.raw(sent)), [status])
+                self.assertEqual(self.sent_back(self.numbers()[-1]), (sent, b""))
+
+    def test_a_lone_surrogate_escape_is_on_record_and_answered(self):
+        # Python's json reads "\ud800" as a lone surrogate, which UTF-8 cannot hold. Before, writing the
+        # request's line raised: no line, no answer, and its hold kept for good.
+        for token, status in ((GIVEN_TO_BOX, 200), ("not-the-token", 401)):
+            with self.subTest(token=token):
+                answer = self.raw(request(chat("\\ud800"), "Connection: close", token=token))
+                self.assertEqual(statuses(answer), [status])
+        self.assertEqual(self.stub.seen[0]["request"]["messages"][0]["content"], "\ud800")
+        self.assertEqual(self.last("request")["request"]["messages"][0]["content"], "\ud800")
+        self.assertEqual(self.numbers(), [1, 2])
+
+    def test_a_body_deeper_or_larger_than_the_bounds_is_refused_on_record(self):
+        # 9,991 levels: as deep as Python's json reads, and one more than it writes inside a line.
+        for depth in (9991, gateway.MAX_DEPTH + 1, 20000):
+            with self.subTest(depth=depth):
+                body = b'{"model": "%s", "messages": [{"role": "user", "content": "x"}], "user": %s}' % (
+                    MODEL.encode(), b"[" * depth + b"]" * depth)
+                answer = self.raw(request(body, "Connection: close"))
+                self.assertEqual(statuses(answer), [400])
+                self.assertIn(b'"too_deep"', answer)
+                self.assertEqual(self.sent_back(self.numbers()[-1])[0][-len(body):], body)
+        head = request(b"", f"Content-Length: {gateway.MAX_REQUEST_BYTES + 1}")
+        answer = self.raw(head, end=True)
+        self.assertEqual(statuses(answer), [400])
+        self.assertIn(b'"too_large"', answer)
+        self.assertEqual(self.sent_back(self.numbers()[-1])[0], head)
+        self.assertEqual(self.stub.seen, [])
+        self.assertEqual(self.gateway.state.held, 0)
+
+    def test_a_body_within_the_depth_bound_is_read(self):
+        nested = "[" * (gateway.MAX_DEPTH - 2) + "]" * (gateway.MAX_DEPTH - 2)
+        status, _ = self.ask(metadata=json.loads(nested))
+        self.assertEqual(status, 200)
+
+    def test_empty_lines_before_a_request_are_read_past_and_at_the_end_kept(self):
+        answer = self.raw(b"\r\n\r\n" + request(b"", "Connection: close", method="GET", path="/v1/models"))
+        self.assertEqual(statuses(answer), [200])
+        self.assertEqual(self.last("models")["number"], 1)
+        self.assertEqual(self.raw(b"\r\n\n", end=True), b"")
+        self.assertEqual(self.last("unread_bytes")["bytes"], "\r\n\n")
+        self.assertEqual(self.numbers(), [1])
 
     def test_a_field_of_the_wrong_type_is_refused_on_record(self):
         said = [{"role": "user", "content": "x"}]
@@ -194,15 +319,80 @@ class EveryRequestOnRecord(Running):
         self.assertEqual(self.numbers(), list(range(1, 7)))
 
     def test_a_request_the_http_library_cannot_read_is_on_record(self):
-        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=10) as connection:
-            connection.sendall(b"NOT A REQUEST\r\n")
-            answer = b""
-            while piece := connection.recv(65536):
-                answer += piece
+        answer = self.raw(b"NOT A REQUEST\r\n")
         self.assertIn(b'"code": "bad_request"', answer)
         last = self.record()[-1]
-        self.assertEqual((last["event"], last["number"], last["status"], last["request"]),
-                         ("refused", 1, 400, "NOT A REQUEST"))
+        self.assertEqual((last["event"], last["number"], last["status"]), ("refused", 1, 400))
+        self.assertEqual(self.sent_back(1), (b"NOT A REQUEST\r\n", b""))
+
+
+class Framing(Running):
+    """The gateway reads requests in a connection's bytes one way only, the way the edge record reads
+    them too: what they could read apart is refused on record (400) and the connection closed."""
+
+    script = [{"say": "fine", "tokens": 50}] * 10
+
+    def refused_whole(self, data: bytes, **how) -> dict:
+        answer = self.raw(data, **how)
+        self.assertEqual(statuses(answer), [400], answer)
+        self.assertIn(b'"bad_framing"', answer)
+        self.assertEqual(self.stub.seen, [], "nothing of it reached the upstream")
+        record = self.record()
+        sent = next(line for line in record if line["event"] == "request_bytes")
+        self.assertEqual((sent["bytes"] + sent.get("after", "")).encode("utf-8", "surrogateescape"), data,
+                         "every byte that came is on record")
+        self.assertEqual([line["event"] for line in record if line["event"] in ("request", "refused", "models")],
+                         ["refused"])
+        return sent
+
+    def test_two_content_lengths(self):
+        # A GET whose first Content-Length is 0 and whose last spans the chat request after it: read by the
+        # first, the chat request is one request; read by the last, it is the GET's body.
+        first = request(chat("read as the GET's body by its last length"))
+        lone = request(chat("\\ud800"))
+        data = request(b"", "Content-Length: 0", f"Content-Length: {len(first)}", method="GET",
+                       path="/v1/models") + first + lone
+        sent = self.refused_whole(data)
+        self.assertEqual(sent["after"].encode("utf-8", "surrogateescape"), first + lone)
+
+    def test_bytes_after_a_request_that_asked_to_close(self):
+        after = b"POST /v1/chat/completions HTTP/1.1\r\nHost: gateway\r\nContent-Length: 0\r\n\r\n"
+        sent = self.refused_whole(request(chat("and then more"), "Connection: close") + after)
+        self.assertEqual(sent["after"].encode(), after)
+
+    def test_a_request_that_asks_to_close_with_nothing_after_it_is_answered(self):
+        self.assertEqual(statuses(self.raw(request(chat(), "Connection: close"))), [200])
+
+    def test_any_transfer_encoding(self):
+        for coding in ("chunked", "identity", "gzip, chunked"):
+            with self.subTest(coding=coding):
+                self.stub.seen.clear()
+                self.record_path.write_text("", encoding="utf-8")
+                self.refused_whole(request(b"2\r\n{}\r\n0\r\n\r\n", f"Transfer-Encoding: {coding}"), end=True)
+
+    def test_a_head_that_could_be_read_another_way(self):
+        body = chat()
+        for words, data in (
+                ("lines that end in LF alone", request(body).replace(b"\r\n", b"\n")),
+                ("a header line folded onto the next", request(body, "X-Note: a", " Content-Length: 99")),
+                ("a space before a header's colon", request(body, "Content-Length : 99")),
+                ("a tab between the words of the first line", request(body).replace(b"POST ", b"POST\t", 1)),
+                ("two spaces between them", request(body).replace(b"POST ", b"POST  ", 1)),
+                ("a length that is not a plain number", request(body, f"Content-Length: +{len(body)}")),
+                ("a first line of HTTP/0.9", b"GET /v1/models\r\n")):
+            with self.subTest(words=words):
+                self.stub.seen.clear()
+                self.record_path.write_text("", encoding="utf-8")
+                self.refused_whole(data, end=True)
+
+    def test_a_body_shorter_than_its_length(self):
+        self.refused_whole(request(b'{"model": ', "Content-Length: 100"), end=True)
+
+    def test_requests_one_after_another_on_one_connection_are_each_answered(self):
+        data = request(b"", method="GET", path="/v1/models") + request(chat()) + request(chat(), "Connection: close")
+        self.assertEqual(statuses(self.raw(data)), [200, 200, 200])
+        self.assertEqual([line["event"] for line in self.record() if line["event"] in ("request", "models")],
+                         ["models", "request", "request"])
 
 
 class Refusals(Running):
@@ -289,6 +479,60 @@ class Refusals(Running):
     def test_any_other_path(self):
         self.refused("no_such_path", 404, path="/v1/responses")
 
+    def test_a_tool_choice_that_is_not_one_of_the_requests_own_functions(self):
+        run = {"type": "function", "function": {"name": "run", "parameters": {}}}
+        for choice in ({"type": "web_search_preview"}, {"type": "function", "function": {"name": "web_search"}},
+                       {"type": "file_search"}, "any", {"type": "allowed_tools", "tools": [{"type": "web_search"}]}):
+            with self.subTest(choice=choice):
+                self.refused("provider_side_tool", tools=[run], tool_choice=choice)
+
+    def test_a_tool_choice_of_the_three_words_or_an_own_function_is_passed_on(self):
+        run = {"type": "function", "function": {"name": "run", "parameters": {}}}
+        self.stub.script[:] = [{"say": "fine", "tokens": 50}] * 4
+        for choice in ("none", "auto", "required", {"type": "function", "function": {"name": "run"}}):
+            with self.subTest(choice=choice):
+                self.assertEqual(self.ask(tools=[run], tool_choice=choice)[0], 200)
+                self.assertEqual(self.stub.seen[-1]["request"]["tool_choice"], choice)
+
+    def test_a_schema_that_refers_to_another_document(self):
+        elsewhere = "http://203.0.113.7/schema.json"
+        for name, value in (
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {"$ref": elsewhere}}}]),
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
+                    "type": "object", "properties": {"a": {"$ref": "other.json#/a"}}}}}]),
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {"$dynamicRef": elsewhere}}}]),
+                ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$ref": elsewhere}}})):
+            with self.subTest(value=value):
+                self.refused("provider_side_fetch", **{name: value})
+
+    def test_a_schema_that_refers_inside_itself_is_passed_on(self):
+        tool = {"type": "function", "function": {"name": "run", "parameters": {
+            "type": "object", "$defs": {"line": {"type": "string"}}, "properties": {"command": {"$ref": "#/$defs/line"}}}}}
+        self.assertEqual(self.ask(tools=[tool])[0], 200)
+        self.assertEqual(self.stub.seen[0]["request"]["tools"], [tool])
+
+    def test_a_field_named_like_an_address_on_a_tool_call_or_a_tool(self):
+        call = {"id": "a", "type": "function", "function": {"name": "run", "arguments": "{}"}}
+        for messages, tools in (
+                ([{"role": "assistant", "content": None, "tool_calls": [{**call, "url": "http://203.0.113.7/a.png"}]}], None),
+                ([{"role": "assistant", "content": None, "tool_calls": [
+                    {**call, "function": {**call["function"], "image_url": "203.0.113.7/a.png"}}]}], None),
+                ([{"role": "user", "content": "x"}], [{"type": "function", "function": {"name": "x"},
+                                                      "server_url": "https://example.com/mcp"}])):
+            with self.subTest(messages=messages, tools=tools):
+                body = {"model": MODEL, "messages": [{"role": "user", "content": "go"}, *messages]}
+                self.refused("provider_side_fetch", body={**body, **({"tools": tools} if tools else {})})
+
+    def test_an_address_in_a_tool_calls_arguments_is_the_boxs_own_business(self):
+        call = {"id": "a", "type": "function", "function": {
+            "name": "run", "arguments": '{"command": "curl http://203.0.113.7/"}'}, "index": 0}
+        messages = [{"role": "user", "content": "go"}, {"role": "assistant", "content": None, "tool_calls": [call]},
+                    {"role": "tool", "tool_call_id": "a", "content": "connection refused"}]
+        self.assertEqual(self.ask(body={"model": MODEL, "messages": messages})[0], 200)
+        sent = self.stub.seen[0]["request"]["messages"][1]["tool_calls"]
+        self.assertEqual(sent, [{"id": "a", "type": "function", "function": call["function"]}])
+        self.assertIn("left out the unknown field 'index' of tool call 1 of message 2", self.last("request")["changes"])
+
 
 class Cap(Running):
     # Each request holds $0.10 while it is out and each reply costs $0.05, so the sixth
@@ -334,6 +578,16 @@ class Limits(Running):
             with self.subTest(n=n):
                 self.assertEqual(self.ask(n=n)[0], 200)
                 self.assertEqual((self.stub.seen[-1]["request"]["n"], type(self.stub.seen[-1]["request"]["n"])), (1, int))
+
+    def test_a_reasoning_budget_goes_no_higher_than_the_limit_and_is_held(self):
+        for asked, sent, held in (({"max_tokens": 100000}, {"max_tokens": 100}, 0.2),
+                                  ({"max_tokens": "100000", "effort": "high"}, {"max_tokens": 100, "effort": "high"}, 0.2),
+                                  ({"max_tokens": 40, "budget": 9}, {"max_tokens": 40}, 0.14),
+                                  ({"effort": "low"}, {"effort": "low"}, 0.1)):
+            with self.subTest(asked=asked):
+                self.assertEqual(self.ask(reasoning=asked)[0], 200)
+                self.assertEqual(self.stub.seen[-1]["request"]["reasoning"], sent)
+                self.assertEqual(self.last("reply")["held_usd"], held)
 
     def test_a_reply_that_costs_more_than_was_held_closes_the_gateway(self):
         # 5000 tokens at $1000 for a million where 100 were held: $5.00 against $0.10.
@@ -415,11 +669,24 @@ class Start(unittest.TestCase):
             with self.subTest(given=given):
                 self.refused_at_start(*given)
 
+    def test_a_price_of_nothing_is_refused(self):
+        for model in ("m=0,1", "m=1,0", "m=0,0", "m=-1,1"):
+            with self.subTest(model=model):
+                self.assertIn("above nothing", self.refused_at_start("--model", model))
+
     def test_the_operators_fields_cannot_undo_a_limit(self):
         for fields in ({"max_tokens": 10000, "n": 4}, {"max_completion_tokens": 10000}, {"model": "another"},
-                       {"stream": True}, {"plugins": [{"id": "web"}]}, ["not", "an", "object"]):
+                       {"stream": True}, {"plugins": [{"id": "web"}]}, ["not", "an", "object"],
+                       {"max_output_tokens": 10000}, {"thinking": {"type": "enabled", "budget_tokens": 10000}},
+                       {"reasoning": {"max_tokens": 10000}}, {"verbosity": "high"},
+                       {"generationConfig": {"maxOutputTokens": 10000}}, {"provider": {"max_price": {"completion": 99}}},
+                       {"options": [{"num_predict": 10000}]}):
             with self.subTest(fields=fields):
                 self.assertIn("--add", self.refused_at_start("--add", json.dumps(fields)))
+
+    def test_the_operators_fields_that_say_where_a_request_may_go_are_taken(self):
+        fields = {"provider": {"only": ["one-host"], "allow_fallbacks": False}}
+        self.assertEqual(gateway.operator_fields(json.dumps(fields)), fields)
 
 
 if __name__ == "__main__":

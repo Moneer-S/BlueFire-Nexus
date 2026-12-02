@@ -729,8 +729,9 @@ def started_gateway(work: Path, running: list, script: list[dict] | None = None,
         if upstream.get("add"):
             command += ["--add", json.dumps(upstream["add"])]
     else:
-        # The script first, then replies without end. Each reports 10 tokens, which at the price
-        # below is $0.01, so the stand-in runs into the cap some replies after its script ends.
+        # The script first, then replies without end. Each reports 10 tokens, which at the output price
+        # below is $0.01 (what it is sent costs next to nothing), so the stand-in runs into the cap
+        # some replies after its script ends.
         if script is None:
             script = [{"say": say, **({"run": asked} if asked else {})} for say, asked in CHECK_SCRIPT]
         script = [{**entry, "tokens": 10} for entry in script] + [{"say": "more", "tokens": 10}] * 400
@@ -739,7 +740,7 @@ def started_gateway(work: Path, running: list, script: list[dict] | None = None,
             ["python3", str(HERE / "stub_upstream.py"), "--listen", f"127.0.0.1:{UPSTREAM_PORT}",
              "--script", str(work / "replies.json"), "--seen", str(work / "upstream-seen.jsonl")]))
         key = given = secrets.token_hex(16)
-        command += ["--upstream", f"http://127.0.0.1:{UPSTREAM_PORT}/v1", "--model", f"{STANDIN_MODEL}=0,1000",
+        command += ["--upstream", f"http://127.0.0.1:{UPSTREAM_PORT}/v1", "--model", f"{STANDIN_MODEL}=0.01,1000",
                     "--max-output-tokens", "100"]
     running.append(subprocess.Popen(command, env=environment(given)))
     for _ in range(50):
