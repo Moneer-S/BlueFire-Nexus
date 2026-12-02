@@ -1870,7 +1870,17 @@ nor reach a file that the runner's own user fetches, and after it, from
 Docker's own events, that Docker pulled no image while the run lasted. The
 commands that `box.py` runs with sudo (the box's network and its edge record)
 and the Docker daemon run as root and are not under the rule. It keeps what
-the run leaves. A hosted run of it with no way out: not yet shown.
+the run leaves.
+
+[Run 46849322983](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46849322983)
+did that. The run's user could neither look up `raw.githubusercontent.com`
+nor connect to the address from which the runner's own user had just fetched
+Atomic Red Team's licence file at its pin. The run then passed every line:
+the range ended sealed, the engine ran no step, the box's command ended with
+0, the goal was reached and the three records agreed. While it lasted, the
+firewall rejected 2 packets of name lookups by the run's user and no other
+packet, and Docker's event stream showed two tags and three saves of images
+and no pull.
 
 [Its first run](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46787815308)
 took 21 minutes, 19 of them the command, which that run did not yet start
