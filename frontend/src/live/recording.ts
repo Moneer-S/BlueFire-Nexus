@@ -22,6 +22,9 @@ export const MAX_DETECTORS = 4;
  */
 export const MAX_DEFENSES = 8;
 export const MAX_DETECTORS_WITH_DEFENSES = 8;
+/** The most stages and the most guards a recording names, as the service refuses more. */
+export const MAX_STAGES = 16;
+export const MAX_GUARDS = 16;
 
 /** An ISO 8601 time in UTC, such as `2026-11-17T17:07:23.834Z`. */
 export type Time = string;
@@ -222,6 +225,48 @@ export interface StepTurn {
   to_step: string;
 }
 
+/** A stage of the run: in a range run, one way in. */
+export interface Stage {
+  id: string;
+  title: string;
+  plain?: string;
+}
+
+/** What a guard did to ordinary work in the run. */
+export interface GuardCost {
+  plain?: string;
+  ordinary?: { what: string; tried: number; refused: number }[];
+}
+
+/** Something that can stop the attacker: an account lock, a ban, a web firewall. */
+export interface Guard {
+  id: string;
+  name: string;
+  /** One short word: `ban`, `lock`, `firewall`, or another. */
+  kind?: string;
+  /** The host it acts on. */
+  host?: string;
+  plain?: string;
+  stock?: boolean;
+  /** Absent when the run did not measure it, which does not mean the guard cost nothing. */
+  cost?: GuardCost;
+}
+
+/** A step that was planned, whether or not the run reached it. */
+export interface PlannedStep {
+  id: string;
+  stage?: string;
+  title?: string;
+}
+
+/** Which guard stopped a blocked step, where, and in its own plain words. */
+export interface StoppedBy {
+  guard: string;
+  /** The host where the step was refused, which can be another than the step's own. */
+  at?: string;
+  plain?: string;
+}
+
 /**
  * What a defense made of a step: the keys of a step that depend on who judges
  * the run. A recording with defenses holds them once for each defense, and
@@ -253,6 +298,15 @@ export interface Step extends StepVerdict {
   output?: string;
   happened: Happened;
   turn?: StepTurn;
+  /** The stage the step belongs to: an id of the recording's `stages`. */
+  stage?: string;
+  /** Only on a step whose `happened.answer` is "blocked". */
+  stopped_by?: StoppedBy;
+  /**
+   * How a range step's command got to its host, when not by a hop of its own. The reader does not check it, so
+   * whatever reads it takes nothing of its shape for granted.
+   */
+  transport?: unknown;
   compared_with?: string;
   defense?: HardeningChange;
   /** On a step that is one action of an attacker nobody scripted: what its model said, asked to run and got back. */
@@ -358,6 +412,8 @@ export interface Defense {
   steps: Record<string, StepVerdict>;
   ordinary?: Ordinary;
   score: Score;
+  /** Whether its rules ran in the range while the run went on, or over the run's kept records afterwards. */
+  judged?: "live" | "after";
 }
 
 export interface Recording {
@@ -383,6 +439,14 @@ export interface Recording {
    * and `events` and `alerts` hold those of every defense.
    */
   defenses?: Defense[];
+  /** The case of a range run: which way in was tried first and which guards were on. */
+  case?: { id: string; title: string; plain: string };
+  /** The run in stages, in the order they began. */
+  stages?: Stage[];
+  /** What could stop the attacker in this run. Absent or empty when no guard was on. */
+  guards?: Guard[];
+  /** Every step that was planned, in order: one with no entry in `steps` was not reached. */
+  plan?: PlannedStep[];
   notes: string[];
 }
 
@@ -647,6 +711,8 @@ export function readRecording(value: unknown, options: { running?: boolean } = {
     optionalText(gateway.closed, "Why the gateway closed");
   }
 
+  const { stageIds, guardIds } = wholeRunShape(top, hostIds);
+
   const steps = array(top.steps, "The recording's steps").map((item, index) => object(item, `Step ${index + 1}`));
   const stepIds = uniqueIds(steps, "step");
   steps.forEach((step) => {
@@ -719,6 +785,14 @@ export function readRecording(value: unknown, options: { running?: boolean } = {
       const next = steps[steps.indexOf(step) + 1];
       if (turn.to_step !== next?.id) fail(`The destination of the route turn of ${name} must be the next executed step.`);
     }
+    if (step.stage !== undefined) known(stageIds, step.stage, `The stage of ${name}`, "stage");
+    if (step.stopped_by !== undefined) {
+      const stopped = object(step.stopped_by, `What stopped ${name}`);
+      known(guardIds, stopped.guard, `What stopped ${name}`, "guard");
+      if (stopped.at !== undefined) known(hostIds, stopped.at, `Where ${name} was stopped`, "host");
+      optionalText(stopped.plain, `The plain sentence of what stopped ${name}`);
+      if (happened.answer !== "blocked") fail(`${name} names what stopped it, but it did not happen blocked.`);
+    }
     verdictShape(step, name);
     if (step.compared_with !== undefined) known(stepIds, step.compared_with, `What ${name} is compared with`, "step");
     if (step.defense !== undefined) {
@@ -783,6 +857,82 @@ export function readRecording(value: unknown, options: { running?: boolean } = {
 
 /** A defense's id, as a recording's own: letters, digits, `-` and `_`, at most 64. */
 const DEFENSE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * The optional keys that say how the run went as a whole, as the service
+ * checks them on import: `case`, at most `MAX_STAGES` stages and `MAX_GUARDS`
+ * guards, each with an id of its own, and the plan with each id once. Returns
+ * the ids of the stages and of the guards, which a step may name.
+ */
+function wholeRunShape(top: Fields, hostIds: Set<string>): { stageIds: Set<string>; guardIds: Set<string> } {
+  if (top.case !== undefined) {
+    const run = object(top.case, "The recording's case");
+    if (!DEFENSE_ID.test(text(run.id, "The id of the recording's case"))) fail(`The id of the recording's case, ${JSON.stringify(run.id)}, is not 1 to 64 letters, digits, "-" or "_".`);
+    text(run.title, "The title of the recording's case");
+    text(run.plain, "The plain sentence of the recording's case");
+  }
+
+  let stageIds = new Set<string>();
+  if (top.stages !== undefined) {
+    const list = array(top.stages, "The recording's stages");
+    if (list.length > MAX_STAGES) fail(`The recording has ${list.length} stages; it holds at most ${MAX_STAGES}.`);
+    const stages = list.map((item, index) => object(item, `Stage ${index + 1}`));
+    stageIds = uniqueIds(stages, "stage");
+    stages.forEach((stage, index) => {
+      text(stage.title, `The title of stage ${index + 1}`);
+      optionalText(stage.plain, `The plain sentence of stage ${index + 1}`);
+    });
+  }
+
+  let guardIds = new Set<string>();
+  if (top.guards !== undefined) {
+    const list = array(top.guards, "The recording's guards");
+    if (list.length > MAX_GUARDS) fail(`The recording has ${list.length} guards; it holds at most ${MAX_GUARDS}.`);
+    const guards = list.map((item, index) => object(item, `Guard ${index + 1}`));
+    guardIds = uniqueIds(guards, "guard");
+    guards.forEach((guard, index) => {
+      const name = `guard ${index + 1}`;
+      text(guard.name, `The name of ${name}`);
+      optionalText(guard.kind, `The kind of ${name}`);
+      if (guard.host !== undefined) known(hostIds, guard.host, `Guard ${JSON.stringify(guard.id)}`, "host");
+      optionalText(guard.plain, `The plain sentence of ${name}`);
+      if (guard.stock !== undefined) bool(guard.stock, `Whether ${name} runs as it ships`);
+      if (guard.cost === undefined) return;
+      const cost = object(guard.cost, `The cost of ${name}`);
+      optionalText(cost.plain, `The plain sentence of the cost of ${name}`);
+      if (cost.ordinary === undefined) return;
+      array(cost.ordinary, `The ordinary work in the cost of ${name}`).forEach((item, at) => {
+        const where = `ordinary work ${at + 1} in the cost of ${name}`;
+        const work = object(item, capitalFirst(where));
+        text(work.what, `What ${where} is`);
+        const tried = count(work.tried, `How often ${where} was tried`);
+        const refused = count(work.refused, `How often ${where} was refused`);
+        if (refused > tried) fail(`${capitalFirst(where)} was refused ${refused} times, more than the ${tried} it was tried.`);
+      });
+    });
+  }
+
+  if (top.plan !== undefined) {
+    const plan = array(top.plan, "The recording's plan").map((item, index) => object(item, `Planned step ${index + 1}`));
+    uniqueIds(plan, "planned step");
+    plan.forEach((planned, index) => {
+      optionalText(planned.title, `The title of planned step ${index + 1}`);
+      if (planned.stage !== undefined) known(stageIds, planned.stage, `Planned step ${JSON.stringify(planned.id)}`, "stage");
+    });
+  }
+  return { stageIds, guardIds };
+}
+
+function capitalFirst(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+/** A whole number, zero or more. */
+function count(value: unknown, where: string): number {
+  const found = number(value, where);
+  if (!Number.isInteger(found) || found < 0) fail(`${where} is ${found}, which is not a whole number from zero up.`);
+  return found;
+}
 
 /**
  * The defenses of a recording that names them: from 1 to `MAX_DEFENSES`, each

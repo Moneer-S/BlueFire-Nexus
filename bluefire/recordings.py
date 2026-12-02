@@ -1796,10 +1796,40 @@ def parse_recording_bytes(payload: bytes) -> Mapping[str, Any]:
     return validate_recording(value)
 
 
+def _stops(recording: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The steps of an attack path that a guard stopped, in run order, as the list of runs tells
+    them: for each, its count among the path's tests when it is one of them, the title of its
+    stage and the name of the guard that stopped it, each where the recording has it. A hardened
+    rerun that its change stopped is not among them: no guard stopped the attacker there."""
+
+    if recording["kind"] != "attack path":
+        return []
+    stages = {stage["id"]: stage["title"] for stage in recording.get("stages", ())}
+    guards = {guard["id"]: guard["name"] for guard in recording.get("guards", ())}
+    stops: list[dict[str, Any]] = []
+    tests = 0
+    for step in recording["steps"]:
+        if step["role"] == "test":
+            tests += 1
+        if step["outcome"] != "stopped" or step["role"] == "hardened":
+            continue
+        stop: dict[str, Any] = {}
+        if step["role"] == "test":
+            stop["test"] = tests
+        if step.get("stage") in stages:
+            stop["stage"] = stages[step["stage"]]
+        guard = step.get("stopped_by", {}).get("guard")
+        if guard in guards:
+            stop["guard"] = guards[guard]
+        stops.append(stop)
+    return stops
+
+
 def summarize(recording: Mapping[str, Any], origin: Mapping[str, Any]) -> dict[str, Any]:
     """The list entry of one checked recording."""
 
     source = recording["source"]
+    stops = _stops(recording)
     return {
         "id": recording["id"],
         "title": recording["title"],
@@ -1815,6 +1845,8 @@ def summarize(recording: Mapping[str, Any], origin: Mapping[str, Any]) -> dict[s
             "events": len(recording["events"]),
             "alerts": len(recording["alerts"]),
         },
+        # Where a guard stopped the path, for the list's sentence about it; left out when none did.
+        **({"stops": stops} if stops else {}),
         "origin": dict(origin),
         # A recording without an end time is still being written by its engine.
         "running": "finished" not in source,

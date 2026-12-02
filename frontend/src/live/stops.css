@@ -1,0 +1,443 @@
+/* A run that was stopped: the guard at its host's door on the map, the stages over the timeline, and the guards in analyse mode. */
+
+/* ---------- the head ---------- */
+
+/* An attack path says its outcome first, in the race line's place and size: whether the attacker reached its goal, under
+   it where it was stopped and by which guard, and the first alert as the detail, smaller. Each is one line, whole in its title. */
+.lv-path-said {
+  min-width: 0;
+}
+
+.lv-path-said p {
+  margin: 0;
+}
+
+.lv-path-said .lv-winning {
+  color: var(--lv-text);
+}
+
+.lv-path-where {
+  overflow: hidden;
+  font-size: var(--lv-md);
+  line-height: 1.4;
+  color: var(--lv-text-soft);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lv-path-detail {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--lv-sm);
+  color: var(--lv-muted-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lv-race.is-path .lv-race-notes {
+  margin-top: 1px;
+}
+
+/* The head keeps the title and the modes: with the outcome under it, it needs less height. */
+.lv-top:has(.lv-score-wrap.is-judged) {
+  min-height: 54px;
+  padding-top: 9px;
+}
+
+/* In analyse mode the outcome stands over the guards and the defenses. */
+.lv-an-defenses .lv-path-said {
+  padding: 0 10px 9px;
+}
+
+/* A recording whose times were not shown to be on one clock: no track. */
+.lv-race.is-unverified .lv-race-side {
+  padding-top: 4px;
+}
+
+.lv-race.is-unverified .lv-race-body {
+  padding-top: 2px;
+}
+
+.lv-unverified {
+  flex: none;
+  font-size: var(--lv-xs);
+  color: var(--lv-muted);
+  white-space: nowrap;
+}
+
+.lv-unverified b {
+  margin-right: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--lv-amber-soft);
+  box-shadow: inset 0 0 0 1px rgba(255, 210, 125, 0.5);
+}
+
+/* ---------- the map: doors, guards, the stop ---------- */
+
+/* A guard at its host: a collar round the host. Quiet and dashed while it has stopped nothing; solid once it has. */
+.lv-collar {
+  fill: none;
+  stroke: rgba(140, 240, 214, 0.5);
+  stroke-width: 1.3;
+  stroke-dasharray: 2.5 5;
+  stroke-linecap: round;
+}
+
+.lv-collar.is-acted {
+  stroke: rgba(40, 217, 176, 0.75);
+  stroke-width: 1.6;
+  stroke-dasharray: none;
+}
+
+.lv-collar.is-shutting {
+  stroke: var(--lv-green);
+  stroke-width: 2.4;
+  filter: drop-shadow(0 0 6px rgba(40, 217, 176, 0.7));
+}
+
+/* A door a guard shut: a bar across the line where it meets the collar. */
+.lv-shut {
+  stroke: var(--lv-green);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+  opacity: 0.85;
+}
+
+.lv-shut.is-now {
+  opacity: 1;
+  filter: drop-shadow(0 0 6px rgba(40, 217, 176, 0.85));
+}
+
+/* The step's line ends at the shut door: it keeps its colour, and carries no arrow into the host. */
+.is-many .lv-link.is-used.is-shut {
+  stroke-linecap: round;
+}
+
+.lv-hop-number .is-stopped {
+  color: var(--lv-green);
+}
+
+/* A stage's name, once, on its way in. */
+.lv-door-title {
+  position: absolute;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(255, 181, 156, 0.62);
+  white-space: nowrap;
+  text-shadow: 0 0 6px var(--lv-ink-950), 0 0 3px var(--lv-ink-950), 0 0 1px var(--lv-ink-950);
+  transform: translate(-50%, -50%);
+}
+
+.lv-door-title.is-current {
+  color: #ffd2c2;
+}
+
+/* The guard's name by its host, from the first moment, in the box the layout gives it. */
+.lv-guard-tag {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--lv-green-soft);
+  background: rgba(3, 14, 26, 0.82);
+  box-shadow: inset 0 0 0 1px rgba(140, 240, 214, 0.38);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.lv-guard-tag.is-acted {
+  color: var(--lv-green);
+  box-shadow: inset 0 0 0 1px rgba(40, 217, 176, 0.8);
+}
+
+.lv-guard-glyph {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lv-guard-detail {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+  width: 300px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 450;
+  letter-spacing: 0;
+  line-height: 1.4;
+  text-transform: none;
+  color: var(--lv-text-soft);
+  background: var(--lv-ink-875);
+  box-shadow: 0 0 0 1px var(--lv-line-strong), 0 12px 30px rgba(2, 9, 19, 0.7);
+  white-space: normal;
+}
+
+.lv-guard-tag:is(:hover, :focus) .lv-guard-detail {
+  display: flex;
+}
+
+.lv-guard-detail b {
+  font-weight: 650;
+  color: var(--lv-text);
+}
+
+.lv-guard-detail i,
+.lv-stop-cost i {
+  display: block;
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--lv-muted);
+}
+
+/* The stop, told where it happened: by its host, in the box the layout gives it, the guard by name and its own plain words. */
+.lv-stop-card {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-sizing: border-box;
+  padding: 8px 12px 9px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.36;
+  color: var(--lv-text-soft);
+  background: rgba(4, 20, 30, 0.94);
+  box-shadow: inset 0 0 0 1px rgba(40, 217, 176, 0.55), 0 0 22px rgba(40, 217, 176, 0.16);
+  animation: lv-fade-in 0.4s var(--lv-ease) both;
+}
+
+.lv-stop-head {
+  color: var(--lv-muted-strong);
+}
+
+.lv-stop-head span {
+  margin-right: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--lv-green);
+}
+
+.lv-stop-head b {
+  font-weight: 650;
+  color: var(--lv-text);
+}
+
+.lv-stop-card p {
+  margin: 0;
+}
+
+.lv-stop-cost {
+  margin-top: 3px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(40, 217, 176, 0.22);
+}
+
+/* ---------- the step's words ---------- */
+
+.lv-stage-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--lv-xs);
+  font-weight: 600;
+  color: #ffc9b6;
+  box-shadow: inset 0 0 0 1px rgba(255, 140, 100, 0.45);
+}
+
+.lv-kicker-turn {
+  color: var(--lv-muted-strong);
+}
+
+.lv-turnnote {
+  font-size: var(--lv-sm);
+  color: var(--lv-muted-strong);
+}
+
+/* ---------- the timeline: the run in stages ---------- */
+
+.lv-stagebar {
+  position: relative;
+  height: 17px;
+  margin-bottom: 1px;
+}
+
+/* A stage over the bars of its steps: its number, its name, and once it is over what it planned and did not reach. A
+   stage with little room keeps its number; its name is cut, and whole in its title. */
+.lv-stagebar-item {
+  position: absolute;
+  top: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  box-sizing: border-box;
+  height: 17px;
+  padding: 0 0 0 6px;
+  overflow: hidden;
+  border-left: 1px solid rgba(255, 140, 100, 0.55);
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--lv-muted);
+  white-space: nowrap;
+}
+
+.lv-stagebar-item::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(255, 140, 100, 0.55), rgba(255, 140, 100, 0.08));
+}
+
+.lv-stagebar-item b {
+  font-weight: 650;
+  color: #ffb59c;
+  font-variant-numeric: tabular-nums;
+}
+
+.lv-stagebar-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--lv-muted-strong);
+}
+
+/* What the stage planned and ran gives way before its name does, and ends in an ellipsis where it is cut. */
+.lv-stagebar-said {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lv-stagebar-item.is-current .lv-stagebar-name {
+  color: var(--lv-text);
+}
+
+.lv-stagebar-item.is-future {
+  opacity: 0.6;
+}
+
+.lv-stagebar-item.is-stopped .lv-stagebar-said {
+  color: var(--lv-green-soft);
+}
+
+/* The planned steps the stage never reached: one faint mark each. They give way first where the stage has little room. */
+.lv-stagebar-ghosts {
+  flex: 0 10000 auto;
+  min-width: 0;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+}
+
+.lv-stagebar-ghosts i {
+  flex: none;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 7px;
+  height: 9px;
+  border: 1px dashed rgba(101, 163, 212, 0.55);
+  border-radius: 1.5px;
+}
+
+/* ---------- analyse: the guards ---------- */
+
+.lv-gtab {
+  display: grid;
+  grid-template-columns: minmax(220px, auto) minmax(260px, 1.3fr) minmax(200px, auto) minmax(260px, 1fr);
+  column-gap: 26px;
+  row-gap: 2px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--lv-line);
+  font-size: 12.5px;
+}
+
+.lv-gtab-head,
+.lv-gtab-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: baseline;
+  padding: 0 10px;
+}
+
+.lv-gtab-head {
+  padding-bottom: 2px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--lv-muted);
+  white-space: nowrap;
+}
+
+.lv-gtab-row {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  color: var(--lv-muted-strong);
+}
+
+.lv-gtab-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 650;
+  color: var(--lv-text);
+}
+
+.lv-gtab-name .lv-guard-glyph {
+  color: var(--lv-green);
+}
+
+.lv-gtab-stops {
+  color: var(--lv-green-soft);
+}
+
+.lv-gtab-stops.is-none,
+.lv-gcost.is-none {
+  color: var(--lv-muted);
+}
+
+.lv-gcost {
+  color: var(--lv-text-soft);
+}

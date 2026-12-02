@@ -1,14 +1,17 @@
 // The race, on the recording's real clock: how far the attacker has got, and
-// where the defense's first alert came, with one sentence that says who is winning.
+// where the defense's first alert came. Under it an attack path says its
+// outcome first, and a list of tests how many got through.
 
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import type { Recording } from "./recording";
-import { rulesRanAfterTheRun, timeOf } from "./recording";
+import { rulesRanAfterTheRun } from "./recording";
 import type { FirstAlert, Frame, ScoreSoFar, Timeline } from "./playback";
 import { capital, clockTime, elapsed, ordinaryAlertEvents, plainMarks, plural, span, stepLabel, unitWord } from "./format";
 import { firstAlertClock, firstAlertOnScreen } from "./moment";
 import type { RunFacts } from "./moment";
+import { runOutcome } from "./DefenseParts";
+import { stopsOf, stopsSentences, TIME_UNVERIFIED_WORDS } from "./stops";
 
 interface RaceLineProps {
   recording: Recording;
@@ -22,6 +25,8 @@ interface RaceLineProps {
   ended: boolean;
   /** The full name of the defense that judges, when several judge the run. */
   judge?: string;
+  /** True when the recording's times were not shown to be on one clock: no track, no flag and no time are drawn. */
+  unverified?: boolean;
 }
 
 /**
@@ -38,43 +43,99 @@ export function goalReached(frame: Frame, facts: RunFacts, told: FirstAlert | nu
   return told !== null || first === null || first.real > facts.goal;
 }
 
-/** The attacker's goal as the end of a sentence: its own words without a closing full stop. */
-export function goalWords(goal: string): string {
-  return goal.trim().replace(/[.\s]+$/, "");
+/** What an attack path's head says, the outcome first. */
+export interface PathSaid {
+  /** True once the screen tells that the attacker reached its goal. */
+  reached: boolean;
+  /** The outcome: "The attacker did not reach its goal." */
+  lead: string;
+  /** Where the attacker was stopped and by which guard, a sentence for each guard, or that no step was stopped. */
+  where: string;
+  /** The first alert, the detail under the outcome: who raised it, on which step and when, and how it stood to the goal. */
+  detail: string;
 }
 
 /**
- * One sentence that says who is winning so far. For an attack path it is the
- * race between the first alert and the goal, both on the recording's real
- * clock: the goal falls `score.goal_seconds` after the first step's recorded start.
+ * The head of an attack path: whether the attacker reached its goal, where it
+ * was stopped and by which guard, and the defense's first alert as the detail.
+ * All times are on the recording's real clock, counted from the first step's
+ * recorded start, and none is given for a recording whose times are
+ * `unverified`. `over` is true once the run has ended on screen: at the end of
+ * the run in watch mode, and in analyse mode.
  */
-export function whoIsWinning(recording: Recording, frame: Frame, score: ScoreSoFar, facts: RunFacts, firstAlert: FirstAlert | null = frame.race.firstAlert, judge?: string): string {
-  const { race } = frame;
+export function pathSaid(recording: Recording, frame: Frame, facts: RunFacts, firstAlert: FirstAlert | null, over: boolean, judge?: string, unverified = false): PathSaid {
+  const outcome = outcomeLines(recording, frame.real, goalReached(frame, facts, firstAlert), over, unverified);
+  const first = firstAlertSaid(recording, frame, facts, firstAlert, outcome.reached, judge, unverified);
+  // A path with no goal has no outcome to lead with: the first alert leads, as it does on any path until the goal is told.
+  return outcome.lead === "" ? { ...outcome, lead: first, detail: "" } : { ...outcome, detail: first };
+}
+
+/**
+ * The outcome in two lines: whether the attacker reached its goal, with the
+ * goal's time where the recording gives one ("The attacker reached its goal,
+ * 10:50.7 into the run.") and "Time unverified." where it gives none; and
+ * where the attacker was stopped and by which guard. `real` is the moment on
+ * screen, `goalTold` whether the screen has told the goal, and `over` whether
+ * the run has ended on screen. The lead is empty for a path with no goal; the
+ * goal's own words are the outcome's tooltip.
+ */
+export function outcomeLines(recording: Recording, real: number, goalTold: boolean, over: boolean, unverified = false): Pick<PathSaid, "reached" | "lead" | "where"> {
+  const said = runOutcome(recording, real, goalTold, over);
+  const goal = recording.score.goal_seconds;
+  const hasGoal = recording.attacker.goal !== null || goal !== undefined || recording.score.goal_reached !== undefined;
+  const when = !said.reached ? "." : goal !== undefined && !unverified ? `, ${elapsed(goal)} into the run.` : ". Time unverified.";
+  const stops = stopsSentences(stopsOf(recording, over ? undefined : real));
+  // No step stopped: said of the run so far while it plays, and of the whole run once it is over or the goal is reached.
+  const none = !said.reached && !(over && recording.source.finished !== undefined) ? "No step stopped so far." : recording.guards !== undefined && recording.guards.length === 0 ? "No guard was on in this run." : "No step was stopped.";
+  return { reached: said.reached, lead: hasGoal ? `${said.lead}${when}` : "", where: stops.length > 0 ? stops.join(" ") : hasGoal ? none : "" };
+}
+
+/** The outcome's two lines, as the head of watch mode and of analyse mode says them: once on each screen. */
+export function PathOutcome({ recording, said }: { recording: Recording; said: Pick<PathSaid, "reached" | "lead" | "where"> }) {
+  if (said.lead === "") return null;
+  return (
+    <div className={`lv-path-said${said.reached ? " is-reached" : ""}`} role="group" aria-label="The outcome" title={recording.attacker.goal === null ? undefined : `The attacker's goal: ${plainMarks(recording.attacker.goal)}`}>
+      <p className="lv-winning" title={said.lead}>
+        {said.lead}
+      </p>
+      {said.where === "" ? null : (
+        <p className="lv-path-where" title={said.where}>
+          {said.where}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The first alert in one sentence: who raised it, on which step, when, and,
+ * once the goal is told, how long before or after the goal. A first alert on a
+ * step that a guard stopped says so: such a step counts as stopped, not as
+ * alerted, in the defense's counts.
+ */
+export function firstAlertSaid(recording: Recording, frame: Frame, facts: RunFacts, firstAlert: FirstAlert | null, reached: boolean, judge?: string, unverified = false): string {
   if (frame.segment === null) return "Nothing has run yet.";
-  if (recording.kind === "attack path") {
-    const first = firstAlert;
-    const goalReal = facts.goal;
-    if (goalReal !== null && goalReached(frame, facts, first)) {
-      // The goal is named where it is claimed: the format refuses a goal time without a goal.
-      // Quoted after "its goal", so the sentence stays in the past tense whatever tense the goal's own words take.
-      const goal = recording.attacker.goal === null ? "" : `, “${plainMarks(goalWords(recording.attacker.goal))}”,`;
-      // Both facts, the attacker's first: it got what it came for, whether a step was stopped on the way, and when the first alert came.
-      const stopped = recording.steps.filter((item) => item.outcome === "stopped" && (item.ended === undefined || timeOf(item.ended) <= goalReal)).length;
-      const stops = stopped === 0 ? "no step stopped" : `${plural(stopped, "step")} stopped`;
-      const reached = goal ? `The attacker reached its goal${goal}` : "The attacker reached the goal";
-      if (!first) return `${reached} with no alert and ${stops}.`;
-      const gap = span(Math.abs(goalReal - first.real));
-      return first.real <= goalReal ? `${reached} ${gap} after the first alert, with ${stops}.` : `${reached} ${gap} before the first alert.`;
-    }
-    if (first) {
-      const clock = firstAlertClock(recording, facts, first);
-      const where = stepLabel(recording, first.step);
-      if (judge !== undefined) return clock ? `${judge} first alerted on ${where}, ${elapsed(clock.seconds)} ${clock.words}.` : `${judge} first alerted on ${where}.`;
-      return clock ? `The defense raised its first alert on ${where}, ${elapsed(clock.seconds)} ${clock.words}.` : `The defense raised its first alert on ${where}.`;
-    }
+  const first = firstAlert;
+  if (!first) {
     if (judge !== undefined) return frame.ended ? `${judge} alerted on no step.` : `${judge} has not alerted yet.`;
     return frame.ended ? "No alert on any step." : "No alert yet.";
   }
+  const clock = unverified ? null : firstAlertClock(recording, facts, first);
+  const where = `${stepLabel(recording, first.step)}${first.step.outcome === "stopped" ? ", which was stopped" : ""}`;
+  const who = judge !== undefined ? `${judge} first alerted on ${where}` : `The defense raised its first alert on ${where}`;
+  const when = clock ? `, ${elapsed(clock.seconds)} ${clock.words}` : "";
+  const goalReal = facts.goal;
+  const against = reached && goalReal !== null && !unverified ? `, ${span(Math.abs(goalReal - first.real))} ${first.real <= goalReal ? "before" : "after"} the goal` : "";
+  return `${who}${when}${against}.`;
+}
+
+/**
+ * One sentence that says how a list of tests stands so far: how many got
+ * through without an alert. An attack path's head is `pathSaid`.
+ */
+export function whoIsWinning(frame: Frame, score: ScoreSoFar): string {
+  const { race } = frame;
+  if (frame.segment === null) return "Nothing has run yet.";
   const decided = score.alerted + score.seen + score.unseen;
   if (decided === 0) {
     if (race.testsRun === 0) return "No test has run yet.";
@@ -199,7 +260,12 @@ function useWidths(): [RefObject<HTMLDivElement | null>, RefObject<HTMLDivElemen
     const trackElement = track.current;
     const rulerElement = ruler.current;
     if (!trackElement || !rulerElement) return undefined;
-    const of = (name: keyof Widths) => rulerElement.querySelector(`[data-measure="${name}"]`)?.getBoundingClientRect().width ?? 0;
+    // In the view's own pixels, as the track's width is: a view drawn smaller (room.ts) has more of them than the window shows.
+    const of = (name: keyof Widths) => {
+      const shown = trackElement.getBoundingClientRect().width;
+      const own = shown > 0 && trackElement.clientWidth > 0 ? trackElement.clientWidth / shown : 1;
+      return (rulerElement.querySelector(`[data-measure="${name}"]`)?.getBoundingClientRect().width ?? 0) * own;
+    };
     const measure = () => {
       const next: Widths = { track: trackElement.clientWidth, alert: of("alert"), goal: of("goal"), waiting: of("waiting"), none: of("none"), start: of("start") };
       setWidths((old) => ((Object.keys(next) as (keyof Widths)[]).every((key) => Math.abs(old[key] - next[key]) < 0.5) ? old : next));
@@ -213,7 +279,7 @@ function useWidths(): [RefObject<HTMLDivElement | null>, RefObject<HTMLDivElemen
   return [track, ruler, widths];
 }
 
-export function RaceLine({ recording, timeline, frame, facts, score, revealed, ended, judge }: RaceLineProps) {
+export function RaceLine({ recording, timeline, frame, facts, score, revealed, ended, judge, unverified = false }: RaceLineProps) {
   const length = Math.max(1, facts.end - facts.start);
   const fraction = (real: number) => Math.min(1, Math.max(0, (real - facts.start) / length));
   const at = (real: number) => `${(fraction(real) * 100).toFixed(3)}%`;
@@ -237,7 +303,9 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
   const firstRule = first?.alert.rule.title;
   const firstFalse = firstRule ? ordinaryAlertEvents(recording, firstRule) : 0;
   const firstClock = first ? firstAlertClock(recording, facts, first) : null;
-  const winning = whoIsWinning(recording, frame, score, facts, reached, judge);
+  // An attack path's head says the outcome first; a list of tests, how many got through.
+  const path = testList ? null : pathSaid(recording, frame, facts, reached, frame.ended, judge, unverified);
+  const winning = testList ? whoIsWinning(frame, score) : "";
   // Rules that ran after the run have no time of their own: said once, here, where the first alert's time is shown.
   const eventTime = rulesRanAfterTheRun(recording);
   const eventTimeWords = "The rules ran after the run, so an alert's time is the time of the event it matched.";
@@ -267,8 +335,37 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
   const goalShown = goalReal !== null && goalReached(frame, facts, reached);
   const startLabel = !(alertShown && !places.startClearOfAlert) && !(goalShown && !places.startClearOfGoal);
 
+  // A recording whose times were not shown to be on one clock has no race: the counter, the outcome, who alerted, and that the time is unverified.
+  if (unverified && path) {
+    return (
+      <section className="lv-race is-path is-unverified" aria-label="The race">
+        <div className="lv-race-side">
+          <span className="lv-race-key">
+            <i />
+            Attacker
+          </span>
+          <span className="lv-race-value">
+            {segmentsBegun}
+            <small>of {plural(timeline.segments.length, "step")}</small>
+          </span>
+        </div>
+        <div className="lv-race-body">
+          <PathOutcome recording={recording} said={path} />
+          <div className="lv-race-notes">
+            <span className="lv-path-detail" title={path.detail}>
+              {path.detail}
+            </span>
+            <span className="lv-unverified" title={TIME_UNVERIFIED_WORDS}>
+              <b>Time unverified</b> no time to the first alert or to the goal is given
+            </span>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section className={`lv-race${places.raised ? " is-stacked" : ""}`} aria-label="The race">
+    <section className={`lv-race${path ? " is-path" : ""}${places.raised ? " is-stacked" : ""}`} aria-label="The race">
       <div className="lv-race-side">
         <span className="lv-race-key">
           <i />
@@ -331,23 +428,28 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
             </div>
           ) : null}
         </div>
+        {/* An attack path: the outcome in the race line's own size, where the attacker was stopped under it, and the first alert as the detail. */}
+        {path ? <PathOutcome recording={recording} said={path} /> : null}
         <div className="lv-race-notes">
-          <span className="lv-winning" title={reruns ? `${winning} Hardened reruns: ${reruns.stopped} of ${reruns.total} stopped so far.` : winning}>
-            {lead ? <em>{lead}</em> : null}
-            {winning.slice(lead.length)}
-            {reruns ? (
-              <span className="lv-phase">
-                {" "}
-                Hardened reruns: <b>{reruns.stopped}</b> of {reruns.total} stopped so far.
-              </span>
-            ) : null}
-          </span>
-          {/* Once the goal is told, its time stands on the track and the sentence that names the goal needs the whole line. */}
-          {goalShown ? null : (
-            <span className="lv-race-end" title={`From ${facts.startWords} to the end of the last step${recording.source.finished ? "" : " so far"}, ${clockTime(facts.end)} UTC`}>
-              {elapsed(length / 1000, 0)} {recording.source.finished ? "from the first step to the last" : "so far"}
+          {path ? (
+            <span className="lv-path-detail" title={path.detail}>
+              {path.detail}
+            </span>
+          ) : (
+            <span className="lv-winning" title={reruns ? `${winning} Hardened reruns: ${reruns.stopped} of ${reruns.total} stopped so far.` : winning}>
+              {lead ? <em>{lead}</em> : null}
+              {winning.slice(lead.length)}
+              {reruns ? (
+                <span className="lv-phase">
+                  {" "}
+                  Hardened reruns: <b>{reruns.stopped}</b> of {reruns.total} stopped so far.
+                </span>
+              ) : null}
             </span>
           )}
+          <span className="lv-race-end" title={`From ${facts.startWords} to the end of the last step${recording.source.finished ? "" : " so far"}, ${clockTime(facts.end)} UTC`}>
+            {elapsed(length / 1000, 0)} {recording.source.finished ? "from the first step to the last" : "so far"}
+          </span>
         </div>
       </div>
     </section>

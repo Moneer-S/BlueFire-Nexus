@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { runOutcome } from "../src/live/DefenseParts";
+import { outcomeLines } from "../src/live/RaceLine";
 import { goalSaid } from "../src/live/RunSummary";
 import { goalWasReached, readRecording, RecordingError, timeOf } from "../src/live/recording";
 import type { Recording, Score } from "../src/live/recording";
@@ -40,12 +41,17 @@ describe("a goal reached without a time", () => {
   });
 
   it("leads the whole run as reached, with its time said to be unverified", () => {
-    expect(runOutcome(untimed, END, false, true)).toEqual({ reached: true, lead: "The attacker reached its goal", detail: "Time unverified, with no step stopped" });
+    expect(outcomeLines(untimed, END, false, true)).toEqual({ reached: true, lead: "The attacker reached its goal. Time unverified.", where: "No step was stopped." });
   });
 
   it("is told while watching once every step has ended, and not before", () => {
-    expect(runOutcome(untimed, timeOf(at(20.5)), false, false)).toEqual({ reached: false, lead: "The attacker has not reached its goal", detail: "No step stopped so far" });
-    expect(runOutcome(untimed, END, false, false)).toEqual({ reached: true, lead: "The attacker reached its goal", detail: "Time unverified, with no step stopped" });
+    expect(outcomeLines(untimed, timeOf(at(20.5)), false, false)).toEqual({ reached: false, lead: "The attacker has not reached its goal.", where: "No step stopped so far." });
+    expect(outcomeLines(untimed, END, false, false)).toEqual({ reached: true, lead: "The attacker reached its goal. Time unverified.", where: "No step was stopped." });
+  });
+
+  it("says that its time is unverified, also where the recording says so of all its times", () => {
+    expect(outcomeLines(untimed, END, false, true, true).lead).toBe("The attacker reached its goal. Time unverified.");
+    expect(outcomeLines(path({ goal_reached: true, goal_seconds: 11 }), END, true, true, true).lead).toBe("The attacker reached its goal. Time unverified.");
   });
 
   it("is said to be reached in the run's summary", () => {
@@ -59,7 +65,7 @@ describe("a goal the recording says was not reached", () => {
   it("is read, and leads the finished run as not reached", () => {
     expect(() => readRecording(JSON.parse(JSON.stringify(missed)))).not.toThrow();
     expect(goalWasReached(missed.score)).toBe(false);
-    expect(runOutcome(missed, END, false, true)).toEqual({ reached: false, lead: "The attacker did not reach its goal", detail: "No step stopped" });
+    expect(outcomeLines(missed, END, false, true)).toEqual({ reached: false, lead: "The attacker did not reach its goal.", where: "No step was stopped." });
     expect(goalSaid(missed.score)).toBe("Not reached.");
   });
 
@@ -73,7 +79,7 @@ describe("an older recording, which says the goal was reached by its time alone"
     const timed = path({ goal_seconds: 11 });
     expect(() => readRecording(JSON.parse(JSON.stringify(timed)))).not.toThrow();
     expect(goalWasReached(timed.score)).toBe(true);
-    expect(runOutcome(timed, END, false, true)).toEqual({ reached: true, lead: "The attacker reached its goal", detail: "00:11.0 into the run, with no step stopped" });
+    expect(outcomeLines(timed, END, true, true)).toEqual({ reached: true, lead: "The attacker reached its goal, 00:11.0 into the run.", where: "No step was stopped." });
     // With a time, the goal is told when the screen tells it, not when the last step ends.
     expect(runOutcome(timed, END, false, false).reached).toBe(false);
     expect(runOutcome(timed, END, true, false).reached).toBe(true);

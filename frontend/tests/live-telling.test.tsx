@@ -155,11 +155,12 @@ describe("a step's outcome, told by the step's own clock", () => {
       ],
     });
 
-    const view = open(turned, { step: "1", at: 1.5, paused: true });
+    const view = open({ ...turned, kind: "attack path" }, { step: "1", at: 1.5, paused: true });
 
     expect(text(view.container, ".lv-badge")).toBe("stopped");
-    expect(text(view.container, ".lv-why")).toContain("The path continued at 2.");
-    expect(text(view.container, ".lv-caption .lv-sr")).toContain("The path continued at 2.");
+    // The step it went on at is named as the view names every step, not by the recording's id for it.
+    expect(text(view.container, ".lv-turnnote")).toBe("The attacker went on at step 2.");
+    expect(text(view.container, ".lv-caption .lv-sr")).toContain("A fresh response denied this request. The attacker went on at step 2.");
   });
 });
 

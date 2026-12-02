@@ -5,39 +5,25 @@ import type { Recording } from "./recording";
 import { goalWasReached, timeOf } from "./recording";
 import type { Tally } from "./defenses";
 import { firstAlertWords } from "./defenses";
-import { capital, elapsed, plainMarks, plural, stepLabel, unitWord } from "./format";
+import { capital, elapsed, plural, unitWord } from "./format";
+import { TIME_UNVERIFIED_WORDS, timeUnverified } from "./stops";
 
 /**
- * The outcome of an attack path in a line and its detail. Whether the goal was
+ * Whether an attack path's attacker reached its goal, as the head of the view
+ * leads with it (`outcomeLines` in RaceLine.tsx, which adds the goal's own
+ * words, its time, and where the attacker was stopped). Whether the goal was
  * reached is the score's own answer (`goalWasReached`); `goal_seconds` gives
  * only the time. A goal with a time is told when the screen tells it
  * (`goalTold`). A goal reached without one, as in a recording whose time
  * comparison is unverified, has no moment on the clock: it is told once every
- * step has ended, and its time is said to be unverified.
+ * step has ended.
  */
-export function runOutcome(recording: Recording, real: number, goalTold: boolean, whole: boolean): { reached: boolean; lead: string; detail: string } {
+export function runOutcome(recording: Recording, real: number, goalTold: boolean, whole: boolean): { reached: boolean; lead: string } {
   const goal = recording.score.goal_seconds;
   const final = whole && recording.source.finished !== undefined;
   const over = recording.steps.every((step) => step.ended !== undefined && timeOf(step.ended) <= real);
   const reached = goalWasReached(recording.score) && (whole || (goal !== undefined ? goalTold : over));
-  const stopped = recording.steps.filter((step) => step.outcome === "stopped" && (whole || (step.ended !== undefined && timeOf(step.ended) <= real)));
-  const stops = stopped.length === 0 ? (reached || final ? "no step stopped" : "no step stopped so far") : `${plural(stopped.length, "step")} stopped: ${stopped.map((step) => stepLabel(recording, step)).join(", ")}`;
-  return {
-    reached,
-    lead: reached ? "The attacker reached its goal" : final ? "The attacker did not reach its goal" : "The attacker has not reached its goal",
-    detail: reached ? `${goal !== undefined ? `${elapsed(goal)} into the run` : "Time unverified"}, with ${stops}` : capital(stops),
-  };
-}
-
-export function OutcomeLead({ recording, real, goalTold, whole }: { recording: Recording; real: number; goalTold: boolean; whole: boolean }) {
-  if (recording.kind !== "attack path") return null;
-  const said = runOutcome(recording, real, goalTold, whole);
-  return (
-    <div className={`lv-outcome${said.reached ? " is-reached" : ""}`} aria-label="The outcome" title={recording.attacker.goal === null ? undefined : `The attacker's goal: ${plainMarks(recording.attacker.goal)}`}>
-      <b><i aria-hidden="true" />{said.lead}</b>
-      <span>{said.detail}</span>
-    </div>
-  );
+  return { reached, lead: reached ? "The attacker reached its goal" : final ? "The attacker did not reach its goal" : "The attacker has not reached its goal" };
 }
 
 export function outcomeWords(outcome: Tally["steps"][number]): string {
@@ -75,12 +61,14 @@ interface DefenseTableProps {
 
 export function DefenseTable({ recording, tallies, chosen, onChoose, goalTold }: DefenseTableProps) {
   const unit = unitWord(recording);
+  // A recording whose times were not shown to be on one clock gives no time to the first alert: it says on which step, and that.
+  const unverified = timeUnverified(recording);
   return (
     <div className="lv-dtab" role="group" aria-label="The defenses side by side">
       <div className="lv-dtab-head" aria-hidden="true">
         <span /><span>Judged by</span><span>{`${capital(unit)}s 1 to ${recording.steps.length}`}</span>
-        <span className="is-num">Alerted</span><span className="is-num">Seen, no alert</span><span className="is-num">Unseen</span>
-        <span>First alert</span><span className="is-num">False alerts</span>
+        <span className="is-num" title={`${capital(unit)}s that took effect and raised an alert. A ${unit} that a guard stopped counts as stopped, also when a rule alerted on it.`}>Alerted</span><span className="is-num">Seen, no alert</span><span className="is-num">Unseen</span>
+        <span title={unverified ? TIME_UNVERIFIED_WORDS : undefined}>{unverified ? "First alert · time unverified" : "First alert"}</span><span className="is-num">False alerts</span>
       </div>
       {tallies.map((tally) => {
         const first = firstAlertWords(tally, elapsed, goalTold);

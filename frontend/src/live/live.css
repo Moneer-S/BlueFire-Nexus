@@ -53,15 +53,6 @@
   grid-template-rows: auto minmax(0, 1fr);
 }
 
-/* A network may need a taller map than the window gives. The map's row fills the window when the map fits and grows past it
-   when it does not; the view then grows and the page scrolls, as in a small window (below), with the transport at the window's foot. */
-.lv:has(.lv-map.is-tall) {
-  grid-template-rows: auto auto minmax(min-content, 1fr) auto auto;
-  height: auto;
-  min-height: 100%;
-  overflow: visible;
-}
-
 /* Read by screen readers, not shown. */
 .lv-sr {
   position: absolute;

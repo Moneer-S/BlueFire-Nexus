@@ -192,9 +192,21 @@ export interface RecordingSummary {
   source: { engine: string; environment: string; started: string; finished?: string; run_url?: string; commit?: string };
   score: RecordingScore;
   counts: { steps: number; events: number; alerts: number };
+  /** The steps of an attack path that a guard stopped, in run order. Left out when none was. */
+  stops?: RecordingStop[];
   origin: RecordingOrigin;
   /** True while the recording has no end time: its engine is still sending it. */
   running: boolean;
+}
+
+/** A step a guard stopped, as a list entry tells it: each part where the recording has it. */
+export interface RecordingStop {
+  /** The step's count among the path's tests, when it is one of them. */
+  test?: number;
+  /** The title of its stage. */
+  stage?: string;
+  /** The name of the guard that stopped it. */
+  guard?: string;
 }
 
 export interface RecordingList {
@@ -545,7 +557,13 @@ export function isRecordingSummary(value: unknown): value is RecordingSummary {
   if (!entry) return false;
   const source = jsonObject(entry.source), score = jsonObject(entry.score), counts = jsonObject(entry.counts), origin = jsonObject(entry.origin);
   const numbers = (holder: Record<string, unknown> | null, keys: string[]) => holder !== null && keys.every((key) => typeof holder[key] === "number" && Number.isFinite(holder[key]));
+  const optional = (value: unknown, type: "number" | "string") => value === undefined || typeof value === type;
+  const stop = (value: unknown) => {
+    const item = jsonObject(value);
+    return item !== null && optional(item.test, "number") && optional(item.stage, "string") && optional(item.guard, "string");
+  };
   return typeof entry.id === "string" && RECORDING_ID.test(entry.id)
+    && (entry.stops === undefined || (Array.isArray(entry.stops) && entry.stops.every(stop)))
     && typeof entry.title === "string"
     && (entry.kind === "test list" || entry.kind === "attack path")
     && typeof entry.running === "boolean"

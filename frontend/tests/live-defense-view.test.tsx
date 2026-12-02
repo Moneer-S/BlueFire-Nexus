@@ -81,7 +81,9 @@ describe("one run judged by several defenses", () => {
   it("leads with the outcome, switches every visible verdict, and keeps the exact shared moment", async () => {
     const onMoment = vi.fn<(moment: LiveMoment) => void>();
     const { container, unmount } = open(judgedTwice(), { step: "1", at: 1.2, paused: true }, onMoment);
-    expect(container.querySelector(".lv-outcome")?.textContent).toContain("The attacker has not reached its goal");
+    // The outcome is said once, at the head of the view, and not again beside the modes.
+    expect(within(container).getAllByRole("group", { name: "The outcome" })).toHaveLength(1);
+    expect(within(container).getByRole("group", { name: "The outcome" }).textContent).toContain("The attacker has not reached its goal");
     const choices = within(container).getByRole("group", { name: "The defenses that judge this run" });
     expect(within(choices).getByText("Switching limit: a sensor event between steps can move the clock and live counts back to that step's end. The completed Analyse result stays final.")).toBeTruthy();
     const stock = within(choices).getByRole("button", { name: /Wazuh with its stock rules/ });
@@ -278,7 +280,7 @@ describe("one run judged by several defenses", () => {
     const value = recording({ steps: [step("1", 1, 2)] });
     const { container, unmount } = open(value, { step: "1", at: 1.2, paused: true });
     expect(container.querySelector(".lv-score")).toBeTruthy();
-    expect(container.querySelector(".lv-outcome")).toBeNull();
+    expect(within(container).queryByRole("group", { name: "The outcome" })).toBeNull();
     expect(within(container).queryByRole("group", { name: "The defenses that judge this run" })).toBeNull();
     unmount();
   });
@@ -305,7 +307,7 @@ describe("one run judged by several defenses", () => {
     value.attacker = { ...value.attacker, goal: null };
     const { container, unmount } = open(value, { step: "1", at: 1.2, paused: true });
     expect(container.querySelector(".lv-score")).toBeTruthy();
-    expect(container.querySelector(".lv-outcome")).toBeNull();
+    expect(within(container).queryByRole("group", { name: "The outcome" })).toBeNull();
     expect(within(container).getByRole("group", { name: "The defenses that judge this run" })).toBeTruthy();
     unmount();
   });

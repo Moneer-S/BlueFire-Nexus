@@ -478,12 +478,9 @@ async function cutRuleTitles(page: Page, step: Step): Promise<string[]> {
   );
 }
 
-/** The race line above the map holds its whole sentence: nothing of it is cut short. */
+/** The race line above the map holds its sentences whole, the outcome, where the attacker was stopped and the first alert: nothing of them is cut short. */
 async function expectWholeRaceLine(page: Page, name: string): Promise<void> {
-  const cut = await page.evaluate(() => {
-    const line = document.querySelector(".lv-winning");
-    return line ? line.scrollWidth - line.clientWidth : 0;
-  });
+  const cut = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll(".lv-winning, .lv-path-where, .lv-path-detail")].map((line) => line.scrollWidth - line.clientWidth)));
   expect(cut, `${name}: the race line is cut short by these many pixels`).toBeLessThanOrEqual(1);
 }
 
@@ -661,7 +658,7 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   const defenseChoices = page.getByRole("group", { name: "The defenses that judge this run" });
   await expect(defenseChoices.getByRole("button")).toHaveCount(5);
   await expect(defenseChoices.getByRole("button", { name: /Wazuh with its stock rules/ })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator(".lv-winning")).toContainText("with no step stopped");
+  await expect(page.locator(".lv-path-where")).toHaveText("No step was stopped.");
   await picture(page, folder, "path-goal-wide.png");
 
   // Inside the app: the Overview, which leads with the attack path and the turns of the loop.
@@ -810,7 +807,7 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   const loopRace = page.getByRole("region", { name: "The race", exact: true });
   const firstPathStep = `step ${pathSteps.indexOf(pathFirst) + 1}`;
   await expect(loopRace.getByText(new RegExp(`first alert · ${firstPathStep}`, "i")).filter({ visible: true }), "the loop's frame of the first alert has no visible first-alert mark on the race line").toBeVisible();
-  await expect(loopRace.locator(".lv-winning"), "the loop's frame of the first alert does not name the default defense and alerted step").toContainText(`${defaultDefense.name} first alerted on ${firstPathStep}`);
+  await expect(loopRace.locator(".lv-path-detail"), "the loop's frame of the first alert does not name the default defense and alerted step").toContainText(`${defaultDefense.name} first alerted on ${firstPathStep}`);
   await openPath(at(copyLate));
   await expect(page.getByRole("region", { name: "The step", exact: true }).getByRole("button", { name: "Fix this", exact: true })).toBeVisible();
   const loop: LoopPlan = {

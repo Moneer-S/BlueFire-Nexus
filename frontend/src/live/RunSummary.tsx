@@ -11,6 +11,7 @@ import { firstAlertClock } from "./moment";
 import { capital, day, elapsed, onEnvironment, ordinaryAlertEvents, plural, runLink, sharedUnseenWords, stepLabel, stepShortName, unitWord } from "./format";
 import { FreeText } from "./FreeText";
 import { seenBreakdown } from "./analyse";
+import { notReachedSentence, stopsOf, timeUnverified } from "./stops";
 
 interface RunSummaryProps {
   recording: Recording;
@@ -50,12 +51,16 @@ export function RunSummary({ recording, timeline, facts, judge, onSelect }: RunS
   const lab = score.alerted_with_lab_rules;
   // The rule of the flagged alert itself: the first counting match from the rules in this defense.
   const firstRule = first?.alert.rule.title;
-  const firstClock = first ? firstAlertClock(recording, facts, first) : null;
+  // A recording whose times were not shown to be on one clock gives no time to the first alert.
+  const firstClock = first && !timeUnverified(recording) ? firstAlertClock(recording, facts, first) : null;
   const firstFalse = firstRule ? ordinaryAlertEvents(recording, firstRule) : 0;
   const seen = useMemo(() => seenBreakdown(recording), [recording]);
   const unseenBasis = useMemo(() => sharedUnseenWords(recording), [recording]);
   const unseen = useMemo(() => recording.steps.filter((step) => step.role === "test" && step.outcome === "unseen"), [recording]);
   const unit = unitWord(recording);
+  // The steps a guard stopped are said as such, apart from those that ran and had no effect.
+  const guardStops = useMemo(() => stopsOf(recording).length, [recording]);
+  const notReached = useMemo(() => notReachedSentence(recording), [recording]);
   const hardened = useMemo(() => {
     const steps = recording.steps.filter((step) => step.role === "hardened");
     return { total: steps.length, stopped: steps.filter((step) => step.outcome === "stopped").length, notStopped: steps.filter((step) => step.outcome !== "stopped") };
@@ -71,7 +76,14 @@ export function RunSummary({ recording, timeline, facts, judge, onSelect }: RunS
         <em>{score.alerted}</em> of {plural(score.steps, unit)} alerted
       </h3>
       <p className="lv-sum-lead">
-        {[`${score.seen} ${score.seen === 1 ? "was" : "were"} recorded with no alert`, score.unseen > 0 ? `${score.unseen} ${score.unseen === 1 ? "was" : "were"} unseen` : "", score.took_effect < score.steps ? `${score.steps - score.took_effect} did not take effect` : ""].filter(Boolean).join(", ")}
+        {[
+          `${score.seen} ${score.seen === 1 ? "was" : "were"} recorded with no alert`,
+          score.unseen > 0 ? `${score.unseen} ${score.unseen === 1 ? "was" : "were"} unseen` : "",
+          guardStops > 0 ? `${guardStops} ${guardStops === 1 ? "was" : "were"} stopped by a guard` : "",
+          score.took_effect + guardStops < score.steps ? `${score.steps - score.took_effect - guardStops} did not take effect` : "",
+        ]
+          .filter(Boolean)
+          .join(", ")}
         {hardened.total > 0 ? `; ${hardened.stopped} of ${plural(hardened.total, "hardened rerun")} ${hardened.stopped === 1 ? "was" : "were"} stopped` : ""}.
       </p>
       {unseen.length > 0 ? (
@@ -143,8 +155,11 @@ export function RunSummary({ recording, timeline, facts, judge, onSelect }: RunS
               <button type="button" className="lv-link-button" onClick={() => onSelect(first.step.id)}>
                 {stepLabel(recording, first.step)}
               </button>
+              {first.step.outcome === "stopped" ? ", which was stopped" : ""}
               {firstRule ? <>, by {firstRule}</> : null}
               <small>
+                {/* The count above and this alert agree: a stopped step is counted as stopped, also when a rule alerted on it. */}
+                {first.step.outcome === "stopped" ? `A ${unit} that a guard stopped counts as stopped, not as alerted. ` : ""}
                 {first.testsBefore === 0 ? `It fired before any other ${unit} had started.` : `${capital(plural(first.testsBefore, `other ${unit}`))} had started when it fired.`}
                 {firstFalse > 0 ? ` The same rule also alerted on ${plural(firstFalse, "event")} of ordinary activity.` : ""}
                 {other ? ` ${capital(stepLabel(recording, other.step))} alerted at ${elapsed((other.real - facts.start) / 1000)} into the run${other.step.role === "canary" ? ", as expected: it is built to be caught" : ""}.` : ""}
@@ -161,6 +176,12 @@ export function RunSummary({ recording, timeline, facts, judge, onSelect }: RunS
               <FreeText text={recording.attacker.goal} />
               <small>{goalSaid(score)}</small>
             </dd>
+          </>
+        ) : null}
+        {notReached ? (
+          <>
+            <dt>Not reached</dt>
+            <dd>{notReached}</dd>
           </>
         ) : null}
         <dt>Length</dt>
