@@ -2,6 +2,10 @@
 
 These are the documents of BlueFire Nexus: how to watch a recorded attack run, how to see what a change to the defense did, how the runs are made on real machines, and how to install and use the rest of the workspace.
 
+## What the runs measured
+
+- [Results and their runs](RESULTS.md): each result on the front page with the CI run it comes from: where each guard stopped the attacker in range one and what it cost ordinary work, what each defense saw, judged live or after the run, what a lower bar costs, and where three runs of a case differed.
+
 ## Watch a run
 
 - [The live view](LIVE_VIEW.md): what the player shows for each step of a run, what it never shows, its two modes and its keys.
@@ -10,11 +14,12 @@ These are the documents of BlueFire Nexus: how to watch a recorded attack run, h
 - [The page of a run stopped and turned](live-view/stopped-and-turned.html): the same network with Wazuh's account lock on, which stopped the attacker at the SSH door and again at the shop's door after it turned, opened the same way.
 - [The replay page](live-view/replay.html): the run of published tests on one Linux machine, in a single HTML file, opened the same way.
 - [The scoreboard](USER_GUIDE.md#scoreboard): the eleven cases of that network side by side, each run three times: which guard stopped the attacker, where, and what it cost ordinary work.
-- [The run on the front page](LIVE_VIEW.md#the-run-on-the-front-page): what that attack path was and where it was made, and [the run on one Linux machine](LIVE_VIEW.md#the-run-on-one-linux-machine).
+- [The run on the front page](LIVE_VIEW.md#the-run-on-the-front-page): what that attack path was and where it was made, and [the run on one Linux machine](LIVE_VIEW.md#the-run-on-one-linux-machine), with what nobody saw in it and what hardening stopped.
 
 ## Change a defense and see before and after
 
-- [Before against after in the app](USER_GUIDE.md#recorded-runs): the pairs of runs the app lists, and what the page of a pair shows.
+- [Before against after in the app](USER_GUIDE.md#recorded-runs): the pairs of runs the app lists, and what the page of a pair shows; [the two it ships](LIVE_VIEW.md#change-a-defense-see-before-and-after), on one Linux machine.
+- [A change to stock Wazuh in range one](RESULTS.md#a-change-to-stock-wazuh-before-against-after): two stock rules raised to level 12, three runs before and three after, and what the change cost ordinary work.
 - [The defender loop](../lab/README.md#the-defender-loop-so-far): the one unseen test, followed through a sensor change and then a new rule.
 - [A pair of runs for a change to the defense](../lab/README.md#a-pair-of-runs-for-a-change-to-the-defense): how a pull request that changes a sensor's settings gets a fresh run before and after.
 - [One run evaluated with two rule sets](../lab/README.md#a-change-of-the-labs-rules-one-run-evaluated-twice): how a change to the lab's own rules is shown without running the tests again.
@@ -23,7 +28,7 @@ These are the documents of BlueFire Nexus: how to watch a recorded attack run, h
 
 - [The lab](../lab/README.md): runs published attack tests on a throwaway machine, records what its sensors saw, and evaluates published rules over that.
 - [The range](../lab/README.md#a-range-and-its-seal): a small network of throwaway containers with no route out, and how the lab proves it is sealed.
-- [Range one](../lab/README.md#range-one-its-hosts): a shop's servers, its ordinary work, and a path of published tests through them.
+- [Range one](../lab/README.md#range-one-its-hosts): a shop's servers, its ordinary work, [its two doors](../lab/README.md#range-one-the-path), each a path of published tests and tools, and [the guards that can stop the attacker](../lab/README.md#range-one-guards-stops-and-what-they-cost).
 - [The recording](RECORDING.md): the format of the one file that holds a run, and of the comparison of two runs.
 
 ## Use the workspace
