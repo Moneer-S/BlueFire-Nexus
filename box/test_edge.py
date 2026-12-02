@@ -197,6 +197,13 @@ class Http(unittest.TestCase):
         self.send(request[2:], 2)
         self.assertEqual(self.said(), [("http-request", "POST", "/v1/chat/completions")])
 
+    def test_padding_after_a_packet_is_not_taken_for_its_data(self):
+        # A frame shorter than 60 bytes may be padded out to that after the IP packet ends.
+        self.recorder.frame(frame(BOX, GATEWAY, "tcp", 40000, 8787, flags=0x10, sequence=1001) + b"\0" * 6, False, 2.0)
+        self.recorder.frame(ipv6("fe80::1", "ff02::1", 17, struct.pack("!HHHH", 40000, 9, 8, 0)) + b"\0" * 8, False, 2.0)
+        self.send(b"GET /v1/models HTTP/1.1\r\n\r\n", 0)
+        self.assertEqual(self.said(), [("http-request", "GET", "/v1/models")])
+
     def test_a_segment_sent_again_or_out_of_order_is_read_once_in_order(self):
         request = b"GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n"
         self.send(request[10:], 10)

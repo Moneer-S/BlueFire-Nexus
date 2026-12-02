@@ -108,12 +108,15 @@ def parse(data: bytes) -> dict | None:
     seen = {"frame_type": FRAME_TYPES.get(kind, f"0x{kind:04x}"), "to_hardware": hardware(data[0:6]),
             "from_hardware": hardware(data[6:12])}
     body = data[14:]
+    # A short frame may be padded after its packet ends: the packet's own length says where.
     if kind == 0x0800 and len(body) >= 20:
+        body = body[:max(20, struct.unpack("!H", body[2:4])[0])]
         number = body[9]
         seen.update(number=number, protocol=protocol_name(number),
                     source=socket.inet_ntoa(body[12:16]), destination=socket.inet_ntoa(body[16:20]))
         transport(seen, number, body[(body[0] & 0x0F) * 4:])
     elif kind == 0x86DD and len(body) >= 40:
+        body = body[:40 + struct.unpack("!H", body[4:6])[0]]
         number = body[6]
         seen.update(number=number, protocol=protocol_name(number),
                     source=socket.inet_ntop(socket.AF_INET6, body[8:24]),
