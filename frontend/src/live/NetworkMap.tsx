@@ -1099,9 +1099,9 @@ function pairKey(a: string, b: string): string {
 }
 
 /**
- * A door: the hops of one stage between one pair of hosts, drawn as a line of its own, so two ways in to one host are
- * two lines. A step a guard stopped is on the door it tried, though it never came through. A recording with no stages
- * has one door for each pair of hosts, as it has one hop.
+ * A door: the hops of one stage from one host to another, drawn as a line of its own, so two ways in to one host are
+ * two lines, and a hop back the other way is a line of its own beside the first. A step a guard stopped is on the door
+ * it tried, though it never came through. A recording with no stages has one door for each pair of hosts and each way.
  */
 export interface Door {
   /** The door's key among the places the layout gives (`StopPlaces.doors`). */
@@ -1123,9 +1123,9 @@ function hopOf(recording: Recording, step: Step): { from: string; to: string } |
   return step.from && step.from !== step.host ? { from: step.from, to: step.host } : null;
 }
 
-/** A door's key: its stage and its pair of hosts. */
+/** A door's key: its stage and the hosts it runs from and to, in that order, so a door points the way its steps went. */
 function doorKey(stage: string | undefined, from: string, to: string): string {
-  return `${stage ?? ""}\n${pairKey(from, to)}`;
+  return JSON.stringify([stage ?? null, from, to]);
 }
 
 /** The first part of a curve, up to `u`. */

@@ -323,11 +323,12 @@ same things as on one host, laid out for a network:
   map of one host "more" is said once ("+ 3 more for review · 1
   informational · launcher line, not counted"), so that the line keeps its
   reason inside the engine's box.
-- **The attack's path is the strongest line.** The hops of one stage between
-  two hosts are one line, so two ways in to one host are two lines side by
-  side, each named once by its stage in small capitals ("THE SSH DOOR") where
-  the stage first sets out. A recording with no stages has one line for each
-  pair of hosts. The line of the step on screen glows, with an arrowhead; each
+- **The attack's path is the strongest line.** The hops of one stage from one
+  host to another are one line, so two ways in to one host are two lines side
+  by side, each named once by its stage in small capitals ("THE SSH DOOR") where
+  the stage first sets out, and a hop back the other way is a line of its own
+  beside the first. A recording with no stages has one line for each pair of
+  hosts and each way. The line of the step on screen glows, with an arrowhead; each
   earlier one keeps its arrowhead and grows fainter the longer ago it was
   crossed. Beside each line, never on it and a clear gap from it, lit or not,
   stand the numbers of its steps ("5 · 9"), so the picture of the goal tells

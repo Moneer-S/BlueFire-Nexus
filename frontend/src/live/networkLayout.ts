@@ -2601,7 +2601,7 @@ export const GUARD_STEP = 7;
 export interface StopAsk {
   /**
    * The doors of the whole run, in the order they first open: the hops of one
-   * stage between one pair of hosts, the way they run. `numbers` are all the
+   * stage from one host to another, the way they run. `numbers` are all the
    * steps the door will carry by the end of the run, as the map writes them,
    * and `title` its stage's name where the door is the stage's way in.
    */

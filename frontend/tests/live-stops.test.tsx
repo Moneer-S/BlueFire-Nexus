@@ -213,6 +213,27 @@ describe("the map of a run a guard stopped", () => {
     expect([...container.querySelectorAll(".lv-hop-number .is-stopped")].map((number) => number.textContent)).toEqual(["2", "4"]);
     unmount();
   });
+
+  it("draws a hop back the other way as a line of its own, pointing the way its step went", () => {
+    // A recording with no stages: step 1 comes from the attacker to web, step 2 goes from web back to the attacker.
+    const base = recording({ when: "live", steps: [step("1", 10, 11, { host: "web", from: "attacker" }), step("2", 20, 21, { host: "attacker", from: "web" })] });
+    const { container, unmount } = open({ ...base, kind: "attack path", network: NETWORK }, { step: "2", at: 0.5, paused: true });
+    const numbers = [...container.querySelectorAll(".lv-hop-number")];
+    expect(numbers.map((item) => item.textContent)).toEqual(["1", "2"]);
+    expect(numbers[0]?.getAttribute("title")).toContain("from attacker to web.");
+    expect(numbers[1]?.getAttribute("title")).toContain("from web to attacker.");
+    const ends = (selector: string) => {
+      const figures = (container.querySelector(selector)?.getAttribute("d")?.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+      return { start: { x: figures[0] ?? NaN, y: figures[1] ?? NaN }, end: { x: figures[6] ?? NaN, y: figures[7] ?? NaN } };
+    };
+    const apart = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
+    const came = ends(".lv-link.is-trail");
+    const went = ends(".lv-link.is-used");
+    // The glowing line of step 2 sets out where the line of step 1 arrived, and its arrowhead is at the attacker.
+    expect(apart(went.start, came.end)).toBeLessThan(apart(went.start, came.start));
+    expect(apart(went.end, came.start)).toBeLessThan(apart(went.end, came.end));
+    unmount();
+  });
 });
 
 describe("where the map puts what a stop adds", () => {
