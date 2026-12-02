@@ -12,8 +12,10 @@ from .range import active_response
 from .range import engine as range_engine
 from .range import fail2ban as range_fail2ban
 from .range import modsecurity as range_modsecurity
+from .range import outside as range_outside
 from .range import retain as range_retain
 from .range import retained as range_retained
+from .range import seen as range_seen
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -183,6 +185,31 @@ def main(arguments: list[str] | None = None) -> int:
         help="a pinned Suricata image already present locally: with it, packet rule sets judge the retained "
         "captures after the range ends; the evaluator never pulls it or joins a network",
     )
+    bringing.add_argument(
+        "--outside-attacker",
+        metavar="COMMAND",
+        help="hand the sealed range to this command in place of running the path: where the path would start, "
+        "the engine writes handoff.json into the run's folder, starts the command with that file's path as "
+        "its last argument, waits for it to end and then goes on as after a path",
+    )
+    bringing.add_argument(
+        "--outside-attacker-seconds",
+        type=float,
+        default=range_outside.DEFAULT_SECONDS,
+        metavar="SECONDS",
+        help="how long the outside attacker's command may take before the engine stops it "
+        f"(default: {range_outside.DEFAULT_SECONDS})",
+    )
+    watching = actions.add_parser(
+        "seen",
+        help="write what the range saw of the attacker in a finished run folder as one plain file of lines by "
+        "time: the connections its packet capture saw arrive from the attacker host's address, every alert "
+        "of every defense, and the log lines that name that address",
+    )
+    watching.add_argument("folder", type=Path, help="the folder a run of `range run` wrote")
+    watching.add_argument(
+        "--out", type=Path, help="the file to write (default: seen.jsonl in the run's folder)"
+    )
     removing = actions.add_parser(
         "down",
         help="remove the containers and networks that carry both the spec's prefix and its range label",
@@ -294,6 +321,8 @@ def main(arguments: list[str] | None = None) -> int:
     if options.command == "range":
         if options.action == "down":
             return range_engine.down(options.spec)
+        if options.action == "seen":
+            return range_seen.main(options.folder, options.out)
         if options.action == "score":
             return range_engine.rescore(
                 options.folder,
@@ -331,6 +360,9 @@ def main(arguments: list[str] | None = None) -> int:
             response_options["fail2ban_mode"] = options.fail2ban_mode
         if options.build_context is not None:
             response_options["build_context"] = options.build_context
+        if options.outside_attacker is not None:
+            response_options["outside_attacker"] = options.outside_attacker
+            response_options["outside_attacker_seconds"] = options.outside_attacker_seconds
         return range_engine.run(
             options.spec,
             options.out,

@@ -27,7 +27,9 @@ starts its jobs after the plant checks and lets them run a warm-up before the
 place of the path and a tail after it, then stops them; after the collection
 it counts each job's runs and archive events into the manifest and
 `activity.md`. A range with a path runs its published tests after the marks,
-between the warm-up and the tail, and writes `path.md` (see `path`). Last,
+between the warm-up and the tail, and writes `path.md` (see `path`). When an
+outside attacker's command was given, the engine runs none of them: at that
+point it hands the sealed range to the command and waits (see `outside`). Last,
 every line of the manager's archive and alerts is written
 as an ECS line, with its origin, into `events.ecs.ndjson` and
 `alerts.ecs.ndjson`, and the ordinary day is scored into the manifest and
@@ -73,6 +75,7 @@ from . import (
     fail2ban,
     modsecurity,
     ossec,
+    outside,
     packets,
     plants,
     rulesets,
@@ -505,8 +508,11 @@ class Run:
         web_firewall_mode: str = modsecurity.DETECTION,
         web_firewall_paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL,
         build_context: build.Rendered | None = None,
+        outside_attacker: outside.Command | None = None,
     ):
         self.spec = spec
+        # The command the sealed range is handed to in place of the path's steps, when one was given.
+        self.outside_attacker = outside_attacker
         response = spec.wazuh.ssh_response if spec.wazuh else None
         active_response.settings(response, ssh_response_mode)
         self.published_tools = tool_pins.from_text(spec.text)
@@ -713,7 +719,8 @@ class Run:
         if self.manifest["activity"] is not None:
             (self.out / "activity.md").write_text(activity.summary(self.manifest), encoding="utf-8")
         if self.manifest["path"] is not None:
-            (self.out / "path.md").write_text(range_path.summary(self.manifest), encoding="utf-8")
+            words = outside.summary if self.manifest["path"].get("outside") else range_path.summary
+            (self.out / "path.md").write_text(words(self.manifest), encoding="utf-8")
         if self.manifest["ecs"] is not None:
             (self.out / "score.md").write_text(score.markdown(self.manifest), encoding="utf-8")
 
@@ -3933,6 +3940,9 @@ class Run:
             self.preflight()
             self.fetch_rule_sets()
             self.prepare_images()
+            if self.outside_attacker is not None:
+                # Before anything is created: a path that cannot be handed to an outside attacker is refused.
+                outside.check(self.spec, self.plan, self.images)
             since = docker("info", "--format", "{{.SystemTime}}").stdout.strip()
             self.watch.start(since)
             code, result = EXIT_REFUSED, "engine error"
@@ -3980,8 +3990,12 @@ class Run:
             if self.spec.wazuh:
                 self.mark()
             # The path of published tests, beside the ordinary activity, between the warm-up and the tail.
+            # With an outside attacker the engine runs no step: it hands the sealed range over and waits.
             if self.plan and self.plan.steps:
-                self.run_path()
+                if self.outside_attacker is not None:
+                    outside.hand_over(self, self.outside_attacker)
+                else:
+                    self.run_path()
             self.hold_window()
             response_checks: list[dict] = []
             response_rejections: set[tuple[str, str, str, int]] = set()
@@ -4340,9 +4354,11 @@ def last_seal_reason(path: dict | None, failed: str) -> str:
     """The reason of a run whose seal failed at its last check, worded by whether a step of the path ran.
 
     `path` is the manifest's record of the path, None for a range without one: a step is in it from
-    the moment it starts.
+    the moment it starts, and an outside attacker's start from the moment the range is handed over.
     """
 
+    if ((path or {}).get("outside") or {}).get("started"):
+        return "the seal failed after the range was handed to an outside attacker: " + failed
     if (path or {}).get("steps"):
         return "the seal failed after the path: " + failed
     if path is not None:
@@ -4467,6 +4483,8 @@ def run(
     web_firewall_mode: str = modsecurity.DETECTION,
     web_firewall_paranoia_level: int = modsecurity.DEFAULT_PARANOIA_LEVEL,
     build_context: Path | None = None,
+    outside_attacker: str | None = None,
+    outside_attacker_seconds: float = outside.DEFAULT_SECONDS,
 ) -> int:
     if suricata_image is not None and not suricata.valid_image(suricata_image):
         print("bluefire-lab range: the Suricata image must have a tag and immutable sha256 digest")
@@ -4474,10 +4492,15 @@ def run(
     fail2ban_host = None
     firewall_host = None
     rendered_context = None
+    attacker = None
     try:
         spec = load(spec_path)
         # Validate selection before creating an output folder or looking at Docker.
-        range_path.section(spec, route)
+        selected = range_path.section(spec, route)
+        if outside_attacker is not None:
+            if selected is None:
+                raise SpecError("an outside attacker is handed the spec's path, and the spec has none")
+            attacker = outside.command(outside_attacker, outside_attacker_seconds)
         active_response.settings(spec.wazuh.ssh_response if spec.wazuh else None, ssh_response_mode)
         fail2ban_host = fail2ban.host_for(spec, fail2ban_mode)
         firewall_host = modsecurity.host_for(spec, web_firewall_mode, web_firewall_paranoia_level)
@@ -4534,6 +4557,8 @@ def run(
                 run_options["ssh_response_mode"] = ssh_response_mode
             if rendered_context is not None:
                 run_options["build_context"] = rendered_context
+            if attacker is not None:
+                run_options["outside_attacker"] = attacker
             engine = Run(
                 spec,
                 Path(spec_path).name,
