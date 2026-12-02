@@ -9,12 +9,14 @@ are small ones made up for the tests.
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 import pytest
 
 from bluefire import recordings
+from bluefire.application_errors import APIError
 from bluefire.service import BlueFireService
 from tests_platform.test_recording_defenses import judged_twice, problems_of
 from tests_platform.test_recordings import attack_path, small_recording
@@ -270,6 +272,12 @@ def _judged_in_another_word(value: dict[str, Any]) -> list[str]:
     return ["defenses[0].judged must be one of: live, after."]
 
 
+def _judged_live_by_a_rule_set_whose_time_is_a_list(value: dict[str, Any]) -> list[str]:
+    # The bad value is reported where it stands, and nothing more is concluded from it.
+    value["network"]["detectors"][0]["when"] = []
+    return ["network.detectors[0].when must be non-empty text."]
+
+
 def _a_scale_that_runs_no_way(value: dict[str, Any]) -> list[str]:
     value["defenses"][0]["alert_cost"]["scales"][0]["order"] = "bigger is worse"
     return [
@@ -333,6 +341,7 @@ def _a_goal_reached_for_one_defense_only(value: dict[str, Any]) -> list[str]:
         _judged_after_with_rules_that_ran_live,
         _judged_live_with_no_rule_set,
         _judged_in_another_word,
+        _judged_live_by_a_rule_set_whose_time_is_a_list,
         _a_scale_that_runs_no_way,
         _a_level_twice,
         _a_group_left_out_of_a_level,
@@ -352,6 +361,36 @@ def test_how_a_defense_judged_and_what_it_wrote_is_refused_when_it_does_not_hold
     expected = change(recording)
 
     assert problems_of(recording) == expected
+
+
+@pytest.mark.parametrize(
+    ("when", "problem"),
+    [
+        ([], "must be non-empty text."),
+        ({}, "must be non-empty text."),
+        (["live"], "must be non-empty text."),
+        (7, "must be non-empty text."),
+        (None, "is null; it must be given."),
+    ],
+)
+def test_a_shipped_recording_whose_rule_set_ran_at_no_time_the_format_has_is_refused_at_import(
+    service: BlueFireService, when: Any, problem: str
+) -> None:
+    # A list or an object cannot be in a set, and comparing the times of a judged defense's rule
+    # sets as a set made the import end in a TypeError that it does not catch.
+    shipped = ROOT / "bluefire" / "data" / "recordings" / "lab-range-one-path.json"
+    recording = json.loads(shipped.read_text(encoding="utf-8"))
+    recording["id"] = "lab-range-one-path-changed"
+    recording["defenses"][0]["judged"] = "live"
+    recording["network"]["detectors"][0]["when"] = when
+
+    with pytest.raises(APIError) as refused:
+        service.import_recording({"recording": recording})
+
+    assert (refused.value.status, refused.value.code) == (422, "recording_invalid")
+    assert isinstance(refused.value.details, dict)
+    # The one bad value is the one problem: nothing is concluded from it about the defense.
+    assert refused.value.details["problems"] == [f"network.detectors[0].when {problem}"]
 
 
 def test_whether_the_goal_was_reached_is_said_only_of_an_attack_path_with_a_goal() -> None:
