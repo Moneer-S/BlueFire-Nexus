@@ -33,7 +33,8 @@ GUARDED_SSH_STEPS = {
             "path": "/tmp/credstuffuserpass.txt",
             "from_step": "s01",
         },
-        "exit_code": 5,
+        # One login with the pair s01 found: OpenSSH's own exit when web refuses it.
+        "exit_code": 255,
     },
     "t03": {
         "source": "attacker",
@@ -365,6 +366,47 @@ def applied_at(records: list[dict]) -> str | None:
 
 def is_response_id(value: object) -> bool:
     return value == SSH_ACCOUNT_RESPONSE
+
+
+def guard(record: Mapping[str, object]) -> dict:
+    """What the account lock is, as an entry of the manifest's `guards`, from its manifest record."""
+
+    host, rule = record["host"], record["rule_id"]
+    return {
+        "id": record["id"],
+        "name": f"Wazuh's account lock on {host}",
+        "kind": "lock",
+        "host": host,
+        "plain": (
+            f"When Wazuh's stock rule {rule} fires on {host}, on a login that works after several that "
+            "failed from the same address, Wazuh's own disable-account program locks that account's "
+            "password and the lab's end-account-sessions program ends its processes; Wazuh ships with no "
+            "such response switched on."
+        ),
+        "stock": False,
+    }
+
+
+def cost_cause(refused: int, observed: Mapping[str, object] | None) -> str:
+    """Why ordinary logins were refused, as the rest of a sentence that gives their count.
+
+    `observed` is the response's own inventory of what it did, with the
+    ordinary accounts it locked.
+    """
+
+    ordinary = (observed or {}).get("ordinary")
+    ordinary = ordinary if isinstance(ordinary, Mapping) else {}
+    locked = sorted(
+        {
+            str(status.get("account"))
+            for status in ordinary.get("locked_accounts") or []
+            if isinstance(status, Mapping)
+        }
+    )
+    touched = f"the response locked {' and '.join(locked)}, which ordinary work logs in as" if locked else ""
+    if refused:
+        return f": {touched}" if touched else "; the response's own log shows no lock of an ordinary account"
+    return f", although {touched}" if touched else ": the response locked no account that ordinary work uses"
 
 
 def ssh_effect(

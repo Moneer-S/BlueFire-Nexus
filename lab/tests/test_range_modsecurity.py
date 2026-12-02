@@ -279,7 +279,7 @@ def test_fresh_stock_sqlmap_transaction_proves_detection_or_blocking(mode: str) 
             "method": "GET",
             "uri": "/",
             "hostname": "web",
-            "headers": {"Host": "web", "User-Agent": modsecurity.ORDINARY_USER_AGENT},
+            "headers": {"Host": "web", "User-Agent": "curl/8.5.0"},
         },
     )
     matching = audit_line(mode)
@@ -400,7 +400,7 @@ def test_raw_audit_analysis_uses_only_the_line_aligned_fresh_cursor(tmp_path: Pa
             "method": "GET",
             "uri": "/",
             "hostname": "web",
-            "headers": {"Host": "web", "User-Agent": modsecurity.ORDINARY_USER_AGENT},
+            "headers": {"Host": "web", "User-Agent": "curl/8.5.0"},
         },
     ).encode()
     fresh = audit_line(modsecurity.BLOCKING).encode()
@@ -663,19 +663,7 @@ def test_activation_canary_evidence_rejects_duplicate_or_weak_pl2_transactions()
         )
 
 
-def test_ordinary_request_cost_has_exact_rows_statuses_and_milliseconds() -> None:
-    rows = "".join(f"200\t0.{number:06d}\n" for number in range(1, 21))
-
-    measured = modsecurity.parse_ordinary(rows)
-
-    assert measured["requests"] == 20
-    assert measured["statuses"] == {"200": 20}
-    assert measured["total_seconds"] == pytest.approx(0.00021)
-    assert measured["median_ms"] == pytest.approx(0.011)
-    assert measured["max_ms"] == pytest.approx(0.02)
-
-
-def test_runtime_adapter_records_observed_packages_config_and_ordinary_cost(tmp_path: Path) -> None:
+def test_runtime_adapter_records_observed_packages_and_config_and_sends_no_request(tmp_path: Path) -> None:
     run = engine.Run(loaded(), "range-one.yaml", tmp_path, None, 0)
     run.containers = {"web": "web-id", "client": "client-id"}
     run.manifest["containers"] = {
@@ -685,15 +673,9 @@ def test_runtime_adapter_records_observed_packages_config_and_ordinary_cost(tmp_
     run.write = lambda: None
 
     def execute(identifier: str, script: str, timeout: float, tag: str):
-        if identifier == "web-id":
-            assert script == modsecurity.runtime_probe()
-            return subprocess.CompletedProcess([], 0, runtime_text(modsecurity.DETECTION), "")
-        assert (identifier, script, tag) == (
-            "client-id",
-            modsecurity.ordinary_probe(),
-            "engine:web-firewall-cost",
-        )
-        return subprocess.CompletedProcess([], 0, "200\t0.001000\n" * 20, "")
+        # The firewall's cost is counted from the ordinary day itself: no request is sent here.
+        assert (identifier, script) == ("web-id", modsecurity.runtime_probe())
+        return subprocess.CompletedProcess([], 0, runtime_text(modsecurity.DETECTION), "")
 
     run.execute = execute
     run.verify_web_firewall()
@@ -704,12 +686,7 @@ def test_runtime_adapter_records_observed_packages_config_and_ordinary_cost(tmp_
     assert record["configuration"]["matches"] is True
     assert record["runtime_receipt"]["raw_file"] == "raw/response/web-firewall/runtime.json"
     assert (tmp_path / record["runtime_receipt"]["raw_file"]).is_file()
-    assert record["ordinary_request_probe"]["host"] == "client"
-    assert record["ordinary_request_probe"]["source_ip"] == "172.18.0.4"
-    assert record["ordinary_request_probe"]["median_ms"] == 1.0
-    ordinary_raw = record["ordinary_request_probe"]["raw_receipt"]
-    assert ordinary_raw["raw_file"] == "raw/response/web-firewall/ordinary-request-probe.json"
-    assert (tmp_path / ordinary_raw["raw_file"]).is_file()
+    assert "ordinary_request_probe" not in record
 
 
 def test_runtime_adapter_refuses_an_unbounded_raw_probe_receipt(tmp_path: Path) -> None:
