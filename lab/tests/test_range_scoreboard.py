@@ -10,6 +10,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -339,4 +341,30 @@ def test_a_scoreboard_that_does_not_follow_its_schema_is_refused_and_the_place_i
     assert "cases/0/runs/0/steps/2/verdicts/wazuh-stock: 'missed' is not one of" in str(refused.value)
     # A part that does not follow the schema is not joined.
     assert "does not follow its schema" in refusal(capsys, part, "--out", tmp_path / "scoreboard.json")
+    assert not (tmp_path / "scoreboard.json").exists()
+
+
+def test_the_labs_other_commands_start_where_jsonschema_is_not_installed(tmp_path: Path) -> None:
+    # The app's browser tests start `python -m bluefire_lab` from a checkout, with a Python that has
+    # the app's packages and not this one. A module that cannot be found is None in sys.modules.
+    without = "import sys\nsys.modules['jsonschema'] = None\nfrom bluefire_lab.__main__ import main\n"
+    folder = run_of(tmp_path / "run")
+
+    def started(*arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-c", without + f"sys.exit(main({list(arguments)!r}))"],
+            cwd=Path(__file__).parents[1],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    other = started("replay", "--help")
+    board = started("range", "scoreboard", str(folder), "--out", str(tmp_path / "scoreboard.json"))
+
+    assert other.returncode == 0, other.stderr
+    assert "usage: bluefire-lab replay" in other.stdout
+    # The scoreboard itself is refused in a sentence, not with a traceback.
+    assert board.returncode == 2, board.stderr
+    assert "needs the package jsonschema" in board.stdout
     assert not (tmp_path / "scoreboard.json").exists()

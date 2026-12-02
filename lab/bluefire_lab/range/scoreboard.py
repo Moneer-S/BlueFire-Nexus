@@ -27,8 +27,6 @@ import hashlib
 import json
 from pathlib import Path
 
-import jsonschema
-
 from .. import recording as lab
 from . import recording
 from .spec import SpecError, read
@@ -447,6 +445,16 @@ def join(
 
 def check(scoreboard: dict) -> None:
     """Raise unless the scoreboard follows its JSON schema, naming the first few places that do not."""
+
+    # Loaded here and not with the module: the command line loads this module for every command, and
+    # the lab's other commands also run from a checkout whose Python has PyYAML alone.
+    try:
+        import jsonschema
+    except ImportError as error:
+        raise ScoreboardError(
+            "the check of a scoreboard against its schema needs the package jsonschema, which installing "
+            "the lab brings (pip install ./lab)"
+        ) from error
 
     schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
     errors = sorted(
