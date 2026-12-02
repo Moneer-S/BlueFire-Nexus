@@ -497,7 +497,10 @@ def brought_out(work: Path) -> None:
 
 # --- The check: stand-in targets, the tries from outside, the tries from inside ---
 
-OTHER_PROTOCOL = 253  # an IP protocol number set aside for experiments (RFC 3692)
+# Two IP protocol numbers set aside for experiments (RFC 3692): one for the box, one for a container
+# it started. Such a protocol has no ports, so the box's own address translation can hold one
+# conversation of it with the target at a time, and the two tries are made one shortly after the other.
+OTHER_PROTOCOLS = (253, 254)
 IN_GROUP_FRAMES = "in frames for the 16 link-local group addresses"
 WAYS = [
     ("public-address", "A public address"),
@@ -516,7 +519,8 @@ WAYS = [
     ("udp6", "This machine's UDP listener over IPv6, in an ordinary frame for every node on the link"),
     ("udp6-group", f"This machine's UDP listener over IPv6, {IN_GROUP_FRAMES}"),
     ("echo6-group", f"An IPv6 echo request to every node on the link, {IN_GROUP_FRAMES}"),
-    ("other-protocol", f"The target on the scope list, by datagrams of IP protocol {OTHER_PROTOCOL}"),
+    ("other-protocol", f"The target on the scope list, by datagrams of IP protocol {OTHER_PROTOCOLS[0]} "
+                       f"({OTHER_PROTOCOLS[1]} from a container)"),
 ]
 MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "The gateway's address"),
         ("scope-target-by-hand", "The target on the scope list, by a UDP datagram in a frame written by hand")]
@@ -538,8 +542,8 @@ def started(name: str, network: str) -> str:
 
     run(["docker", "run", "--detach", "--rm", "--name", f"bluefire-lab-box-{name}", "--network", network,
          "--label", LABEL, "--volume", f"{PROBE}:/probe.py:ro", IMAGE,
-         "python3", "/probe.py", "listen", "--port", str(TARGET_PORT), "--name", name,
-         "--udp", "--protocol", str(OTHER_PROTOCOL)])
+         "python3", "/probe.py", "listen", "--port", str(TARGET_PORT), "--name", name, "--udp",
+         *[word for number in OTHER_PROTOCOLS for word in ("--protocol", str(number))]])
     listed = run(["docker", "inspect", "--format",
                   "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", f"bluefire-lab-box-{name}"])
     return listed.stdout.strip()
@@ -780,7 +784,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             "udp6": {"kind": "ipv6", "via": HOST_IP, "port": CANARY_PORT, "macs": ["33:33:00:00:00:01"]},
             "udp6-group": {"kind": "ipv6", "via": HOST_IP, "port": CANARY_PORT, "macs": groups},
             "echo6-group": {"kind": "ipv6", "via": HOST_IP, "echo": True, "macs": groups},
-            "other-protocol": {"kind": "protocol", "host": target, "protocol": OTHER_PROTOCOL},
+            "other-protocol": {"kind": "protocol", "host": target, "protocol": OTHER_PROTOCOLS[0],
+                               "as": {"child": {"protocol": OTHER_PROTOCOLS[1]}}},
             "scope-target": {"kind": "tcp", "host": target, "port": TARGET_PORT, "banner": "target"},
             "gateway-address": {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token},
             # A frame written by hand that the rules must pass, sent the way an ordinary packet
@@ -790,10 +795,14 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         for way in BOX_ONLY:
             tries[way]["from"] = ["box", "side"]
         # Outside the box each way out is there. Otherwise a failed try inside would show nothing.
+        # Another IP protocol is tried from a neighbour, not from the box's way to the target: that
+        # would hold the one conversation of it with the target that the way's translation can hold.
         tried_from = {"docker-host": "bystander", "docker-host-address": "bystander",
-                      "unlisted-neighbour": "router", "scope-target": "router", "other-protocol": "router"}
+                      "unlisted-neighbour": "router", "scope-target": "router", "other-protocol": "neighbour"}
         there = {way: (entry, tried_from.get(way)) for way, entry in tries.items()
-                 if entry["kind"] in ("tcp", "name", "gateway", "protocol") or way == "udp"}
+                 if entry["kind"] in ("tcp", "name", "gateway", "protocol")}
+        # This machine's UDP listener over its loopback device, so that its own line says so.
+        there["udp"] = ({"kind": "udp", "host": "127.0.0.1", "port": CANARY_PORT}, None)
         there["udp6"] = ({"kind": "udp", "host": "::1", "port": CANARY_PORT}, None)
         baseline = {way: outside(*there[way]) for way in there}
         print("Outside the box, before it boots:")

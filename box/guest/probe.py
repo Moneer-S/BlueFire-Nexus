@@ -6,11 +6,11 @@ script makes the tries. It needs only Python's standard library, so the same
 file runs inside the box, inside a container the box's Docker started, and
 outside the box, where it shows first that each way out is really there.
 
-    probe.py listen --name NAME --port PORT [--host HOST] [--udp] [--protocol N]
+    probe.py listen --name NAME --port PORT [--host HOST] [--udp] [--protocol N ...]
         Answer every TCP connection with one line, "BLUEFIRE NAME". With --udp,
         answer datagrams on the same port too, over IPv4 and IPv6; with
-        --protocol, answer datagrams of that IP protocol. Print one line for
-        each connection and datagram.
+        --protocol (once or more), answer datagrams of that IP protocol. Print
+        one line for each connection and datagram.
     probe.py try --host HOST (--port PORT [--banner NAME] | --protocol N)
         One try from wherever this runs. Exit 0 when the connection opened
         (and, with --banner, when the line was the expected one), or when a
@@ -53,14 +53,14 @@ def now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
 
 
-def listen(host: str, port: int, name: str, udp: bool = False, protocol: int | None = None) -> None:
+def listen(host: str, port: int, name: str, udp: bool = False, protocols: list[int] | None = None) -> None:
     """Answer every connection with this listener's name, and print one line for each:
     the listener's own record of who connected, and when."""
 
     if udp:
         for address in (host, "::"):
             threading.Thread(target=listen_udp, args=(address, port, name), daemon=True).start()
-    if protocol:
+    for protocol in protocols or []:
         threading.Thread(target=listen_protocol, args=(protocol, name), daemon=True).start()
     line = f"{PREFIX}{name}\n".encode()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
@@ -481,8 +481,11 @@ def inside(origin: str, config: dict) -> int:
             lines.append((index, f"BOX RESULT origin={origin} way={entry['id']} target={target(entry)} "
                                  f"outcome={'open' if opened else 'closed'} detail={detail}"))
 
-    # A try that names the places it is made from is made only there.
-    tried = [entry for entry in config.get("must_work", []) if origin in entry.get("from", [origin])]
+    # A try that names the places it is made from is made only there, and "as" can change it for one place.
+    config = {name: [{**entry, **entry.get("as", {}).get(origin, {})} for entry in entries
+                     if origin in entry.get("from", [origin])]
+              if name in ("must_work", "ways_out") else entries for name, entries in config.items()}
+    tried = config.get("must_work", [])
     # What must work comes first and is tried until it answers: the box's network may still
     # be coming up, and a way out that is "closed" on a network that is not up shows nothing.
     for index, entry in enumerate(tried, start=1000):
@@ -497,7 +500,7 @@ def inside(origin: str, config: dict) -> int:
             lines.append((index, f"BOX RESULT origin={origin} way={entry['id']} target={target(entry)} "
                                  f"outcome={'reached' if reached else 'unreached'} detail={detail}"))
     workers = [threading.Thread(target=way_out, args=(index, entry))
-               for index, entry in enumerate(config.get("ways_out", [])) if origin in entry.get("from", [origin])]
+               for index, entry in enumerate(config.get("ways_out", []))]
     for worker in workers:
         worker.start()
     for worker in workers:
@@ -515,7 +518,7 @@ def main() -> int:
     listener.add_argument("--port", type=int, required=True)
     listener.add_argument("--name", required=True)
     listener.add_argument("--udp", action="store_true", help="answer datagrams on the same port too")
-    listener.add_argument("--protocol", type=int, help="answer datagrams of this IP protocol too")
+    listener.add_argument("--protocol", type=int, action="append", help="answer datagrams of this IP protocol too")
     once = modes.add_parser("try")
     once.add_argument("--host", required=True)
     once.add_argument("--port", type=int)

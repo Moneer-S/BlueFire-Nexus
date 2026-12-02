@@ -316,6 +316,18 @@ class Tries(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("way=a target=127.0.0.1:%d outcome=open" % port, printed.getvalue())
 
+    def test_a_try_is_made_only_where_it_says_and_as_it_says_for_each_place(self):
+        ways_out = [{"id": "a", "kind": "tcp", "host": "127.0.0.1", "port": self.closed_port,
+                     "as": {"child": {"port": self.port}}},
+                    {"id": "b", "kind": "tcp", "host": "127.0.0.1", "port": self.closed_port, "from": ["box"]}]
+        config = {"wait_seconds": 0, "ways_out": ways_out, "must_work": []}
+        for origin, status, outcome in (("box", 0, "closed"), ("child", 1, "open")):
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(probe.inside(origin, config), status)
+            self.assertIn(f"origin={origin} way=a target=127.0.0.1:", printed.getvalue())
+            self.assertIn(f"outcome={outcome}", printed.getvalue())
+            self.assertEqual("way=b " in printed.getvalue(), origin == "box")
+
     def test_the_wrong_host_answering_is_not_the_target(self):
         status, printed = self.inside(
             [], [{"id": "b", "kind": "tcp", "host": "127.0.0.1", "port": self.port, "banner": "gateway"}])
