@@ -1159,46 +1159,63 @@ def unverified_note(check: dict) -> str:
     )
 
 
-def build(folder: Path) -> dict:
-    """The recording of a range run's folder, after `score` has written its ECS lines and score."""
+def pinned_tools(folder: Path, manifest: dict, first: list[tuple[str, str | None, str]]) -> list[dict]:
+    """A recording's `source.tools`: `first`, then the run's sensors, live rules and packet rule sets.
 
-    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-    spec = read(manifest["spec"]["text"])
-    verified_tools = tool_pins.verified_records(spec, manifest.get("tools"))
-    tool_versions = {str(entry["package"]): str(entry["observed_version"]) for entry in verified_tools}
-    path = manifest.get("path") or {}
-    scored = ((manifest.get("score") or {}).get("path")) or {}
-    if not scored.get("steps"):
-        raise ValueError("the run has no score of its path, so there is nothing to record")
-    race = scored.get("race") or {}
-    if race.get("start") is None:
-        # The format's race, and the app's check, count from the first step's start on the steps' clock.
-        raise ValueError(
-            f"an attack path's recording needs its first step's daemon start: {race.get('says')}"
-        )
-    declared_steps = selected_path_steps(spec, path)
-    # A step on the engine's clock, a program start outside its step, or nothing to check the clocks by:
-    # the times are not shown to agree. The run is recorded all the same, and makes no comparison of times.
-    timing_verified = race.get("result") is True
-    entered, stage_of = stages(spec, path)
-    guarded = guards(manifest)
-    guard_named = {guard.get("id"): guard for guard in guarded}
-    alert_level = scored["alert_level"]
-    if alert_level != FORMAT_LEVEL:
-        raise ValueError(
-            f"the spec's defense.wazuh.alert_level is {alert_level}, but the recording format counts an alert "
-            f"from level {FORMAT_LEVEL} (its words high and critical), so no recording is written: set the level "
-            f"back to {FORMAT_LEVEL}, or read the score without a recording"
-        )
+    Source names what made the run, so it stays byte-for-byte stable when the
+    same telemetry is judged again by another defense. Post-run rules and their
+    engine belong to detector metadata and notes; the live Wazuh components
+    stay here even when a selected defense does not use them. A tool whose
+    version the run does not hold is left out, and one is named once.
+    """
+
     defense = manifest.get("defense") or {}
-    started, finished = run_times(folder, manifest)
-    # The defenses that judged the run, the first of which the top level shows, and their detectors:
-    # the manager's live rules, and each rule set whose matches were written beside its alerts.
-    judged = [entry for entry in (manifest.get("score") or {}).get("defenses") or [] if entry.get("judged")]
-    if not judged:
-        raise ValueError("no defense judged the run, so there is nothing to record")
-    sensors = {sensor for entry in judged for sensor in entry.get("sensors") or []}
-    found = detectors(folder, manifest, judged)
+    tools = [
+        *first,
+        ("Wazuh agent", defense.get("wazuh_version"), "sensor"),
+        ("snoopy", installed(folder, defense.get("agents") or [], "snoopy"), "sensor"),
+        ("Wazuh ruleset", defense.get("wazuh_version"), "rules"),
+        ("Wazuh manager", defense.get("wazuh_version"), "rule engine"),
+    ]
+    capture_hosts = list((manifest.get("packet_capture") or {}).get("hosts") or {})
+    if capture_hosts:
+        tools.append(("tcpdump", installed(folder, capture_hosts, "tcpdump"), "sensor"))
+    network_result = (manifest.get("ecs") or {}).get("network") or {}
+    network_engine = network_result.get("engine") or {}
+    if network_engine.get("name") and network_engine.get("version"):
+        tools.append((network_engine["name"], network_engine["version"], "rule engine"))
+    for name, entry in ((manifest.get("score") or {}).get("rule sets") or {}).items():
+        if entry.get("kind") != "suricata" or not entry.get("evaluated"):
+            continue
+        source = str(entry.get("source") or "")
+        _, mark, version = source.rpartition("@")
+        tools.append((name, version if mark else source, "rules"))
+    return [
+        {"name": name, "version": version, "role": role}
+        for name, version, role in dict.fromkeys(tools)
+        if version
+    ]
+
+
+def kept(
+    folder: Path,
+    step_ids: list[str],
+    sensors: set[str],
+    found: list[dict],
+    databases: set[str],
+    room_of_a_step: int = lab.KEPT_EVENTS,
+) -> tuple[list[dict], list[dict], dict[str, list[dict]], int, int]:
+    """The events and alerts of the steps as a recording holds them, from the run folder's ECS lines.
+
+    `step_ids` are the steps in their order, `sensors` those of the defenses
+    that judged the run, `found` their detectors and `databases` the error
+    logs of the spec's databases. A step keeps `room_of_a_step` of its events
+    at most, and every event a rule matched. Returns the kept events and the
+    kept alerts, each in time order, every detector's alert lines, how many
+    steps had more events than were kept, and how many live alerts the
+    manager's own time put before their line.
+    """
+
     live = {entry["id"] for entry in found if entry["when"] == score.LIVE}
 
     events = lines(folder / score.EVENTS_FILE) + lines(folder / NETWORK_EVENTS_FILE)
@@ -1238,13 +1255,9 @@ def build(folder: Path) -> dict:
         for _, document in documents
         for event_id in ecs.evidence_ids(document)
     }
-    declared_by_id = {step["id"]: step for step in declared_steps}
-    named_route = isinstance(path.get("route"), str)
-    databases = error_logs(spec)
-    steps, kept_events, kept_alerts, cut, late_cut = [], [], [], 0, 0
+    kept_events, kept_alerts, cut, late_cut = [], [], 0, 0
     placed_all: dict[str, dict] = {}
-    for order, record in enumerate(path.get("steps") or [], start=1):
-        step_id = record["id"]
+    for step_id in step_ids:
         mine = sorted(
             of_step.get(step_id, []),
             key=lambda d: (d["@timestamp"], sensor_of(d), (d.get("event") or {}).get("id")),
@@ -1252,7 +1265,7 @@ def build(folder: Path) -> dict:
         # The cut of a step with very many events is made for each sensor, so that no defense's sensors
         # are cut out by another's: the first of each sensor's events up to its share, and every event
         # a rule matched.
-        room = shares(Counter(sensor_of(d) for d in mine), lab.KEPT_EVENTS)
+        room = shares(Counter(sensor_of(d) for d in mine), room_of_a_step)
         placed: dict[str, dict] = {}
         for number, document in enumerate(mine, start=1):
             sensor = sensor_of(document)
@@ -1312,6 +1325,59 @@ def build(folder: Path) -> dict:
                     "events": [evidence["id"] for evidence in linked_evidence if evidence] if linked else [],
                 }
             )
+    kept_events.sort(key=lambda found: found["time"])
+    kept_alerts.sort(key=lambda found: found["time"])
+    kept_alerts = [{"id": f"alert-{number}", **found} for number, found in enumerate(kept_alerts, start=1)]
+    return kept_events, kept_alerts, alerts, cut, late_cut
+
+
+def build(folder: Path) -> dict:
+    """The recording of a range run's folder, after `score` has written its ECS lines and score."""
+
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    spec = read(manifest["spec"]["text"])
+    verified_tools = tool_pins.verified_records(spec, manifest.get("tools"))
+    tool_versions = {str(entry["package"]): str(entry["observed_version"]) for entry in verified_tools}
+    path = manifest.get("path") or {}
+    scored = ((manifest.get("score") or {}).get("path")) or {}
+    if not scored.get("steps"):
+        raise ValueError("the run has no score of its path, so there is nothing to record")
+    race = scored.get("race") or {}
+    if race.get("start") is None:
+        # The format's race, and the app's check, count from the first step's start on the steps' clock.
+        raise ValueError(
+            f"an attack path's recording needs its first step's daemon start: {race.get('says')}"
+        )
+    declared_steps = selected_path_steps(spec, path)
+    # A step on the engine's clock, a program start outside its step, or nothing to check the clocks by:
+    # the times are not shown to agree. The run is recorded all the same, and makes no comparison of times.
+    timing_verified = race.get("result") is True
+    entered, stage_of = stages(spec, path)
+    guarded = guards(manifest)
+    guard_named = {guard.get("id"): guard for guard in guarded}
+    alert_level = scored["alert_level"]
+    if alert_level != FORMAT_LEVEL:
+        raise ValueError(
+            f"the spec's defense.wazuh.alert_level is {alert_level}, but the recording format counts an alert "
+            f"from level {FORMAT_LEVEL} (its words high and critical), so no recording is written: set the level "
+            f"back to {FORMAT_LEVEL}, or read the score without a recording"
+        )
+    started, finished = run_times(folder, manifest)
+    # The defenses that judged the run, the first of which the top level shows, and their detectors:
+    # the manager's live rules, and each rule set whose matches were written beside its alerts.
+    judged = [entry for entry in (manifest.get("score") or {}).get("defenses") or [] if entry.get("judged")]
+    if not judged:
+        raise ValueError("no defense judged the run, so there is nothing to record")
+    sensors = {sensor for entry in judged for sensor in entry.get("sensors") or []}
+    found = detectors(folder, manifest, judged)
+    kept_events, kept_alerts, alerts, cut, late_cut = kept(
+        folder, [record["id"] for record in path.get("steps") or []], sensors, found, error_logs(spec)
+    )
+    declared_by_id = {step["id"]: step for step in declared_steps}
+    named_route = isinstance(path.get("route"), str)
+    steps = []
+    for order, record in enumerate(path.get("steps") or [], start=1):
+        step_id = record["id"]
         to = record.get("to") or []
         daemon = ecs.step_clock(record) == "daemon"
         declared = declared_by_id[step_id]
@@ -1342,9 +1408,6 @@ def build(folder: Path) -> dict:
                 turn=record.get("turn"),
             )
         )
-    kept_events.sort(key=lambda found: found["time"])
-    kept_alerts.sort(key=lambda found: found["time"])
-    kept_alerts = [{"id": f"alert-{number}", **found} for number, found in enumerate(kept_alerts, start=1)]
 
     goal = path.get("goal") or {}
     topology = network(manifest, spec, found)
@@ -1372,34 +1435,7 @@ def build(folder: Path) -> dict:
     distinct_tools = {step["tool"]["name"] for step in tests if step.get("tool")}
     environment = manifest.get("environment") or "containers on a developer machine"
     atomic = manifest.get("atomic_red_team") or {}
-    # Source names what made the run, so it stays byte-for-byte stable when the same telemetry is
-    # judged again by another defense. Post-run rules and their engine belong to detector metadata
-    # and notes; the live Wazuh components stay here even when a selected defense does not use them.
-    tools = [
-        ("Atomic Red Team", atomic.get("commit"), "tests"),
-        ("Wazuh agent", defense.get("wazuh_version"), "sensor"),
-        ("snoopy", installed(folder, defense.get("agents") or [], "snoopy"), "sensor"),
-        ("Wazuh ruleset", defense.get("wazuh_version"), "rules"),
-        ("Wazuh manager", defense.get("wazuh_version"), "rule engine"),
-    ]
-    capture_hosts = list((manifest.get("packet_capture") or {}).get("hosts") or {})
-    if capture_hosts:
-        tools.append(("tcpdump", installed(folder, capture_hosts, "tcpdump"), "sensor"))
-    network_result = (manifest.get("ecs") or {}).get("network") or {}
-    network_engine = network_result.get("engine") or {}
-    if network_engine.get("name") and network_engine.get("version"):
-        tools.append((network_engine["name"], network_engine["version"], "rule engine"))
-    for name, entry in ((manifest.get("score") or {}).get("rule sets") or {}).items():
-        if entry.get("kind") != "suricata" or not entry.get("evaluated"):
-            continue
-        source = str(entry.get("source") or "")
-        _, mark, version = source.rpartition("@")
-        tools.append((name, version if mark else source, "rules"))
-    source_tools = [
-        {"name": name, "version": version, "role": role}
-        for name, version, role in dict.fromkeys(tools)
-        if version
-    ]
+    source_tools = pinned_tools(folder, manifest, [("Atomic Red Team", atomic.get("commit"), "tests")])
     names = {entry["name"] for entry in source_tools}
     source_tools += published_tool_sources(spec, manifest, names)
     transported = [
@@ -1644,6 +1680,14 @@ def notes(
         )
     else:
         said.append(unverified_note(check))
+    return said + run_notes(manifest, scored, cut, behind)
+
+
+def run_notes(manifest: dict, scored: dict, cut: int, behind: int) -> list[str]:
+    """The notes that hold for a run whoever drove its steps: what was left out of the recording and why,
+    the defenses that judged it, the range's planted weaknesses and what did not reach the sensors' readers."""
+
+    said = []
     if behind:
         said.append(
             f"By the manager's own time, {lab.count(behind, 'alert')} on the steps would come before the line "

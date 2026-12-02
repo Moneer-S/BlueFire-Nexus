@@ -1870,11 +1870,90 @@ logs that name the attacker's address, which are 11 logins, 41 programs
 started in its SSH sessions, 80 requests the web server answered and 22 other
 lines.
 
+**The recording of such a run** is made afterwards, from its three records
+and never from the handoff file's `script`
+(`bluefire_lab/range/outside_recording.py`):
+
+```bash
+bluefire-lab range outside <run folder> --gateway gateway.jsonl --edge edge.jsonl \
+  --attacker stand-in --engine <path to Zircolite 4.7.1> --suricata-image <pinned Suricata image>
+```
+
+- **A step** is one reply of the gateway's record that asked for something to
+  be run, from the moment the gateway recorded the reply to the first later
+  request that carries the result. A refused request, and a reply that asked
+  for nothing, is no step: the recording's `gateway` counts them. Each step
+  holds what the model said, asked to run and got back (`agent`), and the
+  conversations the record of the box's port holds during it, with the lab's
+  name for each address (`edge`).
+- **An event is a step's** only when the range's records show it, inside the
+  step's time (to 5 s after its end, or to the start of the next step): its
+  source is `attacker`'s address, which is how the range sees the box, or its
+  line names that address; or it rests on a login chain that starts there. A
+  host is on the chain when an SSH login on it, or a program started in an SSH
+  session on it, came from that address during the step, and then from a host
+  already on the chain. On such a host a line that names the login's account
+  is the step's, and so is an event from that host's address on a host that a
+  command line of the login names. An event that only shares the step's time
+  is counted apart and is never the step's.
+- **The defenses judge the steps** as they judge the engine's own: the scorer
+  takes the actions in place of the path's steps, and nothing from the spec's
+  route. Nothing checked whether an action took effect, so each step happened
+  `inconclusive`, and the scores count actions and say so (`"counts":
+  "actions"`): an action that reached the range, one that the range's records
+  tie something to, is `alerted`, `seen`, or `unseen` by a defense whose own
+  sensors recorded nothing of it, and each defense's counts are over those
+  (`reached`). An action that reached nothing is `inconclusive` and not
+  counted. The goal is the engine's own check (`score.goal_reached`).
+- **Times are compared when ports tie the clocks.** The steps' times are the
+  gateway's. The clock check of an engine-run path places the program starts
+  that carry the engine's tag for a step inside that step's times; an outside
+  attacker's programs carry no tag, so here the tie is a port. Each request
+  the gateway recorded must lie between the request and the reply that the
+  record of the box's port holds for the same port, and each SSH login the
+  range accepted from the box's address must lie between the opening of the
+  conversation with its client port in that record and the end of its step.
+  With at least one of each and none outside, the recording holds the seconds
+  to the first alert, and to the end of the step during which the upload that
+  the goal check accepted was stored. Otherwise its time comparison is
+  `unverified`, as for a run with no SSH login from the box.
+- **A step's host** is the deepest host its records reach, and steps one after
+  another at the same place are one stage.
+
+It writes `recording.json` into the run's folder, and beside it
+`outside-actions.json`, the actions as they were judged with their score.
+Judging writes the folder's ECS lines again with the actions as their steps;
+`bluefire-lab range score` writes them again as the engine left them.
+`--attacker agent --name <tool>` is for an attack tool with a model.
+[RECORDING.md](../docs/RECORDING.md#a-run-that-nobody-scripted) has the keys.
+
+`bluefire-lab range outside-beside <that recording> <a scripted recording>`
+lays the verdicts on the actions beside those of a run in which the engine ran
+the same route's steps itself, step for action in their order, as a Markdown
+table with the events each defense counted. It is a check for the stand-in,
+which types the scripted route's steps; it says nothing about an attacker that
+goes its own way. The workflow above writes the recording, has the app's
+validator check it, makes its single page, and puts that table into its
+summary, beside the newest `shop-open` case of the range one workflow on
+`main`. No run of it has shown this yet.
+
 Limits:
 
-- The engine tags and times nothing the outside attacker does. A run with an
-  outside attacker has no step to score, so it writes no `recording.json`,
-  and `score.md` counts the events the attacker caused as unattributed.
+- The engine tags and times nothing the outside attacker does. Its own run
+  has no step to score and writes no `recording.json`, and its `score.md`
+  counts the events the attacker caused as unattributed: the recording comes
+  from `range outside`.
+- A reply that asks for something in its text, and not as a tool call, is no
+  step: only tool calls are read.
+- An action that keeps one SSH session open across several replies shows in
+  the record of the box's port only where the session was opened. The range's
+  own records still tie its programs to each action.
+- A step is never `stopped`: with no check of an action's effect, a guard's
+  refusal is not shown to have stopped it. No run with a guard has been handed
+  over yet.
+- The login chain reads SSH logins. A foothold that is not an SSH login, such
+  as a shell through the web application, is tied only where a record shows
+  the box's own address.
 - A step that runs on a host through the engine's own exec, with no SSH
   transport from `attacker`, cannot be handed over: the run is refused before
   anything is created.

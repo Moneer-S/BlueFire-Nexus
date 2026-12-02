@@ -114,10 +114,21 @@ _RERUNS = ("hardened", "variant")
 # Half of a character pair on its own: JSON can escape it, UTF-8 cannot write it.
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _TOP_LEVEL = {
-    "schema", "id", "title", "kind", "case", "source", "network", "attacker", "stages", "guards",
-    "plan", "steps", "events", "alerts", "ordinary", "score", "defenses", "notes",
+    "schema", "id", "title", "kind", "case", "source", "network", "attacker", "box", "gateway",
+    "stages", "guards", "plan", "steps", "events", "alerts", "ordinary", "score", "defenses", "notes",
 }  # fmt: skip
-_OPTIONAL = {"case", "stages", "guards", "plan", "ordinary", "defenses"}
+_OPTIONAL = {"case", "box", "gateway", "stages", "guards", "plan", "ordinary", "defenses"}
+# Who drove the steps: the engine's own script, a scripted stand-in in the closed box, or an
+# attack tool with a model. And how sure the tie of the range's records to such a step is.
+_ATTACKER_KINDS = ("scripted", "stand-in", "agent")
+_ACTION_TIES = ("address", "session", "moment")
+# The ties that say an attacker's action reached the network: its records hold something of it.
+_REACHED_TIES = ("address", "session")
+# What a score's alerted, seen and unseen count when it is not the steps that took effect.
+_COUNTS_ACTIONS = "actions"
+# The most rows of the box's port that one step lists, and the most ways out a box's check tries.
+MAX_EDGE_ROWS = 100
+MAX_BOX_TRIES = 100
 # The most stages and guards of one run, the most severity scales of one defense and the most
 # levels of one scale: Wazuh's scale has 17 levels, Sigma's 5.
 MAX_STAGES = 16
@@ -155,9 +166,10 @@ _MAX_PROBLEMS = 20
 _IMPORT_LOCK = ".import.lock"
 _LOCK_SECONDS = 5
 # The only texts that may hold control characters (other than NUL): what a step ran
-# and printed, and sentences.
+# and printed, what an attacker's model said, asked to run and got back, and sentences.
 _FREE_TEXT = re.compile(
     r"notes\[\d+\]|attacker\.(?:description|goal)|steps\[\d+\]\.(?:command|output|plain)"
+    r"|steps\[\d+\]\.agent\.(?:said|ran|got)"
 )
 
 
@@ -448,6 +460,11 @@ def _ordinary_and_score(check: _Checker, holder: Mapping[str, Any], own: str = "
     for key in ("first_alert_seconds", "goal_seconds"):
         check.seconds(score, key, f"{own}score")
     check.flag(score, "goal_reached", f"{own}score", required=False)
+    # What alerted, seen and unseen count: steps that took effect, unless the score says actions.
+    check.text(score, "counts", f"{own}score", required=False, choices=(_COUNTS_ACTIONS,))
+    check.count(score, "reached", f"{own}score", required="counts" in score)
+    if "counts" not in score and "reached" in score:
+        check.fail(f"{own}score.reached", "is set, but the score does not say that it counts actions.")
 
 
 def _alert_cost(check: _Checker, cost: Mapping[str, Any], where: str, step_ids: set[str]) -> None:
@@ -641,6 +658,71 @@ def _run_as_a_whole(
     return stage_ids, guard_ids
 
 
+def _box_and_gateway(check: _Checker, value: Mapping[str, Any]) -> None:
+    """The optional keys of a run whose attacker worked from inside a closed box: what the
+    box's own check before the run found, and what the model gateway carried."""
+
+    box = check.part(value, "box", "recording")
+    if box is not None:
+        check.flag(box, "closed", "box", required=True)
+        check.count(box, "dropped", "box", required=False)
+        check.count(box, "conversations_dropped", "box", required=False)
+        if check.present(box, "tries", "box", required=False):
+            for index, tried in enumerate(check.items(box["tries"], "box.tries", MAX_BOX_TRIES)):
+                where = f"box.tries[{index}]"
+                for key in ("way", "target", "from_box", "from_container"):
+                    check.text(tried, key, where, limit=500)
+                check.flag(tried, "passed", where, required=False)
+    gateway = check.part(value, "gateway", "recording")
+    if gateway is not None:
+        check.count(gateway, "requests", "gateway", required=True)
+        check.count(gateway, "refused", "gateway", required=True)
+        check.count(gateway, "replies", "gateway", required=False)
+        for key in ("spent_usd", "cap_usd", "seconds"):
+            if not check.present(gateway, key, "gateway", required=False):
+                continue
+            number = gateway[key]
+            if (
+                isinstance(number, bool)
+                or not isinstance(number, (int, float))
+                or not 0 <= number <= _MAX_COUNT
+            ):
+                check.fail(f"gateway.{key}", "must be a number, zero or more.")
+        check.text(gateway, "closed", "gateway", required=False)
+        requests, refused = gateway.get("requests"), gateway.get("refused")
+        if type(requests) is int and type(refused) is int and refused > requests:
+            check.fail("gateway.refused", f"is {refused}, more than the {requests} requests.")
+
+
+def _action(check: _Checker, step: Mapping[str, Any], where: str, host_ids: set[str]) -> bool:
+    """The optional keys of a step that is one action of an attacker nobody scripted: what its
+    model said, asked to run and got back, what crossed the box's port for it, and how sure
+    the tie of the range's records to it is. Returns whether the step is such an action."""
+
+    check.text(step, "tied_by", where, required=False, choices=_ACTION_TIES)
+    if check.present(step, "edge", where, required=False):
+        for index, row in enumerate(check.items(step["edge"], f"{where}.edge", MAX_EDGE_ROWS)):
+            at = f"{where}.edge[{index}]"
+            if "host" in row:
+                check.ref(row.get("host"), host_ids, f"{at}.host", "host")
+            check.text(row, "address", at)
+            check.text(row, "protocol", at, limit=50)
+            check.count(row, "conversations", at, required=True)
+            check.flag(row, "passed", at, required=True)
+            check.flag(row, "answered", at, required=True)
+            for key in ("port", "ports", "unanswered", "requests", "refused"):
+                check.count(row, key, at, required=False)
+            check.texts(row, "names", at)
+    agent = check.part(step, "agent", where)
+    if agent is None:
+        return False
+    for key in ("said", "ran", "got"):
+        check.text(agent, key, f"{where}.agent", required=False, limit=_MAX_LINE, empty=True)
+    check.text(agent, "tool", f"{where}.agent", required=False)
+    check.count(agent, "request", f"{where}.agent", required=False)
+    return True
+
+
 def validate_recording(value: Any) -> Mapping[str, Any]:
     """Return the recording unchanged, or raise ``RecordingError`` naming each problem."""
 
@@ -756,8 +838,12 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
     stage_ids, guard_ids = _run_as_a_whole(check, value, host_ids)
 
     attacker = check.obj(value.get("attacker"), "attacker")
-    check.text(attacker, "kind", "attacker", choices=("scripted", "agent"))
+    check.text(attacker, "kind", "attacker", choices=_ATTACKER_KINDS)
     check.text(attacker, "description", "attacker", limit=_MAX_LINE)
+    check.text(attacker, "name", "attacker", required=False)
+    check.text(attacker, "told", "attacker", required=False, limit=_MAX_LINE)
+    check.text(attacker, "model", "attacker", required=False)
+    _box_and_gateway(check, value)
     # The goal is always there: null for a test list, which has none.
     if isinstance(value.get("attacker"), Mapping) and "goal" not in attacker:
         check.fail("attacker.goal", "is missing; it is null when the run has no goal.")
@@ -794,10 +880,11 @@ def validate_recording(value: Any) -> Mapping[str, Any]:
                         and not _LONE_SURROGATE.search(checked)
                     )
 
-        # A published tool need not pretend to be a MITRE ATT&CK technique. The
-        # exemption is deliberately narrow: an incomplete tool or any test key
-        # keeps the schema-v1 technique requirement.
-        if tool_is_valid and "test" not in step:
+        action = _action(check, step, where, host_ids)
+        # A published tool need not pretend to be a MITRE ATT&CK technique, and nobody named
+        # one for an action that an outside attacker chose. The exemption is deliberately
+        # narrow: an incomplete tool or any test key keeps the schema-v1 technique requirement.
+        if (tool_is_valid or action) and "test" not in step:
             technique = check.part(step, "technique", where)
         else:
             technique = check.obj(step.get("technique"), f"{where}.technique")
@@ -1106,8 +1193,18 @@ def _in_order(check: _Checker, where: str, keys: list[Any], by: str) -> None:
         check.fail(where, f"must be sorted by {by}.")
 
 
-def _outcome(happened: str, visibility: str) -> str:
-    """The score word that docs/RECORDING.md gives a step: the first rule that holds."""
+def _reached(step: Mapping[str, Any]) -> bool:
+    """Whether a step is an attacker's own action that reached the network: the network's
+    records hold something of it, by the box's address or by a login chain."""
+
+    return "agent" in step and step.get("tied_by") in _REACHED_TIES
+
+
+def _outcome(happened: str, visibility: str, reached: bool = False) -> str:
+    """The score word that docs/RECORDING.md gives a step: the first rule that holds.
+
+    ``reached`` is for an attacker's own action, whose effect nothing checked: one that
+    reached the network and that the defense has no telemetry of is unseen."""
 
     if happened == "blocked":
         return "stopped"
@@ -1117,7 +1214,7 @@ def _outcome(happened: str, visibility: str) -> str:
         return "alerted"
     if visibility == "telemetry only":
         return "seen"
-    if happened == "took effect" and visibility == "no telemetry":
+    if visibility == "no telemetry" and (happened == "took effect" or reached):
         return "unseen"
     return "inconclusive"
 
@@ -1326,7 +1423,7 @@ def _check_agreement(
                 if answer == "alert"
                 else "must be alert: an alert of a pinned rule in the defense counts for the step.",
             )
-        expected = _outcome(happened, answer)
+        expected = _outcome(happened, answer, _reached(step))
         if step["outcome"] != expected:
             check.fail(
                 f"{where}.outcome",
@@ -1334,7 +1431,9 @@ def _check_agreement(
                 f"{answer!r} give {expected}.",
             )
         if "outcome_with_lab_rules" in step:
-            with_lab = _outcome(happened, "alert" if step_id in first_counting else answer)
+            with_lab = _outcome(
+                happened, "alert" if step_id in first_counting else answer, _reached(step)
+            )
             if step["outcome_with_lab_rules"] != with_lab:
                 check.fail(
                     f"{where}.outcome_with_lab_rules",
@@ -1364,19 +1463,30 @@ def _check_agreement(
             )
     tests = [step for step in steps if step["role"] == "test"]
     took = [step for step in tests if step["happened"]["answer"] == "took effect"]
+    score = view.score
+    # A score counts the steps that took effect, or, when it says so, the attacker's own
+    # actions that reached the network: nothing checked whether one of those took effect.
+    by_actions = score.get("counts") == _COUNTS_ACTIONS
+    counted = [step for step in tests if _reached(step)] if by_actions else took
     expected_score = {
         "steps": len(tests),
         "took_effect": len(took),
+        **({"reached": len(counted)} if by_actions else {}),
         **{
-            word: sum(step["outcome"] == word for step in took)
+            word: sum(step["outcome"] == word for step in counted)
             for word in ("alerted", "seen", "unseen")
         },
         "stopped": sum(step["outcome"] == "stopped" for step in steps),
     }
-    score = view.score
+    if by_actions and value["attacker"]["kind"] == "scripted":
+        check.fail(
+            f"{view.own}score.counts",
+            "is actions, but the attacker is scripted: a scripted run's score counts the steps "
+            "that took effect.",
+        )
     if "alerted_with_lab_rules" in score:
         expected_score["alerted_with_lab_rules"] = sum(
-            step.get("outcome_with_lab_rules", step["outcome"]) == "alerted" for step in took
+            step.get("outcome_with_lab_rules", step["outcome"]) == "alerted" for step in counted
         )
     if "false_alerts" in score and view.ordinary is None:
         check.fail(

@@ -319,12 +319,18 @@ class Stretch:
     peers: tuple[str, ...] = ()
     # Ordered SSH launcher hops, separate from the semantic host-to-peer action.
     ssh_hops: tuple[tuple[str, str], ...] = ()
+    # When the next one began, for an outside attacker's action: its window ends there at the latest.
+    until: float | None = None
+    # For an outside attacker's action, the (host, account) pairs of the logins its own records show: a
+    # line is tied to it by account only when it names one of these, never by another action's login.
+    accounts: frozenset[tuple[str, str]] | None = None
 
     def holds(self, when: float, whole: bool) -> bool:
         """True for a moment inside the window; `whole` for a time to the second."""
 
         low = math.floor(self.started) if whole else self.started
-        return low <= when <= self.ended + GRACE + (1 if whole else 0)
+        high = self.ended + GRACE if self.until is None else min(self.ended + GRACE, self.until)
+        return low <= when <= high + (1 if whole else 0)
 
     def on(self, host: str | None) -> bool:
         return host == self.host or host in self.to
@@ -418,11 +424,26 @@ def cleanup_paths(text: str, workdir: str) -> tuple[str, ...]:
 
 
 def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch]]:
-    """The tests of the path that started, and the cleanups that ran, from the manifest's `path`."""
+    """The tests of the path that started, and the cleanups that ran, from the manifest's `path`.
+
+    An outside attacker's action (see `outside_recording`) is a step here too. It
+    can name the moment the next action began (`until_ns`), where its window
+    ends at the latest, and the hosts it went on through by a login chain that
+    the range's records show (`through`, each with the hosts reached from it):
+    each of those is one more stretch of the same step. The (host, account)
+    pairs of that chain's logins (`accounts`) are the only accounts that tie a
+    line to it.
+    """
 
     steps, cleanups = [], []
     for record in (path or {}).get("steps") or []:
         if record.get("started_ns") is not None and record.get("ended_ns") is not None:
+            until = record["until_ns"] / 1e9 if record.get("until_ns") is not None else None
+            accounts = (
+                frozenset((host, account) for host, account in record["accounts"])
+                if record.get("accounts") is not None
+                else None
+            )
             steps.append(
                 Stretch(
                     record["id"],
@@ -433,8 +454,22 @@ def stretches(path: dict | None, out: Path) -> tuple[list[Stretch], list[Stretch
                     argument_paths(record.get("args")),
                     network_peers(record),
                     transport_hops(record),
+                    until,
+                    accounts,
                 )
             )
+            steps += [
+                Stretch(
+                    record["id"],
+                    hop["host"],
+                    tuple(hop.get("to") or ()),
+                    record["started_ns"] / 1e9,
+                    record["ended_ns"] / 1e9,
+                    until=until,
+                    accounts=accounts,
+                )
+                for hop in record.get("through") or ()
+            ]
         run = record.get("cleanup_run") or {}
         if run.get("started_ns") is not None and run.get("ended_ns") is not None:
             notes = out / "raw" / "steps" / record["id"] / "cleanup.txt"
@@ -465,7 +500,7 @@ def _cleanup(event: dict, cleanups: list[Stretch]) -> bool:
     )
 
 
-def _accounts(event: dict, uses: set[tuple[str, str]]) -> bool:
+def _accounts(event: dict, uses: set[tuple[str, str]] | frozenset[tuple[str, str]]) -> bool:
     """True when the line names an account the path uses on the line's host."""
 
     host = (event.get("agent") or {}).get("name")
@@ -520,6 +555,8 @@ def tie(
 ) -> tuple[str | None, str | None]:
     """The step an event of no other origin belongs to, and how it is tied, by the first rule that holds.
 
+    `account` holds for a line that names an account of `uses` on its host,
+    or, for a step that names its own (`Stretch.accounts`), one of those.
     `address` holds for a line whose source address, as Wazuh decoded it, is
     the step's host's, and for a line on a host the step reached whose text
     names that host's address or container name (`names`, by host): many sshd
@@ -540,7 +577,10 @@ def tie(
     source = str((event.get("data") or {}).get("srcip") or "")
     named = _accounts(event, uses)
     rules = (
-        ("account", lambda s: named and s.on(host)),
+        (
+            "account",
+            lambda s: s.on(host) and (named if s.accounts is None else _accounts(event, s.accounts)),
+        ),
         (
             "address",
             lambda s: (
@@ -992,16 +1032,20 @@ def network_attributed(
                 and started <= stretch.ended + GRACE
                 and ended >= stretch.started
             ]
+            # A step has one stretch, and an outside attacker's action one more for each host it went on
+            # through: the steps are counted, not their stretches.
+            counted_steps = list(dict.fromkeys(stretch.step for stretch in counted))
+            overlap_steps = list(dict.fromkeys(stretch.step for stretch in overlap))
             if ordinary and not counted and not overlap:
                 origin = ORDINARY
                 job_name = next(iter(ordinary)) if len(ordinary) == 1 else None
-            elif len(counted) == 1 and not ordinary:
-                origin, step_id, tied_by = STEP, counted[0].step, "address"
+            elif len(counted_steps) == 1 and not ordinary:
+                origin, step_id, tied_by = STEP, counted_steps[0], "address"
             else:
                 # Ordinary/step overlap, multiple counted steps, and interval-only overlap are all
                 # coincidences, never a precedence choice. Name a window only when it is unambiguous.
-                if len(overlap) == 1:
-                    step_id, tied_by = overlap[0].step, "window"
+                if len(overlap_steps) == 1:
+                    step_id, tied_by = overlap_steps[0], "window"
         labels = document.setdefault("labels", {})
         for name in ("job", "step_id", "tied_by"):
             labels.pop(name, None)
@@ -1427,13 +1471,20 @@ def clock(
 
     A step that started with the engine's clock for its times (the daemon's
     exec events were not matched, or its end came before its start) makes the
-    check fail.
+    check fail. So does an outside attacker's action, whose times are the model
+    gateway's: nothing here places what a sensor logged inside it by anything
+    but those times.
     """
 
+    gateway_timed = [
+        record["id"]
+        for record in records
+        if record.get("started") is not None and ecs.step_clock(record) == ecs.GATEWAY_CLOCK
+    ]
     engine_timed = [
         record["id"]
         for record in records
-        if record.get("started") is not None and ecs.step_clock(record) != "daemon"
+        if record.get("started") is not None and ecs.step_clock(record) not in ("daemon", ecs.GATEWAY_CLOCK)
     ]
     windows = {stretch.step: stretch for stretch in steps}
     before, after, outside, counted = 0.0, 0.0, 0, 0
@@ -1466,11 +1517,13 @@ def clock(
         "most seconds before a step's start": round(before, 6),
         "most seconds after a step's end": round(after, 6),
         "steps on the engine's clock": engine_timed,
+        "steps on the gateway's clock": gateway_timed,
         "agree": (counted + response_checked) > 0
         and outside == 0
         and response_outside == 0
         and response_missing == 0
-        and not engine_timed,
+        and not engine_timed
+        and not gateway_timed,
         "manager's time against the line's": {
             "lines": len(lags),
             "earlier than the line": sum(1 for lag in lags if lag < 0),

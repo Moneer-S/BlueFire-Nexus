@@ -26,9 +26,9 @@ millisecond.
 ## Characters a text cannot hold
 
 No text or key holds NUL or half of a character pair (a lone surrogate). A
-step's `command`, `output` and `plain`, the attacker's `description` and
-`goal`, and `notes` are free text: they may hold line breaks, tabs and a
-terminal's escapes. Every other text and every key, an event's `text`, a
+step's `command`, `output` and `plain`, the `said`, `ran` and `got` of a
+step's `agent`, the attacker's `description` and `goal`, and `notes` are free
+text: they may hold line breaks, tabs and a terminal's escapes. Every other text and every key, an event's `text`, a
 title, a host's or a sensor's name and a rule's title included, holds no
 control character: no C0 or C1 control or DEL, no direction mark, embedding,
 override or isolate (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to
@@ -65,6 +65,8 @@ does this for every text and key it writes.
 | `source` | object | Where and when the run happened. See below. |
 | `network` | object | The hosts, their links, the sensors and the detectors. See below. |
 | `attacker` | object | Who drove the steps. See below. |
+| `box` | object | Optional. For an attacker that worked from inside a closed box: the box's own check before the run. See [A run that nobody scripted](#a-run-that-nobody-scripted). |
+| `gateway` | object | Optional. For such an attacker: what the model gateway carried. See [A run that nobody scripted](#a-run-that-nobody-scripted). |
 | `stages` | array | Optional. The stages the run went through, in the order they began. See [The run as a whole](#the-run-as-a-whole). |
 | `guards` | array | Optional. What could stop the attacker in this run. Empty when nothing could. See [The run as a whole](#the-run-as-a-whole). |
 | `plan` | array | Optional. Every step that was planned, in order, also the ones the run never reached. See [The run as a whole](#the-run-as-a-whole). |
@@ -184,11 +186,19 @@ reason.
 
 ## `attacker`
 
-`{ "kind", "description", "goal" }`. `kind` is `scripted` or `agent`.
+`{ "kind", "description", "goal" }`. `kind` is `scripted`, `stand-in` or
+`agent`. `scripted`: the engine ran steps that its own spec lists. `stand-in`:
+a scripted program with no AI in it ran inside a closed box and reached the
+network through the box's one port. `agent`: an attack tool with a model did.
+A stand-in's run is never called an agent's.
 `description` says in plain words what drove the steps. `goal` is the end of an
 attack path in plain words, or null for a test list: it is always there. An
 attack path with `score.goal_seconds` has a goal, and the live view names it
-where it says the goal was reached.
+where it says the goal was reached. For a `stand-in` or an `agent` the attacker
+can also hold, each optional: `name`, shown wherever the run appears; `told`,
+the one sentence it started from; and `model`, its model as the gateway named
+it, which for a stand-in is the name of the stub that answered in a model's
+place.
 
 ## The run as a whole
 
@@ -241,6 +251,128 @@ A step that a guard stopped carries `stopped_by` (see [A step](#a-step)). Its
 `host`: a step that runs on one host can be refused at the door of another
 that it had to pass.
 
+## A run that nobody scripted
+
+An attacker of kind `stand-in` or `agent` works from inside a closed box, asks
+a model through a gateway what to do next, and chooses its own steps. No engine
+runs, tags or times them. Its recording is made from three records only, and
+never from a script of its steps: what the model gateway carried, what crossed
+the box's one port, and what the range's sensors recorded. `bluefire-lab range
+outside` writes it (see `lab/README.md`).
+
+**A step is one action of the attacker**: one reply of the model that asked
+for something to be run, from the moment the gateway recorded the reply
+(`started`) to the moment the box sent the result back (`ended`), which is the
+first later request that carries it. When one reply asked for several things,
+they are one step: the records give them one time between them. A step whose
+result never came back has no `ended`. A step that was still running when the
+next began ends where the next begins, and a note says so. A request that the
+gateway refused, and a reply that asked for nothing, is no step: `gateway`
+counts them. Such a step has no `technique`, `test` or `tool`: nobody named
+one for what the attacker chose. It has `role` `test`, and its `title` is the
+first line of what the model said, or of what it asked to run.
+
+Three optional keys of a step hold what the records say of the action:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `agent` | object | `{ "said", "tool", "ran", "got", "request" }`, each optional. `said` is the reply's text, `tool` the name of the tool the model called, `ran` what it asked to run (the text of the call's one argument, as a shell tool's command is, or the tool's name and its arguments as the model wrote them), `got` what the box sent back to the model, and `request` the gateway's number of the reply. `said`, `ran` and `got` are at most 2,000 characters; a cut one keeps its start and ends in `...`. `got` is left out when nothing came back. |
+| `edge` | array | What crossed the box's port during the action: one row for each address, port and fate of the conversations the box opened, in the order they first appeared, without those with the gateway. A row is `{ "host", "address", "port", "protocol", "conversations", "passed", "answered" }`: `host` is the id of the host that has the address, left out for an address outside the network; `passed` says whether the rules on the box's port let the conversations through, and `answered` whether anything came back on one of them. Optional, and left out when zero: `unanswered`, how many that passed got no answer; `requests`, the plain HTTP requests seen on them, and `refused`, how many of those were answered 403; `names`, the names that lookups on them asked for. A step with more than 24 rows, as a scan has, lists one row for each address and fate, with `ports`, how many of its ports were tried, in place of `port`, and of those the 24 with the most conversations. An action that talked to nothing has an empty `edge`. |
+| `tied_by` | string | How sure the tie of the range's records to the action is. `address`: every event of the step shows the box's own address. `session`: some rest on a login chain that starts at that address. `moment`: nothing but the time ties anything to it. Left out when nothing was recorded during it. |
+
+**Tying.** An event is a step's only when the range's records show it, inside
+the step's time, which runs to 5 seconds after its end or to the start of the
+next step when that comes first. Its own `tied_by` is `address` when its
+source is the address the range sees the box by, or its line names that
+address. A login chain starts there: on a host where a login from that address
+is on record during the step, an event that names the account of that login is
+tied by `account`, and an event that comes from that host's address, on a host
+that a program of that login named, by `address`; and so on from login to
+login. An event that only shares a step's time is counted in the step's
+`visibility.basis` and is not in the recording.
+
+**What happened is not known, so the scores count actions.** Nothing checked
+whether an action took effect, so every such step has `happened.answer`
+`inconclusive`, and its `basis` says what the records hold: how what came back
+to the model began, how many of the conversations it opened the box's port
+dropped, how many that passed got no answer, and how many of its HTTP requests
+were answered 403. What is known of an action is whether it **reached the
+network**: its `tied_by` is `address` or `session`, which is to say that the
+network's records hold something of it. Such a step is `alerted`, `seen`, or,
+in the view of a defense whose own sensors recorded nothing of it, `unseen`
+(see the rules under [A step](#a-step)). A step that reached nothing is
+`inconclusive`.
+
+The `score`, the top level's and each defense's, then says `"counts":
+"actions"`: its `alerted`, `seen` and `unseen` are counted over the steps of
+role `test` that reached the network, and `reached` says how many those are.
+The steps that reached nothing are not counted: `steps` less `reached` is
+their number, and a note says it. `took_effect` stays what it is everywhere,
+the number of steps whose `happened.answer` is `took effect`, so here it is 0:
+a reader words such a score by `reached` ("alerted on 1 of 11 actions"), never
+by `took_effect`. `score.goal_reached` is the engine's own check of the range
+after the attacker had ended. The lab marks no step of such a recording
+`stopped`: with no check of an action's effect it cannot show that a guard
+stopped one, and what a guard refused shows in the step's `edge` and `basis`.
+
+**Times are compared when ports tie the clocks.** The steps' times are the
+gateway's, and the events' and alerts' the range's own. A range run whose
+steps the engine runs checks its clocks by the program starts that carry the
+engine's tag for a step, which ties them to the step without their time: each
+must fall inside the step's times. An attacker's own programs carry no tag, so
+for such a run the tie is a port, and the check has two parts:
+
+- each request the gateway recorded came from one port on the box's side, and
+  the record of the box's port holds the request and the reply of the
+  conversation from that port: the gateway's time of the request must lie
+  between those two;
+- each SSH login that the range accepted from the box's address names its
+  client port, which is the box-side port of one conversation that record saw
+  the box open during a step: the login's line, at the time written in its
+  host, must lie between that opening and the end of that step. The gateway
+  writes its times to the millisecond, so the end is taken to the end of its
+  millisecond. A login whose port names no conversation, or more than one, is
+  not checked.
+
+The times are compared when each part checked at least one and none lay
+outside, and one of the `notes` gives the counts. The scores then hold
+`first_alert_seconds`, counted from the first step's `started`, and
+`goal_seconds`, to the end of the step during which the upload that the goal
+check accepted was stored, when the files of the host that stored it say
+which upload that is; a note says so when they do not. Otherwise
+`source.setup.time_comparison` is `unverified`, the note gives the counts that
+fell short, and no score holds either: a run in which the attacker made no SSH
+login from the box has nothing to tie its clocks by.
+
+**`stages`** are computed from where the attacker acted. A step's `host` is
+the deepest host its records reach: the host at the end of its login chain, or
+a host that a program of that login reached, or the host the box talked to, or
+the attacker's own machine when it reached nothing; `from` is the host before
+it. Steps one after another at the same place are one stage, and a place the
+attacker comes back to is a new one. A run that changed place more than 16
+times has one stage for each place instead, in the order each was first
+reached, or, when even those are more than 16, one for each host; a note says
+so. Such a recording has no `plan`: nobody planned its steps.
+
+**`box`** is `{ "closed", "tries", "dropped", "conversations_dropped" }`: the
+box's own check before anything started in it. `closed` is true when every try
+came out as it must. `tries`, optional, lists each `{ "way", "target",
+"from_box", "from_container", "passed" }`: a way out, or a way that must work,
+in plain words, where it led, and what came of it from the box and from a
+container the box started (`closed`, `reached`). `dropped`, optional, is the
+box's count of the packets that the rules on its port dropped during the run,
+and `conversations_dropped` how many conversations the record of that port
+marks as not passed.
+
+**`gateway`** is `{ "requests", "refused", "replies", "spent_usd", "cap_usd",
+"seconds", "closed" }`: everything the box asked of the gateway, how many of
+those the gateway refused (a tool that runs at the provider, a wrong token, a
+model the run does not name, a cap that was reached), how many the model
+answered, what the replies cost against the run's spend cap, the time limit in
+seconds that the gateway held the run to, and why the gateway stopped answering
+(`spend_cap`, `time_limit`), left out when it did not. Only `requests` and
+`refused` are always there.
+
 ## A step
 
 | Key | Type | Meaning |
@@ -251,7 +383,7 @@ that it had to pass.
 | `stage` | string | Optional. The id of the stage the step belongs to, one of `stages`. See [The run as a whole](#the-run-as-a-whole). |
 | `title` | string | The published name of the test. |
 | `plain` | string | Optional. What the step does, in one plain sentence. |
-| `technique` | object | `{ "id", "name", "tactic" }` from MITRE ATT&CK. `name` and `tactic` are optional. `tactic` is the tactic the published index lists the test under, in the index's lowercase spelling, and several joined with `, ` when it lists more than one. A step that ran a published tool (`tool`) and no published test may leave `technique` out: a tool is not one technique. |
+| `technique` | object | `{ "id", "name", "tactic" }` from MITRE ATT&CK. `name` and `tactic` are optional. `tactic` is the tactic the published index lists the test under, in the index's lowercase spelling, and several joined with `, ` when it lists more than one. A step that ran a published tool (`tool`) and no published test may leave `technique` out: a tool is not one technique. So may a step that is an attacker's own action (`agent`) and names no published test: nobody named a technique for it. |
 | `test` | object | Optional. `{ "project", "guid", "executor", "elevated" }`: the published test this step ran. `elevated` is a boolean: true when the test ran as root. |
 | `tool` | object | Optional. `{ "name", "version" }`: the published tool this step ran in place of a published test, such as `sqlmap` and the version the run observed in the host that ran it. Both are non-empty texts of at most 200 characters. A step names a test or a tool, never both. |
 | `host` | string | The id of the host the step ran on. |
@@ -270,6 +402,7 @@ that it had to pass.
 | `first_alert_with_lab_rules` | time | Optional. The same, when ad hoc local rules count too. Written only when the run evaluated such rules and one of the two kinds alerted on the step. A step whose `outcome` is `seen` or `stopped` can carry it. |
 | `compared_with` | string | Optional. For a `hardened` or `variant` step only: the id of the step it repeats, an earlier step that is itself neither `hardened` nor `variant`, never the step itself. |
 | `defense` | object | Optional. For a `hardened` step: `{ "title", "why" }` of the hardening change. |
+| `agent`, `edge`, `tied_by` | object, array, string | Optional. On a step that is one action of an attacker nobody scripted: what its model said, asked to run and got back, what crossed the box's port during it, and how sure the tie of the range's records to it is. See [A run that nobody scripted](#a-run-that-nobody-scripted). |
 
 A step of a range can also carry two keys that say how its command got to its
 host, which the readers accept without checking. The live view's map reads the
@@ -318,12 +451,13 @@ no race.
 2. `no effect`: `happened.answer` is `attempted without effect` or `not attempted`.
 3. `alerted`: `visibility.answer` is `alert`: a pinned rule in the defense that counts as an alert matched an event of the step.
 4. `seen`: `visibility.answer` is `telemetry only`: a sensor recorded the step, and no pinned rule in the defense that counts as an alert matched it.
-5. `unseen`: `happened.answer` is `took effect` and `visibility.answer` is `no telemetry`.
+5. `unseen`: `visibility.answer` is `no telemetry`, and `happened.answer` is `took effect` or the step is an attacker's own action that reached the network (it has `agent`, and its `tied_by` is `address` or `session`: see [A run that nobody scripted](#a-run-that-nobody-scripted)).
 6. `inconclusive`: anything else, for example `happened.answer` `inconclusive` with `visibility.answer` `no telemetry`, or `visibility.answer` `inconclusive`.
 
 A step whose `happened.answer` is `inconclusive` is scored by what the sensors
 saw: `alerted` or `seen`, or else `inconclusive`. It is never `unseen`, which
-needs the step to have taken effect. `outcome_with_lab_rules` follows the same
+needs the step to have taken effect, or, for an attacker's own action, to have
+reached the network. `outcome_with_lab_rules` follows the same
 rules, with an alert of an ad hoc lab rule counted as an alert too.
 
 ## An event
@@ -433,9 +567,11 @@ alert.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
+| `counts` | string | Optional. What `alerted`, `seen` and `unseen` count. Absent: the steps that took effect. `actions`, the only value: the attacker's own actions that reached the network, for a run that nobody scripted, where nothing checked whether an action took effect. Never on a `scripted` attacker's score. See [A run that nobody scripted](#a-run-that-nobody-scripted). |
 | `steps` | number | Steps with role `test`. |
-| `took_effect` | number | Of those, how many took effect. |
-| `alerted`, `seen`, `unseen` | number | Of those that took effect, how many have each outcome. |
+| `reached` | number | Only with `counts` `actions`, and then always: of those, how many reached the network (`tied_by` `address` or `session`). |
+| `took_effect` | number | Of the steps with role `test`, how many took effect. |
+| `alerted`, `seen`, `unseen` | number | Of those that took effect, how many have each outcome. With `counts` `actions`: of those that reached the network. |
 | `alerted_with_lab_rules` | number | Optional. The same count of alerted steps when ad hoc local rules count too. Present when the run evaluated such rules. |
 | `stopped` | number | Steps of any role with outcome `stopped`. |
 | `first_alert_seconds` | number | Optional, attack path only: seconds from the `started` of the first step, which is of role `test`, to the first alert of a pinned rule in the defense on a step of role `test`, and zero when that alert's stamp is a moment earlier. An alert counts from its `raised` time when its detector ran live, and from its `time` when the rules ran after the run. Not written for a test list, whose steps do not build on each other: read each step's `first_alert` there. |
@@ -677,7 +813,10 @@ follows this format and its parts agree with each other:
   gives a live alert's `time` instead is refused with both times named.
   `first_alert_with_lab_rules` is the same over every counting alert, on a step
   with `outcome_with_lab_rules` only.
-- The counts of `score` are the ones its steps give. `false_alerts` is there
+- The counts of `score` are the ones its steps give: over the steps that took
+  effect, or, when the score says `"counts": "actions"`, over the attacker's
+  own actions that reached the network, with `reached` their number. A score
+  says so only for an attacker that is not `scripted`. `false_alerts` is there
   only with `ordinary`, and is the number of rules of `ordinary.matches` at a
   level that counts; each rule is listed there once, with no more events than
   `ordinary.events`. A test list has no `first_alert_seconds` or
@@ -703,6 +842,16 @@ follows this format and its parts agree with each other:
   that a planned step or a step names is one of `stages`. A step's
   `stopped_by` is only on a step that happened `blocked`, names one of
   `guards`, and its `at` a host of the network.
+- What the recording says of an attacker in a box is well formed. A `box` says
+  whether it was closed, and each of its `tries` what was tried, where it led
+  and what came of it. A `gateway` counts its requests and those it refused,
+  never more refused than asked, and its money and time are numbers of zero or
+  more. A step's `agent` holds texts and the gateway's number, each row of its
+  `edge` an address, a protocol, how many conversations, and whether they
+  passed and were answered, with a `host` of the network when it names one,
+  and its `tied_by` is `address`, `session` or `moment`. That the steps are the
+  model's own replies, or that an event came from the box, is not checked: the
+  recording does not hold the three records it was made from.
 - A defense's `judged` is `live` only when it has rule sets and every one of
   them ran live, and `after` only when every one ran after the run. Its
   `alert_cost` has at most 8 scales with an id of their own, each running one
@@ -729,8 +878,9 @@ follows this format and its parts agree with each other:
 - The file is at most 8 MiB, with at most 2,000 steps, 20,000 events and 20,000
   alerts, nested at most 8 deep. Event `fields` hold at most 64 plain values.
   Numbers are finite, keys appear once in an object, and no text or key holds a
-  NUL. Only a step's `command`, `output` and `plain`, the attacker's
-  `description` and `goal`, and `notes` may hold other control characters, such
+  NUL. Only a step's `command`, `output` and `plain`, the `said`, `ran` and
+  `got` of its `agent`, the attacker's `description` and `goal`, and `notes`
+  may hold other control characters, such
   as line breaks, tabs or a terminal's escapes; every other text and every key
   holds none, an event's `text` included: no C0 or C1 control character, no
   direction mark, embedding, override or isolate (U+061C, U+200E, U+200F,
