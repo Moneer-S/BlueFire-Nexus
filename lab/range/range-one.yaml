@@ -53,7 +53,7 @@ rule_sets:                         # rule sets, each file pinned before use
     kind: suricata
     source: lab/rules/et-open/SHA256SUMS
     sha256: ["c425a293", "f8489d10", "425ecd9f", "50998757", "adb2faf5", "a3e02770", "601fa1a4", "55f9fabd"]
-    version: "11346, the complete set of 1 December 2026"
+    version: "11346"
     archive: emerging.rules.tar.gz
     repository_authored: false
   aipt-sigma:
