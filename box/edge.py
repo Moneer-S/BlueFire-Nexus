@@ -406,7 +406,8 @@ class Recorder:
                 return False
             if body[6:8] == b"\x00\x01":
                 return socket.inet_ntoa(body[24:28]) in (self.gateway[0], self.way)
-            return body[6:8] == b"\x00\x02"
+            return (body[6:8] == b"\x00\x02"
+                    and socket.inet_ntoa(body[24:28]) in (self.gateway[0], self.way))
         if kind != b"\x08\x00" or len(body) < 20 or body[0] & 0x0F != 5 or (box is not None and body[12:16] != box):
             return False
         destination = socket.inet_ntoa(body[16:20])

@@ -196,13 +196,13 @@ def edge_rules(scope: list[str], gateway_port: int = GATEWAY_PORT) -> str:
 	}}
 	chain to_this_machine {{
 		arp operation request arp daddr ip {HOST_IP} accept
-		arp operation reply arp saddr ip {BOX_IP} accept
+		arp operation reply arp saddr ip {BOX_IP} arp daddr ip {HOST_IP} accept
 		ip daddr {HOST_IP} tcp dport {gateway_port} accept
 		counter name dropped drop
 	}}
 	chain to_another_port {{
 		arp operation request arp daddr ip {VIA_IP} accept
-		arp operation reply arp saddr ip {BOX_IP} accept
+		arp operation reply arp saddr ip {BOX_IP} arp daddr ip {VIA_IP} accept
 		ip daddr @scope ip protocol {{ tcp, udp, icmp }} accept
 		counter name dropped drop
 	}}
@@ -252,9 +252,9 @@ def port_rules(device: str, scope: list[str] | None = None, gateway_port: int = 
     its address lookups, from the box's own address; an IP header with options never passes.
     Then IPv4 passes only to a scope address by TCP, UDP or ICMP, or to the gateway's address
     and port; ARP only to ask for the gateway's address or the box's way to the targets, or to
-    answer for the box. Without this, a packet to the gateway's port with another address as its
-    source made this machine answer that address, by its own routes. The edge record judges
-    every frame from the box by the same tests (`edge.Recorder.passes`), so the frames it judged
+    answer those two addresses for the box. Without this, a packet to the gateway's port with another
+    address as its source made this machine answer that address, by its own routes. The edge record
+    judges every frame from the box by the same tests (`edge.Recorder.passes`), so the frames it judged
     dropped are as many as this counter counts."""
 
     groups = ", ".join(f"01:80:c2:00:00:{last:02x}" for last in range(16))
@@ -268,7 +268,8 @@ def port_rules(device: str, scope: list[str] | None = None, gateway_port: int = 
             *rules,
             f"arp operation request arp saddr ether {BOX_MAC} arp saddr ip {BOX_IP} "
             f"arp daddr ip {{ {HOST_IP}, {VIA_IP} }} accept",
-            f"arp operation reply arp saddr ether {BOX_MAC} arp saddr ip {BOX_IP} accept",
+            f"arp operation reply arp saddr ether {BOX_MAC} arp saddr ip {BOX_IP} "
+            f"arp daddr ip {{ {HOST_IP}, {VIA_IP} }} accept",
             f"ip saddr {BOX_IP} ip hdrlength 5 ip daddr @scope ip protocol {{ tcp, udp, icmp }} accept",
             f"ip saddr {BOX_IP} ip hdrlength 5 ip daddr {HOST_IP} tcp dport {gateway_port} accept",
             drop,
