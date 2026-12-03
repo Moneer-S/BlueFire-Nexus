@@ -94,9 +94,9 @@ sudo ip addr add "$ALLOWED_IPV4"/32 dev "$bridge"
 sudo ip addr add "$BLOCKED_IPV4"/32 dev "$bridge"
 sudo ip addr add "$RESOLVER_IPV4"/32 dev "$bridge"
 sudo ip addr add "$ALTERNATE_RESOLVER_IPV4"/32 dev "$bridge"
-sudo ip -6 addr add fd42:4242:4242::1/64 dev "$bridge"
-sudo ip -6 addr add "$ALLOWED_IPV6"/128 dev "$bridge"
-sudo ip -6 addr add "$BLOCKED_IPV6"/128 dev "$bridge"
+sudo ip -6 addr add fd42:4242:4242::1/64 dev "$bridge" nodad
+sudo ip -6 addr add "$ALLOWED_IPV6"/128 dev "$bridge" nodad
+sudo ip -6 addr add "$BLOCKED_IPV6"/128 dev "$bridge" nodad
 sudo ip link set "$bridge" up
 sudo ip tuntap add dev "$tap" mode tap user "$(id -un)"
 sudo ip link set "$tap" master "$bridge"
