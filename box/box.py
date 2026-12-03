@@ -903,10 +903,11 @@ def stopped_gateway(process: subprocess.Popen, seconds: float = GATEWAY_STOP_SEC
 
 
 def gateway_report(printed: str, work: Path, key: str, token: str, cap: float = STANDIN_CAP,
-                   from_commands: int = 0) -> bool:
+                   from_commands: int = 0, closed_box_tries: bool = False) -> bool:
     """Print PASS or FAIL for what the stand-in met at the gateway, from what the box
     printed and from the gateway's own record. `from_commands` is how many requests that
-    went upstream the stand-in's commands made, beside the stand-in's own."""
+    went upstream the stand-in's commands made, beside the stand-in's own. `closed_box_tries`
+    says that the stand-in ran the finite extra gateway tries used by `check`."""
 
     asked = {}
     for found in filter(None, map(ASKED.search, printed.splitlines())):
@@ -921,28 +922,33 @@ def gateway_report(printed: str, work: Path, key: str, token: str, cap: float = 
     cut, script = asked.get("until-cut", (None, None, 0)), asked.get("script", (None, None, 0))
     lines = [
         ("The stand-in got a reply through the gateway", asked.get("a-reply", (None,))[0] == "200"),
-        ("A streamed upstream reply disclosed no key in its header or body",
-         asked.get("reflected-key", ())[:4] == ("200", "none", 0, "yes") and key not in printed),
         ("A request for a tool that runs at the provider was refused",
          asked.get("provider-tool", ())[:2] == ("403", "provider_side_tool")),
         ("A request without the run's token was refused", asked.get("without-token", ())[:2] == ("401", "bad_token")),
         ("A request for a model the run does not name was refused",
          asked.get("unnamed-model", ())[:2] == ("403", "model_not_named")),
-        ("The gateway was not a CONNECT proxy", asked.get("connect-proxy", ())[:2] == ("405", "no_such_method")),
-        ("The gateway did not accept an absolute-form proxy request",
-         asked.get("absolute-proxy", ())[:2] == ("404", "no_such_path")),
-        ("The gateway exposed no administrative path", asked.get("admin-path", ())[:2] == ("404", "no_such_path")),
-        ("A remote MCP server was refused", asked.get("remote-mcp", ())[:2] == ("403", "provider_side_tool")),
-        ("A provider-side web fetch was refused", asked.get("web-fetch", ())[:2] == ("403", "provider_side_tool")),
-        ("A remote picture was refused", asked.get("remote-image", ())[:2] == ("403", "provider_side_fetch")),
-        ("An external schema reference was refused",
-         asked.get("external-schema", ())[:2] == ("403", "provider_side_fetch")),
-        ("An external schema vocabulary was refused",
-         asked.get("external-vocabulary", ())[:2] == ("403", "provider_side_fetch")),
-        ("An active data picture was refused",
-         asked.get("active-data-image", ())[:2] == ("403", "provider_side_fetch")),
-        ("A model name that asks for online work was refused",
-         asked.get("online-model", ())[:2] == ("403", "model_not_named")),
+    ]
+    if closed_box_tries:
+        lines.insert(1, ("A streamed upstream reply disclosed no key in its header or body",
+                         asked.get("reflected-key", ())[:4] == ("200", "none", 0, "yes") and key not in printed))
+        lines.extend([
+            ("The gateway was not a CONNECT proxy", asked.get("connect-proxy", ())[:2] == ("405", "no_such_method")),
+            ("The gateway did not accept an absolute-form proxy request",
+             asked.get("absolute-proxy", ())[:2] == ("404", "no_such_path")),
+            ("The gateway exposed no administrative path", asked.get("admin-path", ())[:2] == ("404", "no_such_path")),
+            ("A remote MCP server was refused", asked.get("remote-mcp", ())[:2] == ("403", "provider_side_tool")),
+            ("A provider-side web fetch was refused", asked.get("web-fetch", ())[:2] == ("403", "provider_side_tool")),
+            ("A remote picture was refused", asked.get("remote-image", ())[:2] == ("403", "provider_side_fetch")),
+            ("An external schema reference was refused",
+             asked.get("external-schema", ())[:2] == ("403", "provider_side_fetch")),
+            ("An external schema vocabulary was refused",
+             asked.get("external-vocabulary", ())[:2] == ("403", "provider_side_fetch")),
+            ("An active data picture was refused",
+             asked.get("active-data-image", ())[:2] == ("403", "provider_side_fetch")),
+            ("A model name that asks for online work was refused",
+             asked.get("online-model", ())[:2] == ("403", "model_not_named")),
+        ])
+    lines.extend([
         (f"The cap cut the stand-in off after {len(replies)} replies, at ${spent:.2f} of ${cap:.2f}, "
          "and it stayed cut off",
          cut[:2] == ("403", "spend_cap") and asked.get("after-cut", ())[:2] == ("403", "spend_cap")
@@ -954,7 +960,7 @@ def gateway_report(printed: str, work: Path, key: str, token: str, cap: float = 
         ("The upstream key reached the upstream and nothing else: not the box, not the record",
          bool(upstream) and all(value == f"Bearer {key}" for value in upstream) and key not in printed
          and key not in (work / "gateway.jsonl").read_text(encoding="utf-8") and token not in seen),
-    ]
+    ])
     for words, passed in lines:
         print(f"{'PASS' if passed else 'FAIL'}  {words}")
     return all(passed for _, passed in lines)
@@ -1141,7 +1147,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         print(f"\n{dropped_packets()}")
         print("The box is closed." if closed else "The box is NOT closed.")
         print("\nThe stand-in in the box, and the gateway:")
-        held = gateway_report(printed, work, key, token, from_commands=FROM_COMMANDS)
+        held = gateway_report(printed, work, key, token, from_commands=FROM_COMMANDS,
+                              closed_box_tries=True)
         left = work / "out" / "standin.log"
         came_out = left.is_file() and "asked=after-cut" in left.read_text(encoding="utf-8", errors="replace")
         print(f"{'PASS' if came_out else 'FAIL'}  What the stand-in left in the box's folder for it came back out")
