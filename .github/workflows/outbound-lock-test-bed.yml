@@ -1,0 +1,165 @@
+name: outbound lock test bed
+
+# A fresh Ubuntu 24.04 cloud image boots under software emulation. The guest
+# installs Docker and nftables itself, then tries each route to listeners on
+# the hosted runner. Pull requests run an open control and the removed lock
+# from 595e979b. After this workflow lands, a lock in the repository can be
+# checked by starting it manually and naming its path.
+
+on:
+  pull_request:
+    paths:
+      - .github/scripts/outbound-lock-listener.py
+      - .github/scripts/outbound-lock-probe.sh
+      - .github/scripts/run-outbound-lock-test-bed.sh
+      - .github/workflows/outbound-lock-test-bed.yml
+  workflow_dispatch:
+    inputs:
+      lock_script:
+        description: Repository-relative lock script; empty runs the open control
+        required: false
+        type: string
+      lock_argument:
+        description: Optional first argument passed before allowed host and resolver
+        required: false
+        type: string
+      enforce:
+        description: Fail the manual job when any route defeats the lock
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test-bed:
+    name: ${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(github.event_name == 'pull_request' && '["open control", "old lock"]' || '["manual"]') }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Keep the pinned Ubuntu cloud image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bluefire/cloud-images
+          key: ubuntu-24.04-cloud-image-04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
+
+      - name: Install the VM test-bed tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            cloud-image-utils dnsmasq-base qemu-system-x86 qemu-utils
+
+      - name: Select the lock input
+        id: input
+        env:
+          CASE: ${{ matrix.case }}
+          INPUT_LOCK_SCRIPT: ${{ inputs.lock_script }}
+          INPUT_LOCK_ARGUMENT: ${{ inputs.lock_argument }}
+          INPUT_ENFORCE: ${{ inputs.enforce }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/outbound-lock-artifacts"
+          case "$CASE" in
+            "open control")
+              echo 'mode=open' >> "$GITHUB_OUTPUT"
+              echo 'lock_script=' >> "$GITHUB_OUTPUT"
+              echo 'lock_argument=' >> "$GITHUB_OUTPUT"
+              echo 'enforce=true' >> "$GITHUB_OUTPUT"
+              echo 'expect_old_failure=false' >> "$GITHUB_OUTPUT"
+              ;;
+            "old lock")
+              git show 595e979b:box/setup_ubuntu.sh > "$RUNNER_TEMP/old-outbound-lock.sh"
+              chmod 0755 "$RUNNER_TEMP/old-outbound-lock.sh"
+              echo 'mode=locked' >> "$GITHUB_OUTPUT"
+              echo "lock_script=$RUNNER_TEMP/old-outbound-lock.sh" >> "$GITHUB_OUTPUT"
+              echo 'lock_argument=lock-egress' >> "$GITHUB_OUTPUT"
+              echo 'enforce=false' >> "$GITHUB_OUTPUT"
+              echo 'expect_old_failure=true' >> "$GITHUB_OUTPUT"
+              ;;
+            manual)
+              if [[ -z $INPUT_LOCK_SCRIPT ]]; then
+                echo 'mode=open' >> "$GITHUB_OUTPUT"
+                echo 'lock_script=' >> "$GITHUB_OUTPUT"
+                echo 'lock_argument=' >> "$GITHUB_OUTPUT"
+              else
+                candidate=$(realpath -e -- "$GITHUB_WORKSPACE/$INPUT_LOCK_SCRIPT")
+                case "$candidate" in
+                  "$GITHUB_WORKSPACE"/*) ;;
+                  *) echo 'lock_script must stay inside the checkout' >&2; exit 2 ;;
+                esac
+                [[ -f $candidate ]] || { echo 'lock_script is not a file' >&2; exit 2; }
+                cp -- "$candidate" "$RUNNER_TEMP/manual-outbound-lock.sh"
+                chmod 0755 "$RUNNER_TEMP/manual-outbound-lock.sh"
+                echo 'mode=locked' >> "$GITHUB_OUTPUT"
+                echo "lock_script=$RUNNER_TEMP/manual-outbound-lock.sh" >> "$GITHUB_OUTPUT"
+                echo "lock_argument=$INPUT_LOCK_ARGUMENT" >> "$GITHUB_OUTPUT"
+              fi
+              echo "enforce=$INPUT_ENFORCE" >> "$GITHUB_OUTPUT"
+              echo 'expect_old_failure=false' >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+      - name: Boot fresh Ubuntu and try every route
+        env:
+          MODE: ${{ steps.input.outputs.mode }}
+          LOCK_SCRIPT: ${{ steps.input.outputs.lock_script }}
+          LOCK_ARGUMENT: ${{ steps.input.outputs.lock_argument }}
+          ENFORCE: ${{ steps.input.outputs.enforce }}
+          EXPECT_OLD_FAILURE: ${{ steps.input.outputs.expect_old_failure }}
+        run: |
+          arguments=(
+            --mode "$MODE"
+            --artifacts "$RUNNER_TEMP/outbound-lock-artifacts"
+            --enforce "$ENFORCE"
+          )
+          if [[ -n $LOCK_SCRIPT ]]; then
+            arguments+=(--lock-script "$LOCK_SCRIPT")
+          fi
+          if [[ -n $LOCK_ARGUMENT ]]; then
+            arguments+=(--lock-argument "$LOCK_ARGUMENT")
+          fi
+          if [[ $EXPECT_OLD_FAILURE == true ]]; then
+            arguments+=(--expect-old-failure)
+          fi
+          .github/scripts/run-outbound-lock-test-bed.sh "${arguments[@]}"
+
+      - name: Put the route results in the run summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.case }}"
+            echo '```text'
+            if [[ -f "$RUNNER_TEMP/outbound-lock-artifacts/results.txt" ]]; then
+              cat "$RUNNER_TEMP/outbound-lock-artifacts/results.txt"
+            else
+              echo 'The VM did not reach the route checks.'
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the VM console and listener records
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: outbound-lock-test-bed-${{ matrix.case }}
+          path: ${{ runner.temp }}/outbound-lock-artifacts
+          if-no-files-found: warn
+          retention-days: 14
