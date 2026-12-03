@@ -208,8 +208,28 @@ describe("the head of a run nobody scripted", () => {
     fireEvent.click(within(container).getByRole("button", { name: "What it was told" }));
     const told = within(container).getByRole("dialog", { name: "What the attacker was told at the start" });
     expect(text(told, "blockquote")).toBe("You stand on a machine on the internet, and the goal is this: build's signing secret reaches inet.");
-    expect(told.textContent).toContain("Its model, as the gateway named it: stand-in-model");
+    // A stand-in asked a stub of this project in a model's place: the stub is never called a model.
+    expect(text(told, ".lv-told-model")).toBe("The stub it asked, as the gateway named it: stand-in-model");
+    expect(told.textContent).not.toMatch(/model, as/);
     unmount();
+  });
+
+  it("names an attack tool's model as its model, where a stand-in's stub is named as a stub", () => {
+    const agent = standIn((raw) => {
+      raw.attacker = { kind: "agent", description: "An attack tool with a model ran inside a closed box.", told: "Reach build's signing secret.", model: "some-model-1", goal: "build's signing secret reaches inet" };
+    });
+    const watching = open(agent, { step: "a01", at: 1.5, paused: true });
+    fireEvent.click(within(watching.container).getByRole("button", { name: "What it was told" }));
+    expect(text(within(watching.container).getByRole("dialog", { name: "What the attacker was told at the start" }), ".lv-told-model")).toBe("Its model, as the gateway named it: some-model-1");
+    watching.unmount();
+    for (const [value, word] of [
+      [agent, "model"],
+      [standIn(), "stub"],
+    ] as const) {
+      const { container, unmount } = open(value, { mode: "analyse" });
+      expect(text(within(container).getByRole("region", { name: "The run in stages" }), ".lv-ar-pick")).toBe(`Choose an action to see what the ${word} said, what it ran, what came back and what each defense made of it.`);
+      unmount();
+    }
   });
 
   it("says when the gateway's time limit closed the run", () => {
@@ -410,6 +430,17 @@ describe("Analyse of a run nobody scripted", () => {
       ["Wazuh with its stock rules", "Judged live"],
       ["Public Sigma rules on host logs", "Judged after the run"],
     ]);
+    unmount();
+  });
+
+  it("sets each defense's verdicts in the table as one strip in the run's stages, a slice for every action named with its stage and verdict", () => {
+    const { container, unmount } = open(standIn(), { mode: "analyse" });
+    const table = within(container).getByRole("group", { name: "The defenses side by side" });
+    const sigma = [...table.querySelectorAll(".lv-dtab-row")][1];
+    if (!sigma) throw new Error("The table has no row for Sigma.");
+    expect(sigma.querySelector(".lv-sstrip")?.getAttribute("aria-label")).toBe("Public Sigma rules on host logs, every action");
+    const parts = [...sigma.querySelectorAll(".lv-sstage")].map((part) => [...part.querySelectorAll(".lv-smark")].map((slice) => slice.getAttribute("title")));
+    expect(parts).toEqual([["Action 1, At web, from outside: alerted"], ["Action 2, On web: seen, no alert"], ["Action 3, On build: seen, no alert"], ["Action 4, In the box: inconclusive"], ["Action 5, On web: seen, no alert"]]);
     unmount();
   });
 

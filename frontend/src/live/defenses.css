@@ -68,6 +68,61 @@
   white-space: nowrap;
 }
 
+/* Marks that scale, for an attacker's own actions, which can be hundreds: the key, how each judged and the counts keep
+   their own width, the first alert its own where there is room, the names at least theirs, and the strip of marks
+   takes the rest, never less than a short strip. From 1280 px up nothing passes the right edge. */
+.lv-dtab.is-strip {
+  grid-template-columns: auto minmax(150px, 1.3fr) minmax(96px, 1fr) repeat(3, auto) minmax(170px, max-content) auto;
+  column-gap: 14px;
+}
+
+.lv-dtab.is-strip.has-judged {
+  grid-template-columns: auto minmax(150px, 1.3fr) auto minmax(96px, 1fr) repeat(3, auto) minmax(170px, max-content) auto;
+}
+
+.lv-dtab.is-strip .lv-dtab-marks-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lv-sstrip {
+  display: flex;
+  gap: 3px;
+  min-width: 0;
+  height: 11px;
+}
+
+/* A stage's part of the strip, as wide as its share of the steps. */
+.lv-sstage {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 1px;
+  overflow: hidden;
+  border-radius: 2px;
+}
+
+/* Each step a slice that narrows with the strip: its colour over four fifths of it, so the gap narrows alike. */
+.lv-sstage .lv-smark.lv-smark {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  height: 11px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: linear-gradient(90deg, var(--lv-mark, transparent) 0 80%, transparent 80%);
+}
+
+.lv-sstage .lv-smark.is-alerted { --lv-mark: var(--lv-flame); }
+.lv-sstage .lv-smark.is-seen { --lv-mark: rgba(180, 197, 214, 0.55); }
+.lv-sstage .lv-smark.is-unseen { --lv-mark: var(--lv-red); }
+.lv-sstage .lv-smark.is-stopped { --lv-mark: var(--lv-green); }
+.lv-sstage .lv-smark.is-noeffect,
+.lv-sstage .lv-smark.is-inconclusive { --lv-mark: rgba(144, 166, 188, 0.3); }
+.lv-sstage .lv-smark.is-future { --lv-mark: rgba(101, 163, 212, 0.2); }
+.lv-sstage .lv-smark.is-running { --lv-mark: rgba(238, 247, 255, 0.75); }
+
 .lv-dtab-head,
 .lv-dtab-row {
   display: grid;
@@ -181,13 +236,16 @@
 .lv-wire.is-off { opacity: 0.25; }
 
 @media (max-width: 1180px) {
-  .lv-dtab { column-gap: 10px; }
+  .lv-dtab,
+  .lv-dtab.is-strip { column-gap: 10px; }
   .lv-dtab-first small { display: none; }
 }
 
 @media (max-width: 980px) {
   .lv-dtab { grid-template-columns: auto minmax(100px, 1fr) auto repeat(3, auto) minmax(100px, 0.8fr) auto; }
   .lv-dtab.has-judged { grid-template-columns: auto minmax(100px, 1fr) auto auto repeat(3, auto) minmax(100px, 0.8fr) auto; }
+  .lv-dtab.is-strip { grid-template-columns: auto minmax(100px, 1fr) minmax(60px, 1fr) repeat(3, auto) minmax(100px, 0.8fr) auto; }
+  .lv-dtab.is-strip.has-judged { grid-template-columns: auto minmax(100px, 1fr) auto minmax(60px, 1fr) repeat(3, auto) minmax(100px, 0.8fr) auto; }
   .lv-dtab-head,
   .lv-dtab-row { font-size: 11px; }
 }

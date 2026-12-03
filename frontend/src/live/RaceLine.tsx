@@ -343,7 +343,8 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
   const goalShown = goalReal !== null && goalReached(frame, facts, reached);
   const startLabel = !(alertShown && !places.startClearOfAlert) && !(goalShown && !places.startClearOfGoal);
 
-  // A recording whose times were not shown to be on one clock has no race: the counter, the outcome, who alerted, and that the time is unverified.
+  // A recording whose times were not shown to be on one clock has no race: the counter, that the time is unverified in
+  // the track's place, then the outcome and who alerted, each with the whole width, so the note never cuts the count.
   if (unverified && path) {
     return (
       <section className="lv-race is-path is-unverified" aria-label="The race">
@@ -358,13 +359,13 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
           </span>
         </div>
         <div className="lv-race-body">
+          <p className="lv-unverified" title={TIME_UNVERIFIED_WORDS}>
+            <b>Time unverified</b> no time to the first alert or to the goal is given
+          </p>
           <PathOutcome recording={recording} said={path} />
           <div className="lv-race-notes">
             <span className="lv-path-detail" title={path.detail}>
               {path.detail}
-            </span>
-            <span className="lv-unverified" title={TIME_UNVERIFIED_WORDS}>
-              <b>Time unverified</b> no time to the first alert or to the goal is given
             </span>
           </div>
         </div>
