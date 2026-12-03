@@ -1,0 +1,124 @@
+name: picture review artifacts
+
+# Makes review pictures only. Nothing from this job is copied into the tree:
+# every still, loop, contact sheet and size report is one downloadable artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Branch, tag, SHA, or refs/pull/<number>/head to picture
+        required: true
+        default: main
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/picture-review.yml
+      - frontend/playwright.picture-review.config.ts
+      - frontend/tests/pictures/review.ts
+
+permissions:
+  contents: read
+
+concurrency:
+  group: picture-review-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PNPM_VERSION: 11.19.0
+
+jobs:
+  pictures:
+    name: artifact-only picture review
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'ci/artifact-picture-review')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    container: mcr.microsoft.com/playwright:v1.62.1-noble
+    steps:
+      # This checkout supplies the reviewed picture maker. A manual run may
+      # picture an older branch which does not contain it yet.
+      - name: Checkout the picture maker
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: picture-tools
+          persist-credentials: false
+
+      - name: Choose the source to picture
+        id: source
+        env:
+          DISPATCH_REF: ${{ inputs.source_ref }}
+          PULL_REQUEST_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            source_ref="$DISPATCH_REF"
+          else
+            source_ref="$PULL_REQUEST_SHA"
+          fi
+          printf 'ref=%s\n' "$source_ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the source to picture
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: source
+          ref: ${{ steps.source.outputs.ref }}
+          persist-credentials: false
+
+      - name: Name the artifact from its source
+        id: artifact
+        env:
+          SOURCE_REF: ${{ steps.source.outputs.ref }}
+        run: |
+          safe_ref=$(printf '%s' "$SOURCE_REF" | tr '/: @' '----' | tr -cd 'A-Za-z0-9._-')
+          test -n "$safe_ref"
+          source_sha=$(git -C source rev-parse HEAD)
+          printf 'safe_ref=%s\n' "$safe_ref" >> "$GITHUB_OUTPUT"
+          printf 'source_sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
+          printf 'short_sha=%s\n' "${source_sha:0:12}" >> "$GITHUB_OUTPUT"
+
+      # Copying into the disposable checkout lets the workflow picture a branch
+      # such as a draft without merging or editing that branch.
+      - name: Put the reviewed picture maker beside the source
+        run: |
+          cp picture-tools/frontend/playwright.picture-review.config.ts source/frontend/
+          cp picture-tools/frontend/tests/pictures/review.ts source/frontend/tests/pictures/
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+
+      - name: Install the locked interface dependencies
+        working-directory: source/frontend
+        run: |
+          corepack enable
+          corepack prepare "pnpm@$PNPM_VERSION" --activate
+          pnpm install --frozen-lockfile
+
+      - name: Install the app
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends python3-venv
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet -e ./source
+
+      - name: Make the stills, loop, indexes and size report
+        working-directory: source/frontend
+        env:
+          BLUEFIRE_PYTHON: ${{ runner.temp }}/venv/bin/python
+          BLUEFIRE_PICTURE_REVIEW: ${{ runner.temp }}/picture-review
+          BLUEFIRE_PICTURE_SOURCE_REF: ${{ steps.source.outputs.ref }}
+          BLUEFIRE_PICTURE_SOURCE_SHA: ${{ steps.artifact.outputs.source_sha }}
+        run: pnpm exec playwright test --config playwright.picture-review.config.ts
+
+      - name: Keep the review artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: picture-review-${{ steps.artifact.outputs.safe_ref }}-${{ steps.artifact.outputs.short_sha }}
+          path: ${{ runner.temp }}/picture-review
+          retention-days: 30
+          if-no-files-found: error
