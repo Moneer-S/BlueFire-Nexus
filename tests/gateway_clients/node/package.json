@@ -1,0 +1,12 @@
+{
+  "name": "bluefire-gateway-client-check",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": "22.23.5"
+  },
+  "dependencies": {
+    "openai": "7.68.0"
+  }
+}

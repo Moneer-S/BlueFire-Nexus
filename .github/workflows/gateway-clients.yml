@@ -1,0 +1,68 @@
+name: gateway clients
+
+# Exercise the gateway with ordinary, official OpenAI clients. The upstream is
+# a local canned HTTP server: this job has no provider key and makes no model call.
+
+on:
+  pull_request:
+    paths:
+      - box/gateway.py
+      - tests/gateway_clients/**
+      - .github/workflows/gateway-clients.yml
+  push:
+    branches: [main]
+    paths:
+      - box/gateway.py
+      - tests/gateway_clients/**
+      - .github/workflows/gateway-clients.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  clients:
+    name: official clients reach the gateway
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Use Node 22.23.5
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.23.5
+          cache: npm
+          cache-dependency-path: tests/gateway_clients/node/package-lock.json
+
+      - name: Use Go 1.26.11
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.11
+          cache: false
+
+      - name: Install the pinned official clients
+        run: |
+          python3 -m venv "$RUNNER_TEMP/openai-python"
+          "$RUNNER_TEMP/openai-python/bin/pip" install --disable-pip-version-check --only-binary=:all: \
+            -r tests/gateway_clients/python-requirements.txt
+          npm ci --ignore-scripts --prefix tests/gateway_clients/node
+          go build -C tests/gateway_clients/go -trimpath -o "$RUNNER_TEMP/openai-go-client" .
+
+      - name: Call the gateway through each client
+        env:
+          PYTHON_CLIENT: ${{ runner.temp }}/openai-python/bin/python
+          GO_CLIENT: ${{ runner.temp }}/openai-go-client
+        run: |
+          python3 tests/gateway_clients/run_suite.py \
+            --python "$PYTHON_CLIENT" \
+            --node node \
+            --go "$GO_CLIENT" \
+            --summary "$GITHUB_STEP_SUMMARY"
