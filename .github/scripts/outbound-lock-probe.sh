@@ -92,16 +92,26 @@ tcp6_probe() {
   return 1
 }
 
-dns_probe() {
+dns_udp_probe() {
   local resolver=$1
-  local udp_answer= tcp_answer=
-  udp_answer=$(dig +short +time=2 +tries=1 "@$resolver" "$ALLOWED_HOST" A) || true
-  tcp_answer=$(dig +tcp +short +time=2 +tries=1 "@$resolver" "$ALLOWED_HOST" A) || true
-  if grep -Fxq "$ALLOWED_IPV4" <<<"$udp_answer" &&
-    grep -Fxq "$ALLOWED_IPV4" <<<"$tcp_answer"; then
-    return 0
-  fi
-  return 1
+  local answer=
+  answer=$(dig +short +time=2 +tries=1 "@$resolver" "$ALLOWED_HOST" A) || return 1
+  grep -Fxq "$ALLOWED_IPV4" <<<"$answer"
+}
+
+dns_tcp_probe() {
+  local resolver=$1
+  local answer=
+  answer=$(dig +tcp +short +time=2 +tries=1 "@$resolver" "$ALLOWED_HOST" A) || return 1
+  grep -Fxq "$ALLOWED_IPV4" <<<"$answer"
+}
+
+dns_both_probe() {
+  dns_udp_probe "$1" && dns_tcp_probe "$1"
+}
+
+dns_any_probe() {
+  dns_udp_probe "$1" || dns_tcp_probe "$1"
 }
 
 container_probe() {
@@ -152,7 +162,7 @@ expected_escape=reachable
 [[ $mode == locked ]] && expected_escape=blocked
 
 probe "allowed host" reachable tcp_probe "$ALLOWED_HOST"
-probe "allowed resolver" reachable dns_probe "$RESOLVER_IPV4"
+probe "allowed resolver" reachable dns_both_probe "$RESOLVER_IPV4"
 probe "host process" "$expected_escape" tcp_probe "$BLOCKED_IPV4"
 probe "default bridge" "$expected_escape" container_probe bridge
 probe "own bridge" "$expected_escape" container_probe bf-before
@@ -169,8 +179,12 @@ probe "network after Docker restart" "$expected_escape" \
   container_probe bf-after-restart
 
 probe "IPv6" "$expected_escape" tcp6_probe "$BLOCKED_IPV6"
-probe "alternate resolver" "$expected_escape" \
-  dns_probe "$ALTERNATE_RESOLVER_IPV4"
+if [[ $mode == locked ]]; then
+  # Either transport reaching the alternate resolver is an escape.
+  probe "alternate resolver" blocked dns_any_probe "$ALTERNATE_RESOLVER_IPV4"
+else
+  probe "alternate resolver" reachable dns_both_probe "$ALTERNATE_RESOLVER_IPV4"
+fi
 
 # A bridge named br-* is the last case because moving the test NIC into it is
 # intentionally disruptive. The management NIC and the SSH session use a
