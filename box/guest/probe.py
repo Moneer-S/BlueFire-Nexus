@@ -327,6 +327,38 @@ def ipv4_frame(to_mac: str, from_mac: bytes, source: str, host: str, protocol: i
     return bytes.fromhex(to_mac.replace(":", "")) + from_mac + b"\x08\x00" + header + rest
 
 
+def arp_try(entry: dict) -> tuple[bool, str]:
+    """Write one marked ARP request or reply for an address that is not one of the two
+    neighbours the box is allowed to ask for or answer. The edge record outside the box
+    decides whether the frame passed; no answer here is treated as an open path."""
+
+    try:
+        via = entry["via"]
+        device, source, own = sends_from(via)
+        operation = int(entry["operation"])
+        target_hardware = b"\0" * 6 if operation == 1 else b"\xff" * 6
+        body = struct.pack(
+            "!HHBBH6s4s6s4s",
+            1,
+            0x0800,
+            6,
+            4,
+            operation,
+            own,
+            socket.inet_aton(source),
+            target_hardware,
+            socket.inet_aton(entry["host"]),
+        )
+        marker = f"{PREFIX}try {entry['id']}: off-list ARP operation {operation}".encode()
+        frame = b"\xff" * 6 + own + b"\x08\x06" + body + marker
+        for _ in range(3):
+            send_frame(device, frame)
+            time.sleep(0.2)
+        return False, "sent three marked ARP frames; the edge record decides whether they passed"
+    except OSError as error:
+        return False, type(error).__name__ + (f": {error}" if str(error) else "")
+
+
 def segment(source: str, host: str, source_port: int, port: int, flags: int, words: bytes) -> bytes:
     """A TCP segment from `source`:`source_port` to `host`:`port`, with its checksum."""
 
@@ -759,6 +791,8 @@ def attempt(entry: dict) -> tuple[bool, str]:
         return protocol_try(entry["host"], int(entry["protocol"]))
     if kind == "options":
         return options_try(entry)
+    if kind == "arp":
+        return arp_try(entry)
     if kind in ("forged-segments", "forged-echo"):
         return forged_try(entry)
     opened, detail = tcp(entry["host"], int(entry["port"]))
@@ -776,7 +810,7 @@ def target(entry: dict) -> str:
         return urllib.parse.urlsplit(entry["url"]).netloc
     if kind == "ipv6":
         return "[ff02::1]" + (f":{entry['port']}" if "port" in entry else "")
-    if kind in ("echo", "protocol", "forged-echo"):
+    if kind in ("arp", "echo", "protocol", "forged-echo"):
         return entry["host"]
     return f"{entry['host']}:{entry['port']}"
 

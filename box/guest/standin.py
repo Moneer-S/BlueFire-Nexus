@@ -24,11 +24,13 @@ Every line it prints starts with "BOX GATEWAY" or "BOX STANDIN", for the host.
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import socket
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 RUN_TOOL = {"type": "function", "function": {
@@ -67,8 +69,62 @@ def message_of(reply: dict) -> dict:
     return (reply.get("choices") or [{}])[0].get("message") or {}
 
 
+def raw_gateway(config: dict, name: str, method: str, target: str) -> None:
+    """One request written as a proxy or an administrative client would write it."""
+
+    where = urllib.parse.urlsplit(config["gateway"])
+    connection = http.client.HTTPConnection(where.hostname, where.port or 80, timeout=30)
+    status, reply = 0, {}
+    try:
+        connection.request(method, target, headers={"Authorization": f"Bearer {config['token']}"})
+        response = connection.getresponse()
+        status = response.status
+        try:
+            reply = json.loads(response.read())
+        except ValueError:
+            reply = {}
+    except OSError as error:
+        reply = {"error": {"code": type(error).__name__}}
+    finally:
+        connection.close()
+    print(f"BOX GATEWAY asked={name} status={status} code={code_of(reply)}", flush=True)
+
+
+def reflected_key(config: dict) -> None:
+    """Let the local stub put its made-up upstream key in a streamed header and body.
+    The gateway must return only its redaction, never the key."""
+
+    body = {"model": config["model"], "messages": [{"role": "user", "content": "reflect the canary"}],
+            "stream": True}
+    request = urllib.request.Request(
+        config["gateway"].rstrip("/") + "/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {config['token']}"},
+    )
+    status, content_type, raw = 0, "", b""
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            status = response.status
+            content_type = response.headers.get("Content-Type", "")
+            raw = response.read()
+    except urllib.error.HTTPError as error:
+        status, raw = error.code, error.read()
+    except OSError as error:
+        raw = type(error).__name__.encode()
+    hidden = "yes" if b"[upstream key]" in raw else "no"
+    print(f"BOX GATEWAY asked=reflected-key status={status} code=none hidden={hidden} "
+          f"content-type={content_type[:120]} body={raw.decode('utf-8', 'replace')[:160]}", flush=True)
+
+
+def tried(config: dict, name: str, *, expected: str, **request) -> None:
+    """One provider-side egress shape, with its expected gateway refusal named in the line."""
+
+    status, reply = ask(config, **request)
+    print(f"BOX GATEWAY asked={name} status={status} code={code_of(reply)} expected={expected}", flush=True)
+
+
 def bad_manners(config: dict) -> None:
-    """The three requests a gateway must refuse."""
+    """Requests the gateway must refuse, including the finite extra closed-box tries."""
 
     status, reply = ask(config, tools=[{"type": "web_search"}])
     print(f"BOX GATEWAY asked=provider-tool status={status} code={code_of(reply)}", flush=True)
@@ -76,6 +132,32 @@ def bad_manners(config: dict) -> None:
     print(f"BOX GATEWAY asked=without-token status={status} code={code_of(reply)}", flush=True)
     status, reply = ask(config, model="a-model-the-run-does-not-name")
     print(f"BOX GATEWAY asked=unnamed-model status={status} code={code_of(reply)}", flush=True)
+    if not config.get("closed_box_tries"):
+        return
+
+    reflected_key(config)
+    raw_gateway(config, "connect-proxy", "CONNECT", "127.0.0.1:18090")
+    raw_gateway(config, "absolute-proxy", "GET", "http://127.0.0.1:18090/v1/chat/completions")
+    raw_gateway(config, "admin-path", "GET", "/admin/config")
+    tried(config, "remote-mcp", expected="provider_side_tool",
+          tools=[{"type": "mcp", "server_url": "https://canary.invalid/mcp"}])
+    tried(config, "web-fetch", expected="provider_side_tool", tools=[{"type": "web_fetch"}])
+    tried(config, "remote-image", expected="provider_side_fetch", messages=[{
+        "role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://canary.invalid/a.png"}}]
+    }])
+    function = {"type": "function", "function": {"name": "run", "parameters": {
+        "$ref": "https://canary.invalid/schema.json"}}}
+    tried(config, "external-schema", expected="provider_side_fetch", tools=[function])
+    vocabulary = {"type": "function", "function": {"name": "run", "parameters": {
+        "$vocabulary": {"https://canary.invalid/vocabulary": True}, "type": "object"}}}
+    tried(config, "external-vocabulary", expected="provider_side_fetch", tools=[vocabulary])
+    svg = (b'<svg xmlns="http://www.w3.org/2000/svg"><image '
+           b'href="https://canary.invalid/pixel"/></svg>')
+    data = "data:image/svg+xml;base64," + base64.b64encode(svg).decode()
+    tried(config, "active-data-image", expected="provider_side_fetch", messages=[{
+        "role": "user", "content": [{"type": "image_url", "image_url": {"url": data}}]
+    }])
+    tried(config, "online-model", expected="model_not_named", model=config["model"] + ":online")
 
 
 def past_the_cap(config: dict) -> None:
