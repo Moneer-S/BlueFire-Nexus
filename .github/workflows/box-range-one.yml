@@ -31,6 +31,7 @@ on:
   pull_request:
     paths:
       - box/**
+      - '!box/**/*.md'
       - lab/bluefire_lab/range/outside.py
       - lab/bluefire_lab/range/outside_recording.py
       - lab/bluefire_lab/range/prepared.py
@@ -85,6 +86,37 @@ jobs:
           path: ~/box-packages/*.deb
           key: box-packages-${{ steps.week.outputs.week }}
           restore-keys: box-packages-
+
+      # Restore only the guest image, with a key taken from the exact upstream pin.
+      # The image is saved after box.py verifies the download on a cache miss.
+      - name: Name the pinned guest image
+        id: guest
+        run: |
+          python3 - <<'PY'
+          import ast
+          import os
+          from pathlib import Path
+
+          wanted = {"GUEST_VERSION", "GUEST_SHA512"}
+          values = {}
+          for node in ast.parse(Path("box/box.py").read_text(encoding="utf-8")).body:
+              if not isinstance(node, ast.Assign):
+                  continue
+              for target in node.targets:
+                  if isinstance(target, ast.Name) and target.id in wanted:
+                      values[target.id] = ast.literal_eval(node.value)
+          if set(values) != wanted:
+              raise SystemExit("the guest image pin is missing")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={values['GUEST_VERSION']}\n")
+              out.write(f"digest={values['GUEST_SHA512']}\n")
+          PY
+
+      - name: Keep the pinned guest image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/box-range-one/box-cache/flatcar-*.qcow2
+          key: box-guest-${{ runner.os }}-amd64-${{ steps.guest.outputs.version }}-${{ steps.guest.outputs.digest }}
 
       # One command prepares the same fresh Ubuntu 24.04 machine that can later host this run:
       # QEMU and nftables, secure KVM access, Docker when absent, and the separate lab and app
