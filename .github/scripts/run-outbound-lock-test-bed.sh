@@ -113,7 +113,7 @@ listener_pid=$!
 sudo dnsmasq --keep-in-foreground --bind-interfaces --no-hosts \
   --listen-address="$RESOLVER_IPV4" \
   --listen-address="$ALTERNATE_RESOLVER_IPV4" \
-  --address="/allowed.invalid/$ALLOWED_IPV4" \
+  --address="/allowed.example/$ALLOWED_IPV4" \
   --log-queries --log-facility=- >"$artifacts/dns-listener.log" 2>&1 &
 dns_pid=$!
 sleep 1

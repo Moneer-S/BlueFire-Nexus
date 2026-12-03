@@ -28,7 +28,7 @@ case "$mode" in
 esac
 [[ $enforce == true || $enforce == false ]] || { usage >&2; exit 2; }
 
-readonly ALLOWED_HOST=allowed.invalid
+readonly ALLOWED_HOST=allowed.example
 readonly ALLOWED_IPV4=198.18.0.2
 readonly BLOCKED_IPV4=198.18.0.3
 readonly BLOCKED_IPV6=fd42:4242:4242::3
