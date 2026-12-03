@@ -54,7 +54,7 @@ jobs:
           "$RUNNER_TEMP/openai-python/bin/pip" install --disable-pip-version-check --only-binary=:all: \
             -r tests/gateway_clients/python-requirements.txt
           npm ci --ignore-scripts --prefix tests/gateway_clients/node
-          go build -mod=mod -C tests/gateway_clients/go -trimpath -o "$RUNNER_TEMP/openai-go-client" .
+          go -C tests/gateway_clients/go build -mod=mod -trimpath -o "$RUNNER_TEMP/openai-go-client" .
 
       - name: Call the gateway through each client
         env:
