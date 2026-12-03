@@ -251,9 +251,7 @@ def main(arguments: list[str] | None = None) -> int:
     alerting.add_argument(
         "--defense", required=True, help="native defense id whose per-step alert answers are compared"
     )
-    alerting.add_argument(
-        "--out", type=Path, required=True, help="the JSON comparison report to write"
-    )
+    alerting.add_argument("--out", type=Path, required=True, help="the JSON comparison report to write")
     recorded = actions.add_parser(
         "outside",
         help="write the recording of a run whose range was handed to an outside attacker, from its three "

@@ -122,9 +122,7 @@ def test_reader_accepts_exact_five_string_fields_and_zoned_times(tmp_path: Path)
         ("[]", "each line must be one JSON object"),
     ],
 )
-def test_reader_refuses_any_line_outside_the_exact_contract(
-    tmp_path: Path, text: str, message: str
-) -> None:
+def test_reader_refuses_any_line_outside_the_exact_contract(tmp_path: Path, text: str, message: str) -> None:
     path = tmp_path / "alerts.jsonl"
     path.write_text(text + "\n", encoding="utf-8")
 

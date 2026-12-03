@@ -126,7 +126,7 @@ def read(files: Iterable[Path]) -> list[Alert]:
 
 
 def _step_windows(manifest: dict, folder: Path) -> tuple[list[str], dict[str, list[Stretch]]]:
-    records = ((manifest.get("path") or {}).get("steps") or [])
+    records = (manifest.get("path") or {}).get("steps") or []
     if not isinstance(records, list) or not records:
         raise AlertFileError("manifest.json has no path steps")
     windows, _ = stretches(manifest.get("path"), folder)
@@ -145,10 +145,8 @@ def _step_windows(manifest: dict, folder: Path) -> tuple[list[str], dict[str, li
     return step_ids, grouped
 
 
-def _native(
-    manifest: dict, defense_id: str, step_ids: Sequence[str]
-) -> dict[str, tuple[bool, str]]:
-    defenses = ((manifest.get("score") or {}).get("defenses") or [])
+def _native(manifest: dict, defense_id: str, step_ids: Sequence[str]) -> dict[str, tuple[bool, str]]:
+    defenses = (manifest.get("score") or {}).get("defenses") or []
     found = [defense for defense in defenses if defense.get("id") == defense_id]
     if len(found) != 1:
         available = ", ".join(
@@ -174,15 +172,11 @@ def _native(
             raise AlertFileError(f'native defense "{defense_id}" repeats step "{step}"')
         visibility = record.get("visibility")
         if visibility not in allowed:
-            raise AlertFileError(
-                f'native defense "{defense_id}" step "{step}" has no completed visibility'
-            )
+            raise AlertFileError(f'native defense "{defense_id}" step "{step}" has no completed visibility')
         native[step] = visibility == "alert", visibility
     missing = [step for step in step_ids if step not in native]
     if missing:
-        raise AlertFileError(
-            f'native defense "{defense_id}" has no result for steps: {", ".join(missing)}'
-        )
+        raise AlertFileError(f'native defense "{defense_id}" has no result for steps: {", ".join(missing)}')
     return native
 
 
@@ -205,8 +199,7 @@ def judge(folder: Path, files: Iterable[Path], defense_id: str) -> dict:
             step
             for step in step_ids
             if any(
-                window.on(alert.host) and window.holds(alert.when, False)
-                for window in grouped.get(step, ())
+                window.on(alert.host) and window.holds(alert.when, False) for window in grouped.get(step, ())
             )
         ]
         if len(candidates) == 1:
@@ -266,8 +259,7 @@ def main(
         return 1
     differences = sum(step["same"] is False for step in report["steps"])
     print(
-        f"{out}: {len(report['steps'])} steps for {defense_id}, "
-        f"{differences} different from native judging"
+        f"{out}: {len(report['steps'])} steps for {defense_id}, {differences} different from native judging"
     )
     ambiguous = len(report["ambiguous_alert_lines"])
     if ambiguous:
