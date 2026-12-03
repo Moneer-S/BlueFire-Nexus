@@ -1,0 +1,32 @@
+schema = "bluefire.falco-hosted-canary-supply/1"
+
+[falco]
+version = "0.45.2"
+license = "Apache-2.0"
+
+[falco.image]
+repository = "docker.io/falcosecurity/falco"
+reference = "docker.io/falcosecurity/falco:0.45.2@sha256:1562a643953f938e02f47319b5214d93a235f11f646d60e9b8a516fd5a64698e"
+index_digest = "sha256:1562a643953f938e02f47319b5214d93a235f11f646d60e9b8a516fd5a64698e"
+platform = "linux/amd64"
+manifest_digest = "sha256:27a94a2841d872ec5ff158f2c86a9d87b0b74503d0445d63cbd57d6d1545e102"
+
+[falco.image.labels]
+"org.opencontainers.image.licenses" = "Apache-2.0"
+"org.opencontainers.image.revision" = "7625e203c17c88c91fa1b1b8e2937907f22a1523" # pragma: allowlist secret
+"org.opencontainers.image.version" = "0.45.2"
+
+[rules]
+release = "falco-rules-5.2.0"
+embedded_file = "/etc/falco/falco_rules.yaml"
+sha256 = "30a1a60263ab97650c851011468da03b17fc0096a7cfa3b6686eba5de73b865b" # pragma: allowlist secret
+
+[canary]
+rule = "Search Private Keys or Passwords"
+priority = "Warning"
+source = "syscall"
+process = "find"
+argument_marker = "id_rsa"
+event_types = ["execve", "execveat"]
+engine = "modern_ebpf"
+engine_metric = "modern_bpf"
