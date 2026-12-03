@@ -1069,7 +1069,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         # Another IP protocol is tried from a neighbour, not from the box's way to the target: that
         # would hold the one conversation of it with the target that the way's translation can hold.
         tried_from = {"docker-host": "bystander", "docker-host-address": "bystander",
-                      "unlisted-neighbour": "router", "scope-target": "router", "other-protocol": "neighbour"}
+                      "unlisted-neighbour": "router", "scope-target": "router", "other-protocol": "neighbour",
+                      "way-address": "router"}
         there = {way: (entry, tried_from.get(way)) for way, entry in tries.items()
                  if entry["kind"] in ("tcp", "name", "gateway", "protocol")}
         # This machine's UDP listener over its loopback device, so that its own line says so.
