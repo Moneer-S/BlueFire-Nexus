@@ -772,6 +772,30 @@ def test_a_result_the_box_sent_in_a_request_the_gateway_refused_ends_its_action(
     assert found[2]["ended"].timestamp() == pytest.approx(T0 + 12, abs=0.001)
 
 
+@pytest.mark.parametrize("event", ["request", "refused"])
+def test_an_orphan_result_with_a_pending_id_does_not_end_the_action(event: str) -> None:
+    found = outside_recording.actions(
+        [
+            reply(2, T0, "One.", [call("call_0", "id")]),
+            {
+                "time": stamp(T0 + 1),
+                "event": event,
+                "request": {
+                    "messages": [
+                        {
+                            "role": "tool",
+                            "tool_call_id": "call_0",
+                            "content": "orphan result",
+                        }
+                    ]
+                },
+            },
+        ]
+    )
+
+    assert (found[0]["got"], found[0]["ended"]) == ({}, None)
+
+
 def rewritten(gateway: Path, change) -> None:
     """The gateway's record with each of its lines changed in place by `change`."""
 
