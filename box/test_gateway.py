@@ -673,12 +673,11 @@ class IncompleteUsage(Running):
         self.stub.script[0] = {"body": json.dumps(partial)}
         self.assertEqual(self.ask()[0], 200)
         reply = self.last("reply")
-        self.assertEqual((reply["cost_usd"], reply["spent_usd"]),
-                         (reply["held_usd"], reply["held_usd"]))
         status, text = self.ask()
-        self.assertEqual(status, 403, "the cap must stop a second reserved request")
+        self.assertEqual((reply["cost_usd"], reply["spent_usd"], status, len(self.stub.seen)),
+                         (reply["held_usd"], reply["held_usd"], 403, 1),
+                         "the cap must stop the second request before it reaches the upstream")
         self.assertEqual(json.loads(text)["error"]["code"], "spend_cap")
-        self.assertEqual(len(self.stub.seen), 1)
 
 
 class Cap(Running):
