@@ -32,6 +32,7 @@ on:
     paths:
       - box/**
       - '!box/**/*.md'
+      - '!box/test_*.py'
       - lab/bluefire_lab/range/outside.py
       - lab/bluefire_lab/range/outside_recording.py
       - lab/bluefire_lab/range/prepared.py
