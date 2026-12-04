@@ -96,7 +96,7 @@ def handler_for(stub: Stub):
                 # A stream sent exactly as these pieces, one write each: for showing what a
                 # gateway does with text that lies across two reads.
                 self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Type", entry.get("content_type", "text/event-stream"))
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.close_connection = True

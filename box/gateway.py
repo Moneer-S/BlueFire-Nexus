@@ -89,7 +89,7 @@ REASONING_FIELDS = ("effort", "max_tokens", "exclude", "enabled")
 TOOL_CHOICES = ("none", "auto", "required")
 # The keys by which a JSON schema names another document: a schema it refers to, the schema it is
 # written in, or the address it says it has. Only a place in the same schema ("#...") passes.
-SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id")
+SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id", "$vocabulary")
 # Words in a field's name, without its _ and -, that say how long or how costly a reply may be.
 COST_WORDS = ("max", "token", "budget", "think", "reason", "output", "length", "predict", "effort", "verbosity",
               "bestof", "candidate", "sample")
@@ -97,6 +97,8 @@ COST_WORDS = ("max", "token", "budget", "think", "reason", "output", "length", "
 # HTTP/1.x one space apart, and header lines of a name, a colon and a value.
 REQUEST_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+ [^ \r\n]+ HTTP/1\.[0-9]")
 HEADER_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[^\r\n]*")
+# Only inert raster pictures can be carried inside a request. An SVG may name an external resource.
+INLINE_PICTURE = re.compile(r"data:image/(?:gif|jpeg|png|webp);base64,", re.IGNORECASE)
 # The usage of a request that never went out, or that the upstream answered whole with an error.
 NOTHING = {"prompt_tokens": 0, "completion_tokens": 0}
 
@@ -309,7 +311,8 @@ def part_of(part, where: str, changes: list[str]) -> dict:
         picture = part.get("image_url")
         if isinstance(picture, dict):
             picture = known(picture, ("url", "detail"), f"the picture of {where}", changes)
-        if isinstance(address_of(picture), str) and address_of(picture).strip().lower().startswith("data:image/"):
+        address = address_of(picture)
+        if isinstance(address, str) and INLINE_PICTURE.match(address.strip()):
             return {**known(part, ("type", "image_url"), where, changes), "image_url": picture}
     raise Refused(403, "provider_side_fetch",
                   f"{where} is neither text nor a picture inside the request: the provider could fetch or run it")
@@ -932,7 +935,7 @@ def handler_for(gateway: Gateway):
                 if stream and status == 200:
                     streamed = self.answered = True
                     self.send_response(200)
-                    self.send_header("Content-Type", response.getheader("Content-Type") or "text/event-stream")
+                    self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Connection", "close")
                     self.end_headers()
                     self.close_connection = True
