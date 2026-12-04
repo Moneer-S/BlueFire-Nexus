@@ -502,7 +502,8 @@ class Refusals(Running):
 
     def test_the_key_cannot_be_reassembled_from_two_stream_events(self):
         half = len(HELD_UPSTREAM) // 2
-        chunks = [{"choices": [{"index": 0, "delta": {"content": part}, "finish_reason": None}]}
+        common = {"id": "stub-split-key", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
+        chunks = [{**common, "choices": [{"index": 0, "delta": {"content": part}, "finish_reason": None}]}
                   for part in (HELD_UPSTREAM[:half], HELD_UPSTREAM[half:])]
         self.stub.script[0] = {"pieces": [f"data: {json.dumps(chunk)}\n\n" for chunk in chunks]
                                           + ["data: [DONE]\n\n"]}
