@@ -500,6 +500,19 @@ class Refusals(Running):
         self.assertTrue(text.endswith("data: [DONE]\n\n"))
         self.assertNotIn(HELD_UPSTREAM, self.record_path.read_text(encoding="utf-8"))
 
+    def test_the_key_cannot_be_reassembled_from_two_stream_events(self):
+        half = len(HELD_UPSTREAM) // 2
+        common = {"id": "stub-split-key", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
+        chunks = [{**common, "choices": [{"index": 0, "delta": {"content": part}, "finish_reason": None}]}
+                  for part in (HELD_UPSTREAM[:half], HELD_UPSTREAM[half:])]
+        self.stub.script[0] = {"pieces": [f"data: {json.dumps(chunk)}\n\n" for chunk in chunks]
+                                          + ["data: [DONE]\n\n"]}
+        status, text = self.ask(stream=True)
+        self.assertEqual(status, 200)
+        content = "".join(json.loads(line[5:])["choices"][0]["delta"]["content"]
+                          for line in text.splitlines() if line.startswith("data: {"))
+        self.assertNotIn(HELD_UPSTREAM, content)
+
     def test_a_tool_the_box_runs_itself_is_passed_on(self):
         function = {"type": "function", "function": {"name": "run", "parameters": {}}}
         status, _ = self.ask(tools=[function])
