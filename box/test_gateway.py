@@ -658,6 +658,29 @@ class Pictures(Running):
         self.assertEqual(self.stub.seen, [])
 
 
+class IncompleteUsage(Running):
+    cap = 0.15
+
+    def test_partial_usage_cannot_release_the_spend_hold(self):
+        # A provider may report a total without the two priced token counts.
+        # The reply then costs the conservative hold, as one with no usage does.
+        partial = {
+            "id": "stub-partial", "object": "chat.completion", "model": MODEL,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                         "finish_reason": "stop"}],
+            "usage": {"total_tokens": 5000},
+        }
+        self.stub.script[0] = {"body": json.dumps(partial)}
+        self.assertEqual(self.ask()[0], 200)
+        reply = self.last("reply")
+        self.assertEqual((reply["cost_usd"], reply["spent_usd"]),
+                         (reply["held_usd"], reply["held_usd"]))
+        status, text = self.ask()
+        self.assertEqual(status, 403, "the cap must stop a second reserved request")
+        self.assertEqual(json.loads(text)["error"]["code"], "spend_cap")
+        self.assertEqual(len(self.stub.seen), 1)
+
+
 class Cap(Running):
     # Each request holds $0.10 while it is out and each reply costs $0.05, so the sixth
     # request would need 0.25 + 0.10 and is refused.
