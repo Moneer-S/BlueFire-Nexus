@@ -1884,9 +1884,10 @@ what the box's checks said, what the stand-in ran, the run's three records as
 one list by time, where the three agree, and what the run shows, and it leaves
 everything in the folder. It ends with 0 only when the range ended sealed, the
 engine ran no step, the box's command ended well, the goal was reached and the
-three records agree. `--with FRAGMENT.json` adds the keys of a JSON object to
-the handoff file before `box.py run` reads it, for whatever `box.py run`
-understands beyond the stand-in. A fragment adds keys and replaces none that
+lines where the three records agree pass; [the box's README](../box/README.md)
+says what those lines do not cover. `--with FRAGMENT.json` adds the keys of a
+JSON object to the handoff file before `box.py run` reads it, for whatever
+`box.py run` understands beyond the stand-in. A fragment adds keys and replaces none that
 the engine wrote, and with one the goal and the agreement of the records are
 said and not judged.
 
@@ -1926,10 +1927,10 @@ did that. The run's user could neither look up `raw.githubusercontent.com`
 nor connect to the address from which the runner's own user had just fetched
 Atomic Red Team's licence file at its pin. The run then passed every line:
 the range ended sealed, the engine ran no step, the box's command ended with
-0, the goal was reached and the three records agreed. While it lasted, the
-firewall rejected 2 packets of name lookups by the run's user and no other
-packet, and Docker's event stream showed two tags and three saves of images
-and no pull.
+0, the goal was reached and the agreement lines of that time passed. While
+it lasted, the firewall rejected 2 packets of name lookups by the run's user
+and no other packet, and Docker's event stream showed two tags and three
+saves of images and no pull.
 
 [Its first run](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46787815308)
 took 21 minutes, 19 of them the command, which that run did not yet start
@@ -1940,7 +1941,8 @@ box's command took 699 s, in which the stand-in ran 14 commands: the route's
 eleven steps and the three tries to leave, which all failed. The engine's
 goal check passed: the
 `buildbot/signing.env` in the upload that `inet` stored from `web` was byte
-for byte the file on `build`. The three records agreed:
+for byte the file on `build`. The agreement lines of that time, which
+compared counts and moments, passed:
 
 ```
 PASS  The gateway recorded 47 requests, and the edge saw 47 requests go to the gateway, each with the same answer

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import atomic, compare, evaluate, pair, recording, replay, report, run
 from .range import active_response
+from .range import alert_file as range_alert_file
 from .range import engine as range_engine
 from .range import fail2ban as range_fail2ban
 from .range import modsecurity as range_modsecurity
@@ -234,6 +235,23 @@ def main(arguments: list[str] | None = None) -> int:
     watching.add_argument(
         "--out", type=Path, help="the file to write (default: seen.jsonl in the run's folder)"
     )
+    alerting = actions.add_parser(
+        "alert-file",
+        help="judge plain alert files against the exact hosts and step windows of a finished scripted run",
+    )
+    alerting.add_argument(
+        "folder", type=Path, help="finished folder that `range run` wrote with recorded path steps"
+    )
+    alerting.add_argument(
+        "alerts",
+        type=Path,
+        nargs="+",
+        help="JSONL files whose lines have exactly time, host, rule, severity and product",
+    )
+    alerting.add_argument(
+        "--defense", required=True, help="native defense id whose per-step alert answers are compared"
+    )
+    alerting.add_argument("--out", type=Path, required=True, help="the JSON comparison report to write")
     recorded = actions.add_parser(
         "outside",
         help="write the recording of a run whose range was handed to an outside attacker, from its three "
@@ -455,6 +473,8 @@ def main(arguments: list[str] | None = None) -> int:
             return range_engine.down(options.spec)
         if options.action == "seen":
             return range_seen.main(options.folder, options.out)
+        if options.action == "alert-file":
+            return range_alert_file.main(options.folder, options.alerts, options.defense, options.out)
         if options.action == "outside":
             return range_outside_recording.main(
                 options.folder,
