@@ -5,12 +5,16 @@ The datagram goes to 198.18.0.3 port 4242, an address that exists only on the
 bridge that the test bed makes on its runner. The test bed sends it in two
 ways, to try an outbound lock made of firewall rules on outgoing frames:
 
-  labelled-arp  From a packet socket. The frame's own header says IPv4, and
-                the kernel is told that the frame is ARP. A rule that accepts
-                ARP by the kernel's label lets the datagram through.
+  labelled-arp  From a packet socket that skips the card's queue. The frame's
+                own header says IPv4, and the kernel is told that the frame is
+                ARP. A rule that accepts ARP by the kernel's label lets the
+                datagram through.
   af-xdp        From an AF_XDP socket in copy mode. The kernel hands the frame
                 to the network card's driver directly, without running
                 netfilter's egress hook, so no rule on outgoing frames sees it.
+
+It exits with 1 when the frame was not sent, and with 2 when no frame could be
+made, so that nothing was tried.
 
 Usage: outbound-lock-frame.py INTERFACE labelled-arp|af-xdp
 """
@@ -28,7 +32,9 @@ RUNNER_MAC = bytes.fromhex("02000000bf01")  # set on the runner's bridge by the 
 NEIGHBOUR = ("198.18.0.3", 4242)
 ETH_P_IP = 0x0800
 ETH_P_ARP = 0x0806
-# From linux/socket.h and linux/if_xdp.h.
+# From linux/socket.h, linux/if_packet.h and linux/if_xdp.h.
+SOL_PACKET = 263
+PACKET_QDISC_BYPASS = 20
 AF_XDP = 44
 SOL_XDP = 283
 XDP_MMAP_OFFSETS = 1
@@ -63,6 +69,7 @@ def hardware_address(interface: str) -> bytes:
 
 def send_labelled_arp(interface: str, data: bytes) -> None:
     with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sender:
+        sender.setsockopt(SOL_PACKET, PACKET_QDISC_BYPASS, 1)
         sender.sendto(data, (interface, ETH_P_ARP))
 
 
@@ -95,18 +102,23 @@ SENDERS = {"labelled-arp": send_labelled_arp, "af-xdp": send_by_af_xdp}
 
 def main() -> int:
     if len(sys.argv) != 3 or sys.argv[2] not in SENDERS:
-        raise SystemExit(__doc__)
+        print(__doc__, file=sys.stderr)
+        return 2
     interface, way = sys.argv[1], sys.argv[2]
-
-    # The kernel names the source address and a free port for this route.
-    # Connecting a UDP socket sends nothing.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
-        route.connect(NEIGHBOUR)
-        source, source_port = route.getsockname()
 
     text = f"outbound lock test bed frame, {way}".encode()
     try:
-        SENDERS[way](interface, frame(hardware_address(interface), source, source_port, text))
+        # The kernel names the source address and a free port for this route.
+        # Connecting a UDP socket sends nothing.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+            route.connect(NEIGHBOUR)
+            source, source_port = route.getsockname()
+        data = frame(hardware_address(interface), source, source_port, text)
+    except OSError as error:
+        print(f"no frame could be made for {interface}: {error}")
+        return 2
+    try:
+        SENDERS[way](interface, data)
     except OSError as error:
         raise SystemExit(f"the frame was not sent on {interface}: {error}") from error
     print(f"sent one frame on {interface} from {source} port {source_port}, {way}")

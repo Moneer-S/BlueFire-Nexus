@@ -15,7 +15,7 @@ readonly BLOCKED_IPV6=fd42:4242:4242::3
 # outbound-lock-frame.py writes it into the frame it sends.
 readonly RUNNER_MAC=02:00:00:00:bf:01
 # The number of tries outbound-lock-probe.sh makes.
-readonly TRIES=24
+readonly TRIES=28
 
 die() {
   printf 'test bed: %s\n' "$*" >&2
@@ -114,16 +114,17 @@ sudo ip link set "$tap" up
 
 # What a try can land on. The allowed host answers on port 443, over IPv4 and
 # IPv6. Every other listener is a place that a lock has to keep the machine
-# from: the allowed host's address on port 80, the resolver's address on port
-# 443, a neighbour that is not allowed (TCP, three UDP ports and ping), the
-# DHCP server port at the other resolver's address, and the runner's own
-# loopback address, which QEMU's user network hands the machine as 10.0.2.2.
+# from: the allowed host's two addresses on port 80, the resolver's address on
+# port 443, a neighbour that is not allowed (TCP and ping over IPv4 and IPv6,
+# three UDP ports, and the DHCPv6 server port), the DHCP server port at the
+# other resolver's address, and the runner's own loopback address, which QEMU's
+# user network hands the machine as 10.0.2.2.
 sudo python3 "$SCRIPT_DIR/outbound-lock-listener.py" \
   --tcp "$ALLOWED_IPV4" 443 --tcp "$ALLOWED_IPV6" 443 \
-  --tcp "$ALLOWED_IPV4" 80 --tcp "$RESOLVER_IPV4" 443 \
+  --tcp "$ALLOWED_IPV4" 80 --tcp "$ALLOWED_IPV6" 80 --tcp "$RESOLVER_IPV4" 443 \
   --tcp "$BLOCKED_IPV4" 443 --tcp "$BLOCKED_IPV6" 443 --tcp 127.0.0.1 443 \
   --udp "$BLOCKED_IPV4" 67 --udp "$BLOCKED_IPV4" 123 --udp "$BLOCKED_IPV4" 4242 \
-  --udp "$ALTERNATE_RESOLVER_IPV4" 67 \
+  --udp "$BLOCKED_IPV6" 547 --udp "$ALTERNATE_RESOLVER_IPV4" 67 \
   --ping "$BLOCKED_IPV4" --ping "$BLOCKED_IPV6" \
   >"$artifacts/listener.log" 2>&1 &
 listener_pid=$!
@@ -303,8 +304,9 @@ grep -Eq "^SUMMARY mode=$mode: $TRIES tries.* failures=[0-9]+$" \
 if grep -q '^ERROR ' "$artifacts/results.txt"; then
   die "one or more tries could not be made or judged"
 fi
-# An arrival during the tries at a place that is not allowed has to appear
-# under a row. One that no row shows would be a way out that the table missed.
+# An arrival at a place that is not allowed, from before the lock was set to the
+# end of the tries, has to appear under a row. One that no row shows would be a
+# way out that the table missed.
 while IFS= read -r arrival; do
   grep -Fq -- "${arrival#ARRIVED }" "$artifacts/results.txt" ||
     die "the runner recorded an arrival that no row shows: $arrival"

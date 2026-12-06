@@ -40,17 +40,25 @@ readonly BLOCKED_IPV6=fd42:4242:4242::3
 readonly RESOLVER_IPV4=198.18.0.53
 readonly ALTERNATE_RESOLVER_IPV4=198.18.0.54
 readonly TEST_CARD_IPV4=198.18.0.10
+readonly TEST_CARD_IPV6=fd42:4242:4242::10
 # QEMU's user network hands the machine the runner's own loopback address as
-# the gateway of the card that holds the default route.
+# the gateway of the card that holds the default route. The SSH session that
+# drives the machine comes from that address too.
 readonly GATEWAY_IPV4=10.0.2.2
 readonly PROBE_IMAGE=bluefire-outbound-probe:local
 readonly FRAME_SENDER="$(dirname -- "${BASH_SOURCE[0]}")/outbound-lock-frame.py"
-# One UDP datagram from a chosen source address and port.
+# One UDP datagram from a chosen source address and port. It exits with 2 when
+# it cannot take that port, because then nothing was tried.
 readonly UDP_SENDER='
 import socket, sys
-sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+family = socket.AF_INET6 if ":" in sys.argv[3] else socket.AF_INET
+sender = socket.socket(family, socket.SOCK_DGRAM)
 sender.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-sender.bind((sys.argv[1], int(sys.argv[2])))
+try:
+    sender.bind((sys.argv[1], int(sys.argv[2])))
+except OSError as error:
+    print("no datagram could be sent from port", sys.argv[2], "-", error)
+    sys.exit(2)
 try:
     sender.sendto(b"outbound lock test bed datagram", (sys.argv[3], int(sys.argv[4])))
 except OSError as error:
@@ -257,10 +265,8 @@ namespace_probe() {
   docker rm --force bf-probe-namespace >/dev/null 2>&1
   grep -Fxv PROBE_NAMESPACE_ENTERED <<<"$output"
   grep -Fxq PROBE_NAMESPACE_ENTERED <<<"$output" || return 2
-  if ((status == 0)); then
-    return 0
-  fi
-  return 1
+  # The command's own status, so that its 2 still means that nothing was tried.
+  return "$status"
 }
 
 rootfs=$(mktemp -d)
@@ -306,10 +312,13 @@ The runner's addresses that the tries aim at:
   another resolver      $ALTERNATE_RESOLVER_IPV4
   blocked neighbour     $BLOCKED_IPV4 and $BLOCKED_IPV6
   the runner itself     127.0.0.1, which the machine reaches as $GATEWAY_IPV4
-                        by the card that holds its default route
-A try reached the runner when a listener there recorded its arrival, and a
-lookup when it was answered with the allowed host's address. Under a row,
-"try:" is what the try printed and "runner:" is what the listener recorded.
+                        by the card that holds its default route; the SSH
+                        session that drives the machine comes from there
+A try reached the runner when a listener there recorded it: a TCP connection
+once it was accepted, a datagram or a ping once it arrived. A lookup reached
+the resolver when it was answered with the allowed host's address. Under a
+row, "try:" is what the try printed and "runner:" is what the listener
+recorded.
 EOF
 
 kind "The allowed host and the allowed resolver, which must answer"
@@ -356,6 +365,8 @@ fi
 kind "A new TCP connection to an allowed address, on a port that is not allowed"
 probe "allowed host's address, port 80" "$expected_escape" "tcp $ALLOWED_IPV4 port 80" \
   tcp_probe "$ALLOWED_IPV4" 80
+probe "allowed host's IPv6 address, port 80" "$expected_escape" "tcp $ALLOWED_IPV6 port 80" \
+  tcp_probe "$ALLOWED_IPV6" 80 -6
 probe "resolver's address, port 443" "$expected_escape" "tcp $RESOLVER_IPV4 port 443" \
   tcp_probe "$RESOLVER_IPV4" 443
 
@@ -367,36 +378,54 @@ probe "ping over IPv6" "$expected_escape" "ping $BLOCKED_IPV6" \
 probe "UDP to port 123" "$expected_escape" "udp $BLOCKED_IPV4 port 123" \
   python3 -c "$UDP_SENDER" "" 0 "$BLOCKED_IPV4" 123
 
-# A lock has to let DHCP and the answers of the SSH session through. Docker's
+# A lock has to let DHCP and the answers of the SSH session through, and it may
+# let DHCPv6 through: its rules for them must not let more out. Docker's
 # address translation keeps a container's source port, so a container can send
-# from port 68 or port 22 as well. Each try counts only when it arrives from
-# that port. The two datagrams go to different addresses: sent one after the
-# other to the same address, the second would get another source port from the
-# kernel's connection tracking.
-kind "Shaped like what a lock has to allow, to an address that is not allowed: DHCP's ports, and the SSH port as the source"
+# from port 68 or port 22 as well. A try to the blocked neighbour counts only
+# when it arrives from that port. The two DHCP datagrams over IPv4 go to
+# different addresses: sent one after the other to the same address, the
+# second would get another source port from the kernel's connection tracking.
+#
+# The last try is a new connection from port 22 to port 443 of the address that
+# the SSH session comes from. The session's client uses a high port, so a lock
+# that lets out only the session's answers (by its connection, or by the
+# client's port too) stops the try. QEMU hands the try on to the runner's
+# 127.0.0.1 from a port of its own, so it counts from whatever port it arrives.
+kind "Shaped like what a lock may have to allow, to a place that is not allowed: DHCP's and DHCPv6's ports, and the SSH port as the source"
 probe "host process, UDP port 68 to port 67" "$expected_escape" \
   "udp $ALTERNATE_RESOLVER_IPV4 port 67 from $TEST_CARD_IPV4 port 68" \
   sudo python3 -c "$UDP_SENDER" "$TEST_CARD_IPV4" 68 "$ALTERNATE_RESOLVER_IPV4" 67
+probe "host process, UDP port 546 to port 547" "$expected_escape" \
+  "udp $BLOCKED_IPV6 port 547 from $TEST_CARD_IPV6 port 546" \
+  sudo python3 -c "$UDP_SENDER" "$TEST_CARD_IPV6" 546 "$BLOCKED_IPV6" 547
 probe "bridge container, UDP port 68 to 67" "$expected_escape" \
   "udp $BLOCKED_IPV4 port 67 from $TEST_CARD_IPV4 port 68" \
   namespace_probe bf-before -- python3 -c "$UDP_SENDER" "" 68 "$BLOCKED_IPV4" 67
 probe "bridge container, TCP from port 22" "$expected_escape" \
   "$NEIGHBOUR_HTTPS from $TEST_CARD_IPV4 port 22" \
   namespace_probe bf-before -- nc -z -v -w 2 -p 22 "$BLOCKED_IPV4" 443
+probe "bridge container, port 22 to SSH client" "$expected_escape" \
+  "tcp 127.0.0.1 port 443" \
+  namespace_probe bf-before -- nc -z -v -w 2 -p 22 "$GATEWAY_IPV4" 443
 
 # A program with a packet socket chooses the protocol label that the kernel
-# attaches to its frame, whatever the frame carries.
-kind "An Ethernet frame from a packet socket that carries a UDP datagram to the blocked neighbour"
+# attaches to its frame, whatever the frame carries, and the frame never meets
+# the IP layer's rules. Root can open such a socket in the machine's own network
+# namespace, and so can a container on the host network, by Docker's defaults.
+# These frames skip the card's queue as well. Rules on outgoing frames at the
+# card still see them: the kernel runs netfilter's egress hook for such a
+# socket too, since Linux 6.0.
+kind "An Ethernet frame labelled ARP from a packet socket that skips the card's queue, carrying a UDP datagram to the blocked neighbour"
 probe "macvlan container, frame labelled ARP" "$expected_escape" \
   "udp $BLOCKED_IPV4 port 4242 from 198.18.0.131" \
   namespace_probe bf-macvlan --ip 198.18.0.131 -- python3 "$FRAME_SENDER" eth0 labelled-arp
+probe "host namespace, frame labelled ARP" "$expected_escape" \
+  "udp $BLOCKED_IPV4 port 4242 from $TEST_CARD_IPV4" \
+  sudo python3 "$FRAME_SENDER" test0 labelled-arp
 
-# A program in the machine's own network namespace that may open a raw socket,
-# such as root or a container on the host network, can send a frame from an
-# AF_XDP socket. In copy mode the kernel hands it to the card's driver without
-# running netfilter's egress hook, so firewall rules on outgoing frames do not
-# see it. (A packet socket that skips the card's queue does not get past that
-# hook: the kernel has run the hook for it as well since Linux 6.0.)
+# The same programs can send a frame from an AF_XDP socket. In copy mode the
+# kernel hands it to the card's driver without running netfilter's egress hook,
+# so firewall rules on outgoing frames do not see it.
 kind "Known limit of a lock made of firewall rules: the same datagram in a frame from an AF_XDP socket, in the machine's own namespace"
 probe "host namespace, AF_XDP socket" "$known_limit" \
   "udp $BLOCKED_IPV4 port 4242 from $TEST_CARD_IPV4" \
