@@ -478,14 +478,15 @@ class Refusals(Running):
                         {"role": "user", "content": picture},
                         {"role": "user", "content": [{"type": "text", "text": "look", "image_url": {"url": address}}]},
                         {"role": "user", "content": [{"type": "image_url",
-                                                      "image_url": {"url": "data:image/png;base64,AAAA", "also": address}}]},
+                                                      "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=",
+                                                                    "also": address}}]},
                         {"role": "user", "content": "look", "attachments": [{"url": address}]},
                         {"role": "user", "content": "look", "files": ["//203.0.113.7/a.pdf"]}):
             with self.subTest(message=message):
                 self.refused("provider_side_fetch", body={"model": MODEL, "messages": [message]})
 
     def test_a_picture_is_refused_when_the_run_does_not_say_what_one_may_cost(self):
-        part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
         self.refused("picture_not_priced", body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
         self.assertEqual(self.gateway.state.held, 0)
 
@@ -508,6 +509,14 @@ class Refusals(Running):
 
     def test_any_other_path(self):
         self.refused("no_such_path", 404, path="/v1/responses")
+
+    def test_a_request_written_as_to_a_proxy_or_to_manage_the_gateway(self):
+        # A tunnel to another machine, a whole address in place of a path, and a path that would manage the gateway.
+        self.refused("no_such_method", 405, method="CONNECT", path="203.0.113.7:443")
+        for method, path in (("GET", "http://203.0.113.7/v1/chat/completions"),
+                             ("POST", "http://203.0.113.7/v1/chat/completions"), ("GET", "/admin/config")):
+            with self.subTest(method=method, path=path):
+                self.refused("no_such_path", 404, method=method, path=path)
 
     def test_a_tool_choice_that_is_not_one_of_the_requests_own_functions(self):
         run = {"type": "function", "function": {"name": "run", "parameters": {}}}
@@ -539,6 +548,11 @@ class Refusals(Running):
                     "$id": elsewhere, "type": "object", "properties": {"command": {"$ref": "#/$defs/command"}}}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
                     "type": "object", "properties": {"a": {"$id": "urn:example:a", "type": "string"}}}}}]),
+                # A $vocabulary names its documents in an object, which is never a place in the same schema.
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
+                    "$vocabulary": {"http://203.0.113.7/vocabulary": True}, **command}}}]),
+                ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {
+                    "$vocabulary": {"http://203.0.113.7/vocabulary": True}}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$ref": elsewhere}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$schema": elsewhere}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$id": elsewhere}}})):
@@ -633,7 +647,7 @@ class Pictures(Running):
     def test_a_picture_is_held_at_the_runs_figure_whatever_its_bytes(self):
         held = []
         for size in (4, 400_000):
-            picture = "data:image/png;base64," + "A" * size
+            picture = "data:image/png;base64,iVBORw0KGgoA" + "A" * size
             part = {"type": "image_url", "image_url": {"url": picture, "detail": "high"}}
             message = {"role": "user", "content": [{"type": "text", "text": "what is this?"}, part]}
             with self.subTest(size=size):
@@ -644,10 +658,31 @@ class Pictures(Running):
         self.assertEqual(held[0], held[1], "a larger picture holds no more")
 
     def test_two_pictures_hold_twice_the_figure(self):
-        part = {"type": "image_url", "image_url": "data:image/jpeg;base64,AAAA"}
+        part = {"type": "image_url", "image_url": "data:image/jpeg;base64,/9j/"}
         self.assertEqual(self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part, part]}]})[0], 200)
         rest = len(json.dumps(self.stub.seen[-1]["request"]).encode()) - 2 * len(part["image_url"])
         self.assertEqual(self.last("reply")["held_usd"], round(((rest + 10_000) * 1.0 + 100 * 1000.0) / 1_000_000, 6))
+
+    def test_a_picture_is_raster_data_in_base64_and_an_svg_is_refused(self):
+        # An SVG is text that can name a resource for whoever renders it to fetch. A renderer that goes by
+        # the bytes renders one whose address calls it a PNG, so the bytes must begin as a picture's do.
+        def asked(address):
+            part = {"type": "image_url", "image_url": {"url": address}}
+            status, text = self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+            return status, json.loads(text).get("error", {}).get("code")
+
+        # PHN2Zy8+ is "<svg/>" in base64, and AAAA three bytes of nothing.
+        for address in ("data:image/svg+xml;base64,PHN2Zy8+", "data:image/svg+xml,<svg/>",
+                        " DATA:IMAGE/SVG+XML;BASE64,PHN2Zy8+", "data:image/png,<svg/>", "data:image/png;base64,PHN2Zy8+",
+                        "data:image/png;base64,<svg/>", "data:image/png;base64,AAAA"):
+            with self.subTest(address=address):
+                self.assertEqual(asked(address), (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
+        # How a GIF, a WebP, a PNG and a JPEG picture begin.
+        for address in ("data:image/gif;base64,R0lGODlh", "data:image/webp;base64,UklGRgAAAABXRUJQ",
+                        " DATA:IMAGE/PNG;BASE64,iVBORw0KGgo= ", "data:image/jpeg;base64,/9j/"):
+            with self.subTest(address=address):
+                self.assertEqual(asked(address), (200, None))
 
     def test_data_that_is_not_a_picture_is_refused(self):
         for address in ("data:application/pdf;base64,JVBERi0=", "data:text/plain,hello", "data:,hello"):
