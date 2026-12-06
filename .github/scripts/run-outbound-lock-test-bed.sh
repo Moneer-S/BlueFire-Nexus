@@ -21,7 +21,6 @@ usage() {
   cat <<'EOF'
 Usage: run-outbound-lock-test-bed.sh --mode open|locked --artifacts DIR
        [--lock-script FILE] [--lock-argument WORD] [--enforce true|false]
-       [--expect-old-failure]
 EOF
 }
 
@@ -30,7 +29,6 @@ artifacts=
 lock_script=
 lock_argument=
 enforce=true
-expect_old_failure=false
 while (($#)); do
   case "$1" in
     --mode) mode=${2:-}; shift 2 ;;
@@ -38,7 +36,6 @@ while (($#)); do
     --lock-script) lock_script=${2:-}; shift 2 ;;
     --lock-argument) lock_argument=${2:-}; shift 2 ;;
     --enforce) enforce=${2:-}; shift 2 ;;
-    --expect-old-failure) expect_old_failure=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -196,10 +193,14 @@ qemu-system-x86_64 \
   >"$artifacts/qemu.log" 2>&1 &
 qemu_pid=$!
 
+# A lock that cuts off the session that set it ends that session within two
+# minutes, so the job fails there and does not wait for its time limit.
 common_ssh_options=(
   -i "$work/id_ed25519"
   -o BatchMode=yes
   -o ConnectTimeout=5
+  -o ServerAliveInterval=15
+  -o ServerAliveCountMax=8
   -o StrictHostKeyChecking=no
   -o UserKnownHostsFile="$work/known_hosts"
   -o LogLevel=ERROR
@@ -220,8 +221,8 @@ done
 [[ $ready == true ]] || die "the Ubuntu VM did not accept SSH within ten minutes"
 ssh_guest sudo cloud-init status --wait
 
-# Docker and nftables are installed directly in the fresh guest. This does not
-# use the repository's host setup script.
+# Docker and nftables are installed directly in the fresh guest, not by the
+# install step of the repository's setup script.
 ssh_guest sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq
 ssh_guest sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
   --no-install-recommends busybox-static dnsutils docker.io netcat-openbsd nftables
@@ -255,10 +256,5 @@ fi
 if [[ $mode == open ]]; then
   grep -Fqx 'SUMMARY total=12 failures=0 mode=open' "$artifacts/results.txt" ||
     die "the open control did not reach every runner listener"
-fi
-if [[ $expect_old_failure == true ]]; then
-  grep -Eq '^FAIL +(macvlan|route over br-\* interface) +escaped to the runner listener$' \
-    "$artifacts/results.txt" ||
-    die "the old lock did not expose either known external route"
 fi
 ((probe_status == 0)) || exit "$probe_status"

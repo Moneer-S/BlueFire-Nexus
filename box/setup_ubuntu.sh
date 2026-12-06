@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+readonly LOCK_TABLE=bluefire_lock
 
 die() {
   printf 'setup: %s\n' "$*" >&2
@@ -13,8 +14,27 @@ usage() {
   cat <<'EOF'
 Usage:
   box/setup_ubuntu.sh install
+  box/setup_ubuntu.sh lock HOST RESOLVER
+  box/setup_ubuntu.sh locked HOST RESOLVER
 
 install prepares a fresh Ubuntu 24.04 machine for box/against_range.py.
+
+lock is for a machine that is rented for one run and destroyed after it, and
+it is the last of three steps there: install, then
+`python3 box/against_range.py --prepare-only` while the machine can still
+fetch, then lock. From then on the machine's network cards let out TCP to
+port 443 of HOST, at the IPv4 addresses that RESOLVER gave for its name,
+lookups to RESOLVER, ARP, the DHCP client's broadcasts and the answers of the
+SSH session that ran this command. Every other frame is dropped. Run it as
+the user who logged in, not through sudo. It ends with 0 only if HOST and
+RESOLVER still answer under the lock and two public addresses, which answered
+before it, no longer do. Otherwise it leaves no lock set. A restart of the
+machine clears the lock, and so does
+`sudo nft delete table netdev bluefire_lock`.
+
+locked makes the tries that lock ends with, prints the rules, and does
+nothing else. It ends with 0 only if the rules are loaded, HOST and RESOLVER
+answer and the two public addresses do not.
 EOF
 }
 
@@ -119,11 +139,171 @@ PY
   printf 'LAB=%s\nWORK=%s\n' "$lab" "$work"
 }
 
+# The IPv4 addresses that a resolver gives for a name, one a line. This script asks the
+# resolver itself, over TCP, so the answer is that resolver's own and comes whole.
+addresses_of() {
+  python3 - "$1" "$2" <<'PY'
+import socket
+import struct
+import sys
+
+host, resolver = sys.argv[1], sys.argv[2]
+labels = b"".join(bytes([len(label)]) + label for label in host.encode("ascii").split(b"."))
+question = struct.pack(">6H", 1, 0x0100, 1, 0, 0, 0) + labels + struct.pack(">BHH", 0, 1, 1)
+with socket.create_connection((resolver, 53), 5) as lookup:
+    lookup.sendall(struct.pack(">H", len(question)) + question)
+    reader = lookup.makefile("rb")
+    reply = reader.read(struct.unpack(">H", reader.read(2))[0])
+
+
+def after_name(at):
+    while 0 < reply[at] < 192:
+        at += 1 + reply[at]
+    return at + (2 if reply[at] else 1)
+
+
+at = after_name(12) + 4
+for _ in range(struct.unpack(">H", reply[6:8])[0]):
+    at = after_name(at)
+    kind, _, _, length = struct.unpack(">HHIH", reply[at:at + 10])
+    if kind == 1 and length == 4:
+        print(socket.inet_ntoa(reply[at + 10:at + 14]))
+    at += 10 + length
+PY
+}
+
+# try ADDRESS PORT WHAT NAME: one line that says what a TCP connection to ADDRESS and PORT
+# came to within 5 seconds, and success only if that is WHAT it had to come to. A refusal
+# means that the other end was reached, so it is neither "answered" nor "no answer".
+try() {
+  local came
+  came=$(python3 - "$1" "$2" <<'PY'
+import socket
+import sys
+
+try:
+    socket.create_connection((sys.argv[1], int(sys.argv[2])), 5).close()
+    print("answered")
+except ConnectionRefusedError:
+    print("refused")
+except OSError as error:
+    print(f"no answer ({error})")
+PY
+  ) || true
+  printf '  %s, %s port %s: %s\n' "$4" "$1" "$2" "${came:-could not be tried}"
+  [[ $came == "$3"* ]]
+}
+
+# tries WHAT RESOLVER ADDRESS...: the tries that show a lock. Each ADDRESS of the host and
+# the resolver must answer. WHAT is what a public address and another public resolver must
+# come to: "answered" before the lock and "no answer" under it. Their silence under the lock
+# shows something only because they answered without it.
+tries() {
+  local public=$1 resolver=$2 other=9.9.9.9 failed=0 address
+  shift 2
+  [[ $resolver != "$other" ]] || other=8.8.8.8
+  for address; do try "$address" 443 answered "The allowed host" || failed=1; done
+  try "$resolver" 53 answered "The resolver" || failed=1
+  try 1.1.1.1 443 "$public" "A public address" || failed=1
+  try "$other" 53 "$public" "Another resolver" || failed=1
+  return "$failed"
+}
+
+# The tries under a lock, at the addresses this machine has for the host, and then the rules
+# as the kernel holds them, each with the frames it has counted.
+locked_machine() {
+  local host=$1 resolver=$2 failed=0
+  local -a addresses
+  mapfile -t addresses < <(getent ahostsv4 "$host" | cut -d' ' -f1 | sort -u)
+  ((${#addresses[@]})) || { echo "  The allowed host: this machine has no IPv4 address for $host"; failed=1; }
+  tries "no answer" "$resolver" "${addresses[@]}" || failed=1
+  sudo nft list table netdev "$LOCK_TABLE" || failed=1
+  return "$failed"
+}
+
+lock_machine() {
+  require_ubuntu_2404
+  require_ordinary_user
+
+  local host=$1 resolver=$2 card session=""
+  local ipv4='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+  local -a cards=() addresses=() ssh=()
+  [[ $host =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || die "HOST must be a host name"
+  [[ $resolver =~ $ipv4 ]] || die "RESOLVER must be an IPv4 address: the lock lets no IPv6 out"
+
+  # The network cards are the devices that hardware backs. A frame from any other device (a
+  # bridge, a tunnel, a container's port, a macvlan child) leaves the machine through one.
+  for card in /sys/class/net/*/device; do
+    if [[ -e $card ]]; then
+      card=${card%/device}
+      cards+=("\"${card##*/}\"")
+    fi
+  done
+  ((${#cards[@]})) || die "found no network card"
+
+  # sudo would hide the session, which is why this runs as the user who logged in.
+  read -r -a ssh <<<"${SSH_CONNECTION:-}"
+  if ((${#ssh[@]})); then
+    [[ ${ssh[0]} =~ $ipv4 && ${ssh[3]:-} =~ ^[0-9]+$ ]] ||
+      die "this SSH session came in over IPv6, which the lock drops: log in over IPv4 and run this again"
+    session="ip daddr ${ssh[0]} tcp sport ${ssh[3]} counter accept comment \"answers of the SSH session that set the lock\""
+  fi
+
+  # A lock that an earlier run of this step set comes off first: the tries before the new one
+  # are made with nothing in the way.
+  sudo nft destroy table netdev "$LOCK_TABLE" || die "nft could not take an earlier lock off"
+  mapfile -t addresses < <(addresses_of "$host" "$resolver")
+  ((${#addresses[@]})) || die "$resolver gave no IPv4 address for $host: the lock is not set"
+  echo "Before the lock:"
+  tries answered "$resolver" "${addresses[@]}" ||
+    die "every one of these must answer before the lock, or the tries under it show nothing: the lock is not set"
+
+  # The name stays with the addresses that the lock lets out.
+  sudo sed -i "/ # $LOCK_TABLE\$/d" /etc/hosts
+  printf '%s\n' "${addresses[@]/%/ $host # $LOCK_TABLE}" | sudo tee -a /etc/hosts >/dev/null
+
+  # One chain where frames leave each card, in a table that nothing else writes to. It keeps
+  # no state: every frame is judged by its own addresses and ports.
+  sudo nft -f - <<EOF || die "nft did not load the rules: the lock is not set"
+table netdev $LOCK_TABLE {
+  chain out {
+    type filter hook egress devices = { $(IFS=,; echo "${cards[*]}") } priority 0; policy drop;
+$(printf '    ip daddr %s tcp dport 443 counter accept comment "the allowed host"\n' "${addresses[@]}")
+    ip daddr $resolver udp dport 53 counter accept comment "the resolver"
+    ip daddr $resolver tcp dport 53 counter accept comment "the resolver"
+    $session
+    arp htype 1 arp ptype 0x0800 arp hlen 6 arp plen 4 arp operation { request, reply } counter accept comment "ARP"
+    ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter accept comment "the DHCP client's broadcasts"
+    counter drop comment "everything else"
+  }
+}
+EOF
+
+  # With the machine's neighbours forgotten, the tries also show that ARP passes.
+  sudo ip neigh flush all >/dev/null || true
+  echo "Under the lock:"
+  if ! locked_machine "$host" "$resolver"; then
+    sudo nft destroy table netdev "$LOCK_TABLE" ||
+      die "the lock did not hold, and nft could not take it off again"
+    die "the lock did not hold, and it has been taken off again"
+  fi
+  echo "The lock holds."
+}
+
 command=${1:-}
 case "$command" in
   install)
     (($# == 1)) || { usage >&2; exit 2; }
     install_machine
+    ;;
+  lock)
+    (($# == 3)) || { usage >&2; exit 2; }
+    lock_machine "$2" "$3"
+    ;;
+  locked)
+    (($# == 3)) || { usage >&2; exit 2; }
+    locked_machine "$2" "$3" || die "this machine is not locked"
+    echo "The lock holds."
     ;;
   -h|--help|help)
     usage

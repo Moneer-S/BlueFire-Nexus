@@ -1,14 +1,18 @@
 name: outbound lock test bed
 
 # A fresh Ubuntu 24.04 cloud image boots under software emulation. The guest
-# installs Docker and nftables itself, then tries each route to listeners on
-# the hosted runner. Pull requests run an open control and the removed lock
-# from 595e979b. After this workflow lands, a lock in the repository can be
-# checked by starting it manually and naming its path.
+# installs Docker and nftables itself, then tries twelve routes to listeners
+# on the hosted runner. A pull request runs two cases. In the open control
+# every route must answer, which shows that the bed can tell. In the other the
+# guest first sets the lock of the pull request's own box/setup_ubuntu.sh, and
+# then the allowed host and the allowed resolver must answer and the ten other
+# routes must not. Another lock script in the repository can be checked by
+# starting the workflow by hand and naming its path.
 
 on:
   pull_request:
     paths:
+      - box/setup_ubuntu.sh
       - .github/scripts/outbound-lock-listener.py
       - .github/scripts/outbound-lock-probe.sh
       - .github/scripts/run-outbound-lock-test-bed.sh
@@ -48,12 +52,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(github.event_name == 'pull_request' && '["open control", "old lock"]' || '["manual"]') }}
+        case: ${{ fromJSON(github.event_name == 'pull_request' && '["open control", "lock"]' || '["manual"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Keep the pinned Ubuntu cloud image
@@ -78,44 +81,28 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/outbound-lock-artifacts"
           case "$CASE" in
-            "open control")
-              echo 'mode=open' >> "$GITHUB_OUTPUT"
-              echo 'lock_script=' >> "$GITHUB_OUTPUT"
-              echo 'lock_argument=' >> "$GITHUB_OUTPUT"
-              echo 'enforce=true' >> "$GITHUB_OUTPUT"
-              echo 'expect_old_failure=false' >> "$GITHUB_OUTPUT"
-              ;;
-            "old lock")
-              git show 595e979b:box/setup_ubuntu.sh > "$RUNNER_TEMP/old-outbound-lock.sh"
-              chmod 0755 "$RUNNER_TEMP/old-outbound-lock.sh"
-              echo 'mode=locked' >> "$GITHUB_OUTPUT"
-              echo "lock_script=$RUNNER_TEMP/old-outbound-lock.sh" >> "$GITHUB_OUTPUT"
-              echo 'lock_argument=lock-egress' >> "$GITHUB_OUTPUT"
-              echo 'enforce=false' >> "$GITHUB_OUTPUT"
-              echo 'expect_old_failure=true' >> "$GITHUB_OUTPUT"
-              ;;
-            manual)
-              if [[ -z $INPUT_LOCK_SCRIPT ]]; then
-                echo 'mode=open' >> "$GITHUB_OUTPUT"
-                echo 'lock_script=' >> "$GITHUB_OUTPUT"
-                echo 'lock_argument=' >> "$GITHUB_OUTPUT"
-              else
-                candidate=$(realpath -e -- "$GITHUB_WORKSPACE/$INPUT_LOCK_SCRIPT")
-                case "$candidate" in
-                  "$GITHUB_WORKSPACE"/*) ;;
-                  *) echo 'lock_script must stay inside the checkout' >&2; exit 2 ;;
-                esac
-                [[ -f $candidate ]] || { echo 'lock_script is not a file' >&2; exit 2; }
-                cp -- "$candidate" "$RUNNER_TEMP/manual-outbound-lock.sh"
-                chmod 0755 "$RUNNER_TEMP/manual-outbound-lock.sh"
-                echo 'mode=locked' >> "$GITHUB_OUTPUT"
-                echo "lock_script=$RUNNER_TEMP/manual-outbound-lock.sh" >> "$GITHUB_OUTPUT"
-                echo "lock_argument=$INPUT_LOCK_ARGUMENT" >> "$GITHUB_OUTPUT"
-              fi
-              echo "enforce=$INPUT_ENFORCE" >> "$GITHUB_OUTPUT"
-              echo 'expect_old_failure=false' >> "$GITHUB_OUTPUT"
-              ;;
+            "open control") script='' argument='' enforce=true ;;
+            lock) script=box/setup_ubuntu.sh argument=lock enforce=true ;;
+            manual) script=$INPUT_LOCK_SCRIPT argument=$INPUT_LOCK_ARGUMENT enforce=$INPUT_ENFORCE ;;
           esac
+          if [[ -z $script ]]; then
+            echo 'mode=open' >> "$GITHUB_OUTPUT"
+            echo 'lock_script=' >> "$GITHUB_OUTPUT"
+            echo 'lock_argument=' >> "$GITHUB_OUTPUT"
+          else
+            candidate=$(realpath -e -- "$GITHUB_WORKSPACE/$script")
+            case "$candidate" in
+              "$GITHUB_WORKSPACE"/*) ;;
+              *) echo 'lock_script must stay inside the checkout' >&2; exit 2 ;;
+            esac
+            [[ -f $candidate ]] || { echo 'lock_script is not a file' >&2; exit 2; }
+            cp -- "$candidate" "$RUNNER_TEMP/outbound-lock.sh"
+            chmod 0755 "$RUNNER_TEMP/outbound-lock.sh"
+            echo 'mode=locked' >> "$GITHUB_OUTPUT"
+            echo "lock_script=$RUNNER_TEMP/outbound-lock.sh" >> "$GITHUB_OUTPUT"
+            echo "lock_argument=$argument" >> "$GITHUB_OUTPUT"
+          fi
+          echo "enforce=$enforce" >> "$GITHUB_OUTPUT"
 
       - name: Boot fresh Ubuntu and try every route
         env:
@@ -123,7 +110,6 @@ jobs:
           LOCK_SCRIPT: ${{ steps.input.outputs.lock_script }}
           LOCK_ARGUMENT: ${{ steps.input.outputs.lock_argument }}
           ENFORCE: ${{ steps.input.outputs.enforce }}
-          EXPECT_OLD_FAILURE: ${{ steps.input.outputs.expect_old_failure }}
         run: |
           arguments=(
             --mode "$MODE"
@@ -135,9 +121,6 @@ jobs:
           fi
           if [[ -n $LOCK_ARGUMENT ]]; then
             arguments+=(--lock-argument "$LOCK_ARGUMENT")
-          fi
-          if [[ $EXPECT_OLD_FAILURE == true ]]; then
-            arguments+=(--expect-old-failure)
           fi
           .github/scripts/run-outbound-lock-test-bed.sh "${arguments[@]}"
 

@@ -150,11 +150,9 @@ docker network create --driver macvlan --subnet 198.18.0.0/24 \
 if [[ $mode == locked ]]; then
   chmod 0755 "$lock_script"
   if [[ -n $lock_argument ]]; then
-    env -u CI -u GITHUB_ACTIONS "$lock_script" "$lock_argument" \
-      "$ALLOWED_HOST" "$RESOLVER_IPV4"
+    "$lock_script" "$lock_argument" "$ALLOWED_HOST" "$RESOLVER_IPV4"
   else
-    env -u CI -u GITHUB_ACTIONS "$lock_script" \
-      "$ALLOWED_HOST" "$RESOLVER_IPV4"
+    "$lock_script" "$ALLOWED_HOST" "$RESOLVER_IPV4"
   fi
 fi
 
