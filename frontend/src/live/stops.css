@@ -58,9 +58,25 @@
   padding-top: 2px;
 }
 
-/* With no track, the detail has the room of two lines: a long defense's name never cuts its count. The room of the
-   second line is kept also for a detail of one line, so choosing another defense never moves the map. */
-.lv-race.is-unverified .lv-path-detail {
+.lv-unverified {
+  flex: none;
+  font-size: var(--lv-xs);
+  color: var(--lv-muted);
+  white-space: nowrap;
+}
+
+/* A run nobody scripted, with no track: the note stands in the track's place, over the outcome, and the lines under it
+   keep the whole width. Its detail, a defense's counts, has the room of two lines: a long defense's name never cuts its
+   count. The room of the second line is kept also for a detail of one line, so choosing another defense never moves
+   the map. */
+.lv.has-actions .lv-unverified {
+  margin: 2px 0 6px;
+  overflow: hidden;
+  line-height: 18px;
+  text-overflow: ellipsis;
+}
+
+.lv.has-actions .lv-race.is-unverified .lv-path-detail {
   display: -webkit-box;
   min-height: 36px;
   line-height: 18px;
@@ -68,17 +84,6 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
-}
-
-/* In the track's place, over the outcome: the lines under it keep the whole width. */
-.lv-unverified {
-  margin: 2px 0 6px;
-  overflow: hidden;
-  font-size: var(--lv-xs);
-  line-height: 18px;
-  color: var(--lv-muted);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .lv-unverified b {

@@ -338,11 +338,12 @@ describe("the rail of the run's stages", () => {
     unmount();
   });
 
-  it("counts a run of a thousand actions with its thousands marked, in the counter and over the stages", () => {
+  it("counts a run of a thousand actions with its thousands marked, in the counter, over the stages and on the transport", () => {
     const { container, unmount } = open(longRun(1_000), { step: "a1000", at: 0.2, paused: true });
     const rail = within(container).getByRole("complementary", { name: "The run in stages" });
     expect(text(rail, ".lv-ar-counter .lv-race-value")).toBe("1,000of 1,000 actions");
     expect(text(rail, ".lv-ar-head span")).toBe("1,000 actions: 800 reached the range, 200 reached nothing");
+    expect(text(container, ".lv-stepno b")).toMatch(/ of 1,000$/);
     unmount();
   });
 });

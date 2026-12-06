@@ -125,9 +125,10 @@
 .lv-sstage .lv-smark.is-running { --lv-mark: rgba(238, 247, 255, 0.75); }
 
 /* A run of more steps than the strip can mark one by one: each stage's part shows how many of its steps got each
-   verdict, a block for each verdict as wide as its share. A verdict that any step got keeps a width that can be seen. */
+   verdict, a block for each verdict as wide as its share. A verdict that any step got keeps a width that can be seen,
+   and a stage's part keeps the room of all its blocks (`--lv-blocks`), so none is cut away in a short stage. */
 .lv-sstrip.is-shares .lv-sstage {
-  min-width: 3px;
+  min-width: max(3px, calc(var(--lv-blocks, 1) * 2px));
 }
 
 .lv-sstrip.is-shares .lv-smark.lv-smark {

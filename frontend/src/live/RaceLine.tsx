@@ -343,9 +343,15 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
   const goalShown = goalReal !== null && goalReached(frame, facts, reached);
   const startLabel = !(alertShown && !places.startClearOfAlert) && !(goalShown && !places.startClearOfGoal);
 
-  // A recording whose times were not shown to be on one clock has no race: the counter, that the time is unverified in
-  // the track's place, then the outcome and who alerted, each with the whole width, so the note never cuts the count.
+  // A recording whose times were not shown to be on one clock has no race: the counter, the outcome, who alerted, and that
+  // the time is unverified. For an attacker nobody scripted, whose detail is a defense's counts, the note stands in the
+  // track's place over the outcome, so that each has the whole width and the note never cuts the count.
   if (unverified && path) {
+    const unverifiedWords = (
+      <>
+        <b>Time unverified</b> no time to the first alert or to the goal is given
+      </>
+    );
     return (
       <section className="lv-race is-path is-unverified" aria-label="The race">
         <div className="lv-race-side">
@@ -359,14 +365,21 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
           </span>
         </div>
         <div className="lv-race-body">
-          <p className="lv-unverified" title={TIME_UNVERIFIED_WORDS}>
-            <b>Time unverified</b> no time to the first alert or to the goal is given
-          </p>
+          {who === undefined ? null : (
+            <p className="lv-unverified" title={TIME_UNVERIFIED_WORDS}>
+              {unverifiedWords}
+            </p>
+          )}
           <PathOutcome recording={recording} said={path} />
           <div className="lv-race-notes">
             <span className="lv-path-detail" title={path.detail}>
               {path.detail}
             </span>
+            {who === undefined ? (
+              <span className="lv-unverified" title={TIME_UNVERIFIED_WORDS}>
+                {unverifiedWords}
+              </span>
+            ) : null}
           </div>
         </div>
       </section>

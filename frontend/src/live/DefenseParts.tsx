@@ -9,6 +9,7 @@ import { capital, count, elapsed, plural, unitWord } from "./format";
 import { TIME_UNVERIFIED_WORDS, timeUnverified } from "./stops";
 import { isActionRun, judgedWords, stagesOfRun, verdictShares } from "./actions";
 import type { StageActions } from "./actions";
+import type { StyleVars } from "./motion";
 
 /**
  * Whether an attack path's attacker reached its goal, as the head of the view
@@ -82,16 +83,20 @@ function StepStrip({ recording, tally, stages }: { recording: Recording; tally: 
   const widest = recording.steps.length * MARK_ROOM + Math.max(0, stages.length - 1) * STAGE_GAP;
   return (
     <span className={`lv-sstrip${shares ? " is-shares" : ""}`} aria-label={shares ? `${tally.name}, how many ${unit}s of each stage got each verdict` : `${tally.name}, every ${unit}`} style={shares ? undefined : { maxWidth: `${widest}px` }}>
-      {stages.map((run) => (
-        <span key={run.stage?.id ?? run.index} className="lv-sstage" style={{ flexGrow: run.steps.length }}>
-          {shares
-            ? verdictShares(tally.steps, run.steps).map((share) => {
-                const said = `${run.stage ? `${run.stage.title}: ` : ""}${count(share.count)} of ${plural(run.steps.length, unit)} ${outcomeWords(share.verdict)}`;
-                return <i key={String(share.verdict)} className={`lv-smark ${markClass(share.verdict)}`} role="img" aria-label={said} title={said} style={{ flexGrow: share.count }} />;
-              })
-            : run.steps.map((at) => <StepMark key={at} outcome={tally.steps[at] ?? null} label={`${capital(unit)} ${at + 1}${run.stage ? `, ${run.stage.title}` : ""}`} />)}
-        </span>
-      ))}
+      {stages.map((run) => {
+        const blocks = shares ? verdictShares(tally.steps, run.steps) : [];
+        // A stage's part keeps the room of all its blocks (defenses.css), so none is cut away in a short stage.
+        return (
+          <span key={run.stage?.id ?? run.index} className="lv-sstage" style={{ flexGrow: run.steps.length, "--lv-blocks": blocks.length } as StyleVars}>
+            {shares
+              ? blocks.map((share) => {
+                  const said = `${run.stage ? `${run.stage.title}: ` : ""}${count(share.count)} of ${plural(run.steps.length, unit)} ${outcomeWords(share.verdict)}`;
+                  return <i key={String(share.verdict)} className={`lv-smark ${markClass(share.verdict)}`} role="img" aria-label={said} title={said} style={{ flexGrow: share.count }} />;
+                })
+              : run.steps.map((at) => <StepMark key={at} outcome={tally.steps[at] ?? null} label={`${capital(unit)} ${at + 1}${run.stage ? `, ${run.stage.title}` : ""}`} />)}
+          </span>
+        );
+      })}
     </span>
   );
 }

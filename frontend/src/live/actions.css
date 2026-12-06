@@ -977,11 +977,19 @@
     white-space: normal;
   }
 
-  /* Where the attacker was stopped and who alerted are said whole, on as many lines as they need. */
+  /* Where the attacker was stopped and who alerted are said whole, on as many lines as they need, and so is the note
+     that the times are unverified. */
   .lv.has-actions.lv--watch .lv-path-where,
-  .lv.has-actions.lv--watch .lv-path-detail {
+  .lv.has-actions.lv--watch .lv-path-detail,
+  .lv.has-actions.lv--watch .lv-unverified {
     overflow: visible;
     white-space: normal;
+  }
+
+  .lv.has-actions.lv--watch .lv-race.is-unverified .lv-path-detail {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
   }
 
   .lv.has-actions.lv--watch .lv-race-notes {

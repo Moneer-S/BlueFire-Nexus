@@ -254,8 +254,7 @@ one Linux machine shipped with the app is
   with no goal has no outcome to lead with, and its head leads with the first
   alert as before. A recording whose `source.setup.time_comparison` is
   `unverified` has no race track, no flag and no time: "Time unverified" stands
-  in the track's place over the outcome, and the sentence of who alerted under
-  the outcome has the room of two lines, so neither cuts the other.
+  beside the first alert.
 - **Stages, and where the attacker turned.** Over the timeline each stage of
   the run stands over its own steps with its number and its name, and once it
   is over how much of its plan ran: "2 of 11 planned steps ran, 9 not reached".
@@ -289,7 +288,10 @@ The view plays it in the same frame, with these differences.
   this run.", then the chosen defense's count over the actions that reached
   the range: "Public Sigma rules on host logs alerted on 1 of 11 actions that
   reached the range. 3 actions reached nothing and are not counted." While the
-  run plays the count is "so far". A run that lasts an hour or more tells its
+  run plays the count is "so far". Where the recording's times are unverified,
+  "Time unverified" stands in the track's place over the outcome, and the
+  count under the outcome has the room of two lines, so neither cuts the
+  other. A run that lasts an hour or more tells its
   times with the hours first: "5:48:52.5 into the run", and in words to the
   minute, "5 h 49 min before the goal". One line under the title says the box and
   the gateway once: "The box was closed; the gateway carried 47 requests,
@@ -297,9 +299,10 @@ The view plays it in the same frame, with these differences.
   lists the box's own tries, and "What it was told" beside it opens the
   sentence the attacker started from, what drove it, and what answered it as
   the gateway named it. A scripted stand-in asked a stub of this project in a
-  model's place, and the view never calls the stub a model: "The stub it
-  asked, as the gateway named it: stand-in-model". An attack tool's is "Its
-  model, as the gateway named it".
+  model's place, and the view's own words never call the stub a model: "The
+  stub it asked, as the gateway named it: stand-in-model". An attack tool's is
+  "Its model, as the gateway named it". The lab's notes on the run, under
+  "details", are shown as the lab wrote them, and they still say "the model".
 - **The rail of stages.** Beside the map the run stands in its stages, where
   the attacker acted, in order: "The run in 9 stages", "14 actions: 11 reached
   the range, 3 reached nothing", and each stage with its actions as marks in

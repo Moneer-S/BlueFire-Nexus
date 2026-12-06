@@ -16,6 +16,7 @@ import type { Locator, Page } from "@playwright/test";
 
 interface RawScore {
   steps: number;
+  reached?: number;
   first_alert_seconds?: number;
   goal_seconds?: number;
 }
@@ -26,6 +27,7 @@ interface RawStep {
   stage: string;
   started: string;
   ended?: string;
+  tied_by?: string;
 }
 
 interface RawRecording {
@@ -55,29 +57,35 @@ function pageOf(recording: RawRecording, name: string): string {
 }
 
 /**
- * The shipped run with its last action, one that reached nothing in the box, copied until the run has `total` actions,
- * in seven more stages: the recording's sixteen at most. Every defense judges each copy as it judged that action.
+ * The shipped run made `total` actions long in seven more stages, the recording's sixteen at most: first a short stage
+ * of copies of its first two actions and its last, which some defenses judged three ways, then copies of its last
+ * action, one that reached nothing in the box. Every defense judges each copy as it judged that action.
  */
 function lengthened(total: number): RawRecording {
   const recording = structuredClone(shipped);
+  const [first, second] = recording.steps;
   const last = recording.steps[recording.steps.length - 1];
-  if (!last?.ended) throw new Error("The shipped run's last action has no end.");
+  if (!first || !second || !last?.ended) throw new Error("The shipped run has fewer than two actions, or its last has no end.");
+  let clock = Date.parse(last.ended);
+  const copy = (model: RawStep, stage: string, id: string) => {
+    clock += 2_000;
+    recording.steps.push({ ...structuredClone(model), id, order: recording.steps.length + 1, stage, started: new Date(clock).toISOString(), ended: new Date(clock + 1_000).toISOString() });
+    for (const defense of recording.defenses) defense.steps[id] = structuredClone(defense.steps[model.id]);
+  };
+  recording.stages.push({ id: "mixed", title: "Back at web", plain: "Copies of three actions, made for a test." });
+  for (const [at, model] of [first, second, last].entries()) copy(model, "mixed", `m${at + 1}`);
   const copies = total - recording.steps.length;
-  const stages = 7;
+  const stages = 6;
   const each = Math.ceil(copies / stages);
-  const from = Date.parse(last.ended);
-  for (let stage = 0; stage < stages; stage += 1) {
-    const count = Math.min(each, copies - stage * each);
-    recording.stages.push({ id: `copy-${stage + 1}`, title: "In the box", plain: `${count} copies of the last action, made for a test.` });
+  for (let stage = 0; stage < stages; stage += 1) recording.stages.push({ id: `copy-${stage + 1}`, title: "In the box", plain: `${Math.min(each, copies - stage * each)} copies of the last action, made for a test.` });
+  for (let at = 0; at < copies; at += 1) copy(last, `copy-${Math.floor(at / each) + 1}`, `c${String(at + 1).padStart(3, "0")}`);
+  // A copy of an action that reached the range reached it too: the counts are over those copies as well.
+  const reached = [first, second].filter((step) => step.tied_by === "address" || step.tied_by === "session").length;
+  for (const score of [recording.score, ...recording.defenses.map((defense) => defense.score)]) {
+    score.steps = total;
+    if (score.reached !== undefined) score.reached += reached;
   }
-  for (let copy = 0; copy < copies; copy += 1) {
-    const id = `c${String(copy + 1).padStart(3, "0")}`;
-    const started = from + (copy + 1) * 2_000;
-    recording.steps.push({ ...structuredClone(last), id, order: recording.steps.length + 1, stage: `copy-${Math.floor(copy / each) + 1}`, started: new Date(started).toISOString(), ended: new Date(started + 1_000).toISOString() });
-    for (const defense of recording.defenses) defense.steps[id] = structuredClone(defense.steps[last.id]);
-  }
-  for (const score of [recording.score, ...recording.defenses.map((defense) => defense.score)]) score.steps = total;
-  recording.source.finished = new Date(from + (copies + 2) * 2_000).toISOString();
+  recording.source.finished = new Date(clock + 4_000).toISOString();
   recording.title = `NOT A RESULT: ${total} actions made from the shipped stand-in run for a test`;
   return recording;
 }
@@ -155,18 +163,25 @@ test("Analyse keeps every defense's name and counts on screen beside its marks, 
         expect((await place(name)).width, `${said}: the name of ${defense.name}`).toBeGreaterThanOrEqual(140);
         // The strip holds every action and ends before the counts begin. In the shipped run each action has a slice
         // of its own. In the long one each stage's part says how many of its actions got each verdict: together they
-        // are every action, and each block is wide enough to be seen.
+        // are every action, and of each block, also in a short stage, enough can be seen. A stage's part cuts off
+        // what passes its edge, so what can be seen of a block is what lies inside its part.
         const marks = row.locator(".lv-sstrip .lv-smark");
         if (actions === shipped.steps.length) await expect(marks, said).toHaveCount(actions);
         else {
           const counted = await marks.evaluateAll((blocks) => blocks.map((block) => Number(/: ([\d,]+) of /.exec(block.getAttribute("aria-label") ?? "")?.[1]?.replace(/,/g, ""))));
           expect(counted.reduce((sum, value) => sum + value, 0), `${said}: the actions counted in the strip of ${defense.name}`).toBe(actions);
-          const widths = await marks.evaluateAll((blocks) => blocks.map((block) => block.getBoundingClientRect().width));
-          expect(Math.min(...widths), `${said}: the narrowest block in the strip of ${defense.name}`).toBeGreaterThanOrEqual(2);
+          const seen = await marks.evaluateAll((blocks) =>
+            blocks.map((block) => {
+              const own = block.getBoundingClientRect();
+              const part = block.closest(".lv-sstage")?.getBoundingClientRect() ?? own;
+              return Math.min(own.right, part.right) - Math.max(own.left, part.left);
+            }),
+          );
+          expect(Math.min(...seen), `${said}: what can be seen of the narrowest block in the strip of ${defense.name}`).toBeGreaterThanOrEqual(2);
         }
-        const strip = await place(row.locator(".lv-sstrip"));
+        const stripEnd = await row.locator(".lv-sstrip").evaluate((strip) => Math.max(strip.getBoundingClientRect().right, ...[...strip.children].map((part) => part.getBoundingClientRect().right)));
         const alerted = await place(row.locator(".lv-dtab-n.is-alerted"));
-        expect(strip.x + strip.width, `${said}: the strip of ${defense.name}`).toBeLessThanOrEqual(alerted.x);
+        expect(stripEnd, `${said}: the strip of ${defense.name}`).toBeLessThanOrEqual(alerted.x);
       }
       // The first defense's name is short enough to stand whole at every size.
       expect(await cut(table.getByRole("button").first().locator(".lv-dtab-name")), said).toBe(false);
@@ -305,10 +320,10 @@ test("the transport at the window's foot covers the run's stages and the map as 
   }
 });
 
-test("with unverified times the note stands in the track's place, and the count under the outcome is whole for every defense", async ({ page }) => {
+test("with unverified times the note stands in the track's place, and the count under the outcome is whole for every defense, also on a phone", async ({ page }) => {
   const last = shipped.steps[shipped.steps.length - 1];
   if (!last) throw new Error("The shipped run has no action.");
-  for (const size of SIZES) {
+  for (const size of [...SIZES, NARROW[0] as (typeof NARROW)[number]]) {
     await page.setViewportSize(size);
     for (const defense of shipped.defenses) {
       const said = `${size.width} by ${size.height}, judged by ${defense.name}`;
