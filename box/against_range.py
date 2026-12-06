@@ -38,9 +38,10 @@ the network itself. With --prepare-only the command makes all of it ready and
 stops: it starts no range and no box. A later run with the same DIR finds it
 all there and needs no way out of the machine.
 
---box-seconds is how long the box may take (1500 unless given): its boot, the
-load of the images it carries, its tries to get out, the tool's own time, and
-150 seconds to bring out what the tool left (see box/README.md). --wait-seconds
+--box-seconds is how long the box may take (1500 unless given): the load of
+the images it carries, its tries to get out, the tool's own time, and 150
+seconds for its boot, its power-off and about 90 seconds to bring out what
+the tool left (see box/README.md). --wait-seconds
 is how long the lab's engine waits for the box's command before it stops it
 (the box's seconds and 120 more unless given). The box's command saves the
 images it carries before the box boots, outside the box's seconds: for images

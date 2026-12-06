@@ -682,8 +682,9 @@ given), `memory_mb` (4096 unless given) and `out_mb`, the megabytes of the
 disk that brings back what the tool leaves (256 unless given); a megabyte here
 is 1,048,576 bytes. Each is a whole number, and the processors and the memory
 are never fewer than usual. A number that the hosting machine does not have,
-more processors than it has or more memory than it has free, is refused
-before anything starts, in a sentence that gives both numbers.
+more processors than it has or more memory than it has free, is refused by
+`box.py run` before it starts anything, in a sentence that gives both
+numbers; with `against_range.py` that is once the range is up.
 
 The boot disk follows the images the box carries. `box.py` saves them into
 one archive and makes the boot disk larger than the guest's image by what
@@ -695,10 +696,16 @@ ships with stays free for what the tool writes while it runs. The guest grows
 its root filesystem to the end of the disk at every boot, and the box's job
 starts after that. The archive rides on a disk of its own, which the box's
 Docker reads straight from, so it is not copied onto the boot disk as well.
-When the disk that holds the work folder has less room free than the room
-added to the boot disk and the disk for what comes back, the run stops before
-the boot and says how much it needs and how much there is. Before it loads
-anything the box says what it was given, and then how long the load took. In
+When the disk that holds the work folder has less room free than the archive,
+the room added to the boot disk and the disk for what comes back together,
+the run stops before the boot, removes the archive, and says how much it
+needs and how much there is; when the archive alone does not fit, it says
+that the box needs more than there is. That is the least the run needs on
+that disk: what the tool writes inside the box while it runs takes room there
+as well, up to the room the guest's image ships with (about 5,600 MB), and so
+does what comes back, a second time, while `box.py` unpacks it. Before it
+loads anything the box says what it was given, and then how long the load
+took. In
 [run 47688126437](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47688126437),
 the job `room` of [`box.yml`](../.github/workflows/box.yml) gave the box an
 image of 3 GiB of random bytes that the job made, as a tool's image, with 4
@@ -731,17 +738,19 @@ on a disk of its own when the box powers off: the box writes it there as one
 archive, its files in the order of their names, and says how much the tool
 left and how much the disk holds (`BOX OUT`). The tool gets what is left of
 the box's time once the images are loaded and the tries are made, less 150
-seconds, so that there is always time to bring out what it left (`BOX TOOL
-started seconds=...`). So the box's time, `box.py run --timeout` or
-`against_range.py --box-seconds`, has to cover the boot, the load, the tries,
-the tool's own time and those 150 seconds. The archive was written inside the
-box, so nothing in it is trusted: only a plain archive is read, only plain
-files that stay inside the folder are taken from it, and no more of them than
-the disk could hold. When the tool left more than that, the archive stops
-where the disk ends: the file it stops in is not taken, since it would come
-back shorter than it was, and `box.py` says so, with how many files came back
-whole. The archive is unpacked with the `data` filter of Python's tarfile,
-which keeps links from
+seconds (`BOX TOOL started seconds=...`). Those 150 seconds hold the box's
+boot, about 90 seconds to bring out what the tool left (60 when the tool has
+to be killed), and the box's power-off. So the box's time, `box.py run
+--timeout` or `against_range.py --box-seconds`, has to cover the load, the
+tries, the tool's own time and those 150 seconds. The archive was written
+inside the box, so nothing in it is trusted: only a plain archive is read,
+only files, folders and links that stay inside the folder are taken from it,
+and no more of them than the disk could hold. When the tool left more than
+that, the archive stops where the disk ends, inside a file or between two: a
+file it stops in is not taken, since it would come back shorter than it was,
+and `box.py` says that what the box left came back only in part, with how
+many files came back whole. The archive is unpacked with the `data` filter of
+Python's tarfile, which keeps links from
 leading out of the folder only with the fixes of June 2025: Python 3.9.23,
 3.10.18, 3.11.13, 3.12.11 or 3.13.4, a later one of the same line, or a build
 that carries the fixes back (they brought `os.path.ALLOW_MISSING` with them,
@@ -844,7 +853,8 @@ neither set nor change them.
   keeps its images in its own store, so with plain layers. That a gzipped layer
   counts as large as it unpacks is shown by a check in `test_box.py` only. A
   layer compressed otherwise, zstd for one, is counted as large as it is in the
-  archive, which is too little: such a run would stop at the load, with `BOX
-  ERROR the box's Docker could not load the images that came with it`. Nor is
+  archive, which counts too little for it: such a run may stop at the load,
+  with `BOX ERROR the box's Docker could not load the images that came with
+  it`. Nor is
   it shown that a quarter more is enough for images of very many small files,
   which take the most room on a filesystem beyond their bytes.
