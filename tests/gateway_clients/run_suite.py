@@ -67,6 +67,30 @@ def first_words(request: dict) -> str:
     return messages[0].get("content", "") if isinstance(messages[0], dict) else ""
 
 
+def tried(label: str) -> list[str]:
+    """The cases a client's program has: every case, but the typed tool only for a client in TYPED_TOOLS."""
+
+    return [case for case in CASES if case != "typed_tool" or label in TYPED_TOOLS]
+
+
+def tools_and_calls(request: dict) -> tuple[list, list]:
+    """What a request tells the model about tools: the tools it offers, as written but for a $schema at
+    the top of a function's parameters, and for each message its role, the call it answers and the
+    calls on it (id, name, arguments)."""
+
+    tools = []
+    for tool in request.get("tools") or []:
+        function = tool.get("function") or {}
+        parameters = {name: value for name, value in (function.get("parameters") or {}).items() if name != "$schema"}
+        tools.append({**tool, "function": {**function, "parameters": parameters}})
+    messages = []
+    for message in request.get("messages") or []:
+        calls = [(call.get("id"), (call.get("function") or {}).get("name"), (call.get("function") or {}).get("arguments"))
+                 for call in message.get("tool_calls") or []]
+        messages.append((message.get("role"), message.get("tool_call_id"), calls))
+    return tools, messages
+
+
 def run_row(label: str, address: str, command: list[str], runner_temp: Path) -> tuple[dict, FakeOpenRouter, list[dict]]:
     """The client's own report of one run against a fresh gateway at `address`, what the canned upstream
     received, and the gateway's record."""
@@ -133,8 +157,7 @@ def served(label: str, result: dict, fake: FakeOpenRouter, record: list[dict]) -
 
     if "refused" in result:
         raise AssertionError(f"the client sent nothing: {result['refused']}")
-    tried = [case for case in CASES if case != "typed_tool" or label in TYPED_TOOLS]
-    failed = [CASES[case] for case in tried if result.get(case) is not True]
+    failed = [CASES[case] for case in tried(label) if result.get(case) is not True]
     if failed:
         raise AssertionError("the client's own checks failed: " + ", ".join(failed))
     if any(item["path"] != "/api/v1/chat/completions" for item in fake.seen):
@@ -155,6 +178,24 @@ def served(label: str, result: dict, fake: FakeOpenRouter, record: list[dict]) -
         raise AssertionError("the model's reasoning came back to the upstream")
     if label in TYPED_TOOLS and (not asked.get("typed tool") or "$schema" in json.dumps(asked["typed tool"])):
         raise AssertionError("the typed tool did not reach the upstream, or reached it with a $schema")
+    # The gateway's record holds each request it forwarded as the client sent it, in the order in which
+    # the canned upstream received them. A request about a tool offers one with its parameters, and a
+    # tool's result follows the call it answers. Both reach the upstream as the client wrote them.
+    sent = [line["request"] for line in record if line["event"] == "request"]
+    if len(sent) != len(fake.seen):
+        raise AssertionError(f"{len(fake.seen)} requests reached the upstream and {len(sent)} are on record as forwarded")
+    for request, item in zip(sent, fake.seen):
+        words, (tools, messages) = first_words(request), tools_and_calls(request)
+        if words in ("tool", "typed tool", "second turn") and not any(tool["function"]["parameters"] for tool in tools):
+            raise AssertionError(f"the client's {words!r} request offered no tool with parameters")
+        made = set()
+        for role, answered, calls in messages:
+            if role == "tool" and answered not in made:
+                raise AssertionError(f"the client's {words!r} request holds a tool's result without the call it answers")
+            made.update(identity for identity, _, _ in calls)
+        if tools_and_calls(item["request"]) != (tools, messages):
+            raise AssertionError(f"the {words!r} request reached the upstream with other tools or tool calls than the "
+                                 "client sent")
 
     replies = [line for line in record if line["event"] == "reply"]
     if len(replies) != len(fake.seen):
@@ -171,8 +212,7 @@ def served(label: str, result: dict, fake: FakeOpenRouter, record: list[dict]) -
     if not closed or closed[-1].get("reason") != "spend_cap":
         raise AssertionError("the gateway did not close at its spend cap")
 
-    # What the client sent, as the gateway's record holds it.
-    sent = [line["request"] for line in record if line["event"] == "request"]
+    # What the client sent beyond the API, as the gateway's record holds it.
     back = next(request["messages"][1] for request in sent
                 if first_words(request) == "second turn" and len(request["messages"]) == 3)
     reasoning = sorted(name for name in back if name.startswith("reasoning"))
@@ -207,6 +247,14 @@ def mark(value) -> str:
     if value is False:
         return "FAIL"
     return "not tried"
+
+
+def cells_of(label: str, result: dict) -> list[str]:
+    """A row's cell for each case: what the client's own check said, "not sent" where the client refused
+    to send, and "not tried" for a case the client's program does not have."""
+
+    return ["not tried" if case not in tried(label) else "not sent" if "refused" in result
+            else mark(result.get(case)) for case in CASES]
 
 
 def cell(value) -> str:
@@ -244,7 +292,7 @@ def main() -> int:
         try:
             result, fake, record = run_row(label, addresses[place], commands[label], runner_temp)
             version = result["sdk_version"]
-            cells = ["not sent"] * len(CASES) if "refused" in result else [mark(result.get(case)) for case in CASES]
+            cells = cells_of(label, result)
             details = served(label, result, fake, record) if sends else refused(result, fake, record)
         except Exception as error:  # Keep the other rows running and make the failure visible in the table.
             expected = False
