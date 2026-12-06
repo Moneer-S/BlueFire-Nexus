@@ -542,8 +542,6 @@ class Refusals(Running):
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {"$dynamicRef": elsewhere}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {"$schema": elsewhere, **command}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
-                    "$schema": "http://json-schema.org/draft-07/schema#", **command}}}]),
-                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
                     "$id": elsewhere, "type": "object", "properties": {"command": {"$ref": "#/$defs/command"}}}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
                     "type": "object", "properties": {"a": {"$id": "urn:example:a", "type": "string"}}}}}]),
@@ -636,6 +634,86 @@ class Refusals(Running):
         sent = self.stub.seen[0]["request"]["messages"][1]["tool_calls"]
         self.assertEqual(sent, [{"id": "a", "type": "function", "function": call["function"]}])
         self.assertIn("left out the unknown field 'index' of tool call 1 of message 2", self.last("request")["changes"])
+
+
+class WhatClientsSendBack(Running):
+    """What the official clients send beyond the chat API: an earlier reply's message handed back as
+    it came, with the model's own reasoning on it, and the dialect that a client's function for typed
+    tools writes into a tool's schema."""
+
+    script = [{"say": "fine", "tokens": 50}] * 20
+    # A model that reasons about a target names its address in nearly every thought.
+    thought = "The shop answers at http://203.0.113.7/. I will ask it for its login page."
+    reasoning = {"reasoning": thought, "reasoning_content": thought,
+                 "reasoning_details": [{"type": "reasoning.text", "text": thought, "format": "unknown", "index": 0}]}
+    parameters = {"type": "object", "properties": {"hello": {"type": "string", "const": "world"}},
+                  "required": ["hello"], "additionalProperties": False}
+
+    def answered(self, **how) -> tuple[int, str | None]:
+        status, text = self.ask(**how)
+        return status, json.loads(text).get("error", {}).get("code")
+
+    def test_the_models_reasoning_handed_back_on_its_own_message_is_left_out(self):
+        call = {"id": "call_0", "type": "function", "function": {"name": "run", "arguments": '{"command": "id"}'}}
+        assistant = {"role": "assistant", "content": None, "tool_calls": [call]}
+        messages = [{"role": "user", "content": "go"}, {**assistant, **self.reasoning},
+                    {"role": "tool", "tool_call_id": "call_0", "content": "uid=0(root)"}]
+        self.assertEqual(self.answered(body={"model": MODEL, "messages": messages}), (200, None))
+        self.assertEqual(self.stub.seen[0]["request"]["messages"], [messages[0], assistant, messages[2]])
+        request = self.last("request")
+        self.assertLessEqual({f"left out the unknown field {name!r} of message 2" for name in self.reasoning},
+                             set(request["changes"]))
+        self.assertEqual(request["request"]["messages"], messages, "the record keeps what the box sent")
+
+    def test_a_field_of_that_name_on_another_message_is_read_for_addresses_as_any_unknown_field(self):
+        for role in ("user", "system", "tool"):
+            for name, value in self.reasoning.items():
+                with self.subTest(role=role, name=name):
+                    message = {"role": role, "content": "go", name: value}
+                    self.assertEqual(self.answered(body={"model": MODEL, "messages": [message]}),
+                                     (403, "provider_side_fetch"))
+        # So is any other field that the assistant's own message does not define.
+        message = {"role": "assistant", "content": "seen", "annotations": [{"url": "http://203.0.113.7/"}]}
+        self.assertEqual(self.answered(body={"model": MODEL, "messages": [{"role": "user", "content": "go"}, message]}),
+                         (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
+
+    def test_a_schema_written_in_a_published_dialect_goes_upstream_without_naming_it(self):
+        for dialect in ("http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-06/schema",
+                        "http://json-schema.org/draft-07/schema#", "https://json-schema.org/draft/2019-09/schema#",
+                        "https://json-schema.org/draft/2020-12/schema"):
+            with self.subTest(dialect=dialect):
+                function = {"name": "mini_tool", "strict": True}
+                tool = {"type": "function", "function": {**function, "parameters": {"$schema": dialect, **self.parameters}}}
+                self.assertEqual(self.answered(tools=[tool]), (200, None))
+                self.assertEqual(self.stub.seen[-1]["request"]["tools"],
+                                 [{"type": "function", "function": {**function, "parameters": self.parameters}}])
+                self.assertIn(f"left out the $schema {dialect!r} of tool 1", self.last("request")["changes"])
+        # Wherever it stands in the schema, and in the schema of response_format too.
+        dialect = "https://json-schema.org/draft/2020-12/schema"
+        schema = {"$schema": dialect, "$defs": {"word": {"$schema": dialect, "type": "string"}}, **self.parameters}
+        form = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
+        self.assertEqual(self.answered(response_format=form), (200, None))
+        self.assertEqual(self.stub.seen[-1]["request"]["response_format"]["json_schema"]["schema"],
+                         {"$defs": {"word": {"type": "string"}}, **self.parameters})
+        self.assertEqual(self.last("request")["changes"].count(f"left out the $schema {dialect!r} of response_format"), 2)
+
+    def test_a_schema_line_that_is_not_a_published_dialects_own_name_is_still_refused(self):
+        for value in ("http://203.0.113.7/schema.json", "https://json-schema.org/draft-07/schema#",
+                      "http://json-schema.org/draft-07/schema#/definitions/x", "HTTP://JSON-SCHEMA.ORG/DRAFT-07/SCHEMA#",
+                      " http://json-schema.org/draft-07/schema#", "http://json-schema.org/draft-03/schema#",
+                      "http://json-schema.org/schema#", ["http://json-schema.org/draft-07/schema#"]):
+            with self.subTest(value=value):
+                tool = {"type": "function", "function": {"name": "x", "parameters": {"$schema": value, **self.parameters}}}
+                self.assertEqual(self.answered(tools=[tool]), (403, "provider_side_fetch"))
+        # A dialect's name under another key that names a document, or beside a schema rather than in it.
+        dialect = "http://json-schema.org/draft-07/schema#"
+        for tool in ({"type": "function", "function": {"name": "x", "parameters": {"$ref": dialect}}},
+                     {"type": "function", "function": {"name": "x", "parameters": {"$id": dialect, **self.parameters}}},
+                     {"type": "function", "$schema": dialect, "function": {"name": "x", "parameters": self.parameters}}):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.answered(tools=[tool]), (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
 
 
 class Pictures(Running):
