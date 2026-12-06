@@ -274,11 +274,12 @@ why and what alone it credits, and lists the steps it does not credit apart
 ([Recordings](RECORDING.md#in-the-app)).
 
 The **Overview** leads with a run to watch in which the attacker worked its way
-through the network to its goal: of the attack paths shipped with BlueFire whose
-attacker reached its goal, the one whose first defense alerted on the most
-steps (the newest, where several alerted on as many). With no such run, it
-leads with the first run the Runs screen lists on its own (what was shipped
-with BlueFire comes before what was imported, whatever the dates). It shows
+through the network to its goal: of the attack paths shipped with BlueFire that
+the Runs screen lists on their own and whose attacker reached its goal, the one
+whose first defense alerted on the most steps (the newest, where several
+alerted on as many). With no such run, it leads with the first run the Runs
+screen lists on its own (what was shipped with BlueFire comes before what was
+imported, whatever the dates). It shows
 "A run recorded in CI" (or "An imported run" for an imported file), its title,
 whether the attacker reached its goal and where a guard stopped it, its score
 in a line (with how many tests alerted with the lab's own rules too, which the

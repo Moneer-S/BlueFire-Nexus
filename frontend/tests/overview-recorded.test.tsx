@@ -104,6 +104,13 @@ describe("what the Overview offers of the recorded runs", () => {
     expect(screen.getByRole("link", { name: /^Watch the first recorded run on Runs/ })).toHaveAttribute("href", "/runs/recorded/shop-waf");
   });
 
+  it("leads with a run that Runs lists on its own, never with one Runs lists only inside a pair", async () => {
+    const before = path("shop-before", "The shop's door first, with no guard", "2026-12-02T18:42:49Z", { steps: 11, took_effect: 11, alerted: 0, seen: 11, unseen: 0, stopped: 0, goal_reached: true, goal_seconds: 643.7 });
+    const after = path("shop-after", "The shop's door first, with no guard", "2026-12-02T18:59:56Z", { steps: 11, took_effect: 11, alerted: 7, seen: 4, unseen: 0, stopped: 0, goal_reached: true, first_alert_seconds: 0.5, goal_seconds: 669.1 });
+    mount([sshOpen, before, after], [pairOf(before, after, "0000000000000004")]);
+    expect(await screen.findByRole("link", { name: "Play the run: The SSH door first, with no guard" })).toHaveAttribute("href", "/runs/recorded/ssh-open");
+  });
+
   it("says apart what the lab's own rules alert on in the run that leads, never as part of the score", async () => {
     mount([{ ...shipped, score: { ...shipped.score, alerted_with_lab_rules: 17 } }], []);
     const real = await screen.findByRole("region", { name: "A run recorded in CI" });

@@ -28,14 +28,14 @@ export function OverviewPage() {
   const pairs = useQuery({ queryKey: ["recording-deltas"], queryFn: api.recordingDeltas });
   // The newest of what the Runs screen lists: its first run of its own, or a pair whose runs it lists only with the pair.
   const newestRecorded = recordings.data && !pairs.isPending ? newestListed(recordings.data.recordings, pairs.data?.deltas ?? []) : null;
-  // The product's heart leads: a shipped run in which the attacker worked its way to its goal, to watch beside what
-  // its defense saw (leadingRun says which), and the turns of the loop under it. With no such run, the first run the
-  // Runs screen lists on its own (what was shipped with BlueFire before what was imported).
-  // With nothing recorded and nothing compared, the workspace comes first, as it always did.
+  // The product's heart leads: of the runs the Runs screen lists on their own, a shipped one in which the attacker
+  // worked its way to its goal, to watch beside what its defense saw (leadingRun says which), and the turns of the loop
+  // under it. With no such run, the first run the Runs screen lists on its own (what was shipped with BlueFire before
+  // what was imported). With nothing recorded and nothing compared, the workspace comes first, as it always did.
   const pairList = pairsInOrder(pairs.data?.deltas ?? []);
   const turns = loopTurns(pairList);
   const listed = recordings.data && !pairs.isPending ? ownRuns(recordings.data.recordings, pairList) : [];
-  const heroRun = recordings.data && !pairs.isPending ? leadingRun(recordings.data.recordings) ?? listed[0] ?? inListOrder(recordings.data.recordings)[0] : undefined;
+  const heroRun = recordings.data && !pairs.isPending ? leadingRun(listed) ?? listed[0] ?? inListOrder(recordings.data.recordings)[0] : undefined;
   // A run is called here as Runs lists it: by its case's title, which no run of another case on the list shares.
   const heroTitle = heroRun ? listedTitle(heroRun, listed) : "";
   const heroOutcome = heroRun ? recordedOutcomeWords(heroRun) : null;
