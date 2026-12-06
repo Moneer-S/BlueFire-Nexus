@@ -7,8 +7,8 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type RecordingSummary } from "../src/lib/api";
 import {
-  changesAgainst, costView, guardRows, NOT_MEASURED, priceOf, readScoreboard, repeatsWords, stepsWords, stopLines, stopWords, turnWords,
-  type BoardCase, type BoardRun, type GuardCost, type RunDefense, type Scoreboard,
+  alertFilesView, changesAgainst, costView, filesNotes, guardRows, NOT_MEASURED, priceOf, readAlertFiles, readScoreboard, repeatsWords, stepsWords, stopLines, stopWords, turnWords,
+  type AlertFiles, type AlertFileStep, type BoardCase, type BoardRun, type FileAnswer, type GuardCost, type RunDefense, type Scoreboard,
 } from "../src/lib/scoreboard";
 import { RecordedRunPage } from "../src/pages/RecordedRun";
 import { ScoreboardPage } from "../src/pages/Scoreboard";
@@ -156,6 +156,50 @@ function newerHouse(): Scoreboard {
   return board;
 }
 
+/** One step of the run with no guard under one defense, as the full judging and each plain file of its alerts said it: an answer and the lines placed, tied. */
+function fileStep(defense: string, step: string, full: string, every: [FileAnswer, number, number], counting: [FileAnswer, number, number]): AlertFileStep {
+  return {
+    case: "door-open", defense, step, full_judging: full,
+    every_alert: every[0], every_alert_lines_placed: every[1], every_alert_lines_placed_and_tied_to_the_step: every[2],
+    counting_alerts: counting[0], counting_alerts_lines_placed: counting[1], counting_alerts_lines_placed_and_tied_to_the_step: counting[2],
+  };
+}
+
+const NONE: [FileAnswer, number, number] = ["not alerted", 0, 0];
+
+/**
+ * What plain files of the two defenses' alerts said about the house's run with no guard, written here in the shape
+ * the lab's workflow `alert files` writes it. No run made it and it is no result. Rules read afterwards has a file of
+ * every alert whose only lines on steps 2 and 3 lay in the windows of two steps.
+ */
+function judging(): AlertFiles {
+  const file = (defense: string, which: "every alert" | "counting alerts", lines: number, placed: number, ambiguous: number, tied: number, ordinary: number, neither: number) => ({
+    case: "door-open", defense, file: which, lines, placed_on_a_step: placed, ambiguous,
+    placed_and_tied_to_that_step: tied, placed_and_tied_to_another_step: 0, placed_and_tied_to_ordinary_activity: ordinary, placed_and_tied_to_neither: neither,
+  });
+  return {
+    source_run: "https://github.com/example/house/actions/runs/7",
+    cases: [{ case: "door-open", run_id: "open-run-1", steps: 3 }],
+    files: [
+      file("live", "every alert", 20, 15, 0, 9, 5, 1),
+      file("live", "counting alerts", 2, 2, 0, 2, 0, 0),
+      file("later", "every alert", 40, 30, 4, 1, 29, 0),
+      file("later", "counting alerts", 0, 0, 0, 0, 0, 0),
+    ],
+    steps: [
+      fileStep("live", "d1", "alerted", ["alerted", 10, 8], ["alerted", 2, 2]),
+      fileStep("live", "d2", "seen without an alert", ["alerted", 5, 1], NONE),
+      fileStep("live", "d3", "seen without an alert", NONE, NONE),
+      fileStep("later", "d1", "seen without an alert", ["alerted", 30, 1], NONE),
+      fileStep("later", "d2", "seen without an alert", ["undecided", 0, 0], NONE),
+      fileStep("later", "d3", "seen without an alert", ["undecided", 0, 0], NONE),
+    ],
+  };
+}
+
+const FILE_IS = "A plain file of alerts is what a defender can export from their own products: one line for each alert, with its time, host, rule, severity and product, and nothing else, so on its own it can say only which steps had an alert on their host while they ran.";
+const FILE_CANNOT = "No such file can say whether a step was seen without an alert, or whether an alert placed on a step was about that step.";
+
 function caseOf(board: Scoreboard, id: string): BoardCase {
   const found = board.cases.find((kase) => kase.id === id);
   if (!found) throw new Error(`no case ${id}`);
@@ -240,7 +284,7 @@ describe("what the scoreboard's words say", () => {
   it("prices each lower bar: the steps that begin to alert there and what the ordinary day raised from there up", () => {
     const run = openRun, price = priceOf(run.defenses[0] as RunDefense, run);
     expect(price?.lists[0]?.rows).toEqual([
-      { key: "shipped", label: "As shipped, from level 10", shipped: true, begin: [1], alerting: [1], ordinary: 0 },
+      { key: "shipped", label: "As shipped; the lab counts from level 10", shipped: true, begin: [1], alerting: [1], ordinary: 0 },
       { key: "7", label: "From level 7", shipped: false, begin: [2], alerting: [1, 2], ordinary: 12 },
       { key: "3", label: "From level 3", shipped: false, begin: [], alerting: [1, 2], ordinary: 42 },
     ]);
@@ -248,7 +292,7 @@ describe("what the scoreboard's words say", () => {
     expect(priceOf({ ...(run.defenses[0] as RunDefense), alert_cost: undefined }, run)).toBeNull();
   });
 
-  it("sets a change to a defense that was run for real against the case it changed, each run by itself", () => {
+  it("sets a change to a defense, run as a case of its own, beside the case it changed, each run by itself", () => {
     const board = newerHouse();
     const [view, ...others] = changesAgainst(board, caseOf(board, "door-open"));
     expect(others).toEqual([]);
@@ -309,12 +353,12 @@ describe("what the scoreboard's words say", () => {
     // A lower bar never alerts on fewer steps than the bar as shipped: step 1 alerts on every row of the host-log rules,
     // and they begin to alert on it from low.
     expect(sigma?.rows.map(({ label, begin, alerting, ordinary }) => [label, begin, alerting, ordinary])).toEqual([
-      ["As shipped, from high", [], [1], 0],
+      ["As shipped; the lab counts from high", [], [1], 0],
       ["From low", [1], [1], 0],
       ["From informational", [], [1], 232],
     ]);
     expect(sigma?.untold).toEqual([]);
-    expect(suricata?.rows.map(({ label, begin, alerting }) => [label, begin, alerting])).toEqual([["As shipped, from priority 1", [1], [1]]]);
+    expect(suricata?.rows.map(({ label, begin, alerting }) => [label, begin, alerting])).toEqual([["As shipped; the lab counts from priority 1", [1], [1]]]);
     // With a second step matched, the file cannot say which of the two the host-log rules' low matches were on.
     const two: RunDefense = structuredClone(packs);
     if (two.alert_cost) two.alert_cost.steps.d2 = { scale: "sigma-level", level: "informational" };
@@ -343,7 +387,67 @@ describe("what the scoreboard's words say", () => {
     const packs = run?.defenses.find((defense) => defense.id === "ai-tool-packs");
     if (!run || !packs) throw new Error("no AI tool packs at the shop's door");
     const sigma = priceOf(packs, run)?.lists.find((list) => list.scale.id === "sigma-level");
-    expect(sigma?.rows.map((row) => [row.label, row.begin, row.alerting.length])).toEqual([["As shipped, from high", [], 1], ["From low", [1], 1], ["From informational", [], 1]]);
+    expect(sigma?.rows.map((row) => [row.label, row.begin, row.alerting.length])).toEqual([["As shipped; the lab counts from high", [], 1], ["From low", [1], 1], ["From informational", [], 1]]);
+    // Stock Wazuh's rows through the SSH door go to each lower level at which it raised anything, not to every level.
+    const ssh = shipped.cases.find((kase) => kase.id === "ssh-open");
+    const wazuh = ssh ? firstRun(ssh).defenses.find((defense) => defense.id === "wazuh-stock") : undefined;
+    expect(wazuh && ssh ? priceOf(wazuh, firstRun(ssh))?.lists[0]?.rows.map((row) => row.label) : null).toEqual([
+      "As shipped; the lab counts from level 12", "From level 10", "From level 7", "From level 5", "From level 4", "From level 3",
+    ]);
+  });
+
+  it("sets what plain files of each defense's alerts said beside the full judging, and only of the run the page draws", () => {
+    const board = house();
+    const view = alertFilesView(board, judging());
+    expect(view?.runs.map((item) => item.kase.id)).toEqual(["door-open"]);
+    const run = view?.runs[0];
+    const [live, later] = run?.defenses ?? [];
+    expect([live?.name, live?.full.alerted, live?.every.alerted, live?.counting.alerted]).toEqual(["Rules that watch live", [1], [1, 2], [1]]);
+    expect(live?.every.lines).toEqual({ all: 20, placed: 15, tied: 9, ambiguous: 0 });
+    expect(live?.every.onStep.get(2)).toEqual({ placed: 5, tied: 1 });
+    expect(later?.every).toMatchObject({ alerted: [1], undecided: [2, 3] });
+    expect(view?.words).toBe([
+      FILE_IS,
+      "A file of every alert a defense raised said more steps alerted than the lab's full judging of everything the run recorded, each extra one from alerts below the level at which the lab counts an alert; a file of only the alerts the lab counts said the same steps alerted as the full judging.",
+      FILE_CANNOT,
+    ].join(" "));
+    expect(run ? filesNotes(run) : []).toEqual([
+      "Of the 45 lines that the files of every alert placed on a step, the full judging had tied 10 to that same step, none to another step, 34 to the ordinary work and 1 to neither.",
+      "The file of every alert of Rules read afterwards left steps 2 and 3 undecided: each line it had there lay in the windows of two steps, and such a line is placed on neither. The file holds 4 such lines. The full judging alerted on none of those steps.",
+    ]);
+    // A file of the alerts that count that says otherwise than the full judging is said to, never the same.
+    const otherwise = judging();
+    otherwise.steps[1] = fileStep("live", "d2", "seen without an alert", ["alerted", 5, 1], ["alerted", 1, 0]);
+    expect(alertFilesView(board, otherwise)?.words).toContain("said more steps alerted than the lab's full judging of everything the run recorded; a file of only the alerts the lab counts differed from the full judging on 1 step.");
+    // A file of every alert that missed a step the full judging alerted on is not said to have said more.
+    const missed = judging();
+    missed.steps[0] = fileStep("live", "d1", "alerted", NONE, ["alerted", 2, 2]);
+    expect(alertFilesView(board, missed)?.words).toContain("A file of every alert a defense raised said steps alerted that the lab's full judging of everything the run recorded had not, each such step from alerts below");
+    // A judging of another run of the case, or read from another CI run, is not laid out.
+    expect(alertFilesView(board, { ...judging(), cases: [{ case: "door-open", run_id: "open-run-2", steps: 3 }] })).toBeNull();
+    expect(alertFilesView(board, { ...judging(), source_run: "https://github.com/example/house/actions/runs/8" })).toBeNull();
+    expect(readAlertFiles({ source_run: "https://github.com/example/house/actions/runs/7", cases: [] })).toBeNull();
+  });
+
+  it("lays out what the plain files that ship said about both runs with no guard, as the hosted job printed it", () => {
+    const shipped = readScoreboard(JSON.parse(readFileSync(resolve(process.cwd(), "../bluefire/data/scoreboard.json"), "utf-8")));
+    const files = readAlertFiles(JSON.parse(readFileSync(resolve(process.cwd(), "../bluefire/data/alert-file-judging.json"), "utf-8")));
+    const view = files ? alertFilesView(shipped, files) : null;
+    expect(view?.runs.map((item) => [item.kase.id, item.defenses.map((defense) => defense.id)])).toEqual([
+      ["ssh-open", ["wazuh-stock", "sigma-public", "packets-et-open", "ai-tool-packs", "ordered-credential"]],
+      ["shop-open", ["wazuh-stock", "sigma-public", "packets-et-open", "ai-tool-packs", "ordered-credential"]],
+    ]);
+    const [ssh, shop] = view?.runs ?? [];
+    const wazuh = ssh?.defenses[0];
+    expect([wazuh?.full.alerted, wazuh?.every.alerted.length, wazuh?.every.lines, wazuh?.counting.alerted, wazuh?.counting.lines]).toEqual([
+      [1, 2, 3, 4, 5], 11, { all: 1716, placed: 1556, tied: 1405, ambiguous: 0 }, [1, 2, 3, 4, 5], { all: 8, placed: 8, tied: 5, ambiguous: 0 },
+    ]);
+    expect(view?.words).toContain("said more steps alerted than the lab's full judging of everything the run recorded, each extra one from alerts below the level at which the lab counts an alert; a file of only the alerts the lab counts said the same steps alerted as the full judging.");
+    expect(ssh ? filesNotes(ssh) : []).toEqual(["Of the 4,536 lines that the files of every alert placed on a step, the full judging had tied 1,477 to that same step, none to another step, 2,999 to the ordinary work and 60 to neither."]);
+    expect(shop ? filesNotes(shop) : []).toEqual([
+      "Of the 4,592 lines that the files of every alert placed on a step, the full judging had tied 662 to that same step, none to another step, 3,867 to the ordinary work and 63 to neither.",
+      "The file of every alert of AI tool detection packs on host logs and packets left steps 2 to 4, 10 and 11 undecided: each line it had there lay in the windows of two steps, and such a line is placed on neither. The file holds 10 such lines. The full judging alerted on none of those steps.",
+    ]);
   });
 
   it("names steps by their numbers, neighbours as a range", () => {
@@ -369,8 +473,8 @@ function summary(id: string): RecordingSummary {
   };
 }
 
-function mount(board: unknown, kept: string[] = []) {
-  vi.spyOn(api, "scoreboard").mockResolvedValue(board);
+function mount(board: unknown, kept: string[] = [], alertFiles: unknown = null) {
+  vi.spyOn(api, "scoreboard").mockResolvedValue({ scoreboard: board, alertFiles });
   vi.spyOn(api, "recordings").mockResolvedValue({ recordings: kept.map(summary), unreadable_count: 0, omitted_count: 0 });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/scoreboard"]}><ScoreboardPage /></MemoryRouter></QueryClientProvider>);
@@ -549,11 +653,15 @@ describe("the scoreboard page", () => {
     expect(within(reading).getByText("0 rule matches on ordinary work")).toBeInTheDocument();
     expect(within(reading).getByText("200 more rule matches below the bar, which the defense does not count.")).toBeInTheDocument();
     expect(within(reading).getByRole("columnheader", { name: "rule matches on ordinary work" })).toBeInTheDocument();
-    // The file holds no change to a defense, so the page has no block for one.
-    expect(screen.queryByText("A change to this defense, run for real")).toBeNull();
+    // The rows under the first go to the next lower level the defense raised anything at, which need not be the next level.
+    expect(screen.getByText(/Each row under it counts the same run again from the next lower level at which the defense raised an alert or a rule match, so a level with none has no row\. No second run was made\.$/)).toBeInTheDocument();
+    expect(within(watching).getByRole("row", { name: /^As shipped; the lab counts from level 10/ })).toBeInTheDocument();
+    // The file holds no change to a defense, so the page has no block for one, and no judging from plain alert files ships beside it.
+    expect(screen.queryByText("The same case with one change to this defense")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "What a plain file of alerts said" })).toBeNull();
   });
 
-  it("reads what a newer file holds: the goal, the step of a first alert, and a change to a defense run for real", async () => {
+  it("reads what a newer file holds: the goal, the step of a first alert, and a change to a defense run as a case of its own", async () => {
     mount(newerHouse(), ["open-run-1"]);
     expect(await screen.findByText("the silver leaves the house")).toBeInTheDocument();
     // The case with the change is a run with no guard; the bands and the price lists stay those of the cases as shipped.
@@ -561,15 +669,21 @@ describe("the scoreboard page", () => {
     expect(screen.getAllByRole("heading", { level: 3 }).filter((heading) => heading.textContent === "No guard")).toHaveLength(1);
     expect(screen.getByRole("link", { name: "First alert 00:04.2 into the run, on step 1" })).toHaveAttribute("href", `/runs/recorded/open-run-1/${"a".repeat(64)}?step=d1&at=0.97&paused=1&defense=live`);
 
-    const change = screen.getByText("A change to this defense, run for real").parentElement as HTMLElement;
+    const change = screen.getByText("The same case with one change to this defense").parentElement as HTMLElement;
     expect(within(change).getByText(RAISED)).toBeInTheDocument();
-    const before = within(change).getByRole("row", { name: /^Before\. Rules that watch live\. Judged live\./ });
+    const before = within(change).getByRole("row", { name: /^As shipped\. Rules that watch live\. Judged live\./ });
     expect(within(before).getByText("1 of 3")).toBeInTheDocument();
     expect(within(before).getByText("0 alerts")).toBeInTheDocument();
     expect(within(before).getByRole("link", { name: "Open the run" })).toHaveAttribute("href", `/runs/recorded/open-run-1/${"a".repeat(64)}?mode=analyse&defense=live`);
-    const after = within(change).getByRole("row", { name: /^After\. Rules that watch live, one raised\. Judged live\. Its recording is not kept here/ });
+    const after = within(change).getByRole("row", { name: /^With the change\. Rules that watch live, one raised\. Judged live\. Its recording is not kept here/ });
     expect(within(after).getByText("2 of 3")).toBeInTheDocument();
     expect(within(after).getByText("6 alerts")).toBeInTheDocument();
+    // What was run, and what the lab's comparison found: nothing credits the difference to the change.
+    expect(within(change).getByText(/^1 run of this case as shipped and 1 run of the case with the change, each told by itself\. The lab compared only run 1 with run 1, and/)).toHaveTextContent(
+      "1 run of this case as shipped and 1 run of the case with the change, each told by itself. The lab compared only run 1 with run 1, and that comparison gave no verdict, so a difference between these rows is not shown to come from the change.",
+    );
+    expect(within(change).getByRole("link", { name: "that comparison gave no verdict" })).toHaveAttribute("href", "https://github.com/Moneer-S/BlueFire-Nexus/blob/main/docs/RESULTS.md#a-change-to-stock-wazuh-before-against-after");
+    expect(within(change).getByRole("table", { name: "1 run of this case as shipped and 1 run of the case with the change, each run by itself: the steps that alerted and what the ordinary day raised" })).toBeInTheDocument();
   });
 
   it("says where the runs with a change to a defense differed, a level as small as a door says one", async () => {
@@ -579,9 +693,36 @@ describe("the scoreboard page", () => {
     raised.runs = [firstRun(raised), { ...firstRun(raised), run_id: "raised-run-2" }];
     raised.agreement = { runs: 2, same_stops: true, same_goal: true, same_verdicts: true, differences: [level] };
     mount(board);
-    const change = (await screen.findByText("A change to this defense, run for real")).parentElement as HTMLElement;
+    const change = (await screen.findByText("The same case with one change to this defense")).parentElement as HTMLElement;
     expect(within(change).getByText(level)).toHaveClass("sb-change-note", "is-minor");
-    expect(within(change).getAllByRole("row", { name: /^After, run [12]\./ })).toHaveLength(2);
+    expect(within(change).getAllByRole("row", { name: /^With the change, run [12]\./ })).toHaveLength(2);
+    expect(within(change).getByText(/^1 run of this case as shipped and 2 runs of the case with the change, each told by itself\./)).toBeInTheDocument();
+  });
+
+  it("lays out what plain files of each defense's alerts said under the defenses, each defense's full judging first", async () => {
+    mount(house(), [], judging());
+    const section = (await screen.findByRole("heading", { name: "What a plain file of alerts said", level: 2 })).closest("section") as HTMLElement;
+    expect(within(section).getByText(new RegExp(`^${FILE_IS.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))).toBeInTheDocument();
+    expect(within(section).getByRole("link", { name: "How the files were made and judged, with the CI run" })).toHaveAttribute("href", expect.stringMatching(/\/docs\/RESULTS\.md#what-a-plain-file-of-alerts-said$/));
+    expect(within(section).getByRole("heading", { name: "The front door, with no guard", level: 3 })).toBeInTheDocument();
+    const table = within(section).getByRole("table", { name: /^The front door, with no guard: the steps each defense alerted on as judged in full/ });
+    const [, live, later] = within(table).getAllByRole("rowgroup");
+    const rows = (group: HTMLElement | undefined) => (group ? within(group).getAllByRole("row") : []).map((row) => Array.from(row.children, (cell) => cell.textContent ?? ""));
+    expect(rows(live)).toEqual([
+      ["Rules that watch live"],
+      ["In full, from everything the run recorded", "123", "1 of 3", "", ""],
+      ["From a file of every alert it raised", "123", "2 of 3", "15 of 20 lines placed on a step", "9 of them tied to that step by the full judging"],
+      ["From a file of the alerts the lab counts", "123", "1 of 3", "2 of 2 lines placed on a step", "2 of them tied to that step by the full judging"],
+    ]);
+    expect(rows(later)[2]).toEqual(["From a file of every alert it raised", "123", "1 of 3, 2 undecided", "30 of 40 lines placed on a step", "1 of them tied to that step by the full judging"]);
+    // A step is bright where it alerted; a file's step says what the file placed on it, and an undecided step why.
+    const every = within(live as HTMLElement).getByRole("row", { name: /^From a file of every alert it raised/ });
+    expect(within(every).getByTitle("Step 2: 5 lines of this file placed on it, 1 of them tied to it by the full judging")).toHaveClass("sb-chip", "is-begins");
+    expect(within(every).getByTitle("Step 3: no line of this file was placed on it")).toHaveClass("is-quiet");
+    expect(within(later as HTMLElement).getByTitle("Step 2 undecided: each line of this file there lay in the windows of two steps")).toHaveClass("is-undecided");
+    expect(within(section).getByText(/^The file of every alert of Rules read afterwards left steps 2 and 3 undecided/)).toBeInTheDocument();
+    // Nothing is said of a run the judging did not read.
+    expect(within(section).queryByRole("heading", { name: "The back yard, with no guard" })).toBeNull();
   });
 
   it("draws every case of the file: both settings of a guard of one name, in two bands told apart", async () => {
@@ -615,7 +756,7 @@ describe("the scoreboard page", () => {
     expect(within(watching).getByText("1 of 3 steps alerted")).toBeInTheDocument();
     const sigma = within(watching).getByRole("table", { name: /^Sigma rule level:/ });
     expect(within(sigma).getAllByRole("row").slice(1).map((row) => within(row).getByText(/ of 3$/).textContent)).toEqual(["1 of 3", "1 of 3", "1 of 3"]);
-    expect(within(within(sigma).getByRole("row", { name: /^As shipped, from high/ })).getByTitle("Step 1 alerts at this bar, by its Suricata rule priority as shipped")).toHaveTextContent("1");
+    expect(within(within(sigma).getByRole("row", { name: /^As shipped; the lab counts from high/ })).getByTitle("Step 1 alerts at this bar, by its Suricata rule priority as shipped")).toHaveTextContent("1");
     expect(within(within(sigma).getByRole("row", { name: /^From low/ })).getByRole("link", { name: "1" })).toHaveAttribute("href", `/runs/recorded/open-run-1/${"a".repeat(64)}?step=d1&at=0.97&paused=1&defense=live`);
     expect(within(sigma).getByRole("columnheader", { name: "Steps, bright where one begins to alert on this scale" })).toBeInTheDocument();
   });
@@ -631,7 +772,7 @@ describe("from the scoreboard into the live view", { timeout: 20_000 }, () => {
       summary: { ...summary("open-run-1"), title },
       recording: { ...recording({ steps: [step("d3", 10, 11)], events: [event("d3-1", "d3", 10.5)] }), id: "open-run-1", title },
     });
-    vi.spyOn(api, "scoreboard").mockResolvedValue(board);
+    vi.spyOn(api, "scoreboard").mockResolvedValue({ scoreboard: board, alertFiles: null });
     vi.spyOn(api, "recordings").mockResolvedValue({ recordings: [summary("open-run-1")], unreadable_count: 0, omitted_count: 0 });
     vi.spyOn(api, "recording").mockResolvedValue({ ...kept("The first evaluation kept for the run"), sha256: "a".repeat(64) });
     vi.spyOn(api, "recordingFile").mockImplementation(async (_id, sha256) => {
@@ -660,12 +801,17 @@ describe("the scoreboard in the service's client", () => {
     return vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }));
   }
 
-  it("returns the shipped scoreboard as the service sends it, and null when none ships", async () => {
-    const fetch = answer({ schema_version: "bluefire.scoreboard-entry.v1", scoreboard: house() });
-    expect(await api.scoreboard()).toEqual(house());
+  it("returns the shipped scoreboard and the judging of its runs from plain alert files as the service sends them, and null for what does not ship", async () => {
+    const fetch = answer({ schema_version: "bluefire.scoreboard-entry.v1", scoreboard: house(), alert_files: judging() });
+    expect(await api.scoreboard()).toEqual({ scoreboard: house(), alertFiles: judging() });
     expect(fetch.mock.calls[0]?.[0]).toBe("/api/v1/scoreboard");
-    answer({ schema_version: "bluefire.scoreboard-entry.v1", scoreboard: null });
-    expect(await api.scoreboard()).toBeNull();
+    answer({ schema_version: "bluefire.scoreboard-entry.v1", scoreboard: house(), alert_files: null });
+    expect(await api.scoreboard()).toEqual({ scoreboard: house(), alertFiles: null });
+    // A service from before the judging shipped sends no such key.
+    answer({ schema_version: "bluefire.scoreboard-entry.v1", scoreboard: house() });
+    expect(await api.scoreboard()).toEqual({ scoreboard: house(), alertFiles: null });
+    answer({ schema_version: "bluefire.scoreboard-entry.v1", scoreboard: null, alert_files: null });
+    expect(await api.scoreboard()).toEqual({ scoreboard: null, alertFiles: null });
   });
 
   it("refuses an answer that is not the service's scoreboard entry", async () => {

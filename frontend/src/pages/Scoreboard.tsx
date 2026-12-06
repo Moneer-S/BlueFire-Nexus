@@ -6,8 +6,10 @@
 // its goal and what the guard cost ordinary work, in the same size. Then the
 // defenses on each run with no guard, as a price list: the defense as shipped,
 // then each lower setting of its bar, with the steps that begin to alert there
-// and what the ordinary day raised. A run's map, stop and defense open the live
-// view of that run where its recording is kept.
+// and what the ordinary day raised. Then, where its judging ships, what plain
+// files of each defense's alerts said about the same runs, beside the full
+// judging. A run's map, stop and defense open the live view of that run where
+// its recording is kept.
 
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight } from "lucide-react";
@@ -16,11 +18,11 @@ import { Link } from "react-router-dom";
 import { ErrorState, LoadingState } from "../components/Primitives";
 import { api } from "../lib/api";
 import {
-  belowWords, caseFor, cellWord, changesAgainst, costView, defenseMoment, endMoment, goalWords, guardRows, inSentence, intoRun, judgedWords, legs, NOT_MEASURED, openCases, priceOf, readScoreboard,
-  repeatsWords, rowMoment, runName, shownRun, stageOf, stepMoment, stepsWords, stepTitle, stopLines, stopMoment, stopWords, tally, turnWords, unitNoun, unitWords,
-  type BoardCase, type BoardDefense, type BoardRun, type ChangeView, type GuardRow, type LegCell, type PriceList, type RunDefense, type Scoreboard,
+  alertFilesView, belowWords, caseFor, cellWord, changesAgainst, costView, defenseMoment, endMoment, filesNotes, goalWords, guardRows, inSentence, intoRun, judgedWords, legs, NOT_MEASURED, openCases, priceOf,
+  readAlertFiles, readScoreboard, repeatsWords, rowMoment, runName, shownRun, stageOf, stepMoment, stepsWords, stepTitle, stopLines, stopMoment, stopWords, tally, turnWords, unitNoun, unitWords,
+  type AlertFiles, type BoardCase, type BoardDefense, type BoardRun, type ChangeView, type FileJudged, type FilesRun, type GuardRow, type LegCell, type PriceList, type RunDefense, type Scoreboard,
 } from "../lib/scoreboard";
-import { count, day, plural } from "../live/format";
+import { capital, count, day, plural } from "../live/format";
 import "./Scoreboard.css";
 
 /** The ids of the recordings the service keeps: a run among them opens in the live view. */
@@ -30,11 +32,11 @@ export function ScoreboardPage() {
   const file = useQuery({ queryKey: ["scoreboard"], queryFn: api.scoreboard });
   const recordings = useQuery({ queryKey: ["recordings"], queryFn: api.recordings });
   const read = useMemo(() => {
-    if (file.data === undefined || file.data === null) return null;
-    try { return { board: readScoreboard(file.data) }; } catch (error) { return { problem: error instanceof Error ? error.message : "The scoreboard could not be read." }; }
+    if (file.data === undefined || file.data.scoreboard === null || file.data.scoreboard === undefined) return null;
+    try { return { board: readScoreboard(file.data.scoreboard), alertFiles: readAlertFiles(file.data.alertFiles) }; } catch (error) { return { problem: error instanceof Error ? error.message : "The scoreboard could not be read." }; }
   }, [file.data]);
   const kept = useMemo(() => new Set((recordings.data?.recordings ?? []).map((entry) => entry.id)), [recordings.data]);
-  if (read?.board) return <Board board={read.board} kept={kept} />;
+  if (read?.board) return <Board board={read.board} alertFiles={read.alertFiles} kept={kept} />;
   return <div className="sb">
     <header className="sb-head"><div className="sb-eyebrow"><h1>Scoreboard</h1></div></header>
     {file.isPending ? <LoadingState label="Loading the scoreboard" />
@@ -43,9 +45,10 @@ export function ScoreboardPage() {
   </div>;
 }
 
-function Board({ board, kept }: { board: Scoreboard; kept: Kept }) {
+function Board({ board, alertFiles, kept }: { board: Scoreboard; alertFiles: AlertFiles | null; kept: Kept }) {
   const rows = guardRows(board);
   const open = openCases(board);
+  const files = alertFiles ? alertFilesView(board, alertFiles) : null;
   // The defenses that judged the runs with no guard: a case that changed a defense names one more, told beside the one it changed.
   const judging = board.defenses.filter((defense) => open.some((kase) => shownRun(kase)?.defenses.some((item) => item.id === defense.id)));
   const live = judging.filter((defense) => defense.judged === "live").length;
@@ -64,9 +67,16 @@ function Board({ board, kept }: { board: Scoreboard; kept: Kept }) {
     {open.length ? <section className="sb-section" aria-labelledby="sb-defenses">
       <header className="sb-section-head">
         <h2 id="sb-defenses">The defenses</h2>
-        <p>Each run with no guard, judged by {plural(judging.length, "defense")}{live + after === judging.length ? `: ${live} live, while the run went on, and ${after} after the run, from its kept records` : ""}. Left of the line, the steps that alert. Right of it, what the ordinary day raised in the same run. The first row is the defense as shipped. Each row under it counts the same run again from one level lower: no second run was made.</p>
+        <p>Each run with no guard, judged by {plural(judging.length, "defense")}{live + after === judging.length ? `: ${live} live, while the run went on, and ${after} after the run, from its kept records` : ""}. Left of the line, the steps that alert. Right of it, what the ordinary day raised in the same run. The first row is the defense as shipped, counted from the level at which the lab counts an alert. Each row under it counts the same run again from the next lower level at which the defense raised an alert or a rule match, so a level with none has no row. No second run was made.</p>
       </header>
       <div className="sb-doors">{open.map((kase) => <Door key={kase.id} board={board} kase={kase} kept={kept} />)}</div>
+    </section> : null}
+    {files ? <section className="sb-section" aria-labelledby="sb-alert-files">
+      <header className="sb-section-head">
+        <h2 id="sb-alert-files">What a plain file of alerts said</h2>
+        <p>{files.words} <a className="sb-moment" href={FILES_JUDGED} target="_blank" rel="noreferrer">How the files were made and judged, with the CI run</a>.</p>
+      </header>
+      <div className="sb-files-runs">{files.runs.map((item) => <FilesTable key={item.kase.id} board={board} item={item} />)}</div>
     </section> : null}
     {board.left_out.length + noRun.length > 0 ? <section className="sb-section" aria-labelledby="sb-left-out">
       <header className="sb-section-head"><h2 id="sb-left-out">Not in the scoreboard</h2></header>
@@ -276,18 +286,27 @@ function Door({ board, kase, kept }: { board: Scoreboard; kase: BoardCase; kept:
   </div>;
 }
 
+/** Where the results say what the lab's comparison of the runs with a change found, and why. */
+const CHANGE_COMPARED = "https://github.com/Moneer-S/BlueFire-Nexus/blob/main/docs/RESULTS.md#a-change-to-stock-wazuh-before-against-after";
+/** Where the results say how the plain files of alerts were made and judged, with the CI run that did it. */
+const FILES_JUDGED = "https://github.com/Moneer-S/BlueFire-Nexus/blob/main/docs/RESULTS.md#what-a-plain-file-of-alerts-said";
+
 /**
- * A change to one defense that was run for real, beside the defense it changed: before and after, each run by itself,
- * then where the runs with the change differed, as a case's band and a door say it.
+ * A change to one defense, run as a case of its own, beside the defense it changed: the runs of the case as shipped
+ * and the runs with the change, each run by itself, then what was compared and where the runs with the change
+ * differed, as a case's band and a door say it. The scoreboard holds no comparison of the two cases: the range's
+ * workflow compares only run 1 with run 1, and in its delta.md that comparison refuses a verdict, since a range
+ * recording does not record the rules it ran with and the two runners' images differed.
  */
 function Change({ view, kept }: { view: ChangeView; kept: Kept }) {
-  const sides = [...view.before.map((side) => ({ side, word: "Before" })), ...view.after.map((side) => ({ side, word: "After" }))];
+  const sides = [...view.before.map((side) => ({ side, word: "As shipped" })), ...view.after.map((side) => ({ side, word: "With the change" }))];
   const differed = view.kase.runs.length > 1 ? repeatsWords(view.kase).lines : [];
+  const runs = `${plural(view.before.length, "run")} of this case as shipped and ${plural(view.after.length, "run")} of the case with the change`;
   return <div className="sb-change">
-    <p className="sb-label">A change to this defense, run for real</p>
+    <p className="sb-label">The same case with one change to this defense</p>
     <p className="sb-change-what">{view.plain}</p>
     <table className="sb-prices">
-      <caption>Before the change and after it: the steps that alerted and what the ordinary day raised, each run by itself</caption>
+      <caption>{capital(runs)}, each run by itself: the steps that alerted and what the ordinary day raised</caption>
       <thead><tr>
         <th scope="col">The run</th>
         <th scope="col">Steps, bright where one alerted</th>
@@ -303,6 +322,7 @@ function Change({ view, kept }: { view: ChangeView; kept: Kept }) {
         <td className="is-cost"><span className={side.ordinary ? "sb-change-cost" : "sb-change-cost is-zero"}>{side.ordinary === null ? NOT_MEASURED : unitWords(side.unit, side.ordinary)}</span></td>
       </tr>)}</tbody>
     </table>
+    <p className="sb-change-note">{capital(runs)}, each told by itself. The lab compared only run 1 with run 1, and <a className="sb-moment" href={CHANGE_COMPARED} target="_blank" rel="noreferrer">that comparison gave no verdict</a>, so a difference between these rows is not shown to come from the change.</p>
     {differed.map((line, index) => <p key={index} className={`sb-change-note${line.minor ? " is-minor" : ""}`}>{line.text}</p>)}
   </div>;
 }
@@ -373,4 +393,61 @@ function PriceTable({ list, run, defense, kept, several }: { list: PriceList; ru
     </table>
     {list.untold.length ? <p className="sb-price-note">{list.scale.title}: the file does not say whether {list.untold.length === 1 ? "step" : "steps"} {stepsWords(list.untold)} matched at any level here. It gives each step only its most severe match, which was on another scale.</p> : null}
   </>;
+}
+
+/**
+ * What plain files of each defense's alerts said about one run with no guard, beside the full judging, which stays
+ * the first row of each defense: the steps alerted in full, from a file of every alert the defense raised and from a
+ * file of only the alerts the lab counts, with the lines each file placed on a step and how many of those the full
+ * judging tied to that same step.
+ */
+function FilesTable({ board, item }: { board: Scoreboard; item: FilesRun }) {
+  const stage = stageOf(board, item.kase.first_stage);
+  const runs = item.kase.runs.length;
+  return <div className="sb-files-run">
+    <header className="sb-door-head">
+      <h3>{stage.title}, with no guard</h3>
+      <p>Run 1{runs > 1 ? ` of ${count(runs)}` : ""}, the run the defenses above are counted on, judged again from plain files of each defense's alerts.</p>
+    </header>
+    <table className="sb-prices sb-files">
+      <caption>{stage.title}, with no guard: the steps each defense alerted on as judged in full, from a file of every alert it raised and from a file of only the alerts the lab counts, with the lines each file placed on a step and how many of those the full judging tied to that step</caption>
+      <thead><tr>
+        <th scope="col">Judged</th>
+        <th scope="col">Steps, bright where one alerted</th>
+        <th scope="col" className="is-number">Alerted</th>
+        <th scope="col" className="is-number">Lines placed on a step</th>
+        <th scope="col" className="is-number">Of those, tied to that step by the full judging</th>
+      </tr></thead>
+      {item.defenses.map((defense) => <tbody key={defense.id}>
+        <tr className="sb-files-of"><th scope="rowgroup" colSpan={5}>{defense.name}</th></tr>
+        <FilesRow run={item.run} label="In full, from everything the run recorded" judged={defense.full} file={false} />
+        <FilesRow run={item.run} label="From a file of every alert it raised" judged={defense.every} file />
+        <FilesRow run={item.run} label="From a file of the alerts the lab counts" judged={defense.counting} file />
+      </tbody>)}
+    </table>
+    {filesNotes(item).map((note, index) => <p key={index} className="sb-price-note">{note}</p>)}
+  </div>;
+}
+
+/** One way of judging one defense on the run: its steps as a strip, how many alerted, and for a file, its lines. */
+function FilesRow({ run, label, judged, file }: { run: BoardRun; label: string; judged: FileJudged; file: boolean }) {
+  const lines = judged.lines;
+  const words = (number: number, state: "begins" | "undecided" | "quiet") => {
+    if (!file) return `Step ${number} ${state === "begins" ? "alerted" : "did not alert"} in the full judging`;
+    if (state === "undecided") return `Step ${number} undecided: each line of this file there lay in the windows of two steps`;
+    const on = judged.onStep.get(number);
+    if (state === "quiet" || !on) return `Step ${number}: no line of this file was placed on it`;
+    return `Step ${number}: ${plural(on.placed, "line")} of this file placed on it, ${count(on.tied)} of them tied to it by the full judging`;
+  };
+  return <tr className={file ? "" : "is-reference"}>
+    <th scope="row">{label}</th>
+    <td className="sb-files-steps"><span className="sb-strip">{run.steps.map((step, index) => {
+      const number = index + 1;
+      const state = judged.alerted.includes(number) ? "begins" : judged.undecided.includes(number) ? "undecided" : "quiet";
+      return <span key={step.id} className={`sb-chip is-${state}`} title={words(number, state)}>{number}</span>;
+    })}</span></td>
+    <td className="is-number sb-files-alerted">{judged.alerted.length} of {run.steps.length}{judged.undecided.length ? <span className="sb-files-undecided">, {count(judged.undecided.length)} undecided</span> : null}</td>
+    <td className="is-number sb-files-lines">{lines ? <>{count(lines.placed)} of {count(lines.all)}<span className="sb-files-say"> lines placed on a step</span></> : null}</td>
+    <td className="is-number sb-files-lines">{lines ? <>{count(lines.tied)}<span className="sb-files-say"> of them tied to that step by the full judging</span></> : null}</td>
+  </tr>;
 }

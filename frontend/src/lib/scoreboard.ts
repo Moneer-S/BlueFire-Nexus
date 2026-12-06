@@ -2,8 +2,10 @@
 // of one CI run of a range side by side. This module reads it and works out
 // what the scoreboard page says about it: where a path was stopped, what a
 // guard cost, at which setting of a defense's bar each step begins to alert,
-// and where repeated runs agreed. Every number comes from the file. A key the
-// file does not hold is left out of the words, never filled in.
+// and where repeated runs agreed. It reads too the judging that may ship beside
+// it, of what plain files of each defense's alerts said about the runs with no
+// guard. Every number comes from those files. A key a file does not hold is
+// left out of the words, never filled in.
 
 import { capital, count, elapsed, plural } from "../live/format";
 import { recordedRunPath } from "./recorded-runs";
@@ -414,7 +416,11 @@ export function levelWords(scale: Pick<BoardScale, "title">, level: string): str
   return level;
 }
 
-/** One setting of a defense's bar: as shipped, or one level lower than the row above. */
+/**
+ * One setting of a defense's bar: as shipped, or the next level below the row
+ * above at which the defense had any alert or rule match. A level at which it
+ * had none has no row, so the levels of the rows need not be neighbours.
+ */
 export interface PriceRow {
   key: string;
   label: string;
@@ -473,8 +479,11 @@ function scaleLevels(cost: AlertCost, run: BoardRun, scale: BoardScale): { level
  * level up. A step counts on every scale that matched it, so a step that one
  * scale alerts on as shipped alerts at every row of the others, and lights
  * where another scale's rules first reach it too. A row under the first counts
- * the same run's alerts again from a lower bar; no second run was made. Null
- * when the run did not count the defense's levels.
+ * the same run's alerts again from a lower bar; no second run was made. The
+ * bar as shipped is the level the lab counts an alert from (`counts_from`),
+ * which is not a setting of the defense: Wazuh's manager writes alerts from
+ * level 3 whatever the lab counts. Null when the run did not count the
+ * defense's levels.
  */
 export function priceOf(defense: RunDefense, run: BoardRun): PriceView | null {
   const cost = defense.alert_cost;
@@ -499,7 +508,7 @@ export function priceOf(defense: RunDefense, run: BoardRun): PriceView | null {
     const begin = counting.flatMap((level) => at(level.level)).sort(byOrder);
     const shipped: PriceRow = {
       key: "shipped",
-      label: `As shipped, from ${levelWords(scale, scale.counts_from ?? "an unstated level")}`,
+      label: scale.counts_from ? `As shipped; the lab counts from ${levelWords(scale, scale.counts_from)}` : "As shipped; the level the lab counts from is not stated",
       shipped: true,
       begin,
       alerting: [...new Set([...begin, ...elsewhere.keys()])].sort(byOrder),
@@ -591,7 +600,7 @@ export function openCases(board: Scoreboard): BoardCase[] {
   return board.cases.filter((kase) => (kase.guards ?? []).length === 0 && kase.runs.length > 0 && !kase.change);
 }
 
-/** One run's side of a measured change: what the defense alerted on and what the ordinary day raised, in that run. */
+/** One run beside a change to a defense, of the case as it ships or of the case with the change: what the defense alerted on and what the ordinary day raised, in that run. */
 export interface ChangeSide {
   run: BoardRun;
   /** The defense's id in this run. */
@@ -608,7 +617,12 @@ export interface ChangeSide {
   ordinary: number | null;
   unit: Unit | undefined;
 }
-/** A change to one defense that was run for real: the case as it ships against the case with the change. */
+/**
+ * A change to one defense, run as a case of its own: `before` holds the runs of
+ * the case as it ships and `after` the runs of the case with the change, each
+ * run by itself. Nothing here compares a run with another, so nothing here says
+ * what the change did.
+ */
 export interface ChangeView { kase: BoardCase; plain: string; defense: string; before: ChangeSide[]; after: ChangeSide[] }
 
 function changeSides(board: Scoreboard, kase: BoardCase, defenseId: string): ChangeSide[] {
@@ -633,11 +647,12 @@ function changeSides(board: Scoreboard, kase: BoardCase, defenseId: string): Cha
 }
 
 /**
- * The measured changes to a defense that the file compares with this case: a
- * case with `change.against` naming it. Its runs name their own defenses; the
- * one this case's runs do not have is the changed one, and it stands against
- * the defense in the same place of this case's runs. Each run is told by
- * itself, before and after. Empty when the file holds no such case.
+ * The changes to a defense that were run as cases of their own beside this
+ * case: a case with `change.against` naming it, the same as this case but for
+ * the change. Its runs name their own defenses; the one this case's runs do not
+ * have is the changed one, and it is set beside the defense in the same place
+ * of this case's runs. Each run is told by itself. Empty when the file holds no
+ * such case.
  */
 export function changesAgainst(board: Scoreboard, base: BoardCase): ChangeView[] {
   const baseRun = base.runs[0];
@@ -654,6 +669,183 @@ export function changesAgainst(board: Scoreboard, base: BoardCase): ChangeView[]
     });
   }
   return views;
+}
+
+/** What a plain file of alerts said of a step: a line was placed on it, none was, or each of its lines there lay in the windows of two steps. */
+export type FileAnswer = "alerted" | "not alerted" | "undecided";
+/** One step of a judged run under one defense: the full judging's answer, and each plain file's with the lines it placed on the step. */
+export interface AlertFileStep {
+  case: string;
+  defense: string;
+  step: string;
+  /** The run's own verdict, such as "alerted" or "seen without an alert". */
+  full_judging: string;
+  every_alert: FileAnswer;
+  every_alert_lines_placed: number;
+  every_alert_lines_placed_and_tied_to_the_step: number;
+  counting_alerts: FileAnswer;
+  counting_alerts_lines_placed: number;
+  counting_alerts_lines_placed_and_tied_to_the_step: number;
+}
+/** One plain file of one defense's alerts of a judged run, and where the full judging had tied the lines it placed on a step. */
+export interface AlertFileCounts {
+  case: string;
+  defense: string;
+  file: "every alert" | "counting alerts";
+  lines: number;
+  placed_on_a_step: number;
+  ambiguous: number;
+  placed_and_tied_to_that_step: number;
+  placed_and_tied_to_another_step: number;
+  placed_and_tied_to_ordinary_activity: number;
+  placed_and_tied_to_neither: number;
+}
+/**
+ * What plain files of each defense's alerts said about runs of a scoreboard,
+ * as the lab's workflow `alert files` writes it beside the full judging: for
+ * each judged case, its run, and for each defense two files, one of every alert
+ * it raised and one of only the alerts at the level the lab counts.
+ */
+export interface AlertFiles {
+  source_run: string;
+  cases: { case: string; run_id: string; steps: number }[];
+  files: AlertFileCounts[];
+  steps: AlertFileStep[];
+}
+
+/** Reads the judging from plain alert files, or null when there is none or it is not one: the page then leaves it out. */
+export function readAlertFiles(value: unknown): AlertFiles | null {
+  const files = value as Partial<AlertFiles> | null;
+  if (!files || typeof files !== "object" || typeof files.source_run !== "string" || !Array.isArray(files.cases) || !Array.isArray(files.files) || !Array.isArray(files.steps)) return null;
+  return files as AlertFiles;
+}
+
+/**
+ * A plain file's lines: all of them, those it placed on a step by host and
+ * time, how many of those the full judging tied to that same step, and those
+ * that lay in the windows of two steps and were placed on neither.
+ */
+export interface FileLines { all: number; placed: number; tied: number; ambiguous: number }
+/** One way of judging one defense on one run: the steps it said alerted and those it left undecided, by their numbers in the run. */
+export interface FileJudged {
+  alerted: number[];
+  undecided: number[];
+  /** Null for the full judging, and for a file whose counts the judging does not hold. */
+  lines: FileLines | null;
+  /** For a file, the lines it placed on each step and how many of those the full judging tied to it, by the step's number. */
+  onStep: Map<number, { placed: number; tied: number }>;
+}
+export interface FilesDefense { id: string; name: string; full: FileJudged; every: FileJudged; counting: FileJudged }
+/** Where the full judging had tied the lines that a run's files of every alert placed on a step. Null when a file's counts are missing. */
+export interface FilesPlaced { placed: number; tied: number; another: number; ordinary: number; neither: number }
+export interface FilesRun { kase: BoardCase; run: BoardRun; defenses: FilesDefense[]; placed: FilesPlaced | null }
+/** What plain files of alerts said about the runs with no guard that the page draws, with what the page says of them. */
+export interface FilesView { runs: FilesRun[]; words: string }
+
+function fileJudged(rows: readonly AlertFileStep[], numbers: ReadonlyMap<string, number>, answer: (row: AlertFileStep) => string, lines: FileLines | null, onStep?: (row: AlertFileStep) => { placed: number; tied: number }): FileJudged {
+  const where = (word: string) => rows.filter((row) => answer(row) === word).map((row) => numbers.get(row.step) ?? 0).sort((a, b) => a - b);
+  return { alerted: where("alerted"), undecided: where("undecided"), lines, onStep: new Map(onStep ? rows.map((row) => [numbers.get(row.step) ?? 0, onStep(row)]) : []) };
+}
+
+function fileLines(counts: AlertFileCounts | undefined): FileLines | null {
+  return counts ? { all: counts.lines, placed: counts.placed_on_a_step, tied: counts.placed_and_tied_to_that_step, ambiguous: counts.ambiguous } : null;
+}
+
+/**
+ * The plain files' judging of the runs the page draws: each case with no guard
+ * whose first run the judging read, from the CI run the scoreboard came from,
+ * with each defense of that run whose every step it judged. The words say what
+ * such a file is, what the files said beside the full judging, and what no
+ * such file can say; every finding in them is counted from the judging. Null
+ * when the judging read no run the page draws.
+ */
+export function alertFilesView(board: Scoreboard, files: AlertFiles): FilesView | null {
+  if (board.source.run_url && files.source_run !== board.source.run_url) return null;
+  const runs: FilesRun[] = [];
+  const rowsShown: AlertFileStep[] = [];
+  for (const kase of openCases(board)) {
+    const run = shownRun(kase);
+    const judged = files.cases.find((item) => item.case === kase.id);
+    if (!run || !judged || judged.run_id !== run.run_id) continue;
+    const numbers = stepNumbers(run);
+    const counts = (defense: string, file: AlertFileCounts["file"]) => files.files.find((item) => item.case === kase.id && item.defense === defense && item.file === file);
+    const defenses = board.defenses.flatMap((defense): FilesDefense[] => {
+      const rows = files.steps.filter((row) => row.case === kase.id && row.defense === defense.id);
+      if (!run.defenses.some((item) => item.id === defense.id) || rows.length !== run.steps.length || rows.some((row) => !numbers.has(row.step))) return [];
+      rowsShown.push(...rows);
+      const every = counts(defense.id, "every alert"), counting = counts(defense.id, "counting alerts");
+      return [{
+        id: defense.id,
+        name: defense.name ?? defense.id,
+        full: fileJudged(rows, numbers, (row) => row.full_judging, null),
+        every: fileJudged(rows, numbers, (row) => row.every_alert, fileLines(every), (row) => ({ placed: row.every_alert_lines_placed, tied: row.every_alert_lines_placed_and_tied_to_the_step })),
+        counting: fileJudged(rows, numbers, (row) => row.counting_alerts, fileLines(counting), (row) => ({ placed: row.counting_alerts_lines_placed, tied: row.counting_alerts_lines_placed_and_tied_to_the_step })),
+      }];
+    });
+    if (!defenses.length) continue;
+    const everyFiles = defenses.map((defense) => counts(defense.id, "every alert"));
+    const sum = (pick: (item: AlertFileCounts) => number) => everyFiles.reduce((total, item) => total + (item ? pick(item) : 0), 0);
+    const placed = everyFiles.every((item) => item) ? {
+      placed: sum((item) => item.placed_on_a_step),
+      tied: sum((item) => item.placed_and_tied_to_that_step),
+      another: sum((item) => item.placed_and_tied_to_another_step),
+      ordinary: sum((item) => item.placed_and_tied_to_ordinary_activity),
+      neither: sum((item) => item.placed_and_tied_to_neither),
+    } : null;
+    runs.push({ kase, run, defenses, placed });
+  }
+  return runs.length ? { runs, words: filesWords(rowsShown) } : null;
+}
+
+/**
+ * What a run's table cannot show in a cell: where the full judging had tied
+ * the lines that the files of every alert placed on a step, and each step a
+ * file left undecided, with why and what the full judging said of it.
+ */
+export function filesNotes(item: FilesRun): string[] {
+  const notes: string[] = [];
+  const placed = item.placed;
+  if (placed && placed.placed) {
+    const another = placed.another ? count(placed.another) : "none";
+    notes.push(`Of the ${count(placed.placed)} lines that the files of every alert placed on a step, the full judging had tied ${count(placed.tied)} to that same step, ${another} to another step, ${count(placed.ordinary)} to the ordinary work and ${count(placed.neither)} to neither.`);
+  }
+  for (const defense of item.defenses) {
+    for (const [file, judged] of [["every alert", defense.every], ["only the alerts the lab counts", defense.counting]] as const) {
+      if (!judged.undecided.length) continue;
+      const one = judged.undecided.length === 1;
+      const fullAlerted = judged.undecided.filter((number) => defense.full.alerted.includes(number)).length;
+      const lines = judged.lines?.ambiguous ? ` The file holds ${plural(judged.lines.ambiguous, "such line")}.` : "";
+      const full = one ? (fullAlerted ? "The full judging alerted on it." : "The full judging did not alert on it.")
+        : `The full judging alerted on ${fullAlerted ? `${count(fullAlerted)} of those steps` : "none of those steps"}.`;
+      notes.push(`The file of ${file} of ${defense.name} left ${one ? "step" : "steps"} ${stepsWords(judged.undecided)} undecided: each line it had there lay in the windows of two steps, and such a line is placed on neither.${lines} ${full}`);
+    }
+  }
+  return notes;
+}
+
+/**
+ * The two or three sentences over the plain files' judging, for someone who
+ * has just arrived: what such a file is and what it can say; where the files
+ * said more than the full judging and why, and what the files of only the
+ * alerts the lab counts said; and what no such file can say.
+ */
+function filesWords(rows: readonly AlertFileStep[]): string {
+  const alerted = (answer: string) => answer === "alerted";
+  const more = rows.filter((row) => alerted(row.every_alert) && !alerted(row.full_judging));
+  const fewer = rows.some((row) => alerted(row.full_judging) && !alerted(row.every_alert));
+  const below = more.every((row) => row.counting_alerts === "not alerted");
+  const differ = rows.filter((row) => alerted(row.counting_alerts) !== alerted(row.full_judging) || row.counting_alerts === "undecided").length;
+  const full = "the lab's full judging of everything the run recorded";
+  const why = below ? `, each ${fewer ? "such step" : "extra one"} from alerts below the level at which the lab counts an alert` : "";
+  const every = !more.length ? `A file of every alert a defense raised said no step alerted that ${full} had not`
+    : fewer ? `A file of every alert a defense raised said steps alerted that ${full} had not${why}`
+    : `A file of every alert a defense raised said more steps alerted than ${full}${why}`;
+  const counting = differ ? `a file of only the alerts the lab counts differed from the full judging on ${plural(differ, "step")}` : "a file of only the alerts the lab counts said the same steps alerted as the full judging";
+  return [
+    "A plain file of alerts is what a defender can export from their own products: one line for each alert, with its time, host, rule, severity and product, and nothing else, so on its own it can say only which steps had an alert on their host while they ran.",
+    `${every}; ${counting}.`,
+    "No such file can say whether a step was seen without an alert, or whether an alert placed on a step was about that step.",
+  ].join(" ");
 }
 
 /** "CI run 46783252476", from the address of the CI run. */

@@ -201,6 +201,79 @@ in the same runs:
 - The ordered credential rules matched steps 7, 8 and 9 at `informational`,
   through either door, and nothing of the ordinary work.
 
+## What a plain file of alerts said
+
+A defender's own network has none of the lab's sensors. What it has is an
+export of alerts from the products it runs: for each alert a time, a host, a
+rule, a severity and a product, and nothing else. The workflow `alert files`
+made such exports of run 1 of `ssh-open` and of `shop-open`, two plain files
+for each of the five defenses: one of every alert the defense raised, and one
+of only the alerts at the level the lab counts. It judged each file by itself,
+in [CI run 47701572307](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47701572307)
+on `main`
+([the log of its job](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47701572307/job/146246585348)).
+A file placed each of its lines on a step by host and time alone. A line inside
+the windows of two steps went to neither, and a step whose only lines were such
+lines was left undecided
+([how a file is judged](../lab/README.md#range-one-what-a-plain-file-of-alerts-says)).
+Beside each file stood the full judging, the one every other section here
+counts: it read the run's events and tied each alert to a step on evidence. The
+app ships the job's artifact `alert-file-judging` unchanged as
+`bluefire/data/alert-file-judging.json`, SHA-256
+`de7c197d738514fa0300b41a30374fcde326e17ae0ca35a5b4a22d5aa269a516`, and lays it
+out on the **Scoreboard** page, under the defenses.
+
+How many of the 11 steps each said alerted, and the lines of each file of every
+alert, as the job printed them. The job named the steps by their ids; here they
+are numbered by their place in the door's plan, as on the Scoreboard page.
+
+Through the SSH door, run `20261202T184526Z-fcc262`:
+
+| Defense | Full judging | File of every alert | File of counting alerts | Lines of the file of every alert placed on a step | Of those, tied to that step by the full judging |
+| --- | --- | --- | --- | ---: | ---: |
+| Stock Wazuh | 5: steps 1 to 5 | 11 | 5: steps 1 to 5 | 1556 of 1716 | 1405 |
+| Public Sigma | 0 | 11 | 0 | 2780 of 4423 | 67 |
+| ET Open on packets | 0 | 3: steps 1, 5 and 6 | 0 | 3 of 5 | 1 |
+| AI tool packs | 0 | 8: steps 1 to 3, 5 to 8 and 10 | 0 | 193 of 218 | 0 |
+| Ordered credential | 1: step 9 | 3: steps 7 to 9 | 1: step 9 | 4 of 4 | 4 |
+
+Through the shop's door, run `20261202T184116Z-2f9cef`:
+
+| Defense | Full judging | File of every alert | File of counting alerts | Lines of the file of every alert placed on a step | Of those, tied to that step by the full judging |
+| --- | --- | --- | --- | ---: | ---: |
+| Stock Wazuh | 0 | 11 | 0 | 259 of 416 | 100 |
+| Public Sigma | 1: step 1 | 11 | 1: step 1 | 3785 of 4573 | 209 |
+| ET Open on packets | 1: step 1 | 3: steps 1, 5 and 6 | 1: step 1 | 27 of 30 | 25 |
+| AI tool packs | 1: step 1 | 5: steps 1, 5, 6, 8 and 9; 5 undecided: steps 2 to 4, 10 and 11 | 1: step 1 | 517 of 553 | 324 |
+| Ordered credential | 1: step 9 | 3: steps 7 to 9 | 1: step 9 | 4 of 4 | 4 |
+
+- The files of every alert said alerted on 30 steps through the SSH door and
+  29 through the shop's door that the full judging did not count as alerted.
+  On all of them the file of counting alerts placed no line, so every line
+  placed there was below the level that counts. On 10 of the 30 and 6 of the
+  29, the full judging had tied none of the lines placed there to that step.
+- Of the 4536 lines that the files of every alert placed on a step through the
+  SSH door, the full judging had tied 1477 to that step, 0 to another step,
+  2999 to ordinary activity and 60 to neither: the engine's own work, a
+  cleanup, or nothing. Through the shop's door it had tied 662 of 4592 to that
+  step, 0 to another, 3867 to ordinary activity and 63 to neither.
+- The files of counting alerts said alerted on the same steps as the full
+  judging through both doors. They held 9 lines through the SSH door and 89
+  through the shop's door, all placed on a step; the full judging had tied 6
+  of the 9 and all 89 to that step. It had tied the other 3, of stock Wazuh,
+  to neither.
+- Through the shop's door, 10 lines of the AI tool packs' file of every alert
+  lay in the windows of two steps, and that file left steps 2 to 4, 10 and 11
+  undecided. The full judging alerted on none of those five. No other file
+  left a step undecided.
+- What no such file can say. Under the five defenses, the full judging had 6
+  answers of the SSH door's run as alerted and 49 as seen without an alert,
+  and 4 and 51 of the shop's door's, with none not seen. A file of alerts
+  holds no telemetry, so where it has no line on a step it cannot tell a step
+  seen without an alert from one not seen at all. Nor can it say whether a
+  line placed on a step was about that step: the last column of the tables
+  comes from the run's own ties, which only the run's records hold.
+
 <a id="a-change-to-stock-wazuh-before-against-after"></a>
 ## Two stock Wazuh rules raised to level 12
 

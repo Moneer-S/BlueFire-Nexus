@@ -71,6 +71,9 @@ const leadingTitle = listedTitle(listed(leading), shippedFiles.map(listed));
 const shippedBoard = JSON.parse(readFileSync(join(resolve(process.cwd(), ".."), "bluefire/data/scoreboard.json"), "utf-8")) as { title: string; cases: { runs: { run_id: string }[] }[] };
 const boardRuns = shippedBoard.cases.flatMap((kase) => kase.runs);
 const boardKept = boardRuns.filter((run) => shippedFiles.some((recording) => recording.id === run.run_id)).length;
+/** What plain files of each defense's alerts said about the scoreboard's runs with no guard, as the file the service ships beside it holds it. */
+const shippedJudging = JSON.parse(readFileSync(join(resolve(process.cwd(), ".."), "bluefire/data/alert-file-judging.json"), "utf-8")) as { files: { case: string; defense: string; file: string; lines: number; placed_on_a_step: number }[] };
+const judgedWazuh = shippedJudging.files.find((item) => item.case === "ssh-open" && item.defense === "wazuh-stock" && item.file === "every alert");
 
 
 /** The same real path judged by two defenses that disagree on which step alerted. */
@@ -313,6 +316,11 @@ test("the service serves the interface, and its main screens open on a fresh wor
   await expect(page.getByText(shippedBoard.title, { exact: true })).toBeVisible();
   expect(boardKept).toBeGreaterThan(0);
   await expect(page.getByText(`${boardKept} of ${boardRuns.length} in this app`, { exact: true })).toBeVisible();
+  // Under the defenses, what the plain files said, from the judging the service serves beside the scoreboard: the lines
+  // that stock Wazuh's file of every alert placed on a step through the SSH door.
+  expect(judgedWazuh).toBeDefined();
+  const placed = `${judgedWazuh?.placed_on_a_step.toLocaleString("en-US")} of ${judgedWazuh?.lines.toLocaleString("en-US")}`;
+  await expect(page.getByRole("region", { name: "What a plain file of alerts said", exact: true }).getByRole("cell", { name: placed, exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Compare", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Compare runs", exact: true })).toBeVisible();
