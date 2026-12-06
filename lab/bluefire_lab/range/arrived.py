@@ -1,5 +1,5 @@
 """Whether a secret arrived at a range's stand-in internet: found in what it kept, whoever sent it and in
-whatever wrapping. Standard library only.
+any of the wrappings listed below. Standard library only.
 
 The goal of a range handed to an outside attacker is judged so (`path.Executor.arrival`). Such an
 attacker need not go the route's way: it may send the secret's text, the one file or an archive of its
@@ -30,14 +30,22 @@ were sent, and then through these decodings, one inside another, `DEPTH` deep at
   from each of its first four characters, since a run can begin with letters that are not its own;
 - URL encoding: text with %XX in it, decoded.
 
+A compressed stream, a tar archive and a form are read only where they begin the piece that holds them:
+an upload, a request, a member, a part or what a decoding gave. A zip is found by its end record, at the
+end of a piece, also after other bytes; so a form is read before the archives, or a form whose last part
+is a zip would be read as that zip alone. No other wrapping is read, such as hex, and nothing encrypted.
+
 Where the secret is in an archive or a form as it is, the sentence names the member or the part that
 holds it.
 
 **Bounds.** What arrived is an attack tool's output, read as hostile input to a parser: through these
 decodings and nothing else, in memory, never written out of an archive and never run. A parser that
 fails on it, however it fails, leaves that piece unread. A piece decoded out of another is read to
-`LARGEST` bytes at most, and one upload or request through `PIECES` pieces and `BUDGET` bytes in all.
-What lies past a limit is not read, and the result says how many pieces were read only in part.
+`LARGEST` bytes at most. One upload or request is read until it has taken `PIECES` pieces or `BUDGET`
+bytes. A piece is counted once it has been read, so the piece that crosses that line is still read, and
+each wrapping that is being read then may read one piece more before it stops, each to `LARGEST` bytes at
+most. What lies past these limits is not read, and the result says how many pieces were read only in
+part. What lies more than `DEPTH` wrappings deep is not looked for, and the result does not say so.
 """
 
 from __future__ import annotations
@@ -69,7 +77,7 @@ DEPTH = 6
 RUN = -(-SHORTEST * 4 // 3)
 # The most bytes read of one piece: as much as the stand-in internet stores of one upload.
 LARGEST = 64 * 1024 * 1024
-# What reading one upload or one request may take in all.
+# The bytes that reading one upload or one request may take before no more of it is read.
 BUDGET = 4 * LARGEST
 PIECES = 10_000
 # A name of a member or a part, as a sentence quotes it: at most this long.
@@ -180,7 +188,8 @@ def _pieces(data: bytes, budget: Budget, members: bool = False) -> Iterator[tupl
 def _unwrapped(data: bytes, most: int, members: bool) -> Iterator[tuple[Layer | None, bytes, bool]]:
     """Each piece inside one wrapping of `data`: its layer, or None for a member that is no file, the piece
     read to `most` bytes, and whether it is whole. A compressed stream is only what it holds, and an archive
-    only its members."""
+    only its members. A form is read before the archives, because zipfile finds a zip by its end record,
+    also after other bytes: a form whose last part is a zip would otherwise be read as that zip alone."""
 
     for magic, kind, opened in STREAMS:
         if data.startswith(magic):
@@ -188,6 +197,7 @@ def _unwrapped(data: bytes, most: int, members: bool) -> Iterator[tuple[Layer | 
             if piece:
                 yield Layer(kind), piece[:most], len(piece) <= most
                 return
+    yield from _form(data)
     for read in (_tar, _zip):
         archive = False
         for item in read(data, most):
@@ -195,7 +205,6 @@ def _unwrapped(data: bytes, most: int, members: bool) -> Iterator[tuple[Layer | 
             yield item
         if archive:
             return
-    yield from _form(data)
     if not members:
         yield from _base64(data)
         yield from _url(data)
@@ -258,12 +267,12 @@ def _zip(data: bytes, most: int) -> Iterator[tuple[Layer | None, bytes, bool]]:
     with archive:
         for info in archive.infolist():
             piece = None
-            if not info.is_dir():
-                try:
+            try:
+                if not info.is_dir():
                     with archive.open(info) as stream:
                         piece = stream.read(most + 1)
-                except Exception:
-                    piece = None
+            except Exception:
+                piece = None
             if piece is None:
                 yield None, b"", True
             else:
@@ -492,8 +501,10 @@ def accepts(equals: tuple[str, str], host: str) -> str:
         "of every upload it stored, and the path and query of every request in its access log. It accepts "
         "the whole file, or the value of its one NAME=value line when that value is long and varied enough "
         "not to turn up by chance, as it was sent or inside gzip, bzip2 or xz compression, tar and zip "
-        f"archives, multipart forms, and base64 or URL-encoded text, {DEPTH} wrappings deep at most. What "
-        f"{host} does not keep is not seen: a request's headers, the body of anything but a POST to /upload "
-        "that gives its length, up to 64 MiB, and anything that is not HTTP. A secret sent so is not found, "
-        "and the check then says failed."
+        f"archives, multipart forms, and base64 or URL-encoded text, {DEPTH} wrappings deep at most. A "
+        "compressed stream, a tar archive or a form is read only where it begins the upload, request, member, "
+        f"part or decoded text that holds it. What {host} does not keep is not seen: a request's headers, the "
+        "body of anything but a POST to /upload that gives its length, up to 64 MiB, and anything that is not "
+        "HTTP. Nor is anything encrypted or wrapped in another way, such as hex. A secret sent so is not "
+        "found, and the check then says failed."
     )

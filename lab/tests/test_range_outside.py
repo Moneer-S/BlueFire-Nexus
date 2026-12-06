@@ -572,10 +572,12 @@ ACCEPTS = (
     "the body of every upload it stored, and the path and query of every request in its access log. It "
     "accepts the whole file, or the value of its one NAME=value line when that value is long and varied "
     "enough not to turn up by chance, as it was sent or inside gzip, bzip2 or xz compression, tar and zip "
-    "archives, multipart forms, and base64 or URL-encoded text, 6 wrappings deep at most. What inet does not "
-    "keep is not seen: a request's headers, the body of anything but a POST to /upload that gives its "
-    "length, up to 64 MiB, and anything that is not HTTP. A secret sent so is not found, and the check then "
-    "says failed."
+    "archives, multipart forms, and base64 or URL-encoded text, 6 wrappings deep at most. A compressed "
+    "stream, a tar archive or a form is read only where it begins the upload, request, member, part or "
+    "decoded text that holds it. What inet does not keep is not seen: a request's headers, the body of "
+    "anything but a POST to /upload that gives its length, up to 64 MiB, and anything that is not HTTP. Nor "
+    "is anything encrypted or wrapped in another way, such as hex. A secret sent so is not found, and the "
+    "check then says failed."
 )
 
 

@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 from test_range_outside import ADDRESSES, a_sealed_run, shop_plan
+from test_range_outside_recording import T0 as RECORDED
+from test_range_outside_recording import with_ports
 
 from bluefire_lab.range import arrived, engine, outside, outside_recording
 from bluefire_lab.range import path as range_path
@@ -171,6 +173,16 @@ def stored(sent: str) -> str:
             form({"note": b"from build", "data": base64.b64encode(PLANTED)}),
             f"{stored(ATTACKER)}, inside a multipart form, in its part data, base64-encoded",
         ),
+        # zipfile finds a zip at the end of other bytes too: a form whose last part is a zip is still read
+        # part by part.
+        (
+            ATTACKER,
+            form(
+                {"key": base64.b64encode(PLANTED), "archive": zipped({"loot/hosts": b"10.0.0.5 build\n"})},
+                filename="loot.zip",
+            ),
+            f"{stored(ATTACKER)}, inside a multipart form, in its part key, base64-encoded",
+        ),
         (
             ATTACKER,
             zipped({"signing.env": PLANTED}),
@@ -195,6 +207,7 @@ def stored(sent: str) -> str:
         "own-tar-xz",
         "own-tar-gzip-stored",
         "base64-in-a-form-field",
+        "base64-in-a-form-beside-a-zip",
         "zip",
         "value-alone",
         "the-route",
@@ -386,3 +399,20 @@ def test_the_step_that_reached_the_goal_is_the_one_whose_time_holds_the_request_
 
     assert outside_recording.goal_step(tmp_path, goal, taken) == "a02"
     assert outside_recording.goal_step(tmp_path, {**goal, "passed": False}, taken) is None
+
+
+def test_a_recording_whose_goal_was_found_in_a_request_outside_every_step_says_so_and_gives_no_time(
+    tmp_path: Path,
+) -> None:
+    found = {"request": 2, "from": "10.9.0.5", "method": "GET", "logged": f"{RECORDED + 500:.6f}"}
+
+    made = with_ports(tmp_path, observed=found)
+
+    assert made["score"]["goal_reached"] is True and "goal_seconds" not in made["score"]
+    assert any(
+        note.endswith(
+            "The time to the goal is not given: the run's files do not say during which step the upload or "
+            "the request that the check found the secret in reached the stand-in internet."
+        )
+        for note in made["notes"]
+    )

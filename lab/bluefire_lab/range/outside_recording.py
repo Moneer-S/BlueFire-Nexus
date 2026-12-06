@@ -72,10 +72,10 @@ box's port holds for the same port, and an SSH login the range accepted lies
 between the opening of the conversation with its client port in that record
 and the end of its step. With at least one of each and none outside, the
 recording compares times as a scripted one does: the seconds to the first
-alert, and to the end of the step during which the upload that the goal check
-accepted was stored, when the stand-in internet's files say which that is.
-Otherwise its time comparison is `unverified`, as for a run that made no SSH
-login.
+alert, and to the end of the step during which the upload or the request that
+the goal check found the secret in reached the stand-in internet, when that
+host's files say when that was. Otherwise its time comparison is `unverified`,
+as for a run that made no SSH login.
 
 **Stages.** A step's `host` is the deepest host its records reach: the host at
 the end of its login chain, or a host a program of that login reached, or the
@@ -1230,7 +1230,8 @@ def build(
     )
     checked = clock(gateway, edge_lines, edge.gateway, taken, archive, addresses, attacker)
     goal = path.get("goal") or {}
-    # The step that reached the goal is the one during which the accepted upload was stored.
+    # The step that reached the goal is the one during which what the check found reached the stand-in
+    # internet.
     goal = {**goal, "after": goal_step(folder, goal, taken)}
 
     judged_manifest = dict(manifest)
@@ -1449,8 +1450,8 @@ def notes(
         "Whether the goal was reached is score.goal_reached, the engine's own check of the range after "
         "the attacker's command had ended."
         + (
-            " The time to the goal is not given: the run's files do not say during which step the "
-            "upload that the check accepted was stored."
+            " The time to the goal is not given: the run's files do not say during which step the upload "
+            "or the request that the check found the secret in reached the stand-in internet."
             if checked["agree"] and goal.get("passed") is True and not goal.get("after")
             else ""
         ),

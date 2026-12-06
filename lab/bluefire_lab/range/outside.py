@@ -18,10 +18,10 @@ hold, the end of the ordinary day, the seal's checks again, the collection, the
 teardown and the judging by the rule sets. The goal check is not the route's
 own, since an outside attacker need not go the route's way: the goal is
 reached when the file that it names is found in what the stand-in internet
-kept, whoever sent it and in whatever wrapping (`arrived`). The manifest's
-`path` says that the steps were an outside attacker's (`outside`), with the
-command, its exit code, its start and its end. Its `steps` are empty, because
-the engine ran none.
+kept, whoever sent it and in any of the wrappings that `arrived` reads. The
+manifest's `path` says that the steps were an outside attacker's (`outside`),
+with the command, its exit code, its start and its end. Its `steps` are empty,
+because the engine ran none.
 
 The handoff file says where the attacker stands and what it may reach:
 

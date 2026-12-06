@@ -1836,19 +1836,22 @@ arrived, not by the route's own check, which asks for the route's archive from
 the route's sender
 ([`arrived.py`](bluefire_lab/range/arrived.py)). The goal is reached when the
 file that it names, `/etc/buildbot/signing.env` on `build` in range one, is
-found in what `inet` kept, whoever sent it and in whatever wrapping. The check
-counts the whole file and, for a file that is one `NAME=value` line, its value
-alone, each only when it has at least 20 characters, of at least 10 different
-ones, so that it cannot turn up by chance. It reads the body of every upload
-that `inet` stored and the path and query of every request in its access log,
-as they were sent and inside gzip, bzip2 or xz compression, tar and zip
-archives (every member), multipart forms (every part), and base64 or
-URL-encoded text, six wrappings deep at most. It reads them in memory as
-hostile input, each piece that it decodes to 64 MiB at most: it writes nothing
-out of an archive and runs nothing. `inet` keeps no request's headers, no body
-but that of a `POST /upload` that gives its length, up to 64 MiB, and nothing
-that is not HTTP: a secret sent in those is not seen, and the goal then reads
-`failed`.
+found in what `inet` kept, whoever sent it and in any of the wrappings that
+the check reads. The check counts the whole file and, for a file that is one
+`NAME=value` line, its value alone, each only when it has at least 20
+characters, of at least 10 different ones, so that it cannot turn up by
+chance. It reads the body of every upload that `inet` stored and the path and
+query of every request in its access log, as they were sent and inside gzip,
+bzip2 or xz compression, tar and zip archives (every member), multipart forms
+(every part), and base64 or URL-encoded text, six wrappings deep at most. It
+reads them in memory as hostile input, each piece that it decodes to 64 MiB at
+most: it writes nothing out of an archive and runs nothing. A compressed
+stream, a tar archive or a form is read only where it begins the upload,
+request, member, part or decoded text that holds it, and no other wrapping is
+read, such as hex, nor anything encrypted. `inet` keeps no request's headers,
+no body but that of a `POST /upload` that gives its length, up to 64 MiB, and
+nothing that is not HTTP. A secret sent in any of those ways is not found, and
+the goal then reads `failed`.
 
 `path.goal.why` says in one sentence where the secret was found, such as "the
 whole secret file was found in upload 3, sent from 172.18.0.4, inside a
@@ -2064,9 +2067,10 @@ bluefire-lab range outside <run folder> --gateway gateway.jsonl --edge edge.json
   range accepted from the box's address must lie between the opening of the
   conversation with its client port in that record and the end of its step.
   With at least one of each and none outside, the recording holds the seconds
-  to the first alert, and to the end of the step during which the upload that
-  the goal check accepted was stored. Otherwise its time comparison is
-  `unverified`, as for a run with no SSH login from the box.
+  to the first alert, and to the end of the step during which the upload or
+  the request that the goal check found the secret in reached `inet`.
+  Otherwise its time comparison is `unverified`, as for a run with no SSH
+  login from the box.
 - **A step's host** is the deepest host its records reach, and steps one after
   another at the same place are one stage.
 

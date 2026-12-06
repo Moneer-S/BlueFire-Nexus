@@ -2144,8 +2144,8 @@ class Executor:
     def arrival(self, goal: Goal, result: dict) -> dict:
         """The goal of a range handed to an outside attacker, which need not go the route's way: reached
         when the file that the goal names is found in what the stand-in internet kept, its uploads and its
-        access log, whoever sent it and in whatever wrapping (`arrived`). The route's own check, which asks
-        for the route's archive from the route's sender, is not made."""
+        access log, whoever sent it and in any of the wrappings that `arrived` reads. The route's own check,
+        which asks for the route's archive from the route's sender, is not made."""
 
         inet = self.plan.upload_host
         kept = (build.INET_UPLOADS, build.INET_LOG)
