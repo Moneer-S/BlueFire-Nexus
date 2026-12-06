@@ -457,6 +457,8 @@ class Recorder:
                 line["port"], line["box_port"] = there_port, seen.get(f"{here}_port")
             if "echo" in seen:
                 line["echo"] = seen["echo"]
+            if "operation" in seen:
+                line["operation"] = seen["operation"]
             if to:
                 line["frame_to"] = to
             if not toward_box:

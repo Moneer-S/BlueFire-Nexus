@@ -29,6 +29,9 @@ require_ubuntu_2404() {
 require_ordinary_user() {
   ((EUID != 0)) || die "run this as the ordinary user that will run the box, not as root"
   command -v sudo >/dev/null || die "sudo is required"
+  # A run starts its root commands with "sudo -n", which fails where sudo would ask.
+  sudo -n -k true 2>/dev/null ||
+    die "this user needs sudo that asks for no password: a run's root commands cannot answer a prompt"
 }
 
 install_machine() {
@@ -41,7 +44,8 @@ install_machine() {
   package_cache="$HOME/box-packages"
 
   if ! command -v docker >/dev/null; then
-    packages+=(docker.io)
+    # Ubuntu's docker.io only suggests Buildx, and the range's images are built with it.
+    packages+=(docker.io docker-buildx)
     docker_was_missing=1
   fi
 
@@ -99,6 +103,8 @@ PY
     esac
   fi
   docker version
+  docker buildx version >/dev/null 2>&1 ||
+    die "this Docker has no Buildx, which builds the range's images. Install the package docker-buildx (beside Ubuntu's docker.io) or docker-buildx-plugin (beside Docker's own packages), then rerun this command"
 
   local state_root lab_venv app_venv lab work
   state_root=${RUNNER_TEMP:-"$REPO_ROOT/.bluefire-runs"}
@@ -117,6 +123,11 @@ PY
     printf 'LAB=%s\nWORK=%s\n' "$lab" "$work" >>"$GITHUB_ENV"
   fi
   printf 'LAB=%s\nWORK=%s\n' "$lab" "$work"
+  # The lab is installed off the search path, so the next commands name it.
+  printf '\nThis machine is ready. From %s, fetch and build everything a run reads:\n' "$REPO_ROOT"
+  printf '  python3 box/against_range.py --prepare-only --work %q --lab %q\n' "$work" "$lab"
+  printf 'Then run range one against the stand-in in the box:\n'
+  printf '  python3 box/against_range.py --work %q --lab %q\n' "$work" "$lab"
 }
 
 command=${1:-}

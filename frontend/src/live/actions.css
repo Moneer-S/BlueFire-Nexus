@@ -124,6 +124,12 @@
   grid-row: 4;
 }
 
+/* Where the view grows and the transport stays at the window's foot, it covers the rail and the map's list of defenses
+   as they scroll under it: neither shows through it. A text opened whole still stands over it. */
+.lv.has-actions > .lv-transport.is-stuck {
+  z-index: 6;
+}
+
 /* The race line starts where the map does; its counter stands at the top of the rail. */
 .lv.has-actions.lv--watch .lv-race-side {
   display: none;
@@ -286,8 +292,11 @@
   text-overflow: ellipsis;
 }
 
+/* Room for a count of hundreds, so the marks and bars beside the counts end in one line. */
 .lv-ar-count {
   grid-column: 4;
+  min-width: 5.6em;
+  text-align: right;
   font-size: var(--lv-ar-small);
   color: var(--lv-muted);
   white-space: nowrap;
@@ -319,6 +328,47 @@
 .lv-ar-ticks i.is-unseen { background: rgba(255, 110, 121, 0.2); box-shadow: inset 0 0 0 1px var(--lv-red); }
 .lv-ar-ticks i.is-inconclusive { background: transparent; box-shadow: inset 0 0 0 1px rgba(144, 166, 188, 0.55); }
 .lv-ar-ticks i.is-future { background: transparent; box-shadow: inset 0 0 0 1px rgba(101, 163, 212, 0.3); }
+
+/* A stage of more actions than a row of thin marks holds whole: a bar of how many got each verdict, a block for each
+   verdict as wide as its share, what is still to come last. A verdict that any action got keeps a width that can be
+   seen. Every such bar has one width, so the bars stand in a column and are read against each other; only a title too
+   long for the row narrows its own bar. */
+.lv-ar-ticks.is-shares {
+  justify-self: end;
+  gap: 1px;
+  width: 96px;
+  max-width: 100%;
+  border-radius: 2px;
+}
+
+.lv-ar-ticks.is-shares i {
+  flex: 1 1 0;
+  min-width: 2px;
+  border-radius: 0;
+}
+
+/* As one block, what reached nothing is faintly filled: only what is still to come is empty. */
+.lv-ar-ticks.is-shares i.is-inconclusive {
+  background: rgba(144, 166, 188, 0.22);
+}
+
+/* The open stage's bar, across the rail, where its actions are more than a few rows of marks. */
+.lv-ar-ticks.lv-ar-bar {
+  justify-self: auto;
+  max-width: none;
+  width: auto;
+  height: 10px;
+  margin: 3px 0 10px 33px;
+}
+
+.lv-ar-ticks.lv-ar-bar i {
+  height: 10px;
+}
+
+/* The action on screen stands between those judged and those still to come, as bright as the playhead. */
+.lv-ar-ticks.lv-ar-bar i.is-running {
+  background: rgba(238, 247, 255, 0.85);
+}
 
 .lv-ar-stage.is-future .lv-ar-row {
   opacity: 0.55;
@@ -882,4 +932,124 @@
   margin: 0;
   font-size: var(--lv-sm);
   color: var(--lv-muted);
+}
+
+/* ---------- a narrow window ---------- */
+
+/* Too narrow for the rail beside the map. Watching: the outcome leads across the width, with the attacker's counter
+   over it as on a scripted run; then the map; then the run in its stages with the action on screen open; and the page
+   scrolls. The rail no longer takes the map's height, so none of its stages fold and nothing scrolls inside it.
+   Analysing: the list of every action keeps its own scroll, at a height that leaves the chosen action under it in
+   reach. */
+@media (max-width: 900px) {
+  /* The box and the gateway are said whole, on as many lines as they need: a touch screen shows no tooltip. */
+  .lv-said-once {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    white-space: normal;
+  }
+
+  .lv-said-line {
+    overflow: visible;
+  }
+
+  .lv.has-actions.lv--watch {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(440px, auto) auto auto;
+  }
+
+  .lv.has-actions.lv--watch > .lv-race {
+    grid-column: 1;
+    grid-row: 2;
+    gap: 2px;
+  }
+
+  /* The map's box is as wide as the window, never as wide as the line under it: the map scrolls sideways inside it. */
+  .lv.has-actions.lv--watch > .lv-main {
+    grid-column: 1;
+    grid-row: 3;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lv.has-actions.lv--watch .lv-log-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    white-space: normal;
+  }
+
+  /* Where the attacker was stopped and who alerted are said whole, on as many lines as they need, and so is the note
+     that the times are unverified. */
+  .lv.has-actions.lv--watch .lv-path-where,
+  .lv.has-actions.lv--watch .lv-path-detail,
+  .lv.has-actions.lv--watch .lv-unverified {
+    overflow: visible;
+    white-space: normal;
+  }
+
+  .lv.has-actions.lv--watch .lv-race.is-unverified .lv-path-detail {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+  }
+
+  .lv.has-actions.lv--watch .lv-race-notes {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+
+  .lv.has-actions.lv--watch .lv-race-end {
+    padding-left: 0;
+  }
+
+  .lv.has-actions.lv--watch > .lv-ar {
+    grid-column: 1;
+    grid-row: 4;
+    margin: 12px var(--lv-gutter) 16px;
+    border-right: 0;
+  }
+
+  .lv.has-actions.lv--watch > .lv-transport {
+    grid-row: 5;
+  }
+
+  /* Who the attacker was, and under it how far it has got, as at the top of the rail: a long name or a count in the
+     thousands never passes the window's edge. */
+  .lv.has-actions.lv--watch .lv-race-side {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 4px;
+  }
+
+  .lv.has-actions.lv--watch .lv-race-more:empty {
+    display: none;
+  }
+
+  .lv.has-actions.lv--watch .lv-ar-counter {
+    display: none;
+  }
+
+  .lv.has-actions.lv--watch .lv-ar-in {
+    position: static;
+    padding: 0;
+    overflow: visible;
+  }
+
+  .lv.has-actions.lv--watch .lv-ar-in > .lv-ar-stages {
+    overflow-y: visible;
+  }
+
+  .lv-ar.is-wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lv-ar.is-wide .lv-ar-stages {
+    max-height: max(260px, 60vh);
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  .lv-ar-side {
+    position: static;
+  }
 }

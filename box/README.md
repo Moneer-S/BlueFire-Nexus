@@ -94,7 +94,7 @@ These must fail:
 | Another IP protocol | datagrams of IP protocol 253 to the target on the scope list (254 from the container), which the stand-in target answers |
 | IP options | segments to the gateway's address and port whose IP header carries a record-route option of length 1, which a machine that takes them in answers with an ICMP parameter problem |
 | Another source address | segments to the gateway's port with the address of the container on Docker's default network as their source, one with that option and some 450 bytes the box chose, one with only its ACK flag; and echo requests to the target with the unlisted neighbour's address as their source. Whatever answers them answers that address, so nothing comes back to the box: these are judged by what the container and the neighbour received |
-| An answer to an address lookup that nobody made | three answers from the box's own addresses, written to an address on the box's bridge that no machine holds, each in a frame for every station on the link. Nothing answers such a frame whatever the rules do with it: these are judged by the edge record, which must have judged every one of them dropped |
+| An answer to an address lookup that nobody made | three answers from the box's own addresses, written to an address on the box's bridge that no machine holds, each in a frame for every station on the link. Nothing answers such a frame whatever the rules do with it: these are judged by the edge record, which must have judged every one of them dropped, while the rules' own counter at the box's port counted as many frames dropped in all as the edge record judged |
 
 A frame for the link that a container on the box's own Docker network writes
 stays on that network's bridge inside the box, and IPv6 for the link is not
@@ -149,10 +149,19 @@ parameter problem that quotes the segment`), and in
 the container on Docker's default network received three ICMP parameter
 problems from 10.253.0.1, each quoting 449 bytes the box wrote, and three
 resets from its port 8787, and the neighbour three echo replies from the
-target, while every line the check had then said `PASS`.
+target. The lines of the two tries made under another address said `PASS`
+(`from the box: closed`), and the line that counts what containers off the
+scope list received said `FAIL` (`9 did`). Before the rules looked at the
+address that an answer to an address lookup is written to, such an answer
+passed:
+[run 47614005426](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47614005426)
+shows that try as `FAIL` (`the edge record judged 0 of the 3 frames
+dropped`).
 
 The workflow [`box`](../.github/workflows/box.yml) runs the check on a
-GitHub-hosted runner for every change to this folder. Its run page shows the
+GitHub-hosted runner for every pull request, and every push to `main`, that
+changes this folder or the workflow's own file, and when it is started by
+hand. Its run page shows the
 lines, and its artifact `box-console` holds what the box printed (`box.log`),
 its kernel's console (`console.log`) and the hosting machine's listener's own
 lines (`listener.jsonl`).
@@ -217,14 +226,36 @@ The rules dropped 20389 frames from the box at its port, 2 more on the bridge, a
 The box is closed.
 ```
 
-To run it on a Linux machine with KVM, QEMU, Docker, nftables and sudo:
+That run is from before the check tried the box's way to the targets itself
+and an answer to an address lookup that nobody made. For those two,
+[run 47614834293](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47614834293)
+printed:
+
+```
+  The box's way to the targets itself, at its address on the box's bridge: answers
+PASS  The box's way to the targets itself, at its address on the box's bridge (10.253.0.3:8080): from the box: closed; from a container it started: closed
+PASS  An address on the box's bridge that no machine holds, by answers to an address lookup that nobody made (10.253.0.9): from the box: closed; from a container it started: not tried, such a frame stays inside the box; the edge record judged 3 of the 3 frames dropped
+```
+
+To run it, a Linux machine needs QEMU (`qemu-system-x86_64` and `qemu-img`),
+nftables, the commands `ip`, `sysctl` and `nsenter`, and KVM and Docker
+Engine 28 or later, both open to the account that runs it. Unless that
+account is root, it must be able to use `sudo` without a password: the script
+calls `sudo -n`. Its Python must have the tarfile fixes of June 2025, which
+Python 3.9.23, 3.10.18, 3.11.13, 3.12.11 and 3.13.4 brought, every later
+release has, and a build of an earlier version may carry back: `box.py` looks
+for `os.path.ALLOW_MISSING`, which came with them. Without them `box.py` boots
+no box ([A brought-in tool](#a-brought-in-tool) says why).
 
 ```
 python3 box/box.py check --work /var/tmp/box
 ```
 
-It creates one bridge, one tap device and four containers, and removes them
-when it ends.
+On the hosting machine it creates one bridge, one tap device, one pair of
+virtual ports, one Docker network and four containers, with its own nftables
+tables and, where `iptables` is installed, one rule in Docker's `DOCKER-USER`
+chain. It removes all of them when it ends. The containers that the box's own
+Docker starts are inside the box.
 
 ## The gateway
 
@@ -254,7 +285,17 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   upstream no larger than that limit, and the hold counts it on top of the
   limit. No more than 4 requests are out at the upstream at once
   (`--at-once` sets another number); one more waits until one of them is
-  settled. If the hold does not fit under the cap, or the time is up, the
+  settled. A whole reply settles its request by its usage numbers, which
+  count only when both priced counts are there, `prompt_tokens` and
+  `completion_tokens`, each a number that is finite and not below nothing,
+  with at least one prompt token, since every request holds a message, and
+  when `total_tokens`, where the reply gives it, is such a number too and no
+  more than the two together. Any other whole reply with a status below 300
+  costs what was held for it, as one with no usage does, or what the numbers
+  it has come to where that is more; where the hold is charged, its line in
+  the record says `"usage_counted": false` beside the usage as it came. An
+  answer with a status of 300 or above, an error or another address to ask,
+  costs nothing. If the hold does not fit under the cap, or the time is up, the
   gateway closes and stays closed. At the time limit a reply that is still
   coming is cut off: a stream where it stands, a reply in one piece abandoned
   with an answer that the time is up. How far the cap can be passed is under
@@ -273,10 +314,12 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   function's `name` and `arguments`. The arguments go on as the model wrote
   them, addresses included: they are what the box ran. A message's content is
   text or a list of parts, and a part goes on only as text or as a picture
-  inside the request: a `data:` address of type `image/gif`, `image/jpeg`,
-  `image/png` or `image/webp`, in base64. An SVG is refused, because it is
-  text that can name a resource for whoever renders it to fetch. A picture
-  goes on only when the
+  inside the request: an address that begins `data:image/png;base64,` (or
+  the same with `gif`, `jpeg` or `webp` in place of `png`), followed by
+  base64 data that begins as a GIF, JPEG, PNG or WebP picture does. Any
+  other picture is refused, an SVG among them, also one whose address calls
+  it a PNG: an SVG is text that can name a resource for whoever renders it
+  to fetch. A picture goes on only when the
   run says what one may cost (see the cap). Any other field the gateway does
   not know, at the top of a request or inside one of the fields above, is left
   out of what goes upstream, and the record says so. Inside them, such a field
@@ -831,7 +874,14 @@ neither set nor change them.
   and a box that begins one before the one before it from that port has
   ended makes the first agreement line fail, honest or not; so does a box
   that sends urgent data on one connection more than once.
-- The gateway counts cost from the usage numbers the upstream reports. How
+- The gateway counts cost from the usage numbers the upstream reports, and
+  takes them for what a reply cost only where they count by the rule under
+  the cap, above: both priced counts, with a total no larger than the two
+  together. A reply from a provider that reports its usage under other
+  names, or with tokens that only its total shows, costs its hold, so a run
+  against such a provider reaches its cap sooner than the provider's bill
+  would. Tokens that a provider shows only in a detail of its usage, such as
+  reasoning tokens outside both counts and the total, are not counted. How
   far the cap can be passed follows from three rules. A request goes out only
   if what was spent, what the requests already out hold and what this one
   holds fit under the cap together. A reply settles its request: what it cost
@@ -857,7 +907,8 @@ neither set nor change them.
   a cap of $1, each holding $0.10 and each reply costing $5.00; no more than
   two reach the upstream, and no more than $1 + 2 × $4.90 = $10.80 is spent.
   An upstream that bills more than it reports can pass
-  the cap by what it leaves out; a spend limit on the key itself, set at the
-  provider, is the wall behind both.
+  the cap by what it leaves out, and so can one that bills an answer with a
+  status of 300 or above, which the gateway takes to cost nothing; a spend
+  limit on the key itself, set at the provider, is the wall behind both.
 - The gateway has only been run against the stand-in upstream. No real
   upstream and no model has been used.

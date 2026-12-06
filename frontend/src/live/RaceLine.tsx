@@ -7,7 +7,7 @@ import type { ReactNode, RefObject } from "react";
 import type { Recording } from "./recording";
 import { rulesRanAfterTheRun } from "./recording";
 import type { FirstAlert, Frame, ScoreSoFar, Timeline } from "./playback";
-import { capital, clockTime, elapsed, ordinaryAlertEvents, plainMarks, plural, span, stepLabel, unitWord } from "./format";
+import { capital, clockTime, count, elapsed, ordinaryAlertEvents, plainMarks, plural, span, stepLabel, unitWord } from "./format";
 import { firstAlertClock, firstAlertOnScreen } from "./moment";
 import type { RunFacts } from "./moment";
 import { runOutcome } from "./DefenseParts";
@@ -343,8 +343,15 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
   const goalShown = goalReal !== null && goalReached(frame, facts, reached);
   const startLabel = !(alertShown && !places.startClearOfAlert) && !(goalShown && !places.startClearOfGoal);
 
-  // A recording whose times were not shown to be on one clock has no race: the counter, the outcome, who alerted, and that the time is unverified.
+  // A recording whose times were not shown to be on one clock has no race: the counter, the outcome, who alerted, and that
+  // the time is unverified. For an attacker nobody scripted, whose detail is a defense's counts, the note stands in the
+  // track's place over the outcome, so that each has the whole width and the note never cuts the count.
   if (unverified && path) {
+    const unverifiedWords = (
+      <>
+        <b>Time unverified</b> no time to the first alert or to the goal is given
+      </>
+    );
     return (
       <section className="lv-race is-path is-unverified" aria-label="The race">
         <div className="lv-race-side">
@@ -353,19 +360,26 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
             {who ?? "Attacker"}
           </span>
           <span className="lv-race-value">
-            {segmentsBegun}
+            {count(segmentsBegun)}
             <small>of {plural(timeline.segments.length, unitName)}</small>
           </span>
         </div>
         <div className="lv-race-body">
+          {who === undefined ? null : (
+            <p className="lv-unverified" title={TIME_UNVERIFIED_WORDS}>
+              {unverifiedWords}
+            </p>
+          )}
           <PathOutcome recording={recording} said={path} />
           <div className="lv-race-notes">
             <span className="lv-path-detail" title={path.detail}>
               {path.detail}
             </span>
-            <span className="lv-unverified" title={TIME_UNVERIFIED_WORDS}>
-              <b>Time unverified</b> no time to the first alert or to the goal is given
-            </span>
+            {who === undefined ? (
+              <span className="lv-unverified" title={TIME_UNVERIFIED_WORDS}>
+                {unverifiedWords}
+              </span>
+            ) : null}
           </div>
         </div>
       </section>
@@ -380,7 +394,7 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
           {who ?? "Attacker"}
         </span>
         <span className="lv-race-value">
-          {testList ? frame.race.testsRun : segmentsBegun}
+          {count(testList ? frame.race.testsRun : segmentsBegun)}
           <small>of {testList ? plural(frame.race.testsTotal, "test") : plural(timeline.segments.length, unitName)}</small>
         </span>
         <span className="lv-race-more" title={`Steps that are not tests (${otherRoles}), which are not in the score of tests`}>
