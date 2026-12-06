@@ -55,7 +55,7 @@ if [ -f tool/start.sh ]; then
 fi
 back=/dev/disk/by-id/virtio-bfout
 if [ -n "$(ls -A out)" ] && [ -e "$back" ]; then
-  left=$(find out -type f -printf '%s\n' | awk '{ bytes += $1; files += 1 } END { printf "%d bytes in %d files", bytes, files }')
+  left=$(find out -type f -printf '%s\n' | awk '{ bytes += $1; files += 1 } END { printf "%d bytes in %d file%s", bytes, files, files == 1 ? "" : "s" }')
   echo "BOX OUT the tool left $left, and the disk that brings them out holds $(blockdev --getsize64 "$back") bytes"
   # In the order of their names, so that which files fit does not hang on the order of a listing.
   # When they do not all fit, the archive stops where the disk ends, and the host takes every

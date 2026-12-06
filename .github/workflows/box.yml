@@ -104,7 +104,7 @@ jobs:
       # goes on the filesystem with the most room.
       - name: Free disk on the runner
         run: |
-          df --block-size=1M --output=target,size,used,avail / /mnt || true
+          df --block-size=1M --output=file,target,size,used,avail / /mnt || true
           work=$RUNNER_TEMP/room
           if mountpoint -q /mnt && [ "$(df --block-size=1M --output=avail /mnt | tail -n 1)" -gt \
               "$(df --block-size=1M --output=avail "$RUNNER_TEMP" | tail -n 1)" ]; then
