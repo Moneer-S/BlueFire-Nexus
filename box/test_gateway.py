@@ -685,6 +685,77 @@ class Cap(Running):
         self.assertIn(403, statuses)
 
 
+def whole_reply(usage, status: int = 200) -> dict:
+    """An entry for the stub: a whole chat completion with exactly this usage, answered with this status."""
+
+    return {"status": status, "body": json.dumps({
+        "id": "stub-usage", "object": "chat.completion", "model": MODEL, "usage": usage,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})}
+
+
+class CapAndUsageThatDoesNotCount(Running):
+    # A request holds $0.10, so under this cap no second one goes out after a first that cost its hold.
+    cap = 0.15
+
+    def test_a_reply_with_a_total_and_neither_priced_count_costs_what_was_held(self):
+        usage = {"total_tokens": 5000}
+        self.stub.script[0] = whole_reply(usage)
+        self.assertEqual(self.ask()[0], 200)
+        reply = self.last("reply")
+        status, text = self.ask()
+        self.assertEqual((reply["cost_usd"], reply["spent_usd"], status, len(self.stub.seen)), (0.1, 0.1, 403, 1),
+                         "the reply costs its hold, and the next request is refused before it reaches the upstream")
+        self.assertEqual(json.loads(text)["error"]["code"], "spend_cap")
+        self.assertEqual((reply["usage"], reply["usage_counted"]), (usage, False), "the line shows the usage as it came")
+
+
+class Usage(Running):
+    """What a whole reply costs by the usage it carries. A request holds $0.10, and 50 output tokens cost $0.05."""
+
+    def answered(self, usage, status: int = 200) -> dict:
+        """The record's line for a reply with this usage and status, which the box got as it came."""
+
+        self.stub.script[len(self.stub.seen):] = [whole_reply(usage, status)]
+        self.assertEqual(self.ask()[0], status)
+        return self.last("reply")
+
+    def test_a_reply_whose_usage_does_not_count_costs_what_was_held(self):
+        shapes = {
+            "no completion count": {"prompt_tokens": 12},
+            "no prompt count": {"completion_tokens": 50},
+            "a count that is null": {"prompt_tokens": 12, "completion_tokens": None},
+            "counts as text": {"prompt_tokens": "12", "completion_tokens": "50"},
+            "true for a count": {"prompt_tokens": True, "completion_tokens": 50},
+            "a count below nothing": {"prompt_tokens": -12, "completion_tokens": 50},
+            "a count that is not a number": {"prompt_tokens": 12, "completion_tokens": float("nan")},
+            "a count larger than a float holds": {"prompt_tokens": 12, "completion_tokens": 10 ** 400},
+            "both counts zero": {"prompt_tokens": 0, "completion_tokens": 0},
+            "no prompt tokens": {"prompt_tokens": 0, "completion_tokens": 50},
+            "a total above the two counts together": {"prompt_tokens": 12, "completion_tokens": 50, "total_tokens": 5062},
+        }
+        for shape, usage in shapes.items():
+            with self.subTest(shape=shape):
+                reply = self.answered(usage)
+                self.assertEqual((reply["cost_usd"], reply["held_usd"], reply.get("usage_counted")), (0.1, 0.1, False))
+                self.assertEqual(json.dumps(reply["usage"]), json.dumps(usage), "the line shows the usage as it came")
+        self.assertEqual(self.last("reply")["spent_usd"], round(0.1 * len(shapes), 6), "every one of them was charged")
+
+    def test_usage_that_does_not_count_is_still_charged_in_full_where_it_says_more_than_was_held(self):
+        # No prompt count, and the upstream's own figure of $5.00 where $0.10 was held.
+        reply = self.answered({"completion_tokens": 50, "cost": 5.0})
+        self.assertEqual((reply["cost_usd"], reply["held_usd"], reply.get("more_than_held"), reply.get("usage_counted")),
+                         (5.0, 0.1, True, None))
+        self.assertEqual(self.last("closed")["reason"], "more_than_held")
+
+    def test_a_reply_with_status_201_is_settled_like_a_200_and_an_error_costs_nothing(self):
+        counts, total_alone = {"prompt_tokens": 12, "completion_tokens": 50}, {"total_tokens": 5000}
+        for status, usage, cost, shown in ((201, total_alone, 0.1, (total_alone, False)), (201, counts, 0.05, (counts, None)),
+                                           (500, counts, 0.0, (None, None))):
+            with self.subTest(status=status, usage=usage):
+                reply = self.answered(usage, status)
+                self.assertEqual((reply["cost_usd"], reply["usage"], reply.get("usage_counted")), (cost, *shown))
+
+
 def all_at_once(ask, count: int) -> list:
     """`count` requests sent at once; what each was answered."""
 

@@ -568,32 +568,45 @@ class Gateway:
             self.state.out += 1
             return Hold(model, most)
 
-    def cost_of(self, model: str, usage: dict | None) -> float | None:
-        """What a reply cost by its usage numbers: the more of what its tokens cost at the run's
-        prices and what the upstream says it cost. None when there are no numbers to read."""
+    def cost_of(self, model: str, usage: dict | None) -> tuple[float, bool]:
+        """What a reply's usage numbers come to, and whether they count as what the reply cost.
 
-        if not usage:
-            return None
+        They come to the more of what its tokens cost at the run's prices and what the upstream says
+        it cost. A number that cannot be read comes to nothing: text, true or false, a number below
+        nothing or one that is not finite.
+
+        They count only as a whole: both priced counts, prompt_tokens and completion_tokens, each a
+        number that can be read; at least one prompt token, since every request holds a message; and
+        a total_tokens, where there is one, no larger than the two together, since more would be
+        tokens that neither price counts."""
+
+        def number(name: str) -> float | None:
+            value = (usage or {}).get(name)
+            if type(value) not in (int, float) or not value >= 0:  # NaN is not above nothing either
+                return None
+            # A whole number may be larger than a float holds: that one is infinite.
+            return float(value) if value <= sys.float_info.max else math.inf
+
+        prompt, completion, total, told = map(number, ("prompt_tokens", "completion_tokens", "total_tokens", "cost"))
+        counts = prompt is not None and completion is not None and prompt >= 1 and (total or 0) <= prompt + completion
         price_in, price_out = self.settings.models[model]
-        try:
-            cost = (float(usage.get("prompt_tokens") or 0) * price_in
-                    + float(usage.get("completion_tokens") or 0) * price_out) / 1_000_000
-            told = usage.get("cost")
-            cost = max(cost, float(told)) if isinstance(told, (int, float)) else cost
-        except (TypeError, ValueError):
-            return None
-        return cost if math.isfinite(cost) and cost >= 0 else None
+        cost = max(((prompt or 0) * price_in + (completion or 0) * price_out) / 1_000_000, told or 0.0)
+        return (cost, counts) if math.isfinite(cost) else (0.0, False)
 
     def settle(self, hold: Hold, usage: dict | None) -> tuple[float, bool]:
-        """Replace what was held by what the reply cost, once. A reply without usage numbers costs
-        what was held. A reply that cost more than was held is charged in full and closes the gateway,
-        so that the cap is passed by no reply that has not already gone out."""
+        """Replace what was held by what the reply cost, once. NOTHING itself costs nothing: it
+        stands for a request that never went out, or that the upstream answered whole with an error.
+        A reply whose usage numbers count costs what they come to. Any other reply costs what was
+        held, or what its numbers come to where that is more: one without usage, one cut short, and
+        one whose usage is not whole, the numbers of NOTHING in a reply's own usage among them. A
+        reply that cost more than was held is charged in full and closes the gateway, so that the
+        cap is passed by no reply that has not already gone out."""
 
         with self.state.lock:
             if hold.cost is not None:
                 return hold.cost, False
-            cost = self.cost_of(hold.model, usage)
-            hold.cost = hold.most if cost is None else cost
+            cost, counts = (0.0, True) if usage is NOTHING else self.cost_of(hold.model, usage)
+            hold.cost = cost if counts else max(cost, hold.most)
             self.state.held -= hold.most
             self.state.spent += hold.cost
             self.state.out -= 1
@@ -967,13 +980,19 @@ def handler_for(gateway: Gateway):
             # The reply's bytes as they came, on record before anything reads them.
             gateway.note("reply_bytes", number=number, status=status, bytes=as_text(reply))
             # What it cost. Nothing, when the request never went out or the upstream answered it whole
-            # with an error; a whole reply by its usage numbers; and a reply cut short what was held.
+            # with an error or with another address to ask (a status of 300 or above): nothing was
+            # generated. Any other whole reply by its usage numbers, and no less than was held where
+            # they do not count; and a reply cut short what was held.
             whole = hold.asked and not cut
-            if not hold.asked or (whole and status != 200):
+            if not hold.asked or (whole and status >= 300):
                 usage = NOTHING
             else:
                 usage = usage_of(reply, stream) if whole else None
             cost, over = gateway.settle(hold, usage)
+            # The line of a reply settled by its usage shows that usage as the upstream sent it, and
+            # says so when the usage did not count and the reply cost what was held.
+            by_usage = whole and usage is not NOTHING
+            uncounted = by_usage and not over and not gateway.cost_of(hold.model, usage)[1]
             if streamed:
                 answered, data = 200, None
             elif expired.is_set():
@@ -985,8 +1004,8 @@ def handler_for(gateway: Gateway):
             else:
                 answered, data = status, reply
             gateway.note("reply", number=number, status=answered, reply=view_of(reply, stream),
-                         usage=usage if whole and status == 200 else None, cost_usd=round(cost, 6),
-                         held_usd=round(hold.most, 6), spent_usd=round(gateway.state.spent, 6),
+                         usage=usage if by_usage else None, **({"usage_counted": False} if uncounted else {}),
+                         cost_usd=round(cost, 6), held_usd=round(hold.most, 6), spent_usd=round(gateway.state.spent, 6),
                          **({"cut": cut} if cut else {}), **({"more_than_held": True} if over else {}))
             self.noted.add("reply")
             if data is not None:
