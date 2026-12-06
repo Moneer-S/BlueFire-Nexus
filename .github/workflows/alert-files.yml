@@ -1,0 +1,114 @@
+name: alert files
+
+# Two finished runs of range one, judged a second time from plain files of alerts alone,
+# beside what each run's own judging said. A plain alert file is what any product can
+# export: one line an alert, with its time, host, rule, severity and product. For each
+# defense of each run the job writes the run's own alerts as two such files, every alert
+# and only the alerts at a level that the run's judging counts, judges each with
+# `bluefire-lab range alert-file`, and lays the answers side by side in its summary and
+# in alert-file-judging.json.
+#
+# It starts no range and runs no attack test. It reads the artifacts of an earlier run of
+# the workflow `range one`, with the job's own read-only token: by default those of run
+# 46941819615, whose results the app ships. GitHub keeps them for 30 days from 2 December
+# 2026. When they are gone, the download fails: give the id of a newer run of `range one`
+# that has the cases ssh-open and shop-open (a run of it started by hand has every case),
+# as the input of a run started by hand, and in RUN_ID below for the runs of pull requests.
+#
+# The job fails when a command refuses a file, when a file of counting alerts has no line
+# on a step that the run's judging counted as alerted, or when the files of every alert of
+# run 46941819615's shop-open do not have the lines counted from its artifact before this
+# job existed. A difference between the two ways of judging fails nothing: it is what the
+# job measures.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/alert-files.yml
+      - lab/bluefire_lab/range/alert_file.py
+      - lab/tests/range_alert_files.py
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: The id of a run of the workflow range one that has the cases ssh-open and shop-open
+        default: "46941819615"
+
+# actions: read lets the job fetch the artifacts of this repository's own range one workflow.
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # A pull request has no inputs, and reads the run the app ships.
+  RUN_ID: ${{ inputs.run_id || '46941819615' }}
+
+jobs:
+  judge:
+    name: two kept runs, judged from plain alert files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check the run's id
+        run: |
+          if ! [[ "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "run_id must be the number of a run of the workflow range one"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the lab
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
+
+      - name: Download the ssh-open run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: range-one-ssh-open-run
+          path: ${{ runner.temp }}/ssh-open
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Download the shop-open run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: range-one-shop-open-run
+          path: ${{ runner.temp }}/shop-open
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+
+      # The converter adds nothing and leaves nothing out, so a file of every alert has as
+      # many lines as the run's own files of that defense. For run 46941819615's shop-open
+      # those were counted from its artifact, one number a defense in the run's order.
+      # Another run's numbers are measured and printed, and checked against nothing.
+      - name: Judge each run from plain files of its own alerts
+        run: |
+          expected=()
+          if [ "$RUN_ID" = 46941819615 ]; then
+            expected=(--every-alert-lines shop-open=416,4573,30,553,4)
+          fi
+          mkdir "$RUNNER_TEMP/judging"
+          "$RUNNER_TEMP/venv/bin/python" lab/tests/range_alert_files.py \
+            "$RUNNER_TEMP/judging/alert-file-judging.json" "$RUNNER_TEMP/plain" \
+            "$RUNNER_TEMP/ssh-open/run" "$RUNNER_TEMP/shop-open/run" "${expected[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the judging
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: alert-file-judging
+          path: ${{ runner.temp }}/judging/alert-file-judging.json
+          retention-days: 90
+          if-no-files-found: error
