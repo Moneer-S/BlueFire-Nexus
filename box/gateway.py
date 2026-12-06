@@ -9,7 +9,9 @@ request and every reply to the run's record: first its bytes as they came,
 before anything reads them, then what the gateway read in them and did. Every
 request, whatever its method and whatever bytes it holds, gets those lines and
 an answer. A reply goes on to the box, and into the record, without the
-upstream's key: as bytes, and as a client reads it.
+upstream's key: as bytes, and as a client reads it. The key is looked for in a
+reply before its lines are written, and a reply in which the key showed as a
+client reads it is on record only as far as it went on to the box.
 
 It reads a request only one way, the way the edge record reads it too, and
 refuses one that could be read another way. It refuses a request that asks the
@@ -465,10 +467,11 @@ def hidden(data: bytes, key: str) -> bytes:
 class Passed:
     """A reply on its way to the box, with the upstream key kept out of it as bytes and as a client
     reads it. A stream goes on event by event, in the bytes that came, the key replaced where it
-    stands in them. Each event is also read as a client reads it: each of its `data:` lines and,
-    where it has several, all of them joined. While a text read so ends with a beginning of the key,
-    the event in which that beginning began is held back, and those after it, until a later text
-    breaks it or the stream ends. Once the key shows, `shown` is set and nothing more goes on."""
+    stands in them. Each event is also read as a client reads it, in two readings that each join
+    their own texts: its `data:` lines one by one, and all of them joined. While a text read so ends
+    with a beginning of the key, the event in which that beginning began is held back, and those
+    after it, until a later text breaks it or the stream ends. Once the key shows, `shown` is set
+    and nothing more goes on."""
 
     def __init__(self, key: str):
         self.key, self.shown = key, False
@@ -479,24 +482,26 @@ class Passed:
         # stream the event starts in which it began (or an earlier event, never a later one).
         self.open: dict = {}
 
-    def read(self, data, start: int = 0) -> bool:
+    def read(self, data, start: int = 0, reading: str = "") -> bool:
         """Whether the key shows in `data` as a client reads it. `data` is a reply in one piece, or
-        the data of an event of a stream. Where it is JSON, the key shows when it stands in a name,
-        or in a text joined to the texts read before it under the same names: those of the fields
-        that lead to the text, the first 64 of them, without its places in lists. Data that is not
-        JSON is one text under no name."""
+        the data of an event of a stream as `reading` takes it. Where it is JSON, the key shows when
+        it stands in a name, or in a text joined to the texts that the same reading read before it
+        under the same names: those of the fields that lead to the text, the first 64 of them, with
+        each item of a list named by its "index", by which a client joins the deltas of a choice and
+        of a tool call. Data that is not JSON is one text under no name."""
 
         try:
-            todo = [((), json.loads(data))]
+            todo = [((reading,), json.loads(data))]
         except (ValueError, RecursionError):
-            todo = [((), data if isinstance(data, str) else as_text(data))]
+            todo = [((reading,), data if isinstance(data, str) else as_text(data))]
         while todo and self.key and not self.shown:
             names, item = todo.pop()
             if isinstance(item, dict):
                 self.shown = any(self.key in name for name in item)
                 todo.extend(((*names, name)[:MAX_DEPTH], each) for name, each in reversed(item.items()))
             elif isinstance(item, list):
-                todo.extend((names, each) for each in reversed(item))
+                todo.extend(((*names, str(each.get("index", 0)) if isinstance(each, dict) else "0")[:MAX_DEPTH], each)
+                            for each in reversed(item))
             elif isinstance(item, str):
                 tail, since = self.open.pop(names, ("", start))
                 joined = tail + item
@@ -519,7 +524,8 @@ class Passed:
         for end in ends + [len(data)] * last:
             lines = [as_text(value[1:] if value[:1] == b" " else value) for name, _, value in
                      (line.partition(b":") for line in hidden(data[at:end], self.key).splitlines()) if name == b"data"]
-            if any(self.read(each, self.gone + at) for each in lines + ["\n".join(lines)] * (len(lines) > 1)):
+            if any(self.read(each, self.gone + at, reading) for reading, each in
+                   [("line", line) for line in lines] + [("event", "\n".join(lines))] * bool(lines)):
                 break
             at = end
             ready = min((since for _, since in self.open.values()), default=self.gone + at) - self.gone

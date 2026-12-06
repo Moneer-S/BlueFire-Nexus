@@ -235,18 +235,22 @@ def event(**delta) -> str:
 
 def as_read(reply: str) -> str:
     """What a client reads in a reply: the JSON of a reply in one piece, its escapes resolved, or the
-    content and the tool calls' arguments of a stream's deltas, joined."""
+    deltas of a stream joined as a client joins them: the content of each choice, and the arguments
+    of each tool call, by its index."""
 
     with contextlib.suppress(ValueError):
         return json.dumps(json.loads(reply), ensure_ascii=False)
-    content = arguments = ""
+    joined: dict = {}
     for line in reply.splitlines():
         if line.startswith("data: {"):
             for choice in json.loads(line[5:])["choices"]:
-                content += choice["delta"].get("content") or ""
-                for call in choice["delta"].get("tool_calls") or []:
-                    arguments += call["function"].get("arguments") or ""
-    return content + "\n" + arguments
+                place = choice.get("index", 0)
+                texts = {place: choice["delta"].get("content")}
+                texts.update({(place, call.get("index", 0)): call["function"].get("arguments")
+                              for call in choice["delta"].get("tool_calls") or []})
+                for where, text in texts.items():
+                    joined[where] = joined.get(where, "") + (text or "")
+    return "\n".join(joined.values())
 
 
 class TheKeyAsAClientReadsIt(Running):
@@ -313,23 +317,39 @@ class TheKeyAsAClientReadsIt(Running):
         _, got = self.answer(pieces=pieces)
         self.cut_off(pieces, got, events[0])
 
-    def test_the_key_in_the_arguments_of_a_tool_call_over_two_events_is_cut_off_before_it_begins(self):
-        def call(arguments: str, **more) -> str:
-            return event(tool_calls=[{"index": 0, **more, "function": {**more.get("function", {}), "arguments": arguments}}])
-
-        pieces = [call('{"command": "echo ', id="call_0", type="function", function={"name": "run"}) + "\n\n",
-                  call(HELD_UPSTREAM[:self.half]) + "\n\n", call(HELD_UPSTREAM[self.half:] + '"}') + "\n\n",
-                  "data: [DONE]\n\n"]
-        _, got = self.answer(pieces=pieces)
-        self.assertEqual(got, pieces[0])
-        self.nowhere(got)
-        self.assertIn("the upstream's key showed in the stream", self.last("reply")["cut"])
-
-    def test_the_key_written_with_a_json_escape_in_an_event_of_a_stream_is_cut_off_before_it(self):
-        pieces = [event(content="before it ") + "\n\n",
-                  'data: {"choices": [{"index": 0, "delta": {"content": "%s"}}]}\n\n' % self.escaped]
+    def test_the_key_over_events_that_each_end_with_an_empty_data_line_is_cut_off_before_it_begins(self):
+        # Each event as an upstream writes JSON that ends with a line end, a data line for each line:
+        # the JSON, then an empty data line. A client reads the two joined, as one JSON.
+        texts = ["before it ", HELD_UPSTREAM[:4], HELD_UPSTREAM[4:11], HELD_UPSTREAM[11:19], HELD_UPSTREAM[19:]]
+        pieces = [event(content=text) + "\ndata:\n\n" for text in texts]
         _, got = self.answer(pieces=pieces)
         self.cut_off(pieces, got, pieces[0])
+
+    def test_the_key_in_the_arguments_of_a_tool_call_over_two_events_is_cut_off_before_it_begins(self):
+        def call(arguments: str, index: int = 0, **more) -> str:
+            function = {**more.pop("function", {}), "arguments": arguments}
+            return event(tool_calls=[{"index": index, **more, "function": function}]) + "\n\n"
+
+        first = call('{"command": "echo ', id="call_0", type="function", function={"name": "run"})
+        halves = [call(HELD_UPSTREAM[:self.half]), call(HELD_UPSTREAM[self.half:] + '"}')]
+        # Also with a delta of a second call between the halves, as calls made at once may come: a
+        # client joins the arguments of each call by its index.
+        second = call('{"command": "id"}', 1, id="call_1", type="function", function={"name": "run"})
+        for between in ([], [second]):
+            with self.subTest(between=between):
+                _, got = self.answer(pieces=[first, halves[0], *between, halves[1], "data: [DONE]\n\n"])
+                self.assertEqual(got, first)
+                self.nowhere(got)
+                self.assertIn("the upstream's key showed in the stream", self.last("reply")["cut"])
+
+    def test_the_key_written_with_a_json_escape_in_an_event_of_a_stream_is_cut_off_before_it(self):
+        written = 'data: {"choices": [{"index": 0, "delta": {"content": "%s"}}]}\n\n' % self.escaped
+        # In one data line, and with the event's JSON over two data lines, which a client joins.
+        for form in (written, written.replace('"content": ', '"content":\ndata: ')):
+            with self.subTest(form=form):
+                pieces = [event(content="before it ") + "\n\n", form]
+                _, got = self.answer(pieces=pieces)
+                self.cut_off(pieces, got, pieces[0])
 
     def test_a_reply_in_one_piece_with_the_key_written_with_a_json_escape_is_withheld(self):
         usage = {"prompt_tokens": 10, "completion_tokens": 50}
