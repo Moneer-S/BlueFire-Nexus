@@ -445,6 +445,21 @@ on each step, and the counts of what each guard and each defense cost ordinary w
 names the steps by the titles of the published tests and tool they ran, and the defenses
 and guards by name; it quotes no command, output or rule.
 
+The judging from plain alert files shipped with the app,
+`bluefire/data/alert-file-judging.json` (54,967 bytes, SHA-256
+`de7c197d738514fa0300b41a30374fcde326e17ae0ca35a5b4a22d5aa269a516`), is the
+`alert-file-judging.json` of the artifact `alert-file-judging` (artifact 16008879065,
+2,430-byte ZIP, digest
+`sha256:b6d7b1ed35beef5b14b21cdccd7890fc0e19eeb486135c759f582856709c5ca6`) of the run
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47701572307 of the workflow "alert
+files" on `main`, at commit `8bbddf8dd24f1c2f4d1316ceb675ed545d9fbcc7`, copied unchanged.
+That run read run 1 of `ssh-open` and of `shop-open` from the artifacts of range one's run
+46941819615 above, wrote each of their five defenses' alerts as plain alert files and
+judged each file. The
+file holds, for each defense and each step, the answer of the full judging and of each
+file, and the counts of each file's lines; it names the cases, runs, defenses and steps by
+their ids and quotes no alert, rule or output.
+
 The run of a scripted stand-in shipped with the app,
 `bluefire/data/recordings/range-one-stand-in.json` (972,433 bytes, SHA-256
 `8331bd6d4bf7013d5e8c7eef433a0b9eb25f91ddc7320dcb8cb9729cd69c07a8`), is the
