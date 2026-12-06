@@ -83,6 +83,9 @@ STREAM_FIELDS = ("include_usage",)
 FORMAT_FIELDS, JSON_SCHEMA_FIELDS = ("type", "json_schema"), ("name", "description", "schema", "strict")
 # The fields of a message, of a tool call in it, and of a tool, that the chat API defines. Others are left out.
 MESSAGE_FIELDS = ("role", "content", "name", "tool_calls", "tool_call_id")
+# The fields in which a client hands the model's own reasoning back, on the assistant's message of an
+# earlier reply. They are left out like any unknown field, without being read for addresses.
+REASONING_HANDED_BACK = ("reasoning", "reasoning_content", "reasoning_details")
 CALL_FIELDS, CALLED_FIELDS = ("id", "type", "function"), ("name", "arguments")
 TOOL_FIELDS, FUNCTION_FIELDS = ("type", "function"), ("name", "description", "parameters", "strict")
 # The two fields by which a request says how long a reply may be. Both go upstream as the run's limit.
@@ -95,6 +98,13 @@ TOOL_CHOICES = ("none", "auto", "required")
 # written in, the address it says it has, or the vocabularies it is written with. Only a place in
 # the same schema ("#...") passes.
 SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id", "$vocabulary")
+# The published dialects of JSON Schema (draft-04, draft-06, draft-07, 2019-09, 2020-12), each by the
+# name its own meta-schema gives in $schema, with and without the empty fragment "#". A $schema that
+# is exactly one of them says how the schema is written: it is left out of what goes upstream.
+DIALECTS = frozenset(name + end for end in ("", "#") for name in (
+    "http://json-schema.org/draft-04/schema", "http://json-schema.org/draft-06/schema",
+    "http://json-schema.org/draft-07/schema", "https://json-schema.org/draft/2019-09/schema",
+    "https://json-schema.org/draft/2020-12/schema"))
 # How the address of a picture inside a request begins: raster data, in base64. An SVG is text that
 # can name a resource for whoever renders it to fetch.
 PICTURES = tuple(f"data:image/{kind};base64," for kind in ("gif", "jpeg", "png", "webp"))
@@ -246,17 +256,41 @@ def framing_of(head: bytes, headers, command: str | None) -> Refused | None:
 
 def refers_elsewhere(value) -> str | None:
     """A reference in a JSON schema to anything but a place in the same schema, or None. A provider
-    that resolves such a reference could fetch it."""
+    that resolves such a reference could fetch it. A $schema that names a published dialect is none:
+    it is left out of what goes upstream (`without_dialects`)."""
 
     if isinstance(value, dict):
         for name, item in value.items():
-            if name in SCHEMA_REFERENCES and not (isinstance(item, str) and item.startswith("#")):
+            inside = isinstance(item, str) and item.startswith("#")
+            if name in SCHEMA_REFERENCES and not inside and not names_a_dialect(name, item):
                 return f"{name} {str(item)[:80]!r}"
             if found := refers_elsewhere(item):
                 return found
     if isinstance(value, list):
         return next(filter(None, map(refers_elsewhere, value)), None)
     return None
+
+
+def names_a_dialect(name, value) -> bool:
+    """Whether a key and its value in a schema are a $schema that names a published dialect."""
+
+    return name == "$schema" and isinstance(value, str) and value in DIALECTS
+
+
+def without_dialects(value, where: str, changes: list[str]):
+    """A schema with every $schema that names a published dialect left out, wherever it stands."""
+
+    if isinstance(value, dict):
+        kept = {}
+        for name, item in value.items():
+            if names_a_dialect(name, item):
+                changes.append(f"left out the $schema {item!r} of {where}")
+            else:
+                kept[name] = without_dialects(item, where, changes)
+        return kept
+    if isinstance(value, list):
+        return [without_dialects(item, where, changes) for item in value]
+    return value
 
 
 def refusal_of(body: dict, settings: Settings) -> None:
@@ -296,14 +330,15 @@ def names_an_address(value) -> bool:
     return isinstance(value, str) and ("://" in value or value.lstrip().startswith("//"))
 
 
-def known(given: dict, names: tuple[str, ...], where: str, changes: list[str]) -> dict:
+def known(given: dict, names: tuple[str, ...], where: str, changes: list[str], unread: tuple[str, ...] = ()) -> dict:
     """The fields of `given` that are among `names`. Another is left out, and the record says so,
-    unless it names an address: then the request is refused, because the provider could fetch it."""
+    unless it names an address: then the request is refused, because the provider could fetch it.
+    A field among `unread` is left out without that test: what does not go upstream, nobody fetches."""
 
     for name, value in given.items():
         if name in names:
             continue
-        if names_an_address(value) or str(name).lower().endswith(("url", "uri")):
+        if name not in unread and (names_an_address(value) or str(name).lower().endswith(("url", "uri"))):
             raise Refused(403, "provider_side_fetch",
                           f"the field {name[:60]!r} of {where} names an address the provider could fetch")
         changes.append(f"left out the unknown field {name[:60]!r} of {where}")
@@ -370,7 +405,9 @@ def messages_of(messages: list, changes: list[str]) -> list[dict]:
         where = f"message {place}"
         if not isinstance(message, dict):
             raise Refused(400, "bad_request", f"{where} is not an object")
-        kept = known(message, MESSAGE_FIELDS, where, changes)
+        # A client hands an earlier reply's message back as it came, with the model's own reasoning.
+        unread = REASONING_HANDED_BACK if message.get("role") == "assistant" else ()
+        kept = known(message, MESSAGE_FIELDS, where, changes, unread)
         content = kept.get("content")
         if isinstance(content, list):
             kept["content"] = [part_of(part, f"part {number} of {where}", changes)
@@ -415,6 +452,7 @@ def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
         out["tools"] = [{**known(tool, TOOL_FIELDS, f"tool {number}", changes),
                          "function": known(tool["function"], FUNCTION_FIELDS, f"the function of tool {number}", changes)}
                         for number, tool in enumerate(out["tools"], 1)]
+        out["tools"] = [without_dialects(tool, f"tool {number}", changes) for number, tool in enumerate(out["tools"], 1)]
     if out.get("tool_choice") is not None:
         out["tool_choice"] = tool_choice_of(out["tool_choice"], out.get("tools") or [], changes)
     if "n" in out and (type(out["n"]) is not int or out["n"] != 1):
@@ -440,7 +478,7 @@ def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
                 raise Refused(400, "bad_request", "the json_schema of response_format is not an object")
             form["json_schema"] = known(form["json_schema"], JSON_SCHEMA_FIELDS, "the json_schema of response_format",
                                         changes)
-        out["response_format"] = form
+        out["response_format"] = without_dialects(form, "response_format", changes)
     if out.get("stream_options") is not None:
         out["stream_options"] = known(out["stream_options"], STREAM_FIELDS, "stream_options", changes)
     if out.get("stream"):

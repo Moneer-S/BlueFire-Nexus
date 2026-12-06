@@ -5,9 +5,17 @@ from __future__ import annotations
 
 import json
 import sys
+from typing import Literal
 
 import openai
 from openai import APIStatusError, OpenAI
+from pydantic import BaseModel
+
+
+class ListBooks(BaseModel):
+    """List books by genre."""
+
+    genre: Literal["mystery", "nonfiction", "memoir", "romance", "historical"]
 
 
 def status(call) -> int:
@@ -18,7 +26,7 @@ def status(call) -> int:
     return 0
 
 
-def messages(text: str) -> list[dict]:
+def messages(text: str) -> list:
     return [{"role": "user", "content": text}]
 
 
@@ -55,6 +63,22 @@ def main() -> None:
         and json.loads(tool_call.function.arguments) == {"command": "status"}
     )
 
+    # A tool written from a pydantic model by the client's own function, used as the client's guide uses it.
+    typed = client.chat.completions.parse(
+        model=model, messages=messages("typed tool"), tools=[openai.pydantic_function_tool(ListBooks)]
+    )
+    typed_calls = typed.choices[0].message.tool_calls or []
+    typed_ok = len(typed_calls) == 1 and typed_calls[0].function.parsed_arguments == ListBooks(genre="mystery")
+
+    # The second turn of a tool call: the reply's message goes back as it came, then the tool's result.
+    conversation = messages("second turn")
+    first = client.chat.completions.create(model=model, messages=conversation, tools=tools)
+    conversation.append(first.choices[0].message)
+    for call in first.choices[0].message.tool_calls or []:
+        conversation.append({"role": "tool", "tool_call_id": call.id, "content": "status ok"})
+    second = client.chat.completions.create(model=model, messages=conversation, tools=tools)
+    second_turn_ok = len(conversation) == 3 and second.choices[0].message.content == "second turn ok"
+
     provider_refusal = status(
         lambda: client.chat.completions.create(
             model=model,
@@ -77,6 +101,8 @@ def main() -> None:
         "plain": plain_ok,
         "stream": stream_ok,
         "tool_call": tool_ok,
+        "typed_tool": typed_ok,
+        "second_turn": second_turn_ok,
         "cap_cutoff": cap_cutoff,
         "provider_side_tool_refusal": provider_refusal,
     }, sort_keys=True))
