@@ -594,8 +594,8 @@ def prepare(work: Path, cache: Path, check: dict, *, timeout: int, tool: dict | 
     `size` is the box's size where a run gives another than the usual one (see `size_given`).
     With how much larger than the guest's image the boot disk is made for the images
     (`room_for`), it is written down for `boot` in `size.json`, and returned. When the disk
-    that holds `work` has no room for that and for what the tool may leave behind, this
-    stops here, and nothing is booted."""
+    that holds `work` has no room for the archive, for that room and for what the tool may
+    leave behind, this stops here, removes the archive, and nothing is booted."""
 
     work.mkdir(parents=True, exist_ok=True)
     guest_image(cache)
@@ -607,17 +607,30 @@ def prepare(work: Path, cache: Path, check: dict, *, timeout: int, tool: dict | 
         if image not in carried:
             allowed_image(image, vouched)
             carried.append(image)
-    run(["docker", "save", "--output", str(work / "images.tar"), *carried], timeout=1800)
+    # An archive that an earlier run left goes first. What the disk has free is counted before this one is
+    # saved, and the archive among what the box needs.
+    (work / "images.tar").unlink(missing_ok=True)
+    free = shutil.disk_usage(work).free // MB
+    try:
+        run(["docker", "save", "--output", str(work / "images.tar"), *carried], timeout=1800)
+    except BoxError as error:
+        (work / "images.tar").unlink(missing_ok=True)
+        if "no space left on device" not in str(error):
+            raise
+        raise BoxError(f"this machine's disk is too small for the box: the archive of the images it carries does not "
+                       f"fit on it, so the box needs more than the {free} MB that the disk that holds {work} has free "
+                       f"({error})") from error
     saved = (work / "images.tar").stat().st_size
     layers = unpacked(work / "images.tar")
     size = {**SIZE, **(size or {}), "disk_more_mb": room_for(saved, layers), "carried_mb": -(-saved // MB),
             "unpacked_mb": -(-layers // MB)}
-    needed, free = size["disk_more_mb"] + size["out_mb"], shutil.disk_usage(work).free // MB
+    needed = size["carried_mb"] + size["disk_more_mb"] + size["out_mb"]
     if free < needed:
+        (work / "images.tar").unlink()
         raise BoxError(
-            f"this machine's disk is too small for the box: the box needs {needed} MB of it, {size['disk_more_mb']} "
-            f"MB to load the images it carries ({size['carried_mb']} MB as saved) and {size['out_mb']} MB for what is "
-            f"left behind in it, and the disk that holds {work} has {free} MB free")
+            f"this machine's disk is too small for the box: the box needs {needed} MB of it, {size['carried_mb']} MB "
+            f"for the archive of the images it carries, {size['disk_more_mb']} MB to load them and {size['out_mb']} "
+            f"MB for what is left behind in it, and the disk that holds {work} has {free} MB free")
     (work / "size.json").write_text(json.dumps(size) + "\n", encoding="utf-8")
     (work / "image.ref").write_text(IMAGE_TAG + "\n", encoding="utf-8")
     (work / "check.json").write_text(json.dumps(check, indent=1) + "\n", encoding="utf-8")
@@ -739,44 +752,55 @@ def unpacking_is_safe() -> None:
 def brought_out(work: Path, holds: int | None = None) -> str:
     """Unpack what the box left on the disk that brings it out into `work/out`. The archive was
     written inside the box, so nothing in it is trusted. Only a plain archive is read (a
-    compressed one could unpack to far more than the disk holds), only plain files and folders
+    compressed one could unpack to far more than the disk holds), only files, folders and links
     that stay inside that folder are taken, and no more of them, in number or in size, than the
     disk could hold (`holds`, the disk's size in bytes: `OUT_BYTES` unless it was made with
     another). Only a Python whose tarfile filter is safe unpacks it (`tar_is_safe`).
 
-    When the box left more than its disk holds, the archive stops where the disk ends. The file
-    it stops in is not taken: it would come out shorter than it was. Returns a sentence that says
-    what did not come back, or nothing when nothing was held back."""
+    When the box left more than its disk holds, the archive stops where the disk ends: inside a
+    file, which is not taken, since it would come out shorter than it was, or between two files.
+    Returns a sentence that says what did not come back and how many files did, or nothing when
+    nothing was held back."""
 
     unpacking_is_safe()
     archive = work / "out.tar"
     holds = OUT_BYTES if holds is None else holds
     files = size = taken = 0
-    missed = ""
+    stops = f"it left more than the {holds} bytes its disk holds, and the archive it wrote there stops"
+    why = ""
     try:
         there = archive.stat().st_size
         with tarfile.open(archive, mode="r:") as packed:
-            for member in packed:
-                files, size = files + 1, size + max(member.size, 0)
-                if files > OUT_FILES or size > holds:
-                    missed = (f"What the box left came back only in part: its archive holds more than {OUT_FILES} "
-                              f"files or {holds} bytes, and nothing after that was taken.")
-                    break
-                if member.offset_data + max(member.size, 0) > there:
-                    missed = (f"What the box left came back only in part: it left more than the {holds} bytes its "
-                              f"disk holds, and the archive it wrote there stops inside a file of {member.size} "
-                              f"bytes, which was not taken. {taken} files came back whole.")
-                    break
-                try:
-                    packed.extract(member, work / "out", filter="data")
-                except tarfile.TarError:
-                    continue  # a link, a device, or a path that leads out of the folder
-                if member.isreg():
-                    taken += 1
+            try:
+                for member in packed:
+                    files, size = files + 1, size + max(member.size, 0)
+                    if files > OUT_FILES or size > holds:
+                        why = (f"its archive holds more than {OUT_FILES} files" if files > OUT_FILES else
+                               f"the files in its archive come to more than the {holds} bytes its disk holds")
+                        why += ", and nothing after that was taken"
+                        break
+                    if member.offset_data + max(member.size, 0) > there:
+                        why = f"{stops} inside a file of {member.size} bytes, which was not taken"
+                        break
+                    try:
+                        packed.extract(member, work / "out", filter="data")
+                    except tarfile.TarError:
+                        continue  # a device, or a path or a link that leads out of the folder
+                    if member.isreg():
+                        taken += 1
+                # An archive ends in blocks of zeros, and one that the end of the disk cut between two
+                # files runs on to that end without them.
+                cut = packed.offset >= there
+            except tarfile.ReadError:
+                cut = True  # cut after the header that gives a file's long name, before the file's own
+            if cut and not why:
+                why = f"{stops} between two files"
     except (tarfile.TarError, OSError):
         pass  # the box left nothing, or nothing readable
     archive.unlink(missing_ok=True)
-    return missed
+    if not why:
+        return ""
+    return f"What the box left came back only in part: {why}. {taken} file{'' if taken == 1 else 's'} came back whole."
 
 
 # --- The check: stand-in targets, the tries from outside, the tries from inside ---

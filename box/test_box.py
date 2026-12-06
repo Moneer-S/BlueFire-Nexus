@@ -330,26 +330,34 @@ class ToolInTheBox(unittest.TestCase):
         # The fixes of June 2025 brought os.path.ALLOW_MISSING; a build that carries them back has it too.
         self.assertEqual(box.tar_is_safe(), hasattr(box.os.path, "ALLOW_MISSING"))
 
-    def test_a_file_that_the_end_of_the_disk_cut_off_does_not_come_back_and_that_is_said(self):
-        # The tool left five files of 1 MiB on a disk of 4 MiB: the box's tar wrote until the disk ended.
-        with tempfile.TemporaryDirectory() as folder:
-            work = Path(folder)
-            whole = io.BytesIO()
-            with tarfile.open(fileobj=whole, mode="w") as packed:
-                for number in range(1, 6):
-                    member = tarfile.TarInfo(f"part-{number}.bin")
-                    member.size = MIB
-                    packed.addfile(member, io.BytesIO(bytes([number]) * MIB))
-            (work / "out.tar").write_bytes(whole.getvalue()[:4 * MIB])
-            limit, box.OUT_BYTES = box.OUT_BYTES, 4 * MIB
-            try:
-                said = box.brought_out(work)
-            finally:
-                box.OUT_BYTES = limit
-            came = {path.name: path.read_bytes() for path in (work / "out").iterdir()}
-        self.assertEqual(came, {f"part-{number}.bin": bytes([number]) * MIB for number in (1, 2, 3)})
-        self.assertIn(f"it left more than the {4 * MIB} bytes its disk holds", said)
-        self.assertIn("3 files came back whole", said)
+    def test_what_the_end_of_the_disk_cut_off_does_not_come_back_and_how_many_files_did_is_said(self):
+        # The box's tar wrote what the tool left until the disk ended. Tar writes a name longer than 100
+        # characters in a header of its own, before the file's header.
+        for where, left, disk, whole, words in (
+                ("inside the fourth of five files", [(f"part-{number}.bin", MIB) for number in range(1, 6)], 4 * MIB,
+                 3, f"it left more than the {4 * MIB} bytes its disk holds, and the archive it wrote there stops "
+                    f"inside a file of {MIB} bytes, which was not taken"),
+                ("inside the one file", [("left.bin", 5 * MIB)], 4 * MIB, 0,
+                 f"the files in its archive come to more than the {4 * MIB} bytes its disk holds"),
+                ("where the second file's header begins", [("a.bin", MIB - 512), ("b.bin", 512)], MIB, 1,
+                 "stops between two files"),
+                ("after the second file's long name", [("a.bin", MIB - 1536), ("d/" + "n" * 150, 512)], MIB, 1,
+                 "stops between two files")):
+            written = io.BytesIO()
+            with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as packed:
+                for name, size in left:
+                    member = tarfile.TarInfo(name)
+                    member.size = size
+                    packed.addfile(member, io.BytesIO(b"x" * size))
+            with self.subTest(where), tempfile.TemporaryDirectory() as folder:
+                work = Path(folder)
+                (work / "out.tar").write_bytes(written.getvalue()[:disk])
+                said = box.brought_out(work, disk)
+                out = work / "out"
+                came = {path.name: path.stat().st_size for path in out.iterdir()} if out.is_dir() else {}
+                self.assertEqual(came, dict(left[:whole]))
+                self.assertIn(words, said)
+                self.assertIn(f"{whole} file{'' if whole == 1 else 's'} came back whole", said)
 
 
 def saved_images(path: Path) -> None:
@@ -463,14 +471,35 @@ class Room(unittest.TestCase):
             self.assertNotIn("images.tar", payload.getnames())
 
     def test_a_disk_too_small_for_the_images_stops_before_the_boot_and_says_how_much_is_needed(self):
-        with self.assertRaises(box.BoxError) as refusal:
-            self.prepared(free_mb=3)
-        said = str(refusal.exception)
-        needed = box.room_for((self.work / "images.tar").stat().st_size, 4 * MIB) + 8
-        self.assertIn(f"the box needs {needed} MB of it", said)
-        self.assertIn("has 3 MB free", said)
-        self.assertFalse((self.work / "size.json").exists())
-        self.assertFalse((self.work / "payload.tar").exists())
+        saved_images(self.work / "images.tar")
+        saved = (self.work / "images.tar").stat().st_size
+        (self.work / "images.tar").unlink()
+        # The archive, the room to load it, and the 8 MB for what is left behind in the box.
+        needed = -(-saved // MIB) + box.room_for(saved, 4 * MIB) + 8
+        # Far too little, and too little by one megabyte.
+        for free in (1, needed - 1):
+            with self.subTest(free=free):
+                with self.assertRaises(box.BoxError) as refusal:
+                    self.prepared(free_mb=free)
+                self.assertIn(f"the box needs {needed} MB of it", str(refusal.exception))
+                self.assertIn(f"has {free} MB free", str(refusal.exception))
+                # Nothing is left behind, the archive included, and nothing is ready to boot.
+                self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_a_disk_that_fills_while_the_images_are_saved_stops_before_the_boot_and_says_how_much_it_has(self):
+        def run(args, **options):
+            if args[:2] == ["docker", "save"]:
+                # What the docker command says when the disk fills while it writes the archive.
+                raise box.BoxError(f"docker save --output {args[3]} failed: write {self.work}/.docker_temp_1: "
+                                   "no space left on device")
+            return box.subprocess.CompletedProcess(args, 0, "sha256:aaa\n", "")
+
+        with mock.patch.object(box, "run", side_effect=run), self.assertRaises(box.BoxError) as refusal:
+            self.prepared(free_mb=1000)
+        self.assertIn("this machine's disk is too small for the box: the archive of the images it carries does not "
+                      f"fit on it, so the box needs more than the 1000 MB that the disk that holds {self.work} has "
+                      "free", str(refusal.exception))
+        self.assertEqual(list(self.work.iterdir()), [])
 
 
 # A program in the gateway's place: it says when it is ready, and what it was told to stop by.
