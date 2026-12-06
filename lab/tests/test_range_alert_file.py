@@ -242,11 +242,13 @@ def test_cli_compares_each_step_by_exact_host_and_the_existing_window(
     ]
     said = capsys.readouterr().out
     assert (
-        "4 alert lines for chosen: 1 placed on a step by host and time, 1 outside every step's window, "
-        "1 on a host no step has"
+        "4 alert lines for chosen: 1 placed on a step by host and time, 1 ambiguous between steps, 1 outside "
+        "every step's window, 1 on a host no step has"
     ) in said
-    assert "3 steps: 1 alerted, 1 not alerted, 1 undecided; 1 different from native judging" in said
-    assert "ambiguous alert lines: 1; assigned to no overlapping step" in said
+    assert (
+        "3 steps: 1 alerted, 1 not alerted, 1 undecided; 1 different from native judging; native judging "
+        "alerted on 1 of the undecided"
+    ) in said
     assert alert_file.LIMITATION in said
 
 
@@ -272,7 +274,17 @@ def test_a_time_to_the_second_near_a_boundary_is_ambiguous_and_leaves_its_steps_
         "t02": ("undecided", None, 0, 1),
         "t03": ("not alerted", True, 0, 0),
     }
-    assert "3 steps: 0 alerted, 1 not alerted, 2 undecided; 0 different" in capsys.readouterr().out
+    # No line was placed: the counts say where the line went, and the step that native judging alerted on is
+    # said to be left undecided, so that "0 different" does not read as agreement.
+    said = capsys.readouterr().out
+    assert (
+        "for chosen: 0 placed on a step by host and time, 1 ambiguous between steps, 0 outside every step's "
+        "window, 0 on a host no step has"
+    ) in said
+    assert (
+        "3 steps: 0 alerted, 1 not alerted, 2 undecided; 0 different from native judging; native judging "
+        "alerted on 1 of the undecided"
+    ) in said
 
 
 def test_a_time_to_the_second_is_anywhere_in_its_second_and_one_with_a_fraction_is_not(
@@ -327,9 +339,10 @@ def test_lines_on_a_host_of_the_run_that_no_step_has_are_counted_and_are_a_resul
     assert code == 0
     assert json.loads(out.read_text(encoding="utf-8"))["lines_on_no_step_host"] == 2
     assert {said for said, *_ in _steps(out).values()} == {"not alerted"}
-    assert "0 placed on a step by host and time, 0 outside every step's window, 2 on a host no step has" in (
-        capsys.readouterr().out
-    )
+    assert (
+        "0 placed on a step by host and time, 0 ambiguous between steps, 0 outside every step's window, 2 on a "
+        "host no step has"
+    ) in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("hour", ["01", "23"])
@@ -361,7 +374,15 @@ def test_lines_on_the_runs_hosts_and_in_its_time_but_in_no_window_are_a_result(
     folder = tmp_path / "run"
     _run(folder)
     alerts, out = tmp_path / "alerts.jsonl", tmp_path / "comparison.json"
-    _write(alerts, [_line("2026-12-01T00:00:30.500Z", "web"), _line("2026-12-01T00:05:00.500Z", "attacker")])
+    # Two lines inside the run, and one an hour before it: an export that spans more than the run is judged.
+    _write(
+        alerts,
+        [
+            _line("2026-12-01T00:00:30.500Z", "web"),
+            _line("2026-12-01T00:05:00.500Z", "attacker"),
+            _line("2026-11-30T23:00:00.500Z", "web"),
+        ],
+    )
 
     code = _judge(folder, out, alerts)
 
@@ -373,8 +394,9 @@ def test_lines_on_the_runs_hosts_and_in_its_time_but_in_no_window_are_a_result(
     }
     said = capsys.readouterr().out
     assert (
-        "2 alert lines for chosen: 0 placed on a step by host and time, 2 outside every step's window" in said
-    )
+        "3 alert lines for chosen: 0 placed on a step by host and time, 0 ambiguous between steps, 3 outside "
+        "every step's window"
+    ) in said
     assert "3 steps: 0 alerted, 3 not alerted, 0 undecided; 1 different from native judging" in said
 
 
@@ -541,6 +563,10 @@ def test_the_runs_own_file_is_judged_with_how_many_placed_lines_the_run_tied_to_
 ) -> None:
     folder, plain, out = tmp_path / "run", tmp_path / "every.jsonl", tmp_path / "comparison.json"
     own_run(folder)
+    # A second line of the ordinary activity, in t02's window: the ordinary activity and neither differ in count.
+    ordinary = _alert("2026-12-01T00:00:10.500000Z", "web", "sigma", "low", "Health Check", origin="ordinary")
+    with (folder / "alerts.sigma.ecs.ndjson").open("a", encoding="utf-8") as matches:
+        matches.write(json.dumps(ordinary) + "\n")
     assert cli.main(["range", "alerts", str(folder), "--defense", "chosen", "--out", str(plain)]) == 0
 
     code = _judge(folder, out, plain)
@@ -548,25 +574,25 @@ def test_the_runs_own_file_is_judged_with_how_many_placed_lines_the_run_tied_to_
     report = json.loads(out.read_text(encoding="utf-8"))
     assert code == 0
     counted = ("lines_placed_on_a_step", "lines_outside_every_window", "lines_on_no_step_host")
-    assert [report[name] for name in counted] == [5, 1, 1]
-    # Two lines are on t01 and three on t02 by host and time; the run tied one of each to that step.
+    assert [report[name] for name in counted] == [6, 1, 1]
+    # Two lines are on t01 and four on t02 by host and time; the run tied one of each to that step.
     assert [
         (step["step"], step["lines_placed_by_host_and_time"], step["lines_placed_native_same_step"])
         for step in report["steps"]
     ] == [
         ("t01", 2, 1),
-        ("t02", 3, 1),
+        ("t02", 4, 1),
         ("t03", 0, 0),
     ]
     assert report["lines_placed_by_native_tie"] == {
         "same step": 2,
         "another step": 1,
-        "ordinary activity": 1,
+        "ordinary activity": 2,
         "neither": 1,
     }
     assert (
         "the run's own alerts: of the lines placed on a step, native judging tied 2 to that same step, "
-        "1 to another step, 1 to ordinary activity and 1 to neither"
+        "1 to another step, 2 to ordinary activity and 1 to neither"
     ) in capsys.readouterr().out
 
 
@@ -590,25 +616,19 @@ def test_a_file_that_is_not_the_runs_own_says_nothing_of_the_runs_ties(
     assert "the run's own alerts" not in capsys.readouterr().out
 
 
-def test_the_converter_refuses_to_write_over_a_file_of_the_run(
-    tmp_path: Path, capsys: pytest.CaptureFixture
+@pytest.mark.parametrize("name", ["alerts.sigma.ecs.ndjson", "recording.json", "manifest.json"])
+def test_the_converter_refuses_to_write_inside_the_run_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture, name: str
 ) -> None:
     folder = tmp_path / "run"
     own_run(folder)
-    before = (folder / "alerts.sigma.ecs.ndjson").read_text(encoding="utf-8")
+    # The defense's own alerts and the manifest, which the converter reads, and the run's recording, which it
+    # does not.
+    (folder / "recording.json").write_text('{"kept": true}\n', encoding="utf-8")
+    before = (folder / name).read_text(encoding="utf-8")
 
-    code = cli.main(
-        [
-            "range",
-            "alerts",
-            str(folder),
-            "--defense",
-            "chosen",
-            "--out",
-            str(folder / "alerts.sigma.ecs.ndjson"),
-        ]
-    )
+    code = cli.main(["range", "alerts", str(folder), "--defense", "chosen", "--out", str(folder / name)])
 
     assert code == 1
-    assert (folder / "alerts.sigma.ecs.ndjson").read_text(encoding="utf-8") == before
-    assert "--out must not overwrite a file of the run" in capsys.readouterr().err
+    assert (folder / name).read_text(encoding="utf-8") == before
+    assert "--out must not be inside the run folder" in capsys.readouterr().err

@@ -279,7 +279,9 @@ def main(arguments: list[str] | None = None) -> int:
         help="write only the alerts at a level that the run's judging counts as an alert for that defense; "
         "without it, every alert of its rules",
     )
-    exporting.add_argument("--out", type=Path, required=True, help="the plain alert file to write")
+    exporting.add_argument(
+        "--out", type=Path, required=True, help="the plain alert file to write, outside the run folder"
+    )
     recorded = actions.add_parser(
         "outside",
         help="write the recording of a run whose range was handed to an outside attacker, from its three "

@@ -62,11 +62,12 @@ METHOD = (
     "Each input line is already an alert. A line is placed on a step when it has an exact host on that step "
     "(its host or a declared target) and a time in the existing step window, including its "
     f"{GRACE}-second grace and any recorded cap. A time written to the second, with no fraction or a zero "
-    "one, is anywhere in that second: its window starts at the start of the step's second and ends a second "
-    "later. A line that matches distinct overlapping steps is reported ambiguous and assigned to neither; no "
-    "precedence is invented. A step is alerted when a line is placed on it, undecided when its only matching "
-    "lines are ambiguous, and not alerted otherwise. A line placed on a step by host and time is not shown "
-    "to be about that step. Rule, severity, and product add no thresholds or tie rules."
+    "one, gets the window that the run's own judging gives such a time: it starts at the start of the second "
+    "in which the step started and ends a second after the window's end. A line that matches distinct "
+    "overlapping steps is reported ambiguous and assigned to neither; no precedence is invented. A step is "
+    "alerted when a line is placed on it, undecided when its only matching lines are ambiguous, and not "
+    "alerted otherwise. A line placed on a step by host and time is not shown to be about that step. Rule, "
+    "severity, and product add no thresholds or tie rules."
 )
 
 
@@ -470,18 +471,21 @@ def main(
     steps = report["steps"]
     said = Counter(step["alert_file"] for step in steps)
     differences = sum(step["same"] is False for step in steps)
+    # An undecided step is compared with nothing, so it is not among the differences: say how many of them
+    # native judging alerted on.
+    missed = sum(step["alert_file"] == UNDECIDED and step["native_alerted"] for step in steps)
+    ambiguous = len(report["ambiguous_alert_lines"])
     print(
         f"{out}: {report['alert_lines']} alert lines for {defense_id}: {report['lines_placed_on_a_step']} "
-        f"placed on a step by host and time, {report['lines_outside_every_window']} outside every step's "
-        f"window, {report['lines_on_no_step_host']} on a host no step has"
+        f"placed on a step by host and time, {ambiguous} ambiguous between steps, "
+        f"{report['lines_outside_every_window']} outside every step's window, "
+        f"{report['lines_on_no_step_host']} on a host no step has"
     )
     print(
         f"{len(steps)} steps: {said[ALERTED]} alerted, {said[NOT_ALERTED]} not alerted, {said[UNDECIDED]} "
         f"undecided; {differences} different from native judging"
+        + (f"; native judging alerted on {missed} of the undecided" if said[UNDECIDED] else "")
     )
-    ambiguous = len(report["ambiguous_alert_lines"])
-    if ambiguous:
-        print(f"ambiguous alert lines: {ambiguous}; assigned to no overlapping step")
     ties = report.get("lines_placed_by_native_tie")
     if ties is not None:
         print(
@@ -500,9 +504,8 @@ def write(folder: Path, defense_id: str, out: Path, counting: bool = False) -> i
     folder, out = Path(folder), Path(out)
     try:
         manifest = _manifest(folder)
-        protected = [folder / "manifest.json", *_sources(folder, _defense(manifest, defense_id))]
-        if any(out.resolve() == path.resolve() for path in protected):
-            raise AlertFileError("--out must not overwrite a file of the run")
+        if out.resolve().is_relative_to(folder.resolve()):
+            raise AlertFileError("--out must not be inside the run folder")
         every = own(folder, manifest, defense_id)
         lines = [line for line in every if line.counts] if counting else every
         out.write_text("".join(json.dumps(line.plain) + "\n" for line in lines), encoding="utf-8")
