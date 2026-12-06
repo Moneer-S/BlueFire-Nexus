@@ -22,15 +22,37 @@ install prepares a fresh Ubuntu 24.04 machine for box/against_range.py.
 lock is for a machine that is rented for one run and destroyed after it, and
 it is the last of three steps there: install, then
 `python3 box/against_range.py --prepare-only` while the machine can still
-fetch, then lock. From then on the machine's network cards let out TCP to
-port 443 of HOST, at the IPv4 addresses that RESOLVER gave for its name,
-lookups to RESOLVER, ARP, the DHCP client's broadcasts and the answers of the
-SSH session that ran this command. Every other frame is dropped. Run it as
-the user who logged in, not through sudo. It ends with 0 only if HOST and
-RESOLVER still answer under the lock and two public addresses, which answered
-before it, no longer do. Otherwise it leaves no lock set. A restart of the
-machine clears the lock, and so does
+fetch, then lock. HOST is the host that the gateway forwards to, and
+RESOLVER the IPv4 address of a resolver that knows its name. From then on
+the machine's network cards let out these frames and drop every other one:
+  - TCP to port 443 of HOST, at the IPv4 addresses that RESOLVER gave for
+    its name, to which the name is pinned in /etc/hosts;
+  - lookups at RESOLVER, over UDP and TCP to its port 53;
+  - ARP requests and replies;
+  - the DHCP client's broadcasts: UDP from port 68 to port 67 of
+    255.255.255.255. The client's renewal at half the lease, which it sends
+    to the server alone, is dropped, and its broadcast at seven eighths of
+    the lease renews it;
+  - the SSH server's answers to the address that the session running lock
+    came from: TCP from the server's port to that address, except a segment
+    that opens a connection. A new session from that address works after
+    the lock, and no connection from the server's port to it can start.
+The lock lets no IPv6 out, so the machine's IPv6 address and DHCPv6 go
+silent. Run lock as the user who logged in, not through sudo. It ends with 0
+only if HOST and RESOLVER still answer under the lock and two public
+addresses, which answered before it, no longer do. Otherwise it leaves no
+lock set. A restart of the machine clears the lock, and so does
 `sudo nft delete table netdev bluefire_lock`.
+
+What the lock does not stop: root on the machine, who can take it off; a
+frame from an AF_XDP socket in the machine's own network, which root and a
+container on the host network can open (by Docker's defaults) and which
+goes past the lock; TCP segments that open no connection, written by a
+program that may write its own (root, or a container by Docker's
+defaults), from the SSH server's port to the session's address; data in the
+names that lookups at RESOLVER ask for; ARP and DHCP broadcasts to the
+machine's network segment; a network card added after the lock. Set the
+provider's firewall to the same two destinations as well, after lock.
 
 locked makes the tries that lock ends with, prints the rules, and does
 nothing else. It ends with 0 only if the rules are loaded, HOST and RESOLVER
@@ -148,6 +170,9 @@ PY
   printf '  python3 box/against_range.py --prepare-only --work %q --lab %q\n' "$work" "$lab"
   printf 'Then run range one against the stand-in in the box:\n'
   printf '  python3 box/against_range.py --work %q --lab %q\n' "$work" "$lab"
+  printf 'On a machine rented for one run, lock its way out between those two, to the\n'
+  printf 'host the gateway forwards to and the resolver that knows its name:\n'
+  printf '  box/setup_ubuntu.sh lock HOST RESOLVER\n'
 }
 
 # The IPv4 addresses that a resolver gives for a name, one a line. This script asks the
@@ -257,7 +282,7 @@ lock_machine() {
   if ((${#ssh[@]})); then
     [[ ${ssh[0]} =~ $ipv4 && ${ssh[3]:-} =~ ^[0-9]+$ ]] ||
       die "this SSH session came in over IPv6, which the lock drops: log in over IPv4 and run this again"
-    session="ip daddr ${ssh[0]} tcp sport ${ssh[3]} counter accept comment \"answers of the SSH session that set the lock\""
+    session="@ll,96,16 0x0800 ip daddr ${ssh[0]} tcp sport ${ssh[3]} tcp flags & (syn | ack) != syn counter accept comment \"the SSH server's answers to the session's address\""
   fi
 
   # A lock that an earlier run of this step set comes off first: the tries before the new one
@@ -273,18 +298,30 @@ lock_machine() {
   sudo sed -i "/ # $LOCK_TABLE\$/d" /etc/hosts
   printf '%s\n' "${addresses[@]/%/ $host # $LOCK_TABLE}" | sudo tee -a /etc/hosts >/dev/null
 
-  # One chain where frames leave each card, in a table that nothing else writes to. It keeps
-  # no state: every frame is judged by its own addresses and ports.
+  # One chain where frames leave each card, in a table that nothing else writes to.
+  #
+  # A frame is judged by its own headers. In this family `ip ...` and `arp ...` read a frame
+  # only when the kernel's label for it (meta protocol) says IPv4 or ARP, and a program with a
+  # packet socket chooses that label. So each allowance also reads the type field of the
+  # frame's Ethernet header, its bytes 12 and 13 (@ll,96,16: 0x0800 is IPv4, 0x0806 ARP), and
+  # a frame passes only where the two agree. The field is named raw because nft 1.0.9 makes
+  # `ether type` depend on the card that a frame came in by, which a frame on its way out does
+  # not have: such a rule would never match here.
+  #
+  # The chain keeps no state, because on this kernel a netdev table cannot read a
+  # connection's state (nft's ct expression does not load there). The SSH server's answers
+  # are told from a new connection by their flags: a connection's first segment has SYN and
+  # no ACK, and every other segment of it has ACK.
   sudo nft -f - <<EOF || die "nft did not load the rules: the lock is not set"
 table netdev $LOCK_TABLE {
   chain out {
     type filter hook egress devices = { $(IFS=,; echo "${cards[*]}") } priority 0; policy drop;
-$(printf '    ip daddr %s tcp dport 443 counter accept comment "the allowed host"\n' "${addresses[@]}")
-    ip daddr $resolver udp dport 53 counter accept comment "the resolver"
-    ip daddr $resolver tcp dport 53 counter accept comment "the resolver"
+$(printf '    @ll,96,16 0x0800 ip daddr %s tcp dport 443 counter accept comment "the allowed host"\n' "${addresses[@]}")
+    @ll,96,16 0x0800 ip daddr $resolver udp dport 53 counter accept comment "the resolver"
+    @ll,96,16 0x0800 ip daddr $resolver tcp dport 53 counter accept comment "the resolver"
     $session
-    arp htype 1 arp ptype 0x0800 arp hlen 6 arp plen 4 arp operation { request, reply } counter accept comment "ARP"
-    ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter accept comment "the DHCP client's broadcasts"
+    @ll,96,16 0x0806 arp htype 1 arp ptype 0x0800 arp hlen 6 arp plen 4 arp operation { request, reply } counter accept comment "ARP"
+    @ll,96,16 0x0800 ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter accept comment "the DHCP client's broadcasts"
     counter drop comment "everything else"
   }
 }
