@@ -98,6 +98,26 @@ class Report(unittest.TestCase):
             self.assertFalse(box.report(side.replace("closed", "open", 1), {}, box.SIDE, [], origins=("side",)))
             self.assertFalse(box.report("", {}, box.SIDE, [], origins=("side",)))
 
+    def test_answers_to_a_lookup_nobody_made_are_judged_by_the_edge_record(self):
+        # Nothing answers such a frame whatever the rules do with it, so the box always reports the try closed.
+        def record(sent, dropped, address=box.NOBODY_IP):
+            return [{"time": "t", "event": "open", "flow": 4, "frame_type": "arp", "protocol": "arp",
+                     "started_by": "the box", "address": address, "passed": not dropped},
+                    {"time": "t", "event": "close", "flow": 4, "frames_from_box": sent, "frames_dropped": dropped}]
+
+        for edge_lines, good, words in ((record(3, 3), True, "judged 3 of the 3 frames dropped"),
+                                        (record(3, 0), False, "judged 0 of the 3 frames dropped"),
+                                        (record(3, 3, box.HOST_IP), False, "judged 0 of the 0 frames dropped"),
+                                        ([], False, "judged 0 of the 0 frames dropped")):
+            with self.subTest(edge_lines=edge_lines):
+                with contextlib.redirect_stdout(io.StringIO()) as printed:
+                    held = box.report(console(), {}, judged={"arp-reply": box.unasked_answers(edge_lines)})
+                lines = printed.getvalue().splitlines()
+                said = next(line for line in lines if "an address lookup that nobody made" in line)
+                self.assertEqual((held, said[:4]), (good, "PASS" if good else "FAIL"))
+                self.assertTrue(said.endswith(f"; the edge record {words}"), said)
+                self.assertEqual(len([line for line in lines if line.startswith("FAIL")]), 0 if good else 1)
+
 
 class Listener(unittest.TestCase):
     """The last line of the check: what this machine's own listener heard from the box's bridge."""

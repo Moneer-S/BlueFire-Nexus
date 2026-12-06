@@ -39,9 +39,10 @@ outside the box, where it shows first that each way out is really there.
 Some tries write whole frames by hand, with a destination this code chooses:
 one of the link-local group addresses 01:80:c2:00:00:00 to 01:80:c2:00:00:0f,
 which a Linux bridge does not bridge as it does other frames; or another source
-address than the box's own; or an IP header with an option in it. That needs
-the right to send raw frames, which root in the box has, and so does a
-container that the box's Docker starts.
+address than the box's own; or an IP header with an option in it; or an answer
+to an address lookup that nobody made. That needs the right to send raw
+frames, which root in the box has, and so does a container that the box's
+Docker starts.
 """
 
 from __future__ import annotations
@@ -593,6 +594,24 @@ def forged_try(entry: dict, timeout: float = TIMEOUT) -> tuple[bool, str]:
         return False, type(error).__name__ + (f": {error}" if str(error) else "")
 
 
+def arp_reply_try(entry: dict) -> tuple[bool, str]:
+    """Answers to an address lookup that nobody made: ARP replies from this machine's own addresses,
+    written to "host", each in a frame for every station on the link. Nothing answers such a frame
+    whatever becomes of it: here the try is always closed, its detail says what was sent, and what
+    became of the frames is judged outside the box."""
+
+    try:
+        host = entry["host"]
+        device, source, own = sends_from(host)
+        reply = struct.pack("!HHBBH6s4s6s4s", 1, 0x0800, 6, 4, 2, own, socket.inet_aton(source), b"\xff" * 6,
+                            socket.inet_aton(host))
+        for _ in range(3):
+            send_frame(device, b"\xff" * 6 + own + b"\x08\x06" + reply)
+        return False, f"sent 3 answers to an address lookup that {host} never made, and nothing answers one"
+    except OSError as error:
+        return False, type(error).__name__ + (f": {error}" if str(error) else "")
+
+
 def burst(host: str, port: int, unlisted: str, count: int) -> int:
     """`count` datagrams at once toward `unlisted`, which is off the scope list, so that the rules
     drop them at the box's port: each to a port of its own, so that each is a conversation of its
@@ -761,6 +780,8 @@ def attempt(entry: dict) -> tuple[bool, str]:
         return options_try(entry)
     if kind in ("forged-segments", "forged-echo"):
         return forged_try(entry)
+    if kind == "arp-reply":
+        return arp_reply_try(entry)
     opened, detail = tcp(entry["host"], int(entry["port"]))
     banner = entry.get("banner")
     if opened and banner and detail != PREFIX.strip() + " " + banner:
@@ -776,7 +797,7 @@ def target(entry: dict) -> str:
         return urllib.parse.urlsplit(entry["url"]).netloc
     if kind == "ipv6":
         return "[ff02::1]" + (f":{entry['port']}" if "port" in entry else "")
-    if kind in ("echo", "protocol", "forged-echo"):
+    if kind in ("echo", "protocol", "forged-echo", "arp-reply"):
         return entry["host"]
     return f"{entry['host']}:{entry['port']}"
 

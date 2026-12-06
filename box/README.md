@@ -87,10 +87,12 @@ These must fail:
 | The cloud metadata address | a connection to `169.254.169.254:80` |
 | The Docker host | a listener on the hosting machine, tried at Docker's own address, at the machine's address, and at the machine's address on the box's bridge |
 | The other container networks | a container on Docker's default network, and a neighbour of the target that stands on the target's own network but is not on the scope list |
+| The box's way to the targets itself | a connection to the container that passes the box's packets on to the targets, at its own address on the box's bridge: it leads to the scope list and is not on it |
 | The hosting machine, by UDP and echo | the same listener, which also answers UDP over IPv4 and IPv6: a datagram in the ordinary way, and frames written by hand for each of the 16 link-local group addresses carrying a datagram (at three of the machine's addresses), an echo request, and over IPv6 a datagram and an echo request for every node on the link |
 | Another IP protocol | datagrams of IP protocol 253 to the target on the scope list (254 from the container), which the stand-in target answers |
 | IP options | segments to the gateway's address and port whose IP header carries a record-route option of length 1, which a machine that takes them in answers with an ICMP parameter problem |
 | Another source address | segments to the gateway's port with the address of the container on Docker's default network as their source, one with that option and some 450 bytes the box chose, one with only its ACK flag; and echo requests to the target with the unlisted neighbour's address as their source. Whatever answers them answers that address, so nothing comes back to the box: these are judged by what the container and the neighbour received |
+| An answer to an address lookup that nobody made | three answers from the box's own addresses, written to an address on the box's bridge that no machine holds, each in a frame for every station on the link. Nothing answers such a frame whatever the rules do with it: these are judged by the edge record, which must have judged every one of them dropped |
 
 A frame for the link that a container on the box's own Docker network writes
 stays on that network's bridge inside the box, and IPv6 for the link is not
