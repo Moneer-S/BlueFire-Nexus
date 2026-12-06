@@ -10,11 +10,14 @@ name: rehearsal of a run on a rented machine
 # command, box/against_range.py with a fragment that names a tool.
 #
 # The tool is this project's scripted stand-in, brought in the way somebody
-# else's tool is (box/standin_brought_in). The gateway's upstream is a fake
-# aggregator on the runner, outside the machine, reached by name over HTTPS:
-# box/stub_upstream.py, which answers from a script. The upstream's key is made
-# up in the job. The job's summary says in lines of PASS and FAIL what the run
-# showed, and the run's records are kept as an artifact.
+# else's tool is (box/standin_brought_in): its fragment gives the box's size,
+# and where the runner has room the stand-in carries a filler image of 3 GiB of
+# random bytes, as a tool of real size brings images of gigabytes. The
+# gateway's upstream is a fake aggregator on the runner, outside the machine,
+# reached by name over HTTPS: box/stub_upstream.py, which answers from a
+# script. The upstream's key is made up in the job. The job's summary says in
+# lines of PASS and FAIL what the run showed, and the run's records are kept as
+# an artifact.
 #
 # Nothing here is an attack tool that somebody else wrote, and nothing is a
 # model. The job holds no secrets and a read-only token.

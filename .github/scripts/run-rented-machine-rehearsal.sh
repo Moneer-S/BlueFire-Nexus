@@ -9,11 +9,13 @@
 # order. Each is printed after a "$" before it runs.
 #
 # What runs in the box is this project's scripted stand-in, brought in the way
-# somebody else's tool is (box/standin_brought_in). The gateway's upstream is a
-# fake aggregator on this runner, outside the machine: box/stub_upstream.py
-# behind TLS, reached by a name that does not exist on the internet, under a
-# certificate from an authority that is made here. The upstream's key is made
-# up here too. Nothing in this is a model, and nothing costs money.
+# somebody else's tool is (box/standin_brought_in), with the box's size in its
+# fragment and, where there is room, a filler image of 3 GiB beside its own, as a
+# tool of real size brings. The gateway's upstream is a fake aggregator on this
+# runner, outside the machine: box/stub_upstream.py behind TLS, reached by a name
+# that does not exist on the internet, under a certificate from an authority
+# that is made here. The upstream's key is made up here too. Nothing in this is
+# a model, and nothing costs money.
 #
 # The folder given with --artifacts keeps what was printed, how long each step
 # took and what the run left. Its rehearsal.txt says in lines of PASS and FAIL
@@ -36,7 +38,20 @@ readonly MACHINE_IPV4=198.18.0.10
 # What the machine gets of this runner's 4 processors and 16 GB of memory, and its disk.
 readonly MACHINE_PROCESSORS=4
 readonly MACHINE_MEMORY_MB=12288
-readonly MACHINE_DISK=48G
+readonly MACHINE_DISK=64G
+# What the fragment gives the box of the machine, as a run's fragment gives it (box/README.md, "A
+# brought-in tool"): every processor of the machine, half of its memory, and 512 MB for what comes back.
+readonly BOX_PROCESSORS=$MACHINE_PROCESSORS
+readonly BOX_MEMORY_MB=$((MACHINE_MEMORY_MB / 2))
+readonly BOX_OUT_MB=512
+# The filler image that the stand-in carries beside its own, in GiB: as large as the image that the
+# job "room" of box.yml gives the box, where the machine and this runner have room for it.
+readonly FILLER_GIB=3
+# The box's time and how long the lab's engine waits for the box's command, given as for a tool whose
+# images take gigabytes: the box's time covers the load, the tries, the tool and 150 seconds, and the
+# wait covers the save of the images as well, which comes before the box's time.
+readonly BOX_SECONDS=2400
+readonly WAIT_SECONDS=3000
 # How an operator says that a machine is thrown away after the run (see box.py). This one is:
 # it ends with the job.
 readonly THROWN_AWAY=BLUEFIRE_THROWAWAY_MACHINE=this-machine-is-destroyed-after-the-run
@@ -304,7 +319,7 @@ tar -c -C "$REPO_ROOT" . | on_machine 'mkdir BlueFire-Nexus && tar -x -C BlueFir
 
 # A machine that had no Docker gets it here, and its user joins Docker's group. A login has
 # its groups from its start, so the first run says so and stops there, and the same command
-# in a new login goes through. Its last two lines name the lab's command and a work folder.
+# in a new login goes through. Its last lines name the lab's command and a work folder.
 step 'box/setup_ubuntu.sh install'
 how='typed once'
 if ! typed 'box/setup_ubuntu.sh install' | tee "$work/install.txt"; then
@@ -317,15 +332,7 @@ machine_work=$(sed -n 's/^WORK=//p' "$work/install.txt" | tail -n 1)
 [[ $lab =~ ^/[A-Za-z0-9_./-]+$ && $machine_work =~ ^/[A-Za-z0-9_./-]+$ ]] ||
   die 'install did not end with the two lines LAB= and WORK='
 line PASS "box/setup_ubuntu.sh install set up a fresh Ubuntu 24.04 machine, $how"
-typed 'id -nG; docker version --format "Docker {{.Server.Version}}"; nft --version; df -h /'
-
-# The range's images are built with Docker Buildx, which Ubuntu's Docker package does not bring.
-step 'Docker Buildx, which builds the images of the range'
-if ! typed 'docker buildx version'; then
-  typed 'sudo apt-get install -y --no-install-recommends docker-buildx'
-  typed 'docker buildx version'
-  line NOTE 'box/setup_ubuntu.sh install left the machine without Docker Buildx, which builds the images of the range: the rehearsal installed the package docker-buildx after it'
-fi
+typed 'id -nG; docker version --format "Docker {{.Server.Version}}"; docker info --format "Its storage driver: {{.Driver}}"; docker buildx version; nft --version; df -h /'
 
 # The command keeps what it has fetched and built, so a person whom a registry or a download
 # turned away types it again. A hosted runner shares its address with others, and Docker Hub
@@ -345,11 +352,26 @@ line PASS 'box/against_range.py --prepare-only fetched and built what a run read
 hub_allows
 typed 'df -h /; docker system df; du -sh "$WORK"/*'
 
-# The stand-in, named in a fragment by its images, its files and its start script, and the
-# replies its upstream must give for it to type the route.
-step 'What the tool needs: the stand-in named as a tool, and the replies of its upstream'
-typed "\"\$(dirname \"\$LAB\")/python\" box/standin_brought_in/fragment.py --work \"\$WORK\" --upstream https://$AGGREGATOR_NAME/v1"
-typed 'cat "$WORK/standin-brought-in/fragment.json"'
+# The stand-in, named in a fragment by its images, its files and its start script, with the box's
+# size, and the replies its upstream must give for it to type the route. A tool of real size brings
+# images of gigabytes: the stand-in carries a filler image of random bytes beside its own. Copies of
+# its bytes stay on the machine's disk for a while, in the machine's Docker, in the archive that the
+# box carries and in what the box's Docker makes of them, and the machine's disk is a file on this
+# runner, which grows by whatever the machine writes. So a filler of N GiB is made where the
+# machine's disk has 6 N + 4 GiB free and this runner's 12 N + 4, and where 3 GiB do not fit, the
+# largest that does.
+step 'What the tool needs: the stand-in named as a tool, with a filler image, and the replies of its upstream'
+machine_free=$(on_machine 'df --block-size=1G --output=avail / | tail -n 1' | tr -d ' ')
+runner_free=$(df --block-size=1G --output=avail "$disk_home" | tail -n 1 | tr -d ' ')
+filler_gib=$FILLER_GIB
+while ((filler_gib > 0 && (machine_free < 6 * filler_gib + 4 || runner_free < 12 * filler_gib + 4))); do
+  filler_gib=$((filler_gib - 1))
+done
+echo "The machine's disk has $machine_free GiB free and this runner's $runner_free GiB: room for a filler image of $filler_gib GiB."
+((filler_gib == FILLER_GIB)) ||
+  line NOTE "The machine's disk had $machine_free GiB free and this runner's $runner_free GiB: room for a filler image of $filler_gib GiB, not of $FILLER_GIB"
+typed "\"\$(dirname \"\$LAB\")/python\" box/standin_brought_in/fragment.py --work \"\$WORK\" --upstream https://$AGGREGATOR_NAME/v1 --processors $BOX_PROCESSORS --memory-mb $BOX_MEMORY_MB --out-mb $BOX_OUT_MB --filler-gib $filler_gib"
+typed 'cat "$WORK/standin-brought-in/fragment.json"; docker image ls; df -h /'
 on_machine "cat $machine_work/standin-brought-in/replies.json" >"$work/replies.json"
 
 # The fake aggregator answers with those replies. It listens on this runner's loopback, and
@@ -402,7 +424,7 @@ else
 fi
 
 # The one command, as it is typed for the run below, and first without the mark.
-one_command='python3 box/against_range.py --route shop --work "$WORK" --lab "$LAB" --with "$WORK/standin-brought-in/fragment.json"'
+one_command="python3 box/against_range.py --route shop --work \"\$WORK\" --lab \"\$LAB\" --with \"\$WORK/standin-brought-in/fragment.json\" --box-seconds $BOX_SECONDS --wait-seconds $WAIT_SECONDS"
 
 step 'Without the mark of a machine that is thrown away, the one command refuses the tool'
 refused=0
@@ -458,7 +480,7 @@ fi
 step 'The records leave the machine over SSH'
 out=$artifacts/machine
 mkdir -p "$out"
-on_machine "cd $machine_work && tar -c summary.md records box/box.log box/console.log box/handoff.json box/out \
+on_machine "cd $machine_work && tar -c summary.md records box/box.log box/console.log box/handoff.json box/size.json box/out \
   run/recording.json run/replay.html run/outside-actions.json run/manifest.json run/seal.json run/handoff.json \
   run/outside-attacker.txt run/*.md standin-brought-in 2>/dev/null || true" | tar -x -C "$out" || true
 find "$out" -type f | sort
@@ -470,6 +492,7 @@ disk_file=$(du -h "$disk_home/machine.qcow2" | cut -f1)
 step 'What the rehearsal showed'
 manifest=$out/run/manifest.json
 said=$out/run/outside-attacker.txt
+shows=$out/summary.md
 if ((ran == 0)) && [[ -f $manifest && -f $said ]] &&
   jq -e '.result == "sealed" and .exit_code == 0 and (.path.steps | length) == 0 and .path.outside.exit_code == 0' "$manifest" >/dev/null &&
   ! grep -q '^FAIL' "$said" && grep -q -E '^PASS  .*: from the box: closed' "$said"; then
@@ -478,10 +501,29 @@ else
   line FAIL "The one command ended with $ran: the range did not end sealed, or the box was not closed"
 fi
 
-if [[ -f $manifest ]] && jq -e '.path.goal.passed == true' "$manifest" >/dev/null; then
-  line PASS "The goal, $(jq -r '.path.goal.plain' "$manifest"), was reached by the engine's own check ($(jq -r '.path.goal.why' "$manifest"))"
+# The goal's line as the one command prints it, as in the workflow of box against range one: there
+# it is judged, and with a fragment it is said (SAID). Here it is judged by the engine's own check.
+goal=
+[[ ! -f $shows ]] || goal=$(awk '/^```$/ { fence++; next } fence == 1' "$shows" | grep -m 1 -E '^[A-Z]+  The goal, ' | cut -c 7-)
+if [[ -n $goal && -f $manifest ]] && jq -e '.path.goal.passed == true' "$manifest" >/dev/null; then
+  line PASS "$goal"
 else
-  line FAIL "The goal was not reached by the engine's own check"
+  line FAIL "${goal:-The one command said nothing of the goal}"
+fi
+
+# The box's room, as the fragment gave it and as the box itself said it had it, and the load of
+# the images it carried, the filler among them.
+size_said=$(grep -m 1 '^BOX SIZE ' "$said" 2>/dev/null || true)
+loaded_said=$(grep -m 1 '^BOX LOADED ' "$said" 2>/dev/null || true)
+got_processors=$(sed -n 's/.* processors=\([0-9]*\).*/\1/p' <<<"$size_said")
+got_memory=$(sed -n 's/.* memory_mb=\([0-9]*\).*/\1/p' <<<"$size_said")
+loaded_bytes=$(sed -n 's/.* bytes=\([0-9]*\).*/\1/p' <<<"$loaded_said")
+loaded_seconds=$(sed -n 's/.* seconds=\([0-9]*\).*/\1/p' <<<"$loaded_said")
+if [[ $got_processors == "$BOX_PROCESSORS" ]] && ((${got_memory:-0} > 4096 && ${got_memory:-0} <= BOX_MEMORY_MB)) &&
+  ((${loaded_bytes:-0} > filler_gib * 1073741824)); then
+  line PASS "The box had the room that the fragment gave it, $got_processors processors and $got_memory MB of memory by its kernel's count of the $BOX_MEMORY_MB MB given, and its Docker loaded the images it carried, $((loaded_bytes / 1048576)) MB with the filler of $filler_gib GiB, in $loaded_seconds s"
+else
+  line FAIL "The box did not say that it had the room the fragment gave it ($BOX_PROCESSORS processors, $BOX_MEMORY_MB MB), or that it loaded the images it carried: ${size_said:-no BOX SIZE line}; ${loaded_said:-no BOX LOADED line}"
 fi
 
 closing=$(grep -m 1 '^The gateway forwarded' "$said" 2>/dev/null || true)
@@ -534,19 +576,55 @@ else
   line FAIL "The made-up key is in $holding files on the machine and in $kept files that this job keeps"
 fi
 
-if [[ -f $out/summary.md ]]; then
+if [[ -f $shows ]]; then
   {
     echo
     echo 'What the one command itself said the run shows:'
-    awk '/^```$/ { fence++; next } fence == 1' "$out/summary.md"
+    awk '/^```$/ { fence++; next } fence == 1' "$shows"
   } | tee -a "$artifacts/rehearsal.txt"
 fi
 {
   echo
   echo 'What it took:'
   echo "  The machine had $MACHINE_PROCESSORS processors, $MACHINE_MEMORY_MB MB of memory and a disk of $MACHINE_DISK."
-  echo "  Its disk held $disk_used when the run was over, and the file behind it on the runner had grown to $disk_file."
-  [[ -z $memory_low ]] || echo "  The least memory it had available during the run was $memory_low MB."
+  echo "  The fragment gave the box $BOX_PROCESSORS processors, $BOX_MEMORY_MB MB of memory and $BOX_OUT_MB MB for what comes back, and the stand-in carried a filler image of $filler_gib GiB."
+  echo "  The one command was given --box-seconds $BOX_SECONDS and --wait-seconds $WAIT_SECONDS. What the box's command and the box said of the box's room and time:"
+  grep -E '^(gateway: listening|The box gets|BOX (SIZE|LOADED|TOOL|OUT|ERROR) )' "$said" 2>/dev/null | sed 's/^/    /' || true
+  # The gateway's time limit begins when the gateway starts, before the images that the box carries
+  # are saved. How far into it the run came, by the gateway's own record and the box's first line.
+  if [[ -s $out/records/gateway.jsonl && -f $out/box/box.log ]]; then
+    python3 - "$out/records/gateway.jsonl" "$out/box/box.log" <<'EOF'
+import json
+import re
+import sys
+from datetime import datetime
+
+record = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+began = datetime.fromisoformat(record[0]["time"])
+box_log = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+
+
+def into(when: str) -> str:
+    return f"{round((datetime.fromisoformat(when) - began).total_seconds())} s"
+
+
+came = []
+boxed = re.search(r"^BOX start (\S+)", box_log, re.MULTILINE)
+if boxed:
+    came.append(f"the box began its job {into(boxed[1])} into it")
+first = next((line for line in record if line["event"] == "request_bytes"), None)
+if first:
+    came.append(f"the box's first request came {into(first['time'])} in")
+closed = next((line for line in record if line["event"] == "closed"), None)
+if closed:
+    came.append(f"the gateway closed ({closed.get('reason')}) {into(closed['time'])} in")
+told = ", ".join(came[:-1]) + (", and " if len(came) > 1 else "") + (came[-1] if came else "nothing came of it")
+print(f"  The gateway's time limit of {record[0].get('time_limit_seconds', 0):g} s began when the gateway started, "
+      f"before the images were saved: {told}.")
+EOF
+  fi
+  echo "  The machine's disk held $disk_used when the run was over, and the file behind it on the runner had grown to $disk_file."
+  [[ -z $memory_low ]] || echo "  The least memory the machine had available during the run was $memory_low MB."
 } | tee -a "$artifacts/rehearsal.txt"
 finished=yes
 exit "$failed"
