@@ -87,7 +87,7 @@ def test_the_service_reads_the_shipped_recordings_once_as_it_starts(
         answers: dict[int, tuple[int, Any]] = {}
 
         def ask(number: int, path: str) -> None:
-            status, _, body = request(server, "GET", path, timeout=60)
+            status, _, body = request(server, "GET", path, timeout=15)
             answers[number] = (status, json_body(body))
 
         paths = ["/api/v1/recordings", "/api/v1/recordings/deltas"] * 4
@@ -101,7 +101,7 @@ def test_the_service_reads_the_shipped_recordings_once_as_it_starts(
         go_on.set()
         for thread in asking:
             thread.join(60)
-        later = request(server, "GET", "/api/v1/recordings", timeout=60)
+        later = request(server, "GET", "/api/v1/recordings", timeout=15)
     finally:
         go_on.set()
         if ready:

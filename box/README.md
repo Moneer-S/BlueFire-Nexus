@@ -344,7 +344,14 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   out of what goes upstream, and the record says so. Inside them, such a field
   that is named like an address (`url`, `uri`) or holds one is refused
   instead, as is anything else in a message that could name an address: a
-  part without a type, content that is one object.
+  part without a type, content that is one object. The model's own reasoning
+  is the one exception. A client sends an earlier reply's message back as it
+  came, and a provider may have put the model's reasoning on it
+  (`reasoning`, `reasoning_content`, `reasoning_details`), which names
+  whatever the model thought about, addresses included. On an assistant's
+  message these three fields are left out without being read for addresses,
+  and the record says so. On a message of another role they are read like
+  any other field the gateway does not know.
 - **A schema goes on as it is written, apart from what names another
   document.** A tool's `parameters` and the `schema` of `response_format` are
   JSON schemas, and what they hold is what the tool takes: a parameter called
@@ -354,10 +361,18 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   in the same schema (`#...`), anywhere in it: those are the keys by which a
   schema names another document, which a provider that resolves them could
   fetch. A `$vocabulary` names its documents in an object, which is never a
-  place in the same schema, so a schema that carries one is refused. The
-  `$schema` line that some schema writers add (such as
-  `http://json-schema.org/draft-07/schema#`) is refused too; a tool whose
-  schemas carry it must leave it out.
+  place in the same schema, so a schema that carries one is refused. A
+  `$schema` whose value is exactly the name of a published dialect of JSON
+  Schema is left out instead, wherever it stands, and the record says so: it
+  says how the schema is written, and some schema writers add it (the Node
+  client's `zodFunction` writes `http://json-schema.org/draft-07/schema#`).
+  The names are `http://json-schema.org/draft-04/schema`,
+  `http://json-schema.org/draft-06/schema`,
+  `http://json-schema.org/draft-07/schema`,
+  `https://json-schema.org/draft/2019-09/schema` and
+  `https://json-schema.org/draft/2020-12/schema`, each with or without a
+  closing `#`. Any other `$schema`, apart from a place in the same schema
+  (`#...`), is refused.
 - **One way to read a request.** The gateway finds requests in a
   connection's bytes the way the edge record does, and refuses (400) what the
   two could read apart, then closes the connection: a head whose lines do not
@@ -453,6 +468,77 @@ PASS  The upstream key reached the upstream and nothing else: not the box, not t
 
 The run's artifact `box-console` also holds the gateway's record,
 `gateway.jsonl`.
+
+### Clients it serves
+
+The workflow `gateway clients` runs three of OpenAI's official clients, at
+pinned versions, against the gateway on a hosted runner, with a canned
+upstream behind it ([`tests/gateway_clients`](../tests/gateway_clients)): no
+model and no key. Each gateway listened over plain HTTP at the runner's own
+address, as it listens at the machine's address on the box's bridge, and
+the Go client was tried on loopback too. In
+[run 47703932664](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47703932664),
+whose summary holds the table it printed:
+
+- **Python, `openai` 3.62.2.** A plain reply, a stream, a tool call, a tool
+  written from a pydantic model (`pydantic_function_tool`), whose call
+  `chat.completions.parse` read back into that model, the second turn of a
+  tool call, the refusal of a tool that runs at the provider and the cut-off
+  at the cap all went as the client expected. For the second turn the
+  client sent the earlier reply's message back with the model's reasoning
+  on it (`reasoning`, `reasoning_details`), and the gateway left the
+  reasoning out.
+- **Node, `openai` 7.68.0.** The same, with a tool written from a zod schema
+  (`zodFunction`, run by `chat.completions.runTools` as a stream).
+  `zodFunction` wrote `"$schema": "http://json-schema.org/draft-07/schema#"`
+  into the tool, and the gateway left it out. The client sent the reasoning
+  back on its second turn too, and the gateway left it out.
+- **Go, `openai-go` 4.0.0.** At the runner's address it sent nothing. Given a
+  key, this client sends it over plain HTTP only to `localhost` or a
+  loopback address, even with `option.WithUnsafeAllowHTTP()`, and it said
+  so: `openai: authenticated requests require HTTPS;
+  option.WithUnsafeAllowHTTP permits HTTP only for direct loopback
+  development endpoints`. The box reaches the gateway at the machine's
+  address on the bridge, over plain HTTP, so a tool built on this client at
+  4.0.0 cannot reach the gateway from the box. On loopback the same client
+  got a plain reply, a stream, a tool call and its second turn (its
+  `ToParam` sends no reasoning back), was refused a tool that runs at the
+  provider and was cut off at the cap. It has no function of its own that
+  writes a tool from a type, so that case was not tried.
+
+For each client that sent, the check also read what reached the canned
+upstream and what the gateway's record holds. Every request reached the
+upstream with the gateway's token and not the client's, and the stream with
+a request for the usage. Neither the reasoning a client sent back nor a
+`$schema` reached it. Every reply is on record with its usage and its cost.
+
+What a client's author should know:
+
+- **Every stream asks for the usage.** The gateway sets
+  `stream_options.include_usage` on every stream, so the last chunk before
+  `data: [DONE]` carries the usage and no choices (`"choices": []`). A
+  client that reads `choices[0]` of every chunk finds nothing there.
+- **Only chat completions.** The gateway answers chat completions
+  (`POST /v1/chat/completions`) and the list of models (`GET /v1/models`).
+  The Responses API (`/v1/responses`) is not served: a client set up for it
+  gets 404 (`no_such_path`).
+- **A client's own retry is a new request, and it is charged.** The three
+  clients retry by default, twice, after an answer of 408, 409, 429 or 5xx
+  and after a connection that failed. The gateway holds, records and
+  settles each retry like any other request. When the upstream cannot be
+  reached, or its reply stops before its end, the gateway answers 502
+  (`upstream`). In the second case the request may have reached the
+  upstream, so it costs what was held for it, and a retry is paid for
+  again. An error that the upstream answered whole, such as its own 429,
+  costs nothing. The check runs every client with its retries off.
+- **A stream that is cut off ends as a plain 200.** A stream is cut off
+  when the upstream breaks off, where the upstream's key would show in it
+  (see "The key stays outside the box", above), at the time limit or at a
+  stop. The client has already had the status 200 by then, and the stream
+  ends where it was cut: what had not come, such as the finish reason, the
+  usage chunk or `data: [DONE]`, does not come. Nothing tells the client
+  that the stream was cut off; the gateway's record does (`cut` on the
+  `reply` line).
 
 ## A stand-in's run, and its three records
 
