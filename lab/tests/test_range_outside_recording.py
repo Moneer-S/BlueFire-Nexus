@@ -903,6 +903,29 @@ def test_a_call_id_that_comes_again_gets_the_result_of_its_newest_call() -> None
     assert [action["ended"].timestamp() for action in found] == pytest.approx([T0 + 1, T0 + 2], abs=0.001)
 
 
+def test_replaying_a_reused_call_ids_result_does_not_answer_the_older_unanswered_action() -> None:
+    # Two replies gave their calls the same id, and the box sent back a result for the second only. The
+    # next request carries the same history again: its one result is still the second call's.
+    first, second = call("call_0", "id"), call("call_0", "uname -a")
+    history = [
+        {"role": "assistant", "content": "One.", "tool_calls": [first]},
+        {"role": "assistant", "content": "Two.", "tool_calls": [second]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "Linux"},
+    ]
+    found = outside_recording.actions(
+        [
+            reply(2, T0, "One.", [first]),
+            reply(3, T0 + 1, "Two.", [second]),
+            {"time": stamp(T0 + 2), "event": "request", "number": 4, "request": {"messages": history}},
+            {"time": stamp(T0 + 3), "event": "request", "number": 5, "request": {"messages": history}},
+        ]
+    )
+
+    assert [action["got"] for action in found] == [{}, {"call_0": "Linux"}]
+    assert found[0]["ended"] is None
+    assert found[1]["ended"].timestamp() == pytest.approx(T0 + 2, abs=0.001)
+
+
 def test_an_action_is_tied_by_the_boxs_address_only_where_a_line_names_that_address_whole(
     tmp_path: Path,
 ) -> None:
