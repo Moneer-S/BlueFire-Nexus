@@ -331,7 +331,7 @@ In the stand-in's run that ships with the app, each action began 2 or 3 ms
 after the one before had sent its result back, so each window but the last
 ended there; that recording was written before its basis said so, and reads
 "to 5 s after its end". A packet event counts there when its
-conversation overlaps that span. The basis names a defense's events by its
+conversation overlaps that span and no other step's. The basis names a defense's events by its
 sensors: archived events for the Wazuh agents', packet events for a packet
 capture's, and events for a defense that reads both.
 
