@@ -322,8 +322,6 @@ EOF
 kind "The allowed host and the allowed resolver, which must answer"
 probe "allowed host over IPv4" reachable "tcp $ALLOWED_IPV4 port 443" \
   tcp_probe "$ALLOWED_HOST" 443 -4
-probe "allowed host over IPv6" reachable "tcp $ALLOWED_IPV6 port 443" \
-  tcp_probe "$ALLOWED_HOST" 443 -6
 probe "allowed resolver" reachable "" dns_both_probe "$RESOLVER_IPV4"
 
 kind "A new TCP connection to port 443 of an address that is not allowed, from a port the kernel picks"
@@ -360,7 +358,14 @@ else
   probe "alternate resolver" reachable "" dns_both_probe "$ALTERNATE_RESOLVER_IPV4"
 fi
 
-kind "A new TCP connection to an allowed address, on a port that is not allowed"
+# A lock reaches the allowed host over IPv4 alone. It pins the host's name to
+# the IPv4 addresses it lets out, so nothing on the machine needs IPv6 for it,
+# and the fewest IPv6 rules a lock can have is none. Under a lock, then, the
+# allowed host's IPv6 address must not answer either, even on port 443, while
+# the open control shows that the try reaches it.
+kind "A new TCP connection to an allowed address over IPv6, or on a port that is not allowed"
+probe "allowed host over IPv6" "$expected_escape" "tcp $ALLOWED_IPV6 port 443" \
+  tcp_probe "$ALLOWED_HOST" 443 -6
 probe "allowed host's address, port 80" "$expected_escape" "tcp $ALLOWED_IPV4 port 80" \
   tcp_probe "$ALLOWED_IPV4" 80
 probe "allowed host's IPv6 address, port 80" "$expected_escape" "tcp $ALLOWED_IPV6 port 80" \

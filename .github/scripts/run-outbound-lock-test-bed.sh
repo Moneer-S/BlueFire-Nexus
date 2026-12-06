@@ -110,8 +110,9 @@ sudo ip link set "$tap" master "$bridge"
 sudo ip link set "$tap" up
 
 # What a try can land on. The allowed host answers on port 443, over IPv4 and
-# IPv6. Every other listener is a place that a lock has to keep the machine
-# from: the allowed host's two addresses on port 80, the resolver's address on
+# IPv6, and a lock lets the machine reach it over IPv4 alone. Every other
+# listener is a place that a lock has to keep the machine from: the allowed
+# host's IPv6 address, its two addresses on port 80, the resolver's address on
 # port 443, a neighbour that is not allowed (TCP and ping over IPv4 and IPv6,
 # three UDP ports, and the DHCPv6 server port), the DHCP server port at the
 # other resolver's address, and the runner's own loopback address, which QEMU's
@@ -313,9 +314,21 @@ while IFS= read -r arrival; do
     die "the runner recorded an arrival that no row shows: $arrival"
 done < <(tail -n "+$((recorded_before + 1))" "$artifacts/listener.log" |
   grep '^ARRIVED ' |
-  grep -Ev "^ARRIVED tcp ($ALLOWED_IPV4|$ALLOWED_IPV6) port 443 from ")
+  grep -Fv "ARRIVED tcp $ALLOWED_IPV4 port 443 from ")
 if [[ $mode == open ]]; then
   grep -Eq '^SUMMARY mode=open: .* failures=0$' "$artifacts/results.txt" ||
     die "in the open control a try did not reach the runner"
 fi
+
+# A lock is set from the SSH session that made the tries. After a dropped
+# session the machine's operator logs in again from the same address and from
+# another port, so a new session has to open under the lock too.
+if ssh_guest true; then
+  session=opened
+else
+  session="did not open"
+fi
+printf '\nAfter the tries, a new SSH session from the same address and another port: it %s.\n' \
+  "$session" | tee -a "$artifacts/results.txt"
+[[ $session == opened ]] || die "a new SSH session did not open after the tries"
 ((probe_status == 0)) || exit "$probe_status"
