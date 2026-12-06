@@ -153,6 +153,20 @@ describe("the head of a run a guard stopped", () => {
     unmount();
   });
 
+  it("leads with the outcome also when its times are unverified, and says that no time is given after who alerted", () => {
+    const value = stoppedRun();
+    const untimed: Recording = { ...value, source: { ...value.source, setup: { time_comparison: "unverified" } } };
+    const { container, unmount } = open(untimed, { step: "t2", at: 2, paused: true });
+    const race = within(container).getByRole("region", { name: "The race" });
+    expect([...race.querySelectorAll(".lv-winning, .lv-path-where, .lv-path-detail, .lv-unverified")].map((line) => line.textContent)).toEqual([
+      "The attacker did not reach its goal.",
+      "Wazuh's account lock on web stopped step 2 at the SSH door and step 2 at the shop's door.",
+      "No alert on any step.",
+      "Time unverified no time to the first alert or to the goal is given",
+    ]);
+    unmount();
+  });
+
   it("names the run by its case", () => {
     const { container, unmount } = open(stoppedRun(), { step: "s1", at: 0.5, paused: true });
     expect(container.textContent).toContain("The SSH door first, with the account lock on web");
