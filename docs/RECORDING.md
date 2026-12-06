@@ -1067,11 +1067,14 @@ result: how many paired steps read the same, or, for a limited or refused
 comparison, the delta's counts in words. It opens one at
 `#/runs/compared/<id>`. A recording that is one side of a listed pair is opened
 from its pair, by its file, and not listed again on its own, so that the two
-runs of one pair do not read as unrelated runs. The Overview leads with the
-first run the Runs screen lists on its own (what was shipped with BlueFire
-before what was imported, whatever the dates) and the turns of the loop under
-it, holds their place while they load, and still offers the newest of what
-the Runs screen lists among its recent outcomes.
+runs of one pair do not read as unrelated runs. The Overview leads with a
+shipped attack path whose attacker reached its goal, the one whose first
+defense alerted on the most steps (the newest, where several alerted on as
+many), or, with no such run, with the first run the Runs screen lists on its
+own (what was shipped with BlueFire before what was imported, whatever the
+dates), and the turns of the loop under it. It holds their place while they
+load, and still offers the newest of what the Runs screen lists among its
+recent outcomes.
 
 The page of a pair draws the delta and the two recordings it names, and nothing
 is compared there: the two turns of a loop are never compared with each other.

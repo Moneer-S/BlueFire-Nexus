@@ -273,14 +273,19 @@ reason and every difference, and judges no step; a limited one says at the top
 why and what alone it credits, and lists the steps it does not credit apart
 ([Recordings](RECORDING.md#in-the-app)).
 
-The **Overview** leads with the first run the Runs screen lists on its own (what
-was shipped with BlueFire comes before what was imported, whatever the dates):
+The **Overview** leads with a run to watch in which the attacker worked its way
+through the network to its goal: of the attack paths shipped with BlueFire whose
+attacker reached its goal, the one whose first defense alerted on the most
+steps (the newest, where several alerted on as many). With no such run, it
+leads with the first run the Runs screen lists on its own (what was shipped
+with BlueFire comes before what was imported, whatever the dates). It shows
 "A run recorded in CI" (or "An imported run" for an imported file), its title,
-its score in a line (with how many tests alerted with the lab's own rules too,
-which the score does not count), and **Play the run**, with the turns of the loop
-under it. While the recordings load, their place is held. The
-workspace's own blocks follow. With nothing recorded or compared, the workspace
-comes first.
+whether the attacker reached its goal and where a guard stopped it, its score
+in a line (with how many tests alerted with the lab's own rules too, which the
+score does not count), and **Play the run**, with the turns of the loop under
+it. The Runs screen keeps its own order, newest first. While the recordings
+load, their place is held. The workspace's own blocks follow. With nothing
+recorded or compared, the workspace comes first.
 
 Select a recorded run to play it in the live view at `#/runs/recorded/<id>`.
 The address keeps the moment you are at (the step, the position in it, whether

@@ -76,6 +76,30 @@ describe("what the Overview offers of the recorded runs", () => {
     expect(screen.getByRole("link", { name: "Play the run: The SSH door first, with Wazuh's account lock on web" })).toHaveAttribute("href", "/runs/recorded/ssh-account-1");
   });
 
+  it("leads with the shipped path whose attacker reached its goal beside the most alerts, though a run a guard stopped started last", async () => {
+    const stock = { id: "wazuh-stock", name: "Wazuh with its stock rules", judged: "live" } as const;
+    const path = (id: string, title: string, started: string, score: RecordingSummary["score"], origin: RecordingSummary["origin"] = shipped.origin): RecordingSummary => ({
+      ...shipped, id, kind: "attack path", title: `An attack path of ${score.steps} steps through a network of 7 hosts`, case: { id, title },
+      source: { ...shipped.source, started, finished: started }, score, first_defense: stock, origin,
+    });
+    const quiet = path("shop-open", "The shop's door first, with no guard", "2026-12-02T18:42:49Z", { steps: 11, took_effect: 11, alerted: 0, seen: 11, unseen: 0, stopped: 0, goal_reached: true, goal_seconds: 643.7 });
+    const open = path("ssh-open", "The SSH door first, with no guard", "2026-12-02T18:45:50Z", { steps: 11, took_effect: 11, alerted: 5, seen: 6, unseen: 0, stopped: 0, goal_reached: true, first_alert_seconds: 60.2, goal_seconds: 620.5 });
+    const stopped: RecordingSummary = {
+      ...path("shop-waf", "The shop's door first, with the web firewall", "2026-12-02T19:29:44Z", { steps: 1, took_effect: 0, alerted: 0, seen: 0, unseen: 0, stopped: 1, goal_reached: false }),
+      stops: [{ test: 1, stage: "The shop's door", place: 1, guard: "The web firewall" }],
+    };
+    // An imported file never leads, however much was alerted in it.
+    const loud = path("imported-path", "An imported path", "2026-12-03T10:00:00Z", { steps: 11, took_effect: 11, alerted: 11, seen: 0, unseen: 0, stopped: 0, goal_reached: true, goal_seconds: 600 }, { kind: "imported", note: "Imported." });
+    mount([shipped, quiet, open, stopped, loud], []);
+    const real = await screen.findByRole("region", { name: "A run recorded in CI" });
+    expect(within(real).getByText("The SSH door first, with no guard")).toBeVisible();
+    expect(within(real).getByText("The attacker reached its goal, 10:20.5 into the run. No step was stopped.")).toBeVisible();
+    expect(within(real).getByText("Wazuh with its stock rules, judged live: 5 of 11 steps alerted, 6 seen, 0 unseen")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Play the run: The SSH door first, with no guard" })).toHaveAttribute("href", "/runs/recorded/ssh-open");
+    // Runs keeps its own order, newest first: the run it lists first is still the stopped one, which started last.
+    expect(screen.getByRole("link", { name: /^Watch the first recorded run on Runs/ })).toHaveAttribute("href", "/runs/recorded/shop-waf");
+  });
+
   it("says apart what the lab's own rules alert on in the run that leads, never as part of the score", async () => {
     mount([{ ...shipped, score: { ...shipped.score, alerted_with_lab_rules: 17 } }], []);
     const real = await screen.findByRole("region", { name: "A run recorded in CI" });
