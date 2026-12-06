@@ -1128,14 +1128,15 @@ def test_the_grace_after_an_action_ends_where_the_next_begins() -> None:
     assert last.holds(101.6, False) and last.holds(102.0 + score.GRACE, False)
 
 
-def with_ports(tmp_path: Path, opened_at: float = T0 + 4.2) -> dict:
+def with_ports(tmp_path: Path, opened_at: float = T0 + 4.2, observed: dict | None = None) -> dict:
     """The same run with what ties the three clocks by a port, and the stand-in internet's own files.
 
     The record of the box's port also holds the request and the reply of the
     two conversations with the gateway, and the conversation with web's SSH
     server is opened at `opened_at` from port 5002, the port that web's sshd
     names in the login it accepted at T0 + 4.3. The engine's goal check
-    accepted the first upload that the stand-in internet stored from web.
+    accepted the first upload that the stand-in internet stored from web, or
+    found the secret where `observed` says.
     """
 
     raised = {
@@ -1158,7 +1159,8 @@ def with_ports(tmp_path: Path, opened_at: float = T0 + 4.2) -> dict:
     edge.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
     manifest = json.loads((folder / "manifest.json").read_text())
     manifest["path"]["goal"].update(
-        observed={"upload": "1", "from": "10.9.0.5"}, copied={"inet:/srv/uploads": {"copied": True}}
+        observed=observed or {"upload": "1", "from": "10.9.0.5"},
+        copied={"inet:/srv/uploads": {"copied": True}},
     )
     (folder / "manifest.json").write_text(json.dumps(manifest))
     inet = folder / "raw" / "hosts" / "inet"
