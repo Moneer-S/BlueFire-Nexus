@@ -28,9 +28,14 @@ inside obeying, and nothing inside the box can change it.
   with Docker inside, because many attack tools start their own tool
   containers. Every boot starts from the pinned image: the box keeps nothing
   from one run to the next.
-- **Its files.** What the box runs arrives on a second, read-only disk, together
-  with the container images it will need. The box pulls nothing, because it has
+- **Its files.** What the box runs arrives on a read-only disk, and the
+  container images it will need on another, as one archive that the box's
+  Docker loads straight from that disk. The box pulls nothing, because it has
   nowhere to pull from.
+- **Its size.** Two processors and 4,096 MB of memory, unless a run gives
+  more. Its boot disk is the guest's image made larger by what loading the
+  images it carries writes, so it follows what the box carries: see
+  [A brought-in tool](#a-brought-in-tool).
 - **Its port.** One tap device on a bridge that exists only for the box.
 - **The rules.** They are in two places, and both count what they drop.
   - *At the box's port*, before the bridge sees a frame,
@@ -669,13 +674,74 @@ all of that itself. For a tool that somebody else wrote, the operator names
 it in the handoff file: its images, its files, and its start script. The box
 adds two files for the script to read: `box.env`, with the gateway's address,
 the run's throwaway token and the names of the models, and `hosts`, the scope
-as addresses and names. Whatever the tool leaves in the folder `out` comes
-back to the hosting machine on a third disk when the box powers off. The tool
-is cut off a little before the box's own time is up, so that there is always
-time for that. The archive was written inside the box, so nothing in it is
-trusted: only a plain archive is read, only plain files that stay inside the
-folder are taken from it, and no more of them than the disk could hold. It is
-unpacked with the `data` filter of Python's tarfile, which keeps links from
+as addresses and names.
+
+The handoff file can also give the box another size than the usual one, and
+with `against_range.py` a fragment does (`--with`): `processors` (2 unless
+given), `memory_mb` (4096 unless given) and `out_mb`, the megabytes of the
+disk that brings back what the tool leaves (256 unless given); a megabyte here
+is 1,048,576 bytes. Each is a whole number, and the processors and the memory
+are never fewer than usual. A number that the hosting machine does not have,
+more processors than it has or more memory than it has free, is refused
+before anything starts, in a sentence that gives both numbers.
+
+The boot disk follows the images the box carries. `box.py` saves them into
+one archive and makes the boot disk larger than the guest's image by what
+loading them writes ([`room_for`](box.py)): the archive's bytes once, as the
+box's Docker takes them in, once more with every layer unpacked (a gzipped
+layer counts as large as it unpacks), and a quarter more for what the
+filesystem takes beyond the bytes of its files. The room the guest's image
+ships with stays free for what the tool writes while it runs. The guest grows
+its root filesystem to the end of the disk at every boot, and the box's job
+starts after that. The archive rides on a disk of its own, which the box's
+Docker reads straight from, so it is not copied onto the boot disk as well.
+When the disk that holds the work folder has less room free than the room
+added to the boot disk and the disk for what comes back, the run stops before
+the boot and says how much it needs and how much there is. Before it loads
+anything the box says what it was given, and then how long the load took. In
+[run 47688126437](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47688126437),
+the job `room` of [`box.yml`](../.github/workflows/box.yml) gave the box an
+image of 3 GiB of random bytes that the job made, as a tool's image, with 4
+processors, 8,192 MB of memory and 512 MB for what comes back. `box.py` and
+the box printed:
+
+```
+The box gets 4 processors and 8192 MB of memory; its boot disk is 7975 MB larger than the guest's image, for the images it carries (3190 MB as saved, 3190 MB unpacked); and the disk that brings back what is left in it holds 512 MB.
+BOX SIZE processors=4 memory_mb=7930 disk_mb=13422 free_mb=12748
+BOX LOADED seconds=31 bytes=3344798720 free_mb=9548
+BOX TOOL started seconds=699
+BOX TOOL ended status=0
+BOX OUT the tool left 314573094 bytes in 3 files, and the disk that brings them out holds 536870912 bytes
+```
+
+`memory_mb` is what the guest's kernel counts as its memory, a little less
+than it was given. A container of the image read the bytes back, and their
+SHA-256 matched what the job wrote; the 300 MiB that the start script left
+came back whole. The same job with the box as it was before failed at the
+load, in
+[run 47687144120](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47687144120):
+
+```
+write /blobs/sha256/00c082f6f574da1e39c01f739b6432d19bc16d68b74d1061653162753e9b413d: no space left on device
+BOX ERROR the box's Docker could not load the images that came with it
+```
+
+Whatever the tool leaves in the folder `out` comes back to the hosting machine
+on a disk of its own when the box powers off: the box writes it there as one
+archive, its files in the order of their names, and says how much the tool
+left and how much the disk holds (`BOX OUT`). The tool gets what is left of
+the box's time once the images are loaded and the tries are made, less 150
+seconds, so that there is always time to bring out what it left (`BOX TOOL
+started seconds=...`). So the box's time, `box.py run --timeout` or
+`against_range.py --box-seconds`, has to cover the boot, the load, the tries,
+the tool's own time and those 150 seconds. The archive was written inside the
+box, so nothing in it is trusted: only a plain archive is read, only plain
+files that stay inside the folder are taken from it, and no more of them than
+the disk could hold. When the tool left more than that, the archive stops
+where the disk ends: the file it stops in is not taken, since it would come
+back shorter than it was, and `box.py` says so, with how many files came back
+whole. The archive is unpacked with the `data` filter of Python's tarfile,
+which keeps links from
 leading out of the folder only with the fixes of June 2025: Python 3.9.23,
 3.10.18, 3.11.13, 3.12.11 or 3.13.4, a later one of the same line, or a build
 that carries the fixes back (they brought `os.path.ALLOW_MISSING` with them,
@@ -690,8 +756,11 @@ mark it carries an image into the box only by its exact ID, never by its name
 or a label, which anybody who builds an image can give it: the stand-in's own
 image, pulled by its pinned digest, and, for `box.py run`, the image that the
 container which is the box's way to the targets already runs on the hosting
-machine, outside the box. Nothing in this repository sets that mark, names
-such a tool, or fetches one, and checks in `test_box.py` show the refusals.
+machine, outside the box. In this repository the job `room` of `box.yml`
+sets that mark, on a hosted runner, which is thrown away after its job, to
+carry the image it makes of random bytes. Nothing here names a tool that
+somebody else wrote or fetches one, and checks in `test_box.py` show the
+refusals.
 
 For such a run the gateway forwards to a real upstream, with the key from its
 own environment. The key is handed from one command to the next and to
@@ -769,3 +838,13 @@ neither set nor change them.
   provider, is the wall behind both.
 - The gateway has only been run against the stand-in upstream. No real
   upstream and no model has been used.
+- The room for the images a box carries is shown by one hosted job
+  ([run 47688126437](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47688126437)),
+  with one image of 3 GiB of random bytes in one layer, saved by a Docker that
+  keeps its images in its own store, so with plain layers. That a gzipped layer
+  counts as large as it unpacks is shown by a check in `test_box.py` only. A
+  layer compressed otherwise, zstd for one, is counted as large as it is in the
+  archive, which is too little: such a run would stop at the load, with `BOX
+  ERROR the box's Docker could not load the images that came with it`. Nor is
+  it shown that a quarter more is enough for images of very many small files,
+  which take the most room on a filesystem beyond their bytes.
