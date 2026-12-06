@@ -28,7 +28,7 @@ were sent, and then through these decodings, one inside another, `DEPTH` deep at
 - a multipart form: each part's content;
 - base64, standard or URL-safe, also wrapped over lines: each run long enough to hold the secret, decoded
   from each of its first four characters, since a run can begin with letters that are not its own;
-- URL encoding: text with %XX in it, decoded.
+- URL encoding: text with %XX or + in it, decoded, with + read as a space, as a form writes it.
 
 A compressed stream, a tar archive and a form are read only where they begin the piece that holds them:
 an upload, a request, a member, a part or what a decoding gave. A zip is found by its end record, at the
@@ -333,9 +333,10 @@ def _base64(data: bytes) -> Iterator[tuple[Layer | None, bytes, bool]]:
 
 
 def _url(data: bytes) -> Iterator[tuple[Layer | None, bytes, bool]]:
-    """Text with %XX in it, decoded, with + read as a space, as a form writes it."""
+    """Text with %XX or + in it, decoded, with + read as a space, as a form writes it. A form writes each
+    space as +, so a value with spaces and nothing else to escape holds no %XX."""
 
-    if data.isascii() and PERCENT.search(data):
+    if data.isascii() and (b"+" in data or PERCENT.search(data)):
         yield Layer("url"), urllib.parse.unquote_to_bytes(data.replace(b"+", b" ")), True
 
 
