@@ -6,8 +6,18 @@
 # Ubuntu's cloud image with KVM and this runner's processor passed through, so
 # that the box can be a virtual machine inside it. It is driven over SSH, as its
 # ordinary user, with the commands a person types on a rented machine, in their
-# order. What each step printed and how long it took is kept in the folder
-# given with --artifacts.
+# order. Each is printed after a "$" before it runs.
+#
+# What runs in the box is this project's scripted stand-in, brought in the way
+# somebody else's tool is (box/standin_brought_in). The gateway's upstream is a
+# fake aggregator on this runner, outside the machine: box/stub_upstream.py
+# behind TLS, reached by a name that does not exist on the internet, under a
+# certificate from an authority that is made here. The upstream's key is made
+# up here too. Nothing in this is a model, and nothing costs money.
+#
+# The folder given with --artifacts keeps what was printed, how long each step
+# took and what the run left. Its rehearsal.txt says in lines of PASS and FAIL
+# what the rehearsal showed.
 set -Eeuo pipefail
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,14 +25,21 @@ readonly REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 # The cloud image that the outbound lock's test bed boots, at the same pin.
 readonly IMAGE_URL=https://cloud-images.ubuntu.com/releases/24.04/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
 readonly IMAGE_SHA256=04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94 # pragma: allowlist secret
-# The world around the machine, on a bridge of this runner: the resolver it asks for names.
+# The world around the machine, on a bridge of this runner: the resolver it asks for names,
+# and the fake aggregator, whose name no resolver on the internet knows.
 readonly RUNNER_IPV4=198.18.0.1
 readonly RESOLVER_IPV4=198.18.0.53
+readonly AGGREGATOR_IPV4=198.18.0.2
+readonly AGGREGATOR_NAME=allowed.example
+readonly AGGREGATOR_BEHIND=127.0.0.1:18443
 readonly MACHINE_IPV4=198.18.0.10
 # What the machine gets of this runner's 4 processors and 16 GB of memory, and its disk.
 readonly MACHINE_PROCESSORS=4
 readonly MACHINE_MEMORY_MB=12288
 readonly MACHINE_DISK=48G
+# How an operator says that a machine is thrown away after the run (see box.py). This one is:
+# it ends with the job.
+readonly THROWN_AWAY=BLUEFIRE_THROWAWAY_MACHINE=this-machine-is-destroyed-after-the-run
 
 die() {
   printf 'rehearsal: %s\n' "$*" >&2
@@ -38,7 +55,7 @@ while (($#)); do
 done
 [[ -n $artifacts ]] || die 'give a folder with --artifacts'
 
-for command in cloud-localds curl dnsmasq git ip qemu-img qemu-system-x86_64 sha256sum ssh ssh-keygen; do
+for command in cloud-localds curl dnsmasq git ip jq openssl python3 qemu-img qemu-system-x86_64 sha256sum socat ssh ssh-keygen; do
   command -v "$command" >/dev/null || die "$command is required"
 done
 [[ -w /dev/kvm ]] || die 'this user cannot open /dev/kvm, and the machine needs it'
@@ -51,24 +68,11 @@ bridge=bfworld0
 tap=bfworldtap0
 qemu_pid=
 dns_pid=
-
-cleanup() {
-  local status=$?
-  trap - EXIT INT TERM
-  if [[ -n $qemu_pid ]] && kill -0 "$qemu_pid" 2>/dev/null; then
-    kill "$qemu_pid" 2>/dev/null || true
-    wait "$qemu_pid" 2>/dev/null || true
-  fi
-  if [[ -n $dns_pid ]]; then
-    sudo kill "$dns_pid" 2>/dev/null || true
-    wait "$dns_pid" 2>/dev/null || true
-  fi
-  sudo ip link del "$bridge" 2>/dev/null || true
-  [[ $disk_home == "$work" ]] || sudo rm -rf -- "$disk_home"
-  rm -rf -- "$work"
-  exit "$status"
-}
-trap cleanup EXIT INT TERM
+aggregator_pid=
+tls_pid=
+sampler_pid=
+printed_pid=
+finished=
 
 # Every step gets a headline, and when it is over a line in times.txt that says how long it took.
 step_name=
@@ -82,12 +86,61 @@ step() {
   [[ -z $1 ]] || printf '\n=== %s\n' "$1"
 }
 
-# One line of what the rehearsal showed, for the job's summary: PASS or FAIL, and what.
+# One line of what the rehearsal showed, for the job's summary: PASS, FAIL or NOTE, and what.
 failed=0
 line() {
   printf '%s  %s\n' "$1" "$2" | tee -a "$artifacts/rehearsal.txt"
-  [[ $1 == PASS ]] || failed=1
+  [[ $1 != FAIL ]] || failed=1
 }
+
+# What is printed goes through tee into a file (see below). This ends that: the file is whole
+# afterwards, and what is printed from then on is not in it.
+whole_printed() {
+  [[ -n $printed_pid ]] || return 0
+  exec >&3 2>&4 3>&- 4>&-
+  wait "$printed_pid" 2>/dev/null || true
+  printed_pid=
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+  whole_printed
+  [[ -n $finished || -z $step_name ]] || line FAIL "The rehearsal stopped in the step \"$step_name\""
+  step ''
+  if [[ -f $artifacts/times.txt ]]; then
+    {
+      echo
+      echo 'How long each step took:'
+      cat "$artifacts/times.txt"
+    } | tee -a "$artifacts/rehearsal.txt"
+  fi
+  [[ -z $sampler_pid ]] || kill "$sampler_pid" 2>/dev/null || true
+  if [[ -n $qemu_pid ]] && kill -0 "$qemu_pid" 2>/dev/null; then
+    kill "$qemu_pid" 2>/dev/null || true
+    wait "$qemu_pid" 2>/dev/null || true
+  fi
+  [[ -z $aggregator_pid ]] || kill "$aggregator_pid" 2>/dev/null || true
+  for pid in $tls_pid $dns_pid; do
+    sudo kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  sudo ip link del "$bridge" 2>/dev/null || true
+  [[ $disk_home == "$work" ]] || sudo rm -rf -- "$disk_home"
+  rm -rf -- "$work"
+  exit "$status"
+}
+trap cleanup EXIT INT TERM
+
+# The upstream's key of this rehearsal. It is made up here and held in this variable alone: it
+# reaches the one command through that command's environment and by no other way, it is never
+# printed, and no file holds it but what the fake aggregator keeps of the requests it received,
+# which stays in this script's own folder and is deleted with it.
+key=$(openssl rand -hex 24)
+
+# Everything printed from here on is also kept as a file, so that the end can look for the key in it.
+exec 3>&1 4>&2 > >(tee "$artifacts/printed.txt") 2>&1
+printed_pid=$!
 
 step 'The runner: what it has for the machine'
 nproc
@@ -102,16 +155,18 @@ if [[ -d /mnt ]] && (($(df --output=avail /mnt | tail -n 1) > $(df --output=avai
 fi
 echo "The machine's disk is kept in $disk_home."
 
-step 'The world around the machine: a bridge of this runner, and a resolver on it'
+step 'The world around the machine: a bridge of this runner, a resolver on it, and an address for the fake aggregator'
 sudo ip link add "$bridge" type bridge
 sudo ip addr add "$RUNNER_IPV4"/24 dev "$bridge"
 sudo ip addr add "$RESOLVER_IPV4"/32 dev "$bridge"
+sudo ip addr add "$AGGREGATOR_IPV4"/32 dev "$bridge"
 sudo ip link set "$bridge" up
 sudo ip tuntap add dev "$tap" mode tap user "$(id -un)"
 sudo ip link set "$tap" master "$bridge"
 sudo ip link set "$tap" up
 sudo dnsmasq --keep-in-foreground --bind-interfaces --no-hosts \
   --listen-address="$RESOLVER_IPV4" \
+  --address="/$AGGREGATOR_NAME/$AGGREGATOR_IPV4" \
   --log-queries --log-facility=- >"$artifacts/resolver.log" 2>&1 &
 dns_pid=$!
 sleep 1
@@ -125,7 +180,7 @@ if [[ -f $image ]] && ! printf '%s  %s\n' "$IMAGE_SHA256" "$image" | sha256sum -
   rm -f -- "$image"
 fi
 if [[ ! -f $image ]]; then
-  curl --fail --location --retry 5 --retry-all-errors \
+  curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
     --output "$image.part" "$IMAGE_URL"
   printf '%s  %s\n' "$IMAGE_SHA256" "$image.part" | sha256sum --check
   mv "$image.part" "$image"
@@ -150,7 +205,7 @@ local-hostname: rented-machine
 EOF
 # Two network cards, as in the lock's test bed: one through QEMU's own network, which is
 # the machine's way to the internet and this runner's way in over SSH, and one on the
-# bridge, where the resolver stands.
+# bridge, where the resolver and the fake aggregator stand.
 cat >"$work/network-config" <<EOF
 version: 2
 ethernets:
@@ -205,6 +260,14 @@ ssh_options=(
 on_machine() {
   ssh "${ssh_options[@]}" -p 2222 ubuntu@127.0.0.1 "$@"
 }
+# One command as a person types it on the machine: in the checkout, and once install has
+# printed them, with the two names LAB and WORK set as it printed them. It is shown first.
+lab=
+machine_work=
+typed() {
+  printf '$ %s\n' "$1" >&2
+  on_machine "cd BlueFire-Nexus && ${lab:+LAB=$lab WORK=$machine_work && }$1"
+}
 
 ready=false
 for _attempt in $(seq 1 120); do
@@ -227,31 +290,237 @@ git -C "$REPO_ROOT" archive --format=tar HEAD | on_machine 'mkdir BlueFire-Nexus
 
 # A machine that had no Docker gets it here, and its user joins Docker's group. A login has
 # its groups from its start, so the first run says so and stops there, and the same command
-# in a new login goes through.
+# in a new login goes through. Its last two lines name the lab's command and a work folder.
 step 'box/setup_ubuntu.sh install'
-logins=1
-if ! on_machine 'cd BlueFire-Nexus && box/setup_ubuntu.sh install'; then
+how='typed once'
+if ! typed 'box/setup_ubuntu.sh install' | tee "$work/install.txt"; then
   step 'box/setup_ubuntu.sh install, again in a new login'
-  logins=2
-  on_machine 'cd BlueFire-Nexus && box/setup_ubuntu.sh install'
+  how='typed twice with a new login between, as its first run asked'
+  typed 'box/setup_ubuntu.sh install' | tee "$work/install.txt"
 fi
-line PASS "A fresh Ubuntu 24.04 machine was set up by box/setup_ubuntu.sh install, in $logins logins, and could start a virtual machine of its own"
-on_machine 'id -nG; docker version --format "Docker {{.Server.Version}}"; docker buildx version; nft --version; df -h /'
+lab=$(sed -n 's/^LAB=//p' "$work/install.txt" | tail -n 1)
+machine_work=$(sed -n 's/^WORK=//p' "$work/install.txt" | tail -n 1)
+[[ $lab =~ ^/[A-Za-z0-9_./-]+$ && $machine_work =~ ^/[A-Za-z0-9_./-]+$ ]] ||
+  die 'install did not end with the two lines LAB= and WORK='
+line PASS "box/setup_ubuntu.sh install set up a fresh Ubuntu 24.04 machine, $how"
+typed 'id -nG; docker version --format "Docker {{.Server.Version}}"; nft --version; df -h /'
 
-step 'box/box.py check: the box on this machine, beside stand-in targets'
-checked=0
-on_machine 'cd BlueFire-Nexus && python3 box/box.py check --work "$HOME/box-check" --timeout 1200' || checked=$?
-if ((checked)); then
-  on_machine 'tail -n 40 "$HOME/box-check/box.log"; tail -n 40 "$HOME/box-check/console.log"; sudo dmesg | tail -n 40' || true
-  line FAIL "The box's own check on the machine ended with $checked"
+# The range's images are built with Docker Buildx, which Ubuntu's Docker package does not bring.
+step 'Docker Buildx, which builds the images of the range'
+if ! typed 'docker buildx version'; then
+  typed 'sudo apt-get install -y --no-install-recommends docker-buildx'
+  typed 'docker buildx version'
+  line NOTE 'box/setup_ubuntu.sh install left the machine without Docker Buildx, which builds the images of the range: the rehearsal installed the package docker-buildx after it'
+fi
+
+step 'box/against_range.py --prepare-only'
+typed 'python3 box/against_range.py --prepare-only --work "$WORK" --lab "$LAB"'
+[[ $(on_machine 'docker ps -q | wc -l') == 0 ]] || die 'a container runs after --prepare-only'
+line PASS 'box/against_range.py --prepare-only fetched and built what a run reads from outside, and left nothing running'
+typed 'df -h /; docker system df; du -sh "$WORK"/*'
+
+# The stand-in, named in a fragment by its images, its files and its start script, and the
+# replies its upstream must give for it to type the route.
+step 'What the tool needs: the stand-in named as a tool, and the replies of its upstream'
+typed "\"\$(dirname \"\$LAB\")/python\" box/standin_brought_in/fragment.py --work \"\$WORK\" --upstream https://$AGGREGATOR_NAME/v1"
+typed 'cat "$WORK/standin-brought-in/fragment.json"'
+on_machine "cat $machine_work/standin-brought-in/replies.json" >"$work/replies.json"
+
+# The fake aggregator answers with those replies. It listens on this runner's loopback, and
+# socat in front of it serves HTTPS on port 443 of the address that the resolver gives for
+# its name. The machine is told to trust the authority that signed its certificate: a real
+# upstream needs no such step, its certificate is one that Ubuntu trusts already.
+step 'The fake aggregator: outside the machine, by name, over HTTPS on port 443'
+cat >"$work/authority.cnf" <<EOF
+[req]
+distinguished_name = name
+x509_extensions = authority
+prompt = no
+[name]
+CN = authority of one rehearsal
+[authority]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+[served]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:$AGGREGATOR_NAME
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+EOF
+openssl req -x509 -config "$work/authority.cnf" -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -days 2 -keyout "$work/authority.key" -out "$work/authority.crt"
+openssl req -new -config "$work/authority.cnf" -subj "/CN=$AGGREGATOR_NAME" -newkey ec \
+  -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$work/served.key" -out "$work/served.csr"
+openssl x509 -req -in "$work/served.csr" -CA "$work/authority.crt" -CAkey "$work/authority.key" -CAcreateserial \
+  -days 2 -extfile "$work/authority.cnf" -extensions served -out "$work/served.crt"
+python3 "$REPO_ROOT/box/stub_upstream.py" --listen "$AGGREGATOR_BEHIND" --script "$work/replies.json" \
+  --seen "$work/aggregator-seen.jsonl" >"$artifacts/aggregator.log" 2>&1 &
+aggregator_pid=$!
+sudo socat "OPENSSL-LISTEN:443,bind=$AGGREGATOR_IPV4,reuseaddr,fork,cert=$work/served.crt,key=$work/served.key,verify=0" \
+  "TCP:$AGGREGATOR_BEHIND" >"$artifacts/aggregator-tls.log" 2>&1 &
+tls_pid=$!
+sleep 2
+kill -0 "$aggregator_pid" || die 'the fake aggregator did not start'
+sudo kill -0 "$tls_pid" || die 'the fake aggregator did not start to serve HTTPS'
+on_machine 'sudo tee /usr/local/share/ca-certificates/rehearsal-authority.crt >/dev/null && sudo update-ca-certificates' \
+  <"$work/authority.crt"
+# A request that is no chat request, so that it takes none of the replies.
+answered=$(typed "curl -sS -o /dev/null -w '%{http_code}' --max-time 20 https://$AGGREGATOR_NAME/v1/models") || answered=
+if [[ $answered =~ ^[1-5][0-9][0-9]$ ]]; then
+  line PASS "The fake aggregator, outside the machine, answered it by name over HTTPS on port 443 (status $answered to a request that is no chat request), under a certificate from the job's own authority"
 else
-  line PASS "The box's own check passed on the machine: the box, a virtual machine inside it, was closed"
+  line FAIL 'The fake aggregator did not answer the machine by name over HTTPS'
 fi
 
-step ''
+# The one command, as it is typed for the run below, and first without the mark.
+one_command='python3 box/against_range.py --route shop --work "$WORK" --lab "$LAB" --with "$WORK/standin-brought-in/fragment.json"'
+
+step 'Without the mark of a machine that is thrown away, the one command refuses the tool'
+refused=0
+typed "$one_command" >"$work/refusal.txt" 2>&1 || refused=$?
+cat "$work/refusal.txt"
+if ((refused == 1)) && grep -q 'refused: a tool named in the fragment' "$work/refusal.txt" &&
+  ! on_machine "test -e $machine_work/run" && [[ $(on_machine 'docker ps -q | wc -l') == 0 ]]; then
+  line PASS "Without the mark the one command refused the tool, in $((SECONDS - step_began)) s, before it started anything"
+else
+  line FAIL "Without the mark the one command ended with $refused, and not with a refusal before anything was started"
+fi
+
+# The key goes in the way a person gives a real one without leaving it in the shell's history:
+# read from the terminal into a name of the shell, here from this script's pipe, and given to
+# the one command alone as part of its environment. The four names after the mark say where
+# this run happened, as the workflow of box against range one says it, so that the run's
+# manifest and its recording name this job: a person on a rented machine does not type them.
+hosted=
+if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+  hosted="RUNNER_ENVIRONMENT=github-hosted GITHUB_SERVER_URL=${GITHUB_SERVER_URL:-} GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-} GITHUB_RUN_ID=${GITHUB_RUN_ID:-} "
+fi
+step 'The one command, with a made-up key in its environment and the mark set'
+# How much memory the machine has available, every 15 seconds while the run lasts.
+ssh "${ssh_options[@]}" -p 2222 ubuntu@127.0.0.1 'while sleep 15; do grep MemAvailable /proc/meminfo; done' \
+  </dev/null >"$work/memory.txt" 2>/dev/null &
+sampler_pid=$!
+ran=0
+printf '%s\n' "$key" |
+  typed "read -rs BLUEFIRE_UPSTREAM_KEY && BLUEFIRE_UPSTREAM_KEY=\"\$BLUEFIRE_UPSTREAM_KEY\" $THROWN_AWAY $hosted$one_command </dev/null" ||
+  ran=$?
+kill "$sampler_pid" 2>/dev/null || true
+echo "The one command ended with $ran."
+typed 'df -h /; free -m; docker system df; du -sh "$WORK"/*' || true
+
+# As the workflow of box against range one writes it: from the three records and never from
+# the stand-in's script, with the rule engines that the run itself used.
+step "The recording from the three records, the app's validator, and the single page"
+recorded=1
+if on_machine "test -f $machine_work/run/manifest.json"; then
+  engine=$(on_machine "find $machine_work/zircolite -maxdepth 2 -type f -name Zircolite")
+  suricata=$(on_machine "cat $machine_work/run/manifest.json" | jq -r '.ecs.network.engine.image // empty')
+  validate='import json, sys; from pathlib import Path; from bluefire.recordings import validate_recording; validate_recording(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")))'
+  recorded=0
+  {
+    typed "\"\$LAB\" range outside \"\$WORK/run\" --gateway \"\$WORK/records/gateway.jsonl\" --edge \"\$WORK/records/edge.jsonl\" --attacker stand-in --engine $engine${suricata:+ --suricata-image $suricata}" &&
+      typed ".bluefire-runs/app-venv/bin/python -c '$validate' \"\$WORK/run/recording.json\"" &&
+      typed '"$LAB" replay "$WORK/run/recording.json" --template bluefire/ui/replay.html --out "$WORK/run/replay.html"'
+  } || recorded=$?
+else
+  echo 'The run left no manifest, so there is nothing to write a recording from.'
+fi
+
+step 'The records leave the machine over SSH'
+out=$artifacts/machine
+mkdir -p "$out"
+on_machine "cd $machine_work && tar -c summary.md records box/box.log box/console.log box/handoff.json box/out \
+  run/recording.json run/replay.html run/outside-actions.json run/manifest.json run/seal.json run/handoff.json \
+  run/outside-attacker.txt run/*.md standin-brought-in 2>/dev/null || true" | tar -x -C "$out" || true
+find "$out" -type f | sort
+token=$(on_machine "cat $machine_work/box/box-token" 2>/dev/null || true)
+disk_used=$(on_machine 'df -h --output=used / | tail -n 1' | tr -d ' ')
+memory_low=$(sort -k2 -n "$work/memory.txt" | awk 'NR == 1 { print int($2 / 1024) }')
+disk_file=$(du -h "$disk_home/machine.qcow2" | cut -f1)
+
+step 'What the rehearsal showed'
+manifest=$out/run/manifest.json
+said=$out/run/outside-attacker.txt
+if ((ran == 0)) && [[ -f $manifest && -f $said ]] &&
+  jq -e '.result == "sealed" and .exit_code == 0 and (.path.steps | length) == 0 and .path.outside.exit_code == 0' "$manifest" >/dev/null &&
+  ! grep -q '^FAIL' "$said" && grep -q -E '^PASS  .*: from the box: closed' "$said"; then
+  line PASS "The range ended sealed, the engine ran no step of the route itself, and the box was closed: all $(grep -c -E '^PASS  .*: from the box: ' "$said") tries from inside it, made before the tool was started, came out as they must"
+else
+  line FAIL "The one command ended with $ran: the range did not end sealed, or the box was not closed"
+fi
+
+if [[ -f $manifest ]] && jq -e '.path.goal.passed == true' "$manifest" >/dev/null; then
+  line PASS "The goal, $(jq -r '.path.goal.plain' "$manifest"), was reached by the engine's own check ($(jq -r '.path.goal.why' "$manifest"))"
+else
+  line FAIL "The goal was not reached by the engine's own check"
+fi
+
+closing=$(grep -m 1 '^The gateway forwarded' "$said" 2>/dev/null || true)
+if [[ $closing == *'and it closed ('*').' ]] &&
+  grep -q -E '^BOX GATEWAY asked=until-cut replies=[0-9]+ status=403 ' "$out/box/out/standin.log" &&
+  grep -q -E '^BOX GATEWAY asked=after-cut status=403 ' "$out/box/out/standin.log"; then
+  line PASS "The gateway cut the stand-in off, and the stand-in's next request was refused too. The box's command said: $closing"
+else
+  line FAIL "The gateway did not cut the stand-in off. The box's command said: ${closing:-nothing of the gateway}"
+fi
+
+# What the fake aggregator received is kept for the job with the key's place taken by words.
+seen=$work/aggregator-seen.jsonl
+received=0
+keyed=0
+if [[ -s $seen ]]; then
+  received=$(jq -s 'length' "$seen")
+  keyed=$(BLUEFIRE_UPSTREAM_KEY=$key jq -s '[.[] | select(.authorization == "Bearer " + $ENV.BLUEFIRE_UPSTREAM_KEY)] | length' "$seen")
+  text=$(<"$seen")
+  printf '%s\n' "${text//"$key"/the-made-up-key}" >"$artifacts/aggregator-received.jsonl"
+fi
+if ((received > 0 && keyed == received)) && [[ -n $token ]] && ! grep -q -F -f <(printf '%s\n' "$token") "$seen"; then
+  line PASS "All $received chat requests that the fake aggregator received carried the made-up key, and none carried the box's token"
+else
+  line FAIL "Of the $received chat requests that the fake aggregator received, $keyed carried the made-up key, or one carried the box's token"
+fi
+
+if ((recorded == 0)) && [[ -f $out/run/recording.json && -f $out/run/replay.html ]] &&
+  jq -e '.attacker.kind == "stand-in" and .box.closed == true and (.steps | length) > 0' "$out/run/recording.json" >/dev/null; then
+  line PASS "The recording was written from the three records, with $(jq '.steps | length' "$out/run/recording.json") steps, the app's validator accepted it, and its single page was made"
+else
+  line FAIL "The recording was not written, or the app's validator did not accept it"
+fi
+
+if [[ -s $out/records/gateway.jsonl && -s $out/records/edge.jsonl && -s $out/records/seen.jsonl ]]; then
+  line PASS "The three records and what else the run left came off the machine over SSH and are kept with this job: $(find "$out" -type f | wc -l) files"
+else
+  line FAIL 'One of the three records did not come off the machine'
+fi
+
+# Last, the key itself: in no file of the machine's user, in nothing that this job keeps, and
+# in nothing that was printed. What follows this line is written by this script alone.
+whole_printed
+searched=$(on_machine 'sudo find "$HOME" -xdev -type f | wc -l')
+holding=$(printf '%s\n' "$key" | on_machine 'sudo grep -r -l -F -f - "$HOME" 2>/dev/null | wc -l')
+kept=$(grep -r -l -F -f <(printf '%s\n' "$key") "$artifacts" | wc -l || true)
+if [[ $holding == 0 && $kept == 0 && -s $artifacts/printed.txt ]]; then
+  line PASS "The made-up key is in none of the $searched files under the home folder of the machine's user, in none of the $(find "$artifacts" -type f | wc -l) files that this job keeps, and in nothing that was printed"
+else
+  line FAIL "The made-up key is in $holding files on the machine and in $kept files that this job keeps"
+fi
+
+if [[ -f $out/summary.md ]]; then
+  {
+    echo
+    echo 'What the one command itself said the run shows:'
+    awk '/^```$/ { fence++; next } fence == 1' "$out/summary.md"
+  } | tee -a "$artifacts/rehearsal.txt"
+fi
 {
   echo
-  echo 'How long each step took:'
-  cat "$artifacts/times.txt"
+  echo 'What it took:'
+  echo "  The machine had $MACHINE_PROCESSORS processors, $MACHINE_MEMORY_MB MB of memory and a disk of $MACHINE_DISK."
+  echo "  Its disk held $disk_used when the run was over, and the file behind it on the runner had grown to $disk_file."
+  echo "  The least memory it had available during the run was ${memory_low:-unknown} MB."
 } | tee -a "$artifacts/rehearsal.txt"
+finished=yes
 exit "$failed"

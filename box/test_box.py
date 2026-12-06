@@ -277,11 +277,14 @@ class ToolInTheBox(unittest.TestCase):
             start = Path(folder) / "start.sh"
             start.write_text("#!/bin/bash\necho started\n", encoding="utf-8")
             tool = box.named_tool({"images": ["somebody/attack-tool:1"], "start": str(start)}, "run-token",
-                                  {"web": "172.19.0.4", "inet": "172.19.0.3"}, ["a-model"])
+                                  {"web": "172.19.0.4", "inet": "172.19.0.3"}, ["a-model"],
+                                  "You stand outside, and the shop answers at http://web/.")
         self.assertEqual(tool["images"], ["somebody/attack-tool:1"])
         self.assertIn("echo started", tool["start"])
         self.assertIn(f"BOX_GATEWAY={box.GATEWAY_URL}\nBOX_TOKEN=run-token\nBOX_MODELS=a-model\n", tool["files"]["box.env"])
         self.assertEqual(tool["files"]["hosts"], "172.19.0.4 web\n172.19.0.3 inet\n")
+        # The sentence an attacker starts from, as the handoff file gives it.
+        self.assertEqual(tool["files"]["told"], "You stand outside, and the shop answers at http://web/.\n")
 
     def test_only_plain_files_inside_the_folder_come_back_out(self):
         # The archive is written inside the box, so nothing in it is trusted.

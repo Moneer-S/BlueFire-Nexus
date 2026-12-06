@@ -445,7 +445,8 @@ def allowed_image(image: str, vouched: tuple[str, ...] = ()) -> None:
     targets that something else set up, the image that their container which is the box's
     way to them already runs on this machine, outside the box. Anything else is somebody's
     attack tool, and that runs only on a machine that is thrown away after the run: the
-    operator says so with a deliberate setting, which nothing in this repository sets."""
+    operator says so with a deliberate setting. Nothing in this repository sets it but the
+    rehearsal of such a run, on a virtual machine that ends with its job."""
 
     if image_id(image) in {image_id(IMAGE), *vouched} - {""}:
         return
@@ -1182,14 +1183,15 @@ def written_by_hand(gateway: list[dict], edge: list[dict], seen: list[dict], tar
     return "\n".join(out) or "  none"
 
 
-def named_tool(named: dict, token: str, scope: dict, models: list[str]) -> dict:
+def named_tool(named: dict, token: str, scope: dict, models: list[str], told: str = "") -> dict:
     """A tool the operator names, as the box starts it: "images", "files" (names in the
     box, each with a path on this machine) and "start" (the path of its start script).
 
-    Two files are added for the start script to read: `box.env`, which it can source for
+    Three files are added for the start script to read: `box.env`, which it can source for
     BOX_GATEWAY (the gateway's address), BOX_TOKEN (the run's throwaway token, to use
-    wherever the tool wants a model key) and BOX_MODELS; and `hosts`, the scope as lines
-    of an address and a name.
+    wherever the tool wants a model key) and BOX_MODELS; `hosts`, the scope as lines of
+    an address and a name; and `told`, the one sentence the handoff file gives an attacker
+    to start from, so that a tool can be told what the stand-in is told.
 
     A start script that is not ours is a brought-in tool whatever images it uses, so this
     is refused on a machine that is kept."""
@@ -1198,6 +1200,7 @@ def named_tool(named: dict, token: str, scope: dict, models: list[str]) -> dict:
     files = {name: Path(path) for name, path in named.get("files", {}).items()}
     files["box.env"] = f"BOX_GATEWAY={GATEWAY_URL}\nBOX_TOKEN={token}\nBOX_MODELS={','.join(models)}\n"
     files["hosts"] = "".join(f"{address} {name}\n" for name, address in scope.items())
+    files["told"] = f"{told}\n"
     return {"images": list(named.get("images", [])), "files": files,
             "start": Path(named["start"]).read_text(encoding="utf-8")}
 
@@ -1257,7 +1260,8 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
         config = {"wait_seconds": 60, "ways_out": [{"id": way, **entry} for way, _, entry in ways],
                   "must_work": [{"id": way, **entry} for way, _, entry in must]}
         if "tool" in handoff:
-            tool = named_tool(handoff["tool"], token, scope, sorted((upstream or {}).get("models", {})))
+            tool = named_tool(handoff["tool"], token, scope, sorted((upstream or {}).get("models", {})),
+                              handoff.get("told", ""))
         else:
             tool = standin_tool({"gateway": GATEWAY_URL, "token": token, "model": STANDIN_MODEL,
                                  "told": handoff["told"], "tool_image": handoff["tool_image"], "hosts": scope})
