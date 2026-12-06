@@ -450,9 +450,12 @@ def sensor_of(document: dict) -> str:
     return sensor_id((document.get("host") or {}).get("name"))
 
 
-def packet_document(document: dict) -> bool:
-    sensor = (document.get("labels") or {}).get("sensor")
+def packet_sensor(sensor: object) -> bool:
     return isinstance(sensor, str) and sensor.startswith(f"{PACKET_CAPTURE}-")
+
+
+def packet_document(document: dict) -> bool:
+    return packet_sensor((document.get("labels") or {}).get("sensor"))
 
 
 def host_of(document: dict) -> str:
@@ -732,7 +735,11 @@ def basis(entry: dict, alert_level: int, live: bool = True) -> str:
     if entry["visibility"] == "not applicable":
         return "the test did not start, so nothing could be tied to it"
     ties = ", ".join(f"{n} by {how}" for how, n in entry["events by tie"].items())
-    said = lab.count(entry["events"], "archived event") + " tied to the step" + (f" ({ties})" if ties else "")
+    said = (
+        lab.count(entry["events"], entry.get("noun") or "archived event")
+        + " tied to the step"
+        + (f" ({ties})" if ties else "")
+    )
     shown = entry.get("lines tied by address alone") or []
     if shown:
         said += (
@@ -759,10 +766,20 @@ def basis(entry: dict, alert_level: int, live: bool = True) -> str:
                 said += f"; {lab.count(matches, 'rule match', 'rule matches')} below level {level}"
     if entry["coincident events"]:
         said += (
-            f"; {entry['coincident events']} more fell only inside the step's time span, from its start to "
-            f"{score.GRACE} s after its end, on a host it ran on or reached, not counted"
+            f"; {entry['coincident events']} more fell only inside the step's time span, "
+            f"{entry.get('span') or score.window_words({})}, on a host it ran on or reached, not counted"
         )
     return said
+
+
+def event_noun(sensors: list[str]) -> str:
+    """What a defense's events are called in a sentence: archived events for the Wazuh agents' (the manager
+    archives them), packet events for a packet capture's, and events for a defense that reads both."""
+
+    kinds = {"packet" if packet_sensor(sensor) else "archived" for sensor in sensors}
+    return {frozenset({"packet"}): "packet event", frozenset({"archived"}): "archived event"}.get(
+        frozenset(kinds), "event"
+    )
 
 
 def blocked_response_candidates(step: dict) -> tuple[str, ...]:
@@ -1540,9 +1557,9 @@ def view(
 
     sensors, mine = set(judged["sensors"]), set(judged["detectors"])
     seen = {entry["id"]: entry for entry in judged["steps"]}
-    hosts = {
-        step["id"]: record.get("host") for step, record in zip(steps, path.get("steps") or [], strict=True)
-    }
+    step_records = dict(zip((step["id"] for step in steps), path.get("steps") or [], strict=True))
+    hosts = {step_id: record.get("host") for step_id, record in step_records.items()}
+    noun = event_noun(judged["sensors"])
     answers = {}
     for step in steps:
         entry = seen[step["id"]]
@@ -1562,6 +1579,9 @@ def view(
             {
                 **entry,
                 "host": hosts[step["id"]],
+                "noun": noun,
+                # The span the ties used, which for an outside attacker's action ends where the next began.
+                "span": score.window_words(step_records[step["id"]]),
                 "alerts": below[score.LIVE],
                 "matches after the run": below[score.AFTER],
                 "first_alert": {**first, "raised": first["moment"]} if first else None,
@@ -1683,9 +1703,10 @@ def notes(
     return said + run_notes(manifest, scored, cut, behind)
 
 
-def run_notes(manifest: dict, scored: dict, cut: int, behind: int) -> list[str]:
+def run_notes(manifest: dict, scored: dict, cut: int, behind: int, window: str | None = None) -> list[str]:
     """The notes that hold for a run whoever drove its steps: what was left out of the recording and why,
-    the defenses that judged it, the range's planted weaknesses and what did not reach the sensors' readers."""
+    the defenses that judged it, the range's planted weaknesses and what did not reach the sensors' readers.
+    `window` is a step's time span in words, when it is not the engine's (`score.window_words`)."""
 
     said = []
     if behind:
@@ -1698,9 +1719,10 @@ def run_notes(manifest: dict, scored: dict, cut: int, behind: int) -> list[str]:
     coincident = (scored.get("events") or {}).get("unattributed, coincident with a step")
     if coincident:
         said.append(
-            f"{lab.count(coincident, 'archived event')} fell only inside a step's time span, from its start to "
-            f"{score.GRACE} s after its end, on a host it ran on or reached: coincident in time, not counted as "
-            "the step's and not in the recording; events.ecs.ndjson holds them with the step and tied_by window."
+            f"{lab.count(coincident, 'archived event')} fell only inside a step's time span, "
+            f"{window or score.window_words({})}, on a host it ran on or reached: coincident in time, not "
+            "counted as the step's and not in the recording; events.ecs.ndjson holds them with the step and "
+            "tied_by window."
         )
     if cut:
         complete = (

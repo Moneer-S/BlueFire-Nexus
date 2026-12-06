@@ -99,6 +99,7 @@ import re
 import shlex
 import shutil
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -326,15 +327,33 @@ class Stretch:
     # of these, never by another action's login.
     accounts: frozenset[tuple[str, str]] | None = None
 
+    @property
+    def last(self) -> float:
+        """The end of its window: `GRACE` seconds after its end, or when the next action began if that came
+        first (`window_words` says it in words)."""
+
+        return self.ended + GRACE if self.until is None else min(self.ended + GRACE, self.until)
+
     def holds(self, when: float, whole: bool) -> bool:
         """True for a moment inside the window; `whole` for a time to the second."""
 
         low = math.floor(self.started) if whole else self.started
-        high = self.ended + GRACE if self.until is None else min(self.ended + GRACE, self.until)
-        return low <= when <= high + (1 if whole else 0)
+        return low <= when <= self.last + (1 if whole else 0)
 
     def on(self, host: str | None) -> bool:
         return host == self.host or host in self.to
+
+
+def window_words(record: dict) -> str:
+    """A step's time span as the ties read it (`Stretch.last`), in words: from its start to `GRACE` s after
+    its end, or, for an outside attacker's action whose next action began sooner (`until_ns`), to that."""
+
+    until, ended = record.get("until_ns"), record.get("ended_ns")
+    if until is None or ended is None or until >= ended + GRACE * 1e9:
+        return f"from its start to {GRACE} s after its end"
+    if until <= ended:
+        return "from its start to its end, where the next step began"
+    return f"from its start to the start of the next step, {(until - ended) / 1e9:.3f} s after its end"
 
 
 def argument_paths(args: object) -> tuple[str, ...]:
@@ -568,15 +587,21 @@ def _names_a_path(event: dict, paths: tuple[str, ...]) -> bool:
     return any(re.search(rf"(?<![A-Za-z0-9._/-]){re.escape(p)}(?![A-Za-z0-9._-])", log) for p in paths)
 
 
+def names_whole(text: str, words: Iterable[str]) -> bool:
+    """True when the text names one of the words, an address or a container's name, as a whole word: a line
+    that names 10.0.0.12 does not name 10.0.0.1."""
+
+    return any(
+        re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(word)}(?![A-Za-z0-9_-]|\.[0-9])", text)
+        for word in words
+        if word
+    )
+
+
 def _names_a_source(event: dict, sources: list[str]) -> bool:
     """True when the line's text names one of a host's addresses or its container's name, as a whole word."""
 
-    log = event.get("full_log") or ""
-    return any(
-        re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(source)}(?![A-Za-z0-9_-]|\.[0-9])", log)
-        for source in sources
-        if source
-    )
+    return names_whole(event.get("full_log") or "", sources)
 
 
 def tie(
@@ -1063,11 +1088,12 @@ def network_attributed(
                 and stretch.holds(started, False)
                 and stretch.holds(ended, False)
             ]
+            # The same window as the tie's: a step's coincident packets are those of its own time span.
             overlap = [
                 stretch
                 for stretch in steps
                 if _step_addresses(document, stretch, addresses)
-                and started <= stretch.ended + GRACE
+                and started <= stretch.last
                 and ended >= stretch.started
             ]
             # A step has one stretch, and an outside attacker's action one more for each host it went on
