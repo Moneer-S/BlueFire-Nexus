@@ -15,6 +15,7 @@ from bluefire.api import MAX_RECORDING_REQUEST_BODY, generate_browser_bootstrap_
 from bluefire.application_errors import APIError
 from bluefire.service import BlueFireService
 from bluefire.util import canonical_json_bytes
+from tests_platform.conftest import wait_scale
 from tests_platform.test_api import json_body, request, running_server
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1427,8 +1428,10 @@ def test_a_finished_recording_is_not_overwritten_by_an_older_import_from_another
     second.start()
     second.join(0.5)
     go_on.set()
-    first.join(10)
-    second.join(10)
+    # The second import is the command line library's first, which reads every shipped
+    # recording, so these guards stretch on a slow runner like the suite's others.
+    first.join(10 * wait_scale())
+    second.join(10 * wait_scale())
 
     assert results["older"]["replaced"] is True
     assert results["finished"]["replaced"] is True

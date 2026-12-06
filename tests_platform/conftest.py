@@ -11,6 +11,8 @@ hardware as a product failure.
 editing hundreds of call sites one timeout at a time. It defaults to 1 (no
 change). Only test code calls ``RunJobController.wait_for_state``; product code
 never does, and no assertion changes. A job that never settles still fails.
+The ``request`` function of ``test_api.py`` stretches its socket timeout by the
+same factor, and a request that never answers still fails.
 """
 
 from __future__ import annotations
