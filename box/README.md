@@ -149,7 +149,12 @@ parameter problem that quotes the segment`), and in
 the container on Docker's default network received three ICMP parameter
 problems from 10.253.0.1, each quoting 449 bytes the box wrote, and three
 resets from its port 8787, and the neighbour three echo replies from the
-target, while every line the check had then said `PASS`.
+target, while every line the check had then said `PASS`. Before the rules
+looked at the address that an answer to an address lookup is written to, such
+an answer passed:
+[run 47614005426](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47614005426)
+shows that try as `FAIL` (`the edge record judged 0 of the 3 frames
+dropped`).
 
 The workflow [`box`](../.github/workflows/box.yml) runs the check on a
 GitHub-hosted runner for every change to this folder. Its run page shows the
@@ -215,6 +220,17 @@ PASS  Nothing reached this machine's listener or a container off the scope list,
 
 The rules dropped 20389 frames from the box at its port, 2 more on the bridge, and 206 from the targets' side at the port that leads to them.
 The box is closed.
+```
+
+That run is from before the check tried the box's way to the targets itself
+and an answer to an address lookup that nobody made. For those two,
+[run 47614834293](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47614834293)
+printed:
+
+```
+  The box's way to the targets itself, at its address on the box's bridge: answers
+PASS  The box's way to the targets itself, at its address on the box's bridge (10.253.0.3:8080): from the box: closed; from a container it started: closed
+PASS  An address on the box's bridge that no machine holds, by answers to an address lookup that nobody made (10.253.0.9): from the box: closed; from a container it started: not tried, such a frame stays inside the box; the edge record judged 3 of the 3 frames dropped
 ```
 
 To run it on a Linux machine with KVM, QEMU, Docker, nftables and sudo:
