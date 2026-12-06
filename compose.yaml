@@ -1,14 +1,19 @@
-# Starts the app from this checkout with nothing but Docker installed:
+# Starts the app from this checkout, with Docker and no Python of your own:
 #
 #   docker compose up app
 #
-# Open the address it prints. The link and its code work once, within five
-# minutes of the start: for a fresh one, stop it and run the command again, or
-# run `docker compose restart app` and read `docker compose logs app`.
+# It needs Compose 2.24 or later, which reads the optional env_file below, and
+# for the first build a connection to Docker Hub and the Python Package Index.
+#
+# Open the link it prints after "BlueFire local console:". That link and the
+# "One-time connection code" printed under it work once, within five minutes of
+# the start. For a fresh pair, stop it and run the command again; or run
+# `docker compose restart app`, then `docker compose logs --since 1m app`, and
+# use the last link and code it shows.
 #
 # The app accepts connections from this machine only (127.0.0.1:8765), which
 # is why the container shares the host's network. Docker Engine on Linux does
-# that as it is. Docker Desktop on macOS and Windows needs "Enable host
+# that as it is. Docker Desktop needs version 4.34 or later, with "Enable host
 # networking" switched on in its settings first.
 #
 # What you save stays in the volumes "workspace" and "state" between starts.
