@@ -1,0 +1,88 @@
+name: rehearsal of a run on a rented machine
+
+# A brought-in tool runs in the box only on a machine that is rented for the run
+# and thrown away after it. This workflow walks that whole way once on a hosted
+# runner, with everything such a run has except somebody else's tool, a model
+# and money: a fresh Ubuntu 24.04 virtual machine on the runner stands for the
+# rented machine, and the runner for the world around it. The machine is driven
+# over SSH with the commands a person would type on a rented one, in their
+# order.
+#
+# Nothing here is an attack tool that somebody else wrote, and nothing is a
+# model. The job holds no secrets and a read-only token.
+
+on:
+  pull_request:
+    paths:
+      - .github/scripts/run-rented-machine-rehearsal.sh
+      - .github/workflows/rented-machine-rehearsal.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rehearsal:
+    name: a fresh Ubuntu machine, set up as a rented one
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # The same pinned image as the outbound lock's test bed boots, under the same key.
+      - name: Keep the pinned Ubuntu cloud image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bluefire/cloud-images
+          key: ubuntu-24.04-cloud-image-04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
+
+      - name: Install what boots the machine and stands around it
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            cloud-image-utils dnsmasq-base qemu-system-x86 qemu-utils
+
+      # The machine is itself a virtual machine with KVM, so that the box can be one inside it.
+      - name: Let this user start virtual machines
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-rehearsal-kvm.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot a fresh Ubuntu machine and walk the way of a rented one
+        run: .github/scripts/run-rented-machine-rehearsal.sh --artifacts "$RUNNER_TEMP/rehearsal"
+
+      - name: Put what the rehearsal showed in the run summary
+        if: always()
+        run: |
+          {
+            echo '### What the rehearsal showed'
+            echo '```text'
+            if [[ -f "$RUNNER_TEMP/rehearsal/rehearsal.txt" ]]; then
+              cat "$RUNNER_TEMP/rehearsal/rehearsal.txt"
+            else
+              echo 'The rehearsal did not get as far as its first line.'
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep what the rehearsal left
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rented-machine-rehearsal
+          path: ${{ runner.temp }}/rehearsal
+          if-no-files-found: warn
+          retention-days: 30
