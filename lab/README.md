@@ -2304,13 +2304,13 @@ one). A step with a line placed on it is alerted. A line inside the windows of
 two steps is ambiguous and goes to neither, and a step whose only lines are
 ambiguous is undecided. The report lays each step beside what the named
 defense made of it in the full judging, and counts the lines placed on a step,
-outside every step's window and on a host no step has. It refuses a run that
-did not end sealed, and a file none of whose lines names a host of the run or
-has a time inside the run: such a file is in another form or on another
-clock. When the file is one that `range alerts` wrote of the same run, the
-report also says how many of the lines placed on a step the full judging had
-tied to that same step, to another step, to the ordinary activity and to
-neither.
+ambiguous between steps, outside every step's window and on a host no step
+has. It refuses a run that did not end sealed, and a file none of whose lines
+names a host of the run or has a time inside the run: such a file is in
+another form or on another clock. When the file is one that `range alerts`
+wrote of the same run, the report also says how many of the lines placed on a
+step the full judging had tied to that same step, to another step, to the
+ordinary activity and to neither.
 
 **What the files said of the two shipped runs with no guard.** The workflow
 `alert files` read run 1 of ssh-open and of shop-open from
@@ -2344,13 +2344,13 @@ so the five defenses give 55 answers of each run.
   other 10 and 6, steps of `packets-et-open` and `ai-tool-packs`, it had tied
   every line placed there to the ordinary activity.
 - No line was placed on a step that the full judging had tied to another
-  step. Lines near the boundary of two steps were ambiguous instead: in
-  shop-open, 10 lines of `ai-tool-packs` each lay inside the windows of two
-  neighbouring steps, and that file left t02, t03, t04, t09 and t10
-  undecided. Of all the lines that the files of every alert placed on a step,
-  the full judging had tied 1,477 of 4,536 (ssh-open) and 662 of 4,592
-  (shop-open) to that step, 2,999 and 3,867 to the ordinary activity, and 60
-  and 63 to neither: the engine's own work, a cleanup, or nothing.
+  step. In shop-open, 10 lines of `ai-tool-packs` each lay inside the windows
+  of two neighbouring steps and were placed on neither, and that file left
+  t02, t03, t04, t09 and t10 undecided. Of all the lines that the files of
+  every alert placed on a step, the full judging had tied 1,477 of 4,536
+  (ssh-open) and 662 of 4,592 (shop-open) to that step, 2,999 and 3,867 to the
+  ordinary activity, and 60 and 63 to neither: the engine's own work, a
+  cleanup, or nothing.
 - The files of counting alerts said alerted on exactly the steps that the
   full judging counted as alerted, 6 answers of ssh-open and 4 of shop-open,
   and left none undecided. They held 9 lines in ssh-open and 89 in shop-open,
