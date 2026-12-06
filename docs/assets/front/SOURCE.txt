@@ -4,6 +4,19 @@ which the job "screens in a browser" of the app workflow
 Each is copied in byte for byte, under the name it has in the artifact, and
 its SHA-256 stands beside it.
 
+The README's pictures and its loop, from the artifact's folder front/:
+
+CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47706831244
+Artifact: 16011712705; ZIP SHA-256 49e530f65d6a922ade64e63787e23e240519d73c0272203eefffdcccd0073b33
+Workflow commit: c277231a9f26e042d82962bfc5111e087d383592, the GitHub merge
+of pull-request head d362a176dc8666d6441c761072a8d4f2b3d3fd25 into its base
+
+03d398f7cfce05fcd4af31c99d95ff364daf607bbf4cdf1671093259c78e7b5e  before-after.png
+8d344ff56b220fb539f65d57d121956162847c5dd97f48a8b9852b615ad67574  guard-stop.png
+567c777e72c76c58883fc259c4b21ff605cabda44cf9e8d18bce40c292e8fb96  loop.webp
+8751c2ab3cbe697ed517bfe6fbf87c41dcbdfc82e8f395cece4edab3e3fdfd8c  scoreboard.png
+fa4837795139b856e7bd452616d5d3b6d71a62d1696caca895324ec6ad511d9e  stand-in.png
+
 The pictures that docs/LIVE_VIEW.md shows, from the artifact's top folder:
 
 CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46967342825
