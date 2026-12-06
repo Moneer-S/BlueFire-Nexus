@@ -2250,10 +2250,11 @@ which ran each of range one's eleven cases three times, as
 `bluefire/data/recordings/range-one-<case>.json`, each run 1 of its case, the
 run of the jobs named "run 1 of 3", and the scoreboard of that run as
 `bluefire/data/scoreboard.json`. The
-loop at the top of the [front page](../README.md) and the single page
-[`docs/live-view/attack-path.html`](../docs/live-view/attack-path.html) play
-`range-one-ssh-open.json`, the SSH door with no guard
-([the run on the front page](../docs/LIVE_VIEW.md#the-run-on-the-front-page)).
+loop at the top of the [front page](../README.md) is the app playing
+`range-one-ssh-open.json`, the SSH door with no guard, and the single page
+[`docs/live-view/attack-path.html`](../docs/live-view/attack-path.html) plays
+it too
+([the run through the SSH door with no guard](../docs/LIVE_VIEW.md#the-run-through-the-ssh-door-with-no-guard)).
 
 **What that run shows.** The attacker reached the goal at 620.462 s; no guard
 was on and none of the five defenses stopped it. Stock Wazuh, judged live,

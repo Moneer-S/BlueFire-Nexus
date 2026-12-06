@@ -455,8 +455,8 @@ same things as on one host, laid out for a network:
   lines and the links. In a map too short for a card to stand free, the card
   stays whole inside the map and covers what it must. Three recordings that
   ship with the app have a guard: those of `ssh-account`, `ssh-fail2ban` and
-  `shop-waf-pl1`. The pictures made in CI of the first show the lock's arc
-  and tag, its stop cards and what it cost
+  `shop-waf-pl1`. The README's picture under "Watch a run", made in CI from
+  the first, shows the lock's arc and tag and its card at the SSH door
   ([the run stopped and turned](#the-run-stopped-and-turned)).
 - **Each sensor's count is in words.** An agent that the defense's line names
   once has its count under its host's role: "agent · 8 events", or "agent ·
@@ -838,7 +838,7 @@ and does not link it.
 
 ## Pictures made in CI
 
-The pictures of the live view are made in CI, on a clean runner, never on a
+The pictures of the live view are made in CI, on a clean runner, not on a
 developer's machine. After its browser tests, the job `screens in a browser`
 of the app workflow (`.github/workflows/app.yml`) runs
 `frontend/tests/pictures/live-view.ts` against the real service and four
@@ -855,21 +855,8 @@ test, a test seen with no alert, a hardened rerun that was stopped, analyse
 mode with the whole run and with the unseen test's detail, and the first alert
 again at 1920 by 1080.
 
-Of the attack path it takes pictures of its page at moments it finds by what
-the steps are: late in the step that runs from the web server to the build
-server and was matched by a published rule below alert level, the step that
-logs in there with the key it found and copies files back, seen with no alert
-and with "Fix this" (`path-no-alert.png`, 1440 by 900), and the end of the
-last step, the goal reached, at 1920 by 1080 (`path-goal-wide.png`).
-
-Of the run stopped and turned it takes pictures of its page at 1440 by 900, at
-moments it finds by what the steps are: late in the step the guard stopped,
-after which the attacker turned, told stopped with the guard named
-(`stopped-block.png`); late in the step it turned to, under the line that says
-so (`stopped-turn.png`); and at the end of the run, after the last step, which
-the same guard stopped, the goal not reached (`stopped-end.png`). A match raised after its
-step ended plays later, so a moment inside a step is checked only for the
-matches raised by the step's end.
+Of the attack path it takes one picture of its page, at the end of the last
+step, the goal reached, at 1920 by 1080 (`path-goal-wide.png`).
 
 Of the scripted stand-in's run it takes one picture of its page at 1440 by
 900, at the end of the action during which the goal was reached: the head
@@ -878,14 +865,10 @@ the map names "A scripted stand-in" (`stand-in-run.png`).
 
 Inside the app it takes the Overview, which leads with the newest run shipped
 with the app and the turns of the loop (`app-overview.png`), the Runs screen
-with the recorded runs (`app-runs.png`), the Scoreboard page from its top
-(`scoreboard-top.png`) and the five defenses on its first way in with no guard,
-each with its price list, whole in a window 1600 pixels high
-(`scoreboard-defenses.png`),
+with the recorded runs (`app-runs.png`),
 the Runs screen's part "Before against after" with the two comparisons
-shipped with the app (`app-runs-pair.png`), the page of the pair of runs
-(`app-pair.png`) and the page of the run evaluated with two rule sets
-(`app-rule-pair.png`), each with both stages drawn, the run on one Linux
+shipped with the app (`app-runs-pair.png`) and the page of the run evaluated
+with two rule sets (`app-rule-pair.png`), with both stages drawn, the run on one Linux
 machine opened from the Runs screen, with Analyse pressed once the first test
 is playing (pressed in the first seconds, while the first canary plays,
 Analyse opens on every step), so that the table stands on its tab of the
@@ -900,28 +883,58 @@ opens the recorded run's page at 1440 by 900 too, on the first alert, and on
 the test with the longest command, whose command takes two lines under the
 host.
 
-It also makes `live-view-loop.gif`, the loop at the top of the
-[README](../README.md), from the attack path's page, 1000 pixels wide at 10
-frames a second (`frontend/tests/pictures/loop.ts`). Its first frame is the
-end of the last step, the goal reached: every hop of the path drawn on the map,
-the first alert's mark on the web server, the goal's on the stand-in internet,
-both marks on the clock. It is held 2.5 s, so that a still or a link preview
-shows it. Then the first step plays from its start, four times as fast as the
-view since it is a long step, until a second after its alert has fired, held
-1.5 s; then the step that copies files back from the build server, twice as
-fast, from its start to late in it, held 1.5 s; then the last step from its start to its end,
-which is the first frame again, so the loop closes with no seam. Each frame is
-the page opened paused at one place of the recording, a step and how far into
-it as the address names it, so the same recording gives the same frames on any
-machine; [sharp](https://github.com/lovell/sharp) puts them together.
+For the [README](../README.md) it takes the app's whole window at 1440 by
+1064, into the folder `front/`: the run that Wazuh's account lock stopped and
+turned, late in the step the lock stopped at the SSH door, told stopped with
+the guard named and the turn under it (`guard-stop.png`); the Scoreboard page
+from its top (`scoreboard.png`); the page of the pair of runs
+(`before-after.png`); the scripted stand-in's run late in its last action,
+which the box's port dropped (`stand-in.png`); and a loop of a run playing
+(`loop.webp`). A match raised after its step ended plays later, so a moment
+inside a step is checked only for the matches raised by the step's end. A page
+longer than the window is scrolled to where neither the window's foot nor the
+foot of the app's top bar, which the page scrolls under, cuts through one of
+its parts, with the most room between each edge and the parts inside it: the
+Scoreboard ends between fail2ban's two cases, and the pair's page shows its
+answer at the top and ends after "What made the difference". The window is as
+tall as those two pages need for that. One function,
+`frontend/tests/pictures/window.ts`, draws the same outline into each picture
+and each frame of the loop: rounded corners, clear outside them, a hairline
+along the edge, and an even shadow with no offset in a clear margin of 24
+pixels on every side. On GitHub's white page the shadow gives the window
+depth; on its dark page it all but vanishes and the margin reads as even
+padding.
+
+The loop (`frontend/tests/pictures/loop.ts`) is one take of the run through
+the SSH door with no guard playing in the app, as stock Wazuh judged it live,
+from its first step to the goal at four times its pace, a speed of the view's
+own, 12.5 frames a second. Nothing is put together from stills: the script holds
+the page's clock and the browser's animations, moves both on by 80
+milliseconds a frame and takes a picture of every frame, so which moment each
+frame shows does not depend on how fast the machine is. The loop opens on the
+outcome, held 2 seconds, which is also what a still or a link preview shows.
+The outcome then fades out to the app with the run's page not drawn, the
+page's own background, and the first step fades in from it, as the app fades
+a run's page in when it opens; the take plays from there to the frame before
+the outcome, so the loop closes with no cut. It is an animated WebP that plays
+for ever, which GitHub shows in a README without a click: a GIF has 256
+colours, in which the view's dark gradients band, and one bit of transparency,
+too little for the outline's soft corners and shadow. The WebP encoder takes a
+pixel that changed by a few levels since the frame it was given before for
+unchanged, and shows it as it was; in a fade every step is that small, so the
+page's dim parts would never fade out but stay as a ghost. The script keeps
+such a pixel's value from the frame before, so each frame the encoder compares
+with is the frame it shows. [sharp](https://github.com/lovell/sharp) writes
+the loop, and the script prints its frames, its length and its size.
 
 Each picture is taken when the page is at rest: no animation runs, nothing on
 the page moves from one frame to the next, and two pictures taken one after the
 other are the same. Inside the app three more things are settled first. The top
 bar must say "Connected" before the pictures and after them: it says
 "Connection unchecked" for a moment when its last check of the service is more
-than 30 seconds old. A screen is pictured from its top, since one opened from a
-scrolled screen can keep a few pixels of the old scroll. And the app's
+than 30 seconds old. A screen is pictured from its top, or as far down as the
+README's pictures are scrolled, since one opened from a scrolled screen can
+keep a few pixels of the old scroll. And the app's
 entrance animation, once ended, is let go, so the page is drawn as its own
 style draws it rather than as the animation's last frame, which can come out a
 shade apart. CI runs
@@ -929,7 +942,9 @@ shade apart. CI runs
 and
 [45699524060](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45699524060),
 on two commits that differ only in the pictures copied in, gave the same bytes
-in every file but the artifact's own note of its commit.
+in every file but the artifact's own note of its commit; the loop was then put
+together from stills. That two takes of the loop give the same bytes is not
+yet shown.
 
 The script fails if a page prints an error, if a replay page asks for anything
 beyond its own file or the app for anything beyond the service, if a picture
@@ -941,18 +956,25 @@ that lists it), if the host's label reaches below the map, if
 the race line of a watched moment is cut short, if the lanes' time axis has
 no label past its middle, or if a cell of the analyse table it pictures is cut
 short or a title there takes more than two lines (three where the live view
-is narrower than 1440 pixels, as beside the app's rail). It also fails, with the sentence to change, if the
+is narrower than 1440 pixels, as beside the app's rail), or if a page that a
+picture of the README scrolls has no place where the window's edges cut
+through none of its parts. It also fails, with the sentence to change, if the
 shipped recordings and comparisons no longer bear out what is said of them.
 Of the run through the SSH door with no guard, that is the loop at the top of
-the [README](../README.md) and [the run on the front page](#the-run-on-the-front-page)
-(Wazuh's stock rules alerted on the first step, the password guessing against
-the web server, about a minute in, and the signing secret reached the stand-in
-internet), and what the README's "What happened in range one" and "Judge one
-run by five defenses" say of that door (the five named defenses, stock Wazuh
-judged live and four rule sets after the run, their completed outcomes: stock
-Wazuh alerted on 5 of the 11 steps, the ordered credential rule on the copy
-from the build server, the other three on none, and none raised a false
-alert). Of the run on one Linux machine and its two comparisons, it is the
+the [README](../README.md) and
+[the run through the SSH door with no guard](#the-run-through-the-ssh-door-with-no-guard)
+(no guard was on; Wazuh's stock rules alerted on the first step, the password
+guessing against the web server, about a minute in; a later step logged in to
+the build server; and the signing secret reached the stand-in internet), and
+what [RESULTS.md](RESULTS.md)'s "What each defense saw" says of that door (the
+five named defenses, stock Wazuh judged live and the other four after the run,
+with 7 rule sets between them, their completed outcomes: stock Wazuh alerted on 5 of the 11 steps and saw
+step 9, the login to the build server that copies files back, with no alert;
+the ordered credential rule alerted on step 9, the other three on none, and
+none raised a false alert). Of the run stopped and turned, it is the README's
+picture under "Watch a run" (stock Wazuh alerted on the password guessing,
+Wazuh's account lock stopped the next step at the SSH door, and the attacker
+turned to the shop's door). Of the run on one Linux machine and its two comparisons, it is the
 three sections of [that run](#the-run-on-one-linux-machine): "Change a
 defense, see before and after" (the new auditd settings took "Clear Bash
 history (echo)" from unseen to seen; the one new rule then took 4 steps from
@@ -963,21 +985,23 @@ first, with "Fix this" in its detail), and "See what hardening stopped" (the
 Hardened tab lists the hardened reruns, and "Watch from here" on one that was
 stopped shows it told stopped, its hardening change named and what the same
 test did without it). Of the scripted stand-in's run, it is what the README's
-"Watch a scripted stand-in's run in the box" says: its attacker is a scripted
+"Run an attack tool inside a closed box" says: its attacker is a scripted
 stand-in and named so, its score counts actions, no guard was on and it
-reached the goal. What the README says of the guards, of the shop's door
+reached the goal. What RESULTS.md says of the guards, of the shop's door
 and of the cost of a lower bar comes from the shipped scoreboard, which the
-script does not check against those sentences;
-[RESULTS.md](RESULTS.md) names the run behind each of them.
+script does not check against those sentences; RESULTS.md names the run behind
+each of them.
 
 The run keeps them for 90 days as the artifact `live-view-pictures`: the
-pictures, the loop, the four pages they show, and `SOURCE.txt`, which names the
-four recordings, the CI runs that recorded them, each shipped pair and the CI
-run that made it, the scoreboard and the run that wrote it, and the commit the
-pictures were made from.
+pictures, the README's pictures and loop in `front/`, the four pages they show,
+and `SOURCE.txt`, which names the four recordings, the CI runs that recorded
+them, each shipped pair and the CI run that made it, the scoreboard and the run
+that wrote it, and the commit the pictures were made from, and gives the
+SHA-256 of each file of `front/`.
 
 The pictures in `docs/assets/front/`, which the [README](../README.md) and
-this document show, the pictures of [the run on the front page](#the-run-on-the-front-page) and of
+this document show (the README's five are the artifact's `front/`), the
+pictures of [the run through the SSH door with no guard](#the-run-through-the-ssh-door-with-no-guard) and of
 [the run on one Linux machine](#the-run-on-one-linux-machine) and the
 Overview that [the tour](WORKSPACE.md) shows in
 `docs/assets/screenshots/`, and the pages
@@ -985,13 +1009,14 @@ Overview that [the tour](WORKSPACE.md) shows in
 [`docs/live-view/stopped-and-turned.html`](live-view/stopped-and-turned.html),
 [`docs/live-view/stand-in-run.html`](live-view/stand-in-run.html) and
 [`docs/live-view/replay.html`](live-view/replay.html) are files of that
-artifact, copied in unchanged; `docs/assets/front/SOURCE.txt` and
-`docs/assets/screenshots/live-view-source.txt` name the run that made them
-and the artifact file each one is, and the artifact's own `SOURCE.txt` names
-the recordings they show. To renew them, take
-the artifact `live-view-pictures` of a run of the app workflow on `main`, copy
-the files over the committed ones byte for byte, and update those notes from the
-artifact's `SOURCE.txt`. A page holds its recording, so when a recording
+artifact, copied in unchanged; `docs/assets/front/SOURCE.txt` names the run
+and the artifact each picture in its folder comes from, with the picture's
+SHA-256, `docs/assets/screenshots/live-view-source.txt` names the run that
+made the others and the artifact file each one is, and the artifact's own
+`SOURCE.txt` names the recordings they show. To renew them, take the artifact
+`live-view-pictures` of a run of the app workflow, copy the files over the
+committed ones byte for byte, check those of `front/` against the SHA-256 in
+the artifact's `SOURCE.txt`, and update those notes. A page holds its recording, so when a recording
 changes, its page's entries in `.secrets.baseline` change with those of the
 recording.
 
@@ -1002,12 +1027,12 @@ and an unsaid origin, watching, playing and pausing, moving on the timeline by
 pointer and keyboard, the address, the unseen test and its fix hint, analyse
 mode, the score at the end, and that the page makes no request.
 
-## The run on the front page
+## The run through the SSH door with no guard
 
-The loop at the top of the [README](../README.md) plays the run through range
-one's SSH door with no guard, shipped with BlueFire. These are its numbers and
-the CI run that made it; [RESULTS.md](RESULTS.md) has the other runs that the
-README names.
+The loop at the top of the [README](../README.md) is the app playing the run
+through range one's SSH door with no guard, shipped with BlueFire. These are
+its numbers and the CI run that made it; [RESULTS.md](RESULTS.md) has every
+result with its run.
 
 ![The live view at the end of the attack path's last step: every hop drawn on the map of seven hosts, the goal marked reached, and five defenses beside it with their alerted, seen and unseen counts and, for the four judged after the run, their false alerts; stock Wazuh's false alerts still read "–" at that moment](assets/screenshots/live-view-path-goal.png)
 
@@ -1054,17 +1079,18 @@ itself on its stops and its goal in all three
 ([CI run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615)).
 The lock acts in the range as the run goes on; stock Wazuh, which judged the
 run live, alerted on the password guessing and on the first login as
-`release-manager`.
+`release-manager`. The README's picture under "Watch a run" is this run in the
+app, late in step 2 at the SSH door, which the lock stopped.
 Open `docs/live-view/stopped-and-turned.html` from a clone in any browser, or
 in the app, **Scoreboard**, then the band of Wazuh's account lock.
 
 ## The run on one Linux machine
 
 The app ships a second recording, of published tests run one after another on
-one Linux machine, and two comparisons of a change to its defense. The front
-page showed them until the runs of range one took their place; the three
-sections below are what it said of them. These are the run's numbers and the
-CI runs that made them.
+one Linux machine, and two comparisons of a change to its defense. The
+README's picture under "Change a defense and run it again" is the app's page
+of the first of the two; the three sections below are what an earlier front
+page said of them. These are the run's numbers and the CI runs that made them.
 
 ![The live view at the first alert on a test: the host, its two sensors, the rule engines, the events and the score](assets/screenshots/live-view-first-alert.png)
 

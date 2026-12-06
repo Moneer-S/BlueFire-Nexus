@@ -6,8 +6,9 @@ export default defineConfig({
   testDir: "./tests/pictures",
   testMatch: "live-view.ts",
   globalSetup: "./tests/service/start-service.ts",
-  // The loop opens the attack path's page once for each of its frames, and the page holds a recording of 1.9 MB.
-  timeout: 900_000,
+  // The README's loop is taken frame by frame in the app, two pictures of each of its frames, about 320 of them,
+  // which takes most of the script's time.
+  timeout: 1_800_000,
   workers: 1,
   retries: 0,
   reporter: "list",
