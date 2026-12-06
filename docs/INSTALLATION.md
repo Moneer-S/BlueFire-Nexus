@@ -2,15 +2,25 @@
 
 How to get BlueFire Nexus running: look at the current source with Docker, or install a published package, then open the app in your browser.
 
-BlueFire Nexus requires 64-bit Python 3.10 or newer, a compatible desktop operating
-system/architecture, and a local browser. The 3.0.0-rc2 wheels target Windows x86-64, Linux
+BlueFire Nexus requires 64-bit Python 3.10 or newer with its `venv` module and pip, a compatible
+desktop operating system/architecture, and a local browser. On Debian and Ubuntu,
+`python3 -m venv` works only once the package `python3-venv` is installed
+(`sudo apt install python3-venv`). The 3.0.0-rc2 wheels target Windows x86-64, Linux
 x86-64, Intel macOS, and Apple Silicon. Each wheel includes the application, browser interface,
 example experiments, and packaged runner. You do not need a source checkout, Node.js, Rust, or
 frontend build tools.
 
 ## Look at the current source with Docker
 
-To look at the current source with nothing but Docker installed, clone this repository, run `docker compose up app`, and open the address it prints. The address works once, within five minutes; [`compose.yaml`](../compose.yaml) says how to get a fresh one and what Docker Desktop needs.
+To look at the current source with Docker and no Python of your own, clone this repository, run `docker compose up app`, and open the address it prints. It needs:
+
+- Docker with Compose 2.24 or newer: [`compose.yaml`](../compose.yaml) has an optional `env_file` entry, which Compose reads from that version on.
+- For the first start, a connection to Docker Hub and to the Python Package Index: the build pulls `python:3.12-slim` and installs the app's dependencies with pip.
+- On Docker Desktop, version 4.34 or newer with **Enable host networking** switched on ([Docker's steps](https://docs.docker.com/engine/network/drivers/host/)). The app accepts connections from this machine only, so its container shares the host's network. Docker Engine on Linux needs no setting for that.
+
+The address and its code work once, within five minutes of the start. For a fresh pair, stop the app and run the command again; or run `docker compose restart app`, then `docker compose logs --since 1m app`, and open the last `BlueFire local console` address it shows. [`compose.yaml`](../compose.yaml) says where your saved work is kept and what to set when the container's user cannot read your clone.
+
+CI starts the app this way on a GitHub-hosted Ubuntu runner, in the job `one-command start` of [the app workflow](../.github/workflows/app.yml). It does not test Docker Desktop.
 
 <a id="download-the-candidate"></a>
 ## Download the prerelease
@@ -87,22 +97,27 @@ Keep the virtual environment and saved workspace in separate directories. Reuse 
 absolute workspace path when restarting the same installation.
 
 Normal operation does not require a source checkout or developer dependencies. Package installation
-resolves runtime dependencies; the `[dev]` extra is for source development only, as described in
-[Development](DEVELOPMENT.md).
+resolves runtime dependencies: pip downloads PyYAML, cryptography and PyNaCl, tomli on Python 3.10,
+and what those need from the Python Package Index. So the install command needs a connection to
+it, or `--no-index --find-links <folder>` with a folder that already holds those wheels. The
+`[dev]` extra is for source development only, as described in [Development](DEVELOPMENT.md).
 
 ## First browser session
 
 The launcher opens your default browser when the loopback listener is ready and prints a
 one-time connection code in the terminal. Enter that code in the browser. If the browser does
 not open, visit the local console address printed in the terminal and enter the code. For a
-manual launch, run `bluefire --runs-dir "path/to/your/bluefire-workspace" ui --no-browser`;
+manual launch, add `--no-browser` to the end of the launch command above, for example
+`.venv/bin/bluefire --runs-dir "$PWD/workspace" ui --no-browser`;
 this prints a one-use URL containing the connection capability. Treat both the code and that
 URL as credentials and do not share or log them. Keep the launching terminal running; closing
 the browser tab does not stop the service.
 
 The launcher opens your browser without passing it a credential. A session belongs to its
-browser tab and exact local address, including the port; sharing the URL does not share access.
-Relaunch BlueFire for a fresh code after the session expires.
+browser tab and exact local address, including the port; sharing the plain console address does
+not share access. The URL that `--no-browser` prints is different: it holds the connection code,
+so until it has been used, or five minutes have passed since the launch, whoever opens it first
+gets the session. Relaunch BlueFire for a fresh code after the session expires.
 
 Start in **Experiments**, open a packaged experiment or create one, then inspect it in **Build**.
 Choose **Simulate** to preview the steps without performing their actions, or **Execute** to run
@@ -116,8 +131,9 @@ See [running an experiment](OPERATOR_GUIDE.md) and
 [the disposable Linux lab](PREPARED_LINUX_LAB.md) for setup.
 
 The default listener is `127.0.0.1:8765` and is for local use, not a remote service. Do not
-expose it through a network bind, tunnel, or proxy. The connection code is exchanged for a
-same-user browser session. Saved versions, rules, jobs, and run bundles use the directory named
+expose it through a network bind, tunnel, or proxy. The connection code is exchanged once for a
+session of one browser tab at that exact address; the service does not check which user of the
+computer presents the code. Saved versions, rules, jobs, and run bundles use the directory named
 by `--runs-dir`; changing that path opens a different workspace. Unsaved drafts live in the
 browser and are not included in the workspace backup unless you save or export them.
 
@@ -129,13 +145,17 @@ then inspect preflight and the fresh one-time approval. Opening this review does
 See the [operator guide](OPERATOR_GUIDE.md) before proceeding.
 
 The equivalent runner setup commands use the same workspace and an explicitly selected profile
-(replace `PROFILE_ID` with the profile you reviewed):
+(replace `PROFILE_ID` with the profile you reviewed). The UI command keeps its terminal, so run
+them in a second terminal opened in the same `bluefire-v3` directory. On Linux and macOS:
 
 ```bash
-bluefire --runs-dir "path/to/your/bluefire-workspace" runner bootstrap --profile PROFILE_ID
-bluefire --runs-dir "path/to/your/bluefire-workspace" runner start --profile PROFILE_ID
-bluefire --runs-dir "path/to/your/bluefire-workspace" runner status --profile PROFILE_ID
+.venv/bin/bluefire --runs-dir "$PWD/workspace" runner bootstrap --profile PROFILE_ID
+.venv/bin/bluefire --runs-dir "$PWD/workspace" runner start --profile PROFILE_ID
+.venv/bin/bluefire --runs-dir "$PWD/workspace" runner status --profile PROFILE_ID
 ```
+
+On Windows PowerShell, start each command with
+`.\.venv\Scripts\bluefire.exe --runs-dir (Join-Path $PWD 'workspace')` instead.
 
 Bootstrap verifies the packaged runner manifest and digest, installs it under the private
 per-user BlueFire root, and creates local trust. It does not install an administrator service.
@@ -164,7 +184,8 @@ the service is stopped. The wheel and Python virtual environment are separate fr
 workspace, which contains the product database and run bundles. Unsaved browser drafts are
 separate; save or export them before replacing the environment if they matter.
 
-The existing development wheel is version `3.0.0`; the RC2 wheel is `3.0.0rc2`.
+A development wheel built from a commit before `abd476c8` (22 October 2026) is version `3.0.0`;
+one built from that commit or a later one is `3.0.0rc2`, as the RC2 wheel is.
 Install RC2 into a new virtual environment and keep the old development environment available
 until you have checked the candidate. Stop the service before changing environments. Launch
 RC2 with the same absolute `--runs-dir` only when you intend it to open that workspace. For an
