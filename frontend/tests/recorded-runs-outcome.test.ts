@@ -78,10 +78,15 @@ describe("the score in a recorded run's row when no step took effect", () => {
       .toBe("Wazuh with its stock rules, judged live: 1 step ran and did not take effect, so it is not counted as alerted, seen or unseen");
   });
 
-  it("says the same of several steps, of tests, and of a run that is still going", () => {
-    expect(recordedScoreWords(entry({ steps: 3, ...none }))).toBe("3 steps ran and none took effect, so none is counted as alerted, seen or unseen");
-    expect(recordedScoreWords({ ...entry({ steps: 2, ...none }), kind: "test list" })).toBe("2 tests ran and none took effect, so none is counted as alerted, seen or unseen");
-    expect(recordedScoreWords(entry({ steps: 1, ...none }, undefined, true))).toBe("1 step ran and did not take effect, so it is not counted as alerted, seen or unseen so far");
+  it("says the same of several steps, of tests, and of a run that is still going, each step of them stopped", () => {
+    expect(recordedScoreWords(entry({ steps: 3, ...none, stopped: 3 }))).toBe("3 steps ran and none took effect, so none is counted as alerted, seen or unseen");
+    expect(recordedScoreWords({ ...entry({ steps: 2, ...none, stopped: 2 }), kind: "test list" })).toBe("2 tests ran and none took effect, so none is counted as alerted, seen or unseen");
+    expect(recordedScoreWords(entry({ steps: 1, ...none, stopped: 1 }, undefined, true))).toBe("1 step ran and did not take effect, so it is not counted as alerted, seen or unseen so far");
+  });
+
+  it("keeps the count where a step was not stopped: it may not have been attempted, or what it did is not known", () => {
+    expect(recordedScoreWords(entry({ steps: 2, ...none, stopped: 0 }))).toBe("0 of the 0 steps that took effect alerted, 0 seen, 0 unseen (2 steps ran)");
+    expect(recordedScoreWords(entry({ steps: 3, ...none, stopped: 2 }))).toBe("0 of the 0 steps that took effect alerted, 0 seen, 0 unseen (3 steps ran)");
   });
 });
 
