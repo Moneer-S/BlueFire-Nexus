@@ -1,0 +1,61 @@
+/* The unseen steps of the recorded runs, under the Detection Lab's opening
+   words: one quiet row per step, in the app's own palette, with the outcome
+   mark the other screens use. */
+
+.rg { padding: 16px 18px 18px; border-top: 1px solid var(--line); container: recorded-gaps / inline-size; }
+.rg > h3 { margin: 0; color: var(--text); font-size: .92rem; font-weight: 600; line-height: 1.3; }
+.rg-note { max-width: 72ch; margin: 4px 0 0; color: var(--muted); font-size: .78rem; line-height: 1.5; }
+.rg-runs { display: grid; gap: 16px; margin: 14px 0 0; padding: 0; list-style: none; }
+.rg-run { min-width: 0; }
+
+/* Inline text, so a narrow page wraps it like a sentence. */
+.rg-run-line { margin: 0; color: var(--muted); font-size: .78rem; line-height: 1.5; }
+.rg-run-line > * + *::before { content: "\00b7"; margin: 0 8px; color: var(--line-strong); }
+.rg-run-title { color: var(--text-soft); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+.rg-run-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.rg-origin.is-shipped { color: var(--blue-soft); }
+.rg-origin.is-imported { color: var(--amber-soft); }
+
+.rg-steps { display: grid; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
+.rg-step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 90%, transparent), color-mix(in srgb, var(--surface) 60%, transparent));
+}
+.rg-step > .pmk { align-self: start; justify-self: start; margin-top: 1px; }
+.rg-words { display: grid; gap: 2px; min-width: 0; }
+.rg-words strong { color: var(--text); font-size: .95rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.rg-which { color: var(--muted-strong); font-size: .78rem; line-height: 1.45; overflow-wrap: anywhere; }
+.rg-why { color: var(--muted); font-size: .78rem; line-height: 1.45; overflow-wrap: anywhere; }
+.rg-fix {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border: 1px solid color-mix(in srgb, var(--blue-soft) 55%, transparent);
+  border-radius: 999px;
+  color: var(--blue-soft);
+  font-size: .8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.rg-fix svg { width: 14px; height: 14px; }
+.rg-fix:hover { background: color-mix(in srgb, var(--blue) 10%, transparent); }
+.rg a:focus-visible { outline: 2px solid var(--blue-soft); outline-offset: 2px; border-radius: 4px; }
+.rg-fix:focus-visible { border-radius: 999px; }
+
+.rg-wait { margin: 8px 0 0; color: var(--muted); font-size: .78rem; line-height: 1.5; }
+.rg-wait a { color: var(--blue-soft); text-decoration: none; }
+.rg-wait a:hover { text-decoration: underline; }
+
+/* Narrow: the way to the fix goes under the words, at their left edge. */
+@container recorded-gaps (max-width: 520px) {
+  .rg-step { grid-template-columns: minmax(0, 1fr); }
+  .rg-fix { justify-self: start; }
+}
