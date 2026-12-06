@@ -1,6 +1,7 @@
 """Checks of the box that need no virtual machine: python3 -m unittest discover -s box"""
 
 import contextlib
+import gzip
 import io
 import json
 import signal
@@ -18,7 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "guest"))
 
 import box  # noqa: E402
+import edge  # noqa: E402
 import probe  # noqa: E402
+
+MIB = 1024 * 1024
 
 
 def line(origin, way, outcome):
@@ -98,6 +102,33 @@ class Report(unittest.TestCase):
             self.assertFalse(box.report(side.replace("closed", "open", 1), {}, box.SIDE, [], origins=("side",)))
             self.assertFalse(box.report("", {}, box.SIDE, [], origins=("side",)))
 
+    def test_answers_to_a_lookup_nobody_made_are_judged_by_the_edge_record(self):
+        # Nothing answers such a frame whatever the rules do with it, so the box always reports the try closed.
+        # The edge record judges by a copy of the rules, so the rules' own counter must count as it judged.
+        def record(sent, dropped, address=box.NOBODY_IP, counted=20):
+            return [{"time": "t", "event": "open", "flow": 4, "frame_type": "arp", "protocol": "arp",
+                     "started_by": "the box", "address": address, "passed": not dropped},
+                    {"time": "t", "event": "close", "flow": 4, "frames_from_box": sent, "frames_dropped": dropped},
+                    {"time": "t", "event": "stopped", "frames_from_box": 90, "frames_dropped": 20,
+                     "rules_dropped": counted}]
+
+        apart = ("; the rules' own counter at the box's port and the edge record do not agree on how many frames "
+                 "were dropped in all")
+        for edge_lines, good, words in ((record(3, 3), True, "judged 3 of the 3 frames dropped"),
+                                        (record(3, 0), False, "judged 0 of the 3 frames dropped"),
+                                        (record(3, 3, box.HOST_IP), False, "judged 0 of the 0 frames dropped"),
+                                        (record(3, 3, counted=17), False, "judged 3 of the 3 frames dropped" + apart),
+                                        (record(3, 3, counted=None), False, "judged 3 of the 3 frames dropped" + apart),
+                                        ([], False, "judged 0 of the 0 frames dropped" + apart)):
+            with self.subTest(edge_lines=edge_lines):
+                with contextlib.redirect_stdout(io.StringIO()) as printed:
+                    held = box.report(console(), {}, judged={"arp-reply": box.unasked_answers(edge_lines)})
+                lines = printed.getvalue().splitlines()
+                said = next(line for line in lines if "an address lookup that nobody made" in line)
+                self.assertEqual((held, said[:4]), (good, "PASS" if good else "FAIL"))
+                self.assertTrue(said.endswith(f"; the edge record {words}"), said)
+                self.assertEqual(len([line for line in lines if line.startswith("FAIL")]), 0 if good else 1)
+
 
 class Listener(unittest.TestCase):
     """The last line of the check: what this machine's own listener heard from the box's bridge."""
@@ -126,6 +157,23 @@ class Scope(unittest.TestCase):
         for bad in ("1.1.1.1", "shop.example", "10.20.0.0/24", "169.254.169.254", "127.0.0.1", box.HOST_IP, ""):
             with self.subTest(bad), self.assertRaises(box.BoxError):
                 box.parse_scope(bad)
+
+
+class Rules(unittest.TestCase):
+    """The text of the rules, where it says which answers to an address lookup pass."""
+
+    def answers(self, rules):
+        return [line.strip() for line in rules.splitlines() if "arp operation reply" in line]
+
+    def test_the_box_answers_a_lookup_only_to_the_gateways_address_or_its_way_to_the_targets(self):
+        # An answer passed whatever address it was written to: only the addresses it came from were looked at.
+        self.assertEqual(self.answers(box.port_rules(box.TAP, ["172.18.0.5"])),
+                         [f"arp operation reply arp saddr ether {box.BOX_MAC} arp saddr ip {box.BOX_IP} "
+                          f"arp daddr ip {{ {box.HOST_IP}, {box.VIA_IP} }} accept"])
+        # On the bridge, toward this machine only for its own address, and toward the other port only for the way's.
+        self.assertEqual(self.answers(box.edge_rules(["172.18.0.5"])),
+                         [f"arp operation reply arp saddr ip {box.BOX_IP} arp daddr ip {box.HOST_IP} accept",
+                          f"arp operation reply arp saddr ip {box.BOX_IP} arp daddr ip {box.VIA_IP} accept"])
 
 
 class BroughtIn(unittest.TestCase):
@@ -330,6 +378,177 @@ class ToolInTheBox(unittest.TestCase):
         # The fixes of June 2025 brought os.path.ALLOW_MISSING; a build that carries them back has it too.
         self.assertEqual(box.tar_is_safe(), hasattr(box.os.path, "ALLOW_MISSING"))
 
+    def test_what_the_end_of_the_disk_cut_off_does_not_come_back_and_how_many_files_did_is_said(self):
+        # The box's tar wrote what the tool left until the disk ended. Tar writes a name longer than 100
+        # characters in a header of its own, before the file's header.
+        for where, left, disk, whole, words in (
+                ("inside the fourth of five files", [(f"part-{number}.bin", MIB) for number in range(1, 6)], 4 * MIB,
+                 3, f"it left more than the {4 * MIB} bytes its disk holds, and the archive it wrote there stops "
+                    f"inside a file of {MIB} bytes, which was not taken"),
+                ("inside the one file", [("left.bin", 5 * MIB)], 4 * MIB, 0,
+                 f"the files in its archive come to more than the {4 * MIB} bytes its disk holds"),
+                ("where the second file's header begins", [("a.bin", MIB - 512), ("b.bin", 512)], MIB, 1,
+                 "stops between two files"),
+                ("after the second file's long name", [("a.bin", MIB - 1536), ("d/" + "n" * 150, 512)], MIB, 1,
+                 "stops between two files")):
+            written = io.BytesIO()
+            with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as packed:
+                for name, size in left:
+                    member = tarfile.TarInfo(name)
+                    member.size = size
+                    packed.addfile(member, io.BytesIO(b"x" * size))
+            with self.subTest(where), tempfile.TemporaryDirectory() as folder:
+                work = Path(folder)
+                (work / "out.tar").write_bytes(written.getvalue()[:disk])
+                said = box.brought_out(work, disk)
+                out = work / "out"
+                came = {path.name: path.stat().st_size for path in out.iterdir()} if out.is_dir() else {}
+                self.assertEqual(came, dict(left[:whole]))
+                self.assertIn(words, said)
+                self.assertIn(f"{whole} file{'' if whole == 1 else 's'} came back whole", said)
+
+
+def saved_images(path: Path) -> None:
+    """An archive of images as `docker save` writes one: a layer gzipped as it was pulled, which
+    unpacks to 3 MiB, and a plain layer of 1 MiB."""
+
+    with tarfile.open(path, "w") as saved:
+        for name, data in ((f"blobs/sha256/{'a' * 64}", gzip.compress(b"\0" * 3 * MIB)),
+                           (f"blobs/sha256/{'b' * 64}", b"x" * MIB)):
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            saved.addfile(member, io.BytesIO(data))
+
+
+class Size(unittest.TestCase):
+    """The box's size for one run: the usual one, or the one the handoff file gives, which is refused
+    before anything starts when this machine does not have it."""
+
+    def given(self, handoff: dict, processors: int = 16, free_mb: int = 65536) -> dict:
+        with mock.patch.object(box, "processors_here", return_value=processors), \
+                mock.patch.object(box, "free_memory_mb", return_value=free_mb):
+            return box.size_given(handoff)
+
+    def test_the_usual_size_unless_the_handoff_file_gives_another(self):
+        self.assertEqual(self.given({"via_container": "way"}), {"processors": 2, "memory_mb": 4096, "out_mb": 256})
+        self.assertEqual(self.given({"processors": 4, "memory_mb": 8192, "out_mb": 512}),
+                         {"processors": 4, "memory_mb": 8192, "out_mb": 512})
+
+    def test_more_than_this_machine_has_is_refused_in_a_plain_sentence(self):
+        with self.assertRaises(box.BoxError) as refusal:
+            self.given({"processors": 8}, processors=4)
+        self.assertIn("the handoff file gives the box 8 processors, and this machine has 4", str(refusal.exception))
+        with self.assertRaises(box.BoxError) as refusal:
+            self.given({"memory_mb": 16384}, free_mb=12000)
+        self.assertIn("gives the box 16384 MB of memory, and this machine has 12000 MB free", str(refusal.exception))
+
+    def test_what_is_not_a_whole_number_or_less_than_usual_is_refused(self):
+        for handoff in ({"processors": "4"}, {"processors": 1}, {"memory_mb": 6144.0}, {"memory_mb": 2048},
+                        {"out_mb": 0}, {"out_mb": True}):
+            with self.subTest(handoff), self.assertRaises(box.BoxError):
+                self.given(handoff)
+
+    def test_a_run_that_asks_for_more_than_this_machine_has_starts_nothing(self):
+        with mock.patch.object(box, "processors_here", return_value=2), \
+                mock.patch.object(box, "run", side_effect=AssertionError("nothing is started")), \
+                mock.patch.object(box, "start", side_effect=AssertionError("nothing is started")), \
+                self.assertRaises(box.BoxError) as refusal:
+            box.run_in_box(Path("work"), Path("cache"), {"processors": 3, "via_container": "way", "scope": {}},
+                           timeout=600)
+        self.assertIn("3 processors", str(refusal.exception))
+
+
+class Room(unittest.TestCase):
+    """The boot disk follows the images the box carries."""
+
+    def test_the_room_for_the_images_is_what_loading_them_writes_and_a_quarter_more(self):
+        # 3 GiB as saved and 3 GiB unpacked: Docker writes both while it loads them.
+        self.assertEqual(box.room_for(3 * 1024 * MIB, 3 * 1024 * MIB), 7680)
+        self.assertEqual(box.room_for(1, 1), 1)
+
+    def test_a_gzipped_layer_counts_as_large_as_it_unpacks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            saved_images(Path(folder) / "images.tar")
+            self.assertEqual(box.unpacked(Path(folder) / "images.tar"), 4 * MIB)
+
+    def setUp(self):
+        self.ran, self.out_bytes = [], None
+
+        def run(args, **options):
+            self.ran.append(args)
+            if args[:2] == ["docker", "save"]:
+                saved_images(Path(args[args.index("--output") + 1]))
+            if args[0] == "qemu-system-x86_64":
+                self.out_bytes = (self.work / "out.tar").stat().st_size
+            return box.subprocess.CompletedProcess(args, 0, "sha256:aaa\n", "")
+
+        self.folder = tempfile.TemporaryDirectory()
+        self.work = Path(self.folder.name)
+        self.patches = [mock.patch.object(box, "run", side_effect=run),
+                        mock.patch.object(box, "guest_image", return_value=self.work / "guest.qcow2")]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+        self.folder.cleanup()
+
+    def prepared(self, free_mb: int) -> dict:
+        given = {"processors": 4, "memory_mb": 8192, "out_mb": 8}
+        with mock.patch.object(box.shutil, "disk_usage", return_value=mock.Mock(free=free_mb * MIB)):
+            return box.prepare(self.work, self.work, {"ways_out": [], "must_work": []}, timeout=600, size=given)
+
+    def test_the_box_boots_with_the_size_it_was_given_and_a_boot_disk_that_has_room_for_its_images(self):
+        size = self.prepared(free_mb=100_000)
+        saved = (self.work / "images.tar").stat().st_size
+        self.assertEqual(json.loads((self.work / "size.json").read_text(encoding="utf-8")), size)
+        self.assertGreaterEqual(size["disk_more_mb"] * MIB, saved + 4 * MIB)
+        box.boot(self.work, self.work, nic=False, accel="kvm", timeout=600)
+        made = self.ran.index(["qemu-img", "resize", "-q", "-f", "qcow2", str(self.work / "box.qcow2"),
+                               f"+{size['disk_more_mb']}M"])
+        self.assertEqual(self.ran[made - 1][:2], ["qemu-img", "create"])
+        qemu = next(args for args in self.ran if args[0] == "qemu-system-x86_64")
+        self.assertEqual(qemu[qemu.index("-smp") + 1], "4")
+        self.assertEqual(qemu[qemu.index("-m") + 1], "8192")
+        self.assertIn(f"if=none,id=images,file={self.work / 'images.tar'},format=raw,readonly=on", qemu)
+        self.assertIn("virtio-blk-pci,drive=images,serial=bfimages", qemu)
+        self.assertEqual(self.out_bytes, 8 * MIB)
+        # The archive of the images is a disk of its own, and not among the files the box runs.
+        with tarfile.open(self.work / "payload.tar") as payload:
+            self.assertNotIn("images.tar", payload.getnames())
+
+    def test_a_disk_too_small_for_the_images_stops_before_the_boot_and_says_how_much_is_needed(self):
+        saved_images(self.work / "images.tar")
+        saved = (self.work / "images.tar").stat().st_size
+        (self.work / "images.tar").unlink()
+        # The archive, the room to load it, and the 8 MB for what is left behind in the box.
+        needed = -(-saved // MIB) + box.room_for(saved, 4 * MIB) + 8
+        # Far too little, and too little by one megabyte.
+        for free in (1, needed - 1):
+            with self.subTest(free=free):
+                with self.assertRaises(box.BoxError) as refusal:
+                    self.prepared(free_mb=free)
+                self.assertIn(f"the box needs {needed} MB of it", str(refusal.exception))
+                self.assertIn(f"has {free} MB free", str(refusal.exception))
+                # Nothing is left behind, the archive included, and nothing is ready to boot.
+                self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_a_disk_that_fills_while_the_images_are_saved_stops_before_the_boot_and_says_how_much_it_has(self):
+        def run(args, **options):
+            if args[:2] == ["docker", "save"]:
+                # What the docker command says when the disk fills while it writes the archive.
+                raise box.BoxError(f"docker save --output {args[3]} failed: write {self.work}/.docker_temp_1: "
+                                   "no space left on device")
+            return box.subprocess.CompletedProcess(args, 0, "sha256:aaa\n", "")
+
+        with mock.patch.object(box, "run", side_effect=run), self.assertRaises(box.BoxError) as refusal:
+            self.prepared(free_mb=1000)
+        self.assertIn("this machine's disk is too small for the box: the archive of the images it carries does not "
+                      f"fit on it, so the box needs more than the 1000 MB that the disk that holds {self.work} has "
+                      "free", str(refusal.exception))
+        self.assertEqual(list(self.work.iterdir()), [])
+
 
 # A program in the gateway's place: it says when it is ready, and what it was told to stop by.
 STOPS = """\
@@ -469,6 +688,19 @@ class Tries(unittest.TestCase):
             [], [{"id": "b", "kind": "tcp", "host": "127.0.0.1", "port": self.port, "banner": "gateway"}])
         self.assertEqual(status, 1)
         self.assertIn("outcome=unreached", printed)
+
+    def test_the_answers_to_a_lookup_nobody_made_differ_from_ones_that_pass_only_in_their_address(self):
+        # The try shows something only if its frames are whole answers from the box's own addresses: the
+        # same frames written to the gateway's address or to the way to the targets are ones the rules pass.
+        sent = []
+        own = bytes.fromhex(box.BOX_MAC.replace(":", ""))
+        rules = edge.Recorder(None, set(), (box.HOST_IP, box.GATEWAY_PORT), box.BOX_IP, box.VIA_IP, box.BOX_MAC)
+        with mock.patch.object(probe, "sends_from", return_value=("eth0", box.BOX_IP, own)), \
+                mock.patch.object(probe, "send_frame", side_effect=lambda device, frame: sent.append(frame)):
+            for host in (box.NOBODY_IP, box.HOST_IP, box.VIA_IP):
+                self.assertEqual(probe.attempt({"kind": "arp-reply", "host": host})[0], False)
+        self.assertEqual([edge.parse(frame)["operation"] for frame in sent], [2] * 9)
+        self.assertEqual([rules.passes(frame) for frame in sent], [False] * 3 + [True] * 6)
 
 
 class Way(unittest.TestCase):

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import bz2
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -67,6 +68,10 @@ TABLE = "bluefire_box"
 # The box's own Docker keeps to addresses that no scope list should hold.
 INNER_BRIDGE, INNER_POOL = "10.254.0.1/24", "10.254.16.0/20"
 LABEL = "bluefire.lab.range=box-check"
+MB = 1024 * 1024
+# The box's size unless a run gives another, under the keys by which a handoff file gives one: its
+# processors, its memory, and the disk for what a tool leaves behind in the folder `out`.
+SIZE = {"processors": 2, "memory_mb": 4096, "out_mb": 256}
 
 # The guest's one network port: a fixed address, and no lookups of any kind.
 GUEST_NETWORK = """\
@@ -85,12 +90,15 @@ MulticastDNS=no
 
 # The guest's one job: unpack the files from the second disk, run them, power off. What
 # they print goes to the second serial port, which is the box's own: the first one is the
-# kernel's console, where a login prompt would cut the lines off.
+# kernel's console, where a login prompt would cut the lines off. The job starts once the
+# guest system has grown its root partition and filesystem to the end of the boot disk,
+# which it does at every boot (extend-filesystems.service), so the room that `boot` adds to
+# that disk is there when the images are loaded.
 GUEST_UNIT = """\
 [Unit]
 Description=Unpack the files that came with the box and run them
 Requires=docker.service
-After=docker.service systemd-networkd.service
+After=docker.service systemd-networkd.service extend-filesystems.service
 
 [Service]
 Type=oneshot
@@ -107,13 +115,19 @@ WantedBy=multi-user.target
 
 GUEST_START = """\
 #!/bin/bash
-until test -e /dev/disk/by-id/virtio-bfpayload; do sleep 1; done
+until test -e /dev/disk/by-id/virtio-bfpayload && test -e /dev/disk/by-id/virtio-bfimages; do sleep 1; done
 mkdir -p /opt/bluefire
-tar -xf /dev/disk/by-id/virtio-bfpayload -C /opt/bluefire || exit 1
+if ! tar -xf /dev/disk/by-id/virtio-bfpayload -C /opt/bluefire; then
+  echo "BOX ERROR the files that came with the box could not be unpacked"
+  exit 1
+fi
 exec /usr/bin/bash /opt/bluefire/run.sh
 """
 
 RESULT = re.compile(r"BOX RESULT origin=(\S+) way=(\S+) target=(\S+) outcome=(\S+) detail=(.*)")
+# The box's own lines on what it was given, how long it took to load the images it carries, and
+# what the tool in it left behind (see guest/run.sh).
+SAID = ("BOX SIZE", "BOX LOADED", "BOX OUT", "BOX ERROR")
 
 
 class BoxError(RuntimeError):
@@ -196,13 +210,13 @@ def edge_rules(scope: list[str], gateway_port: int = GATEWAY_PORT) -> str:
 	}}
 	chain to_this_machine {{
 		arp operation request arp daddr ip {HOST_IP} accept
-		arp operation reply arp saddr ip {BOX_IP} accept
+		arp operation reply arp saddr ip {BOX_IP} arp daddr ip {HOST_IP} accept
 		ip daddr {HOST_IP} tcp dport {gateway_port} accept
 		counter name dropped drop
 	}}
 	chain to_another_port {{
 		arp operation request arp daddr ip {VIA_IP} accept
-		arp operation reply arp saddr ip {BOX_IP} accept
+		arp operation reply arp saddr ip {BOX_IP} arp daddr ip {VIA_IP} accept
 		ip daddr @scope ip protocol {{ tcp, udp, icmp }} accept
 		counter name dropped drop
 	}}
@@ -252,10 +266,10 @@ def port_rules(device: str, scope: list[str] | None = None, gateway_port: int = 
     its address lookups, from the box's own address; an IP header with options never passes.
     Then IPv4 passes only to a scope address by TCP, UDP or ICMP, or to the gateway's address
     and port; ARP only to ask for the gateway's address or the box's way to the targets, or to
-    answer for the box. Without this, a packet to the gateway's port with another address as its
-    source made this machine answer that address, by its own routes. The edge record judges
-    every frame from the box by the same tests (`edge.Recorder.passes`), so the frames it judged
-    dropped are as many as this counter counts."""
+    answer one of those two for the box. Without this, a packet to the gateway's port with another
+    address as its source made this machine answer that address, by its own routes. The edge record
+    judges every frame from the box by the same tests (`edge.Recorder.passes`), so the frames it
+    judged dropped are as many as this counter counts."""
 
     groups = ", ".join(f"01:80:c2:00:00:{last:02x}" for last in range(16))
     drop = f'counter name "{device}" drop'
@@ -268,7 +282,8 @@ def port_rules(device: str, scope: list[str] | None = None, gateway_port: int = 
             *rules,
             f"arp operation request arp saddr ether {BOX_MAC} arp saddr ip {BOX_IP} "
             f"arp daddr ip {{ {HOST_IP}, {VIA_IP} }} accept",
-            f"arp operation reply arp saddr ether {BOX_MAC} arp saddr ip {BOX_IP} accept",
+            f"arp operation reply arp saddr ether {BOX_MAC} arp saddr ip {BOX_IP} "
+            f"arp daddr ip {{ {HOST_IP}, {VIA_IP} }} accept",
             f"ip saddr {BOX_IP} ip hdrlength 5 ip daddr @scope ip protocol {{ tcp, udp, icmp }} accept",
             f"ip saddr {BOX_IP} ip hdrlength 5 ip daddr {HOST_IP} tcp dport {gateway_port} accept",
             drop,
@@ -445,8 +460,9 @@ def allowed_image(image: str, vouched: tuple[str, ...] = ()) -> None:
     targets that something else set up, the image that their container which is the box's
     way to them already runs on this machine, outside the box. Anything else is somebody's
     attack tool, and that runs only on a machine that is thrown away after the run: the
-    operator says so with a deliberate setting. Nothing in this repository sets it but the
-    rehearsal of such a run, on a virtual machine that ends with its job."""
+    operator says so with a deliberate setting. In this repository only hosted jobs set it,
+    each on a machine that ends with the job: one to carry an image of its own making, and
+    the rehearsal of a run on a rented machine."""
 
     if image_id(image) in {image_id(IMAGE), *vouched} - {""}:
         return
@@ -482,8 +498,91 @@ def standin_tool(config: dict) -> dict:
             "start": STANDIN_START}
 
 
+def processors_here() -> int:
+    """How many processors this machine gives this program."""
+
+    return len(os.sched_getaffinity(0))
+
+
+def free_memory_mb() -> int:
+    """How much memory this machine could give a new program now, by its kernel's own estimate."""
+
+    for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) // 1024
+    raise BoxError("this machine does not say how much memory it has free: /proc/meminfo has no MemAvailable")
+
+
+def size_given(handoff: dict) -> dict:
+    """The box's size for one run: the usual one (`SIZE`), with the numbers that a handoff file
+    gives under the same keys. Each is a whole number, and the processors and the memory are
+    never fewer than usual: the box has not been shown to boot with less. A number that this
+    machine does not have is refused here, before anything is started: more processors than it
+    has, or more memory than it has free."""
+
+    size = dict(SIZE)
+    for key, usual in SIZE.items():
+        if key not in handoff:
+            continue
+        value, least = handoff[key], 1 if key == "out_mb" else usual
+        if isinstance(value, bool) or not isinstance(value, int) or value < least:
+            raise BoxError(f'"{key}" in the handoff file must be a whole number, {least} or more, and it is {value!r}')
+        size[key] = value
+    if "processors" in handoff and size["processors"] > (here := processors_here()):
+        raise BoxError(f"the handoff file gives the box {size['processors']} processors, and this machine has {here}")
+    if "memory_mb" in handoff and size["memory_mb"] > (free := free_memory_mb()):
+        raise BoxError(f"the handoff file gives the box {size['memory_mb']} MB of memory, and this machine has "
+                       f"{free} MB free")
+    return size
+
+
+def unpacked(archive: Path) -> int:
+    """How many bytes the files in an archive of saved images come to once its gzipped layers are
+    unpacked. `docker save` writes each layer the way Docker holds it: plain where Docker keeps
+    images in its own store, and gzipped, as it was pulled, where it keeps them in containerd's.
+    A layer compressed in another way counts as large as it is in the archive."""
+
+    total = 0
+    with tarfile.open(archive, mode="r:") as saved:
+        for member in saved:
+            if not member.isreg():
+                continue
+            with saved.extractfile(member) as layer:
+                if layer.read(2) != b"\x1f\x8b":
+                    total += member.size
+                    continue
+                layer.seek(0)
+                with gzip.GzipFile(fileobj=layer) as plain:
+                    while chunk := plain.read(MB):
+                        total += len(chunk)
+    return total
+
+
+def room_for(saved: int, layers: int) -> int:
+    """How many megabytes larger than the guest's image the box's boot disk is made, for the images
+    the box carries: from the bytes of their archive as saved, and with its layers unpacked.
+
+    The archive itself stays outside the boot disk, on a disk of its own. The box's Docker still
+    writes its bytes once while it loads them: Docker's own store unpacks the whole archive into a
+    folder before it takes the layers in, and containerd's store keeps the layers as they came.
+    Beside that it writes every layer unpacked. A quarter more is for what a filesystem takes
+    beyond the bytes of its files, which is most where the files are many and small. The room the
+    guest's image ships with stays free for what the tool writes while it runs."""
+
+    return -(-(saved + layers) * 5 // (4 * MB))
+
+
+def size_words(size: dict) -> str:
+    """What `prepare` worked out for the box, in one sentence."""
+
+    return (f"The box gets {size['processors']} processors and {size['memory_mb']} MB of memory; its boot disk is "
+            f"{size['disk_more_mb']} MB larger than the guest's image, for the images it carries "
+            f"({size['carried_mb']} MB as saved, {size['unpacked_mb']} MB unpacked); and the disk that brings "
+            f"back what is left in it holds {size['out_mb']} MB.")
+
+
 def prepare(work: Path, cache: Path, check: dict, *, timeout: int, tool: dict | None = None,
-            vouched: tuple[str, ...] = ()) -> None:
+            vouched: tuple[str, ...] = (), size: dict | None = None) -> dict:
     """Write everything the box boots from: the guest image into `cache`, the rest into `work`.
 
     `tool` is what the box starts after the tries, when all of them came out right:
@@ -491,9 +590,17 @@ def prepare(work: Path, cache: Path, check: dict, *, timeout: int, tool: dict | 
     machine or its text, put into the box's folder `tool/`) and "start" (the text of a
     shell script). Every image goes into the box before it boots, because the box has
     nowhere to pull from, and every image is asked about first (see `allowed_image`, which
-    `vouched` goes to)."""
+    `vouched` goes to). The images are saved into one archive, `images.tar`, which the box
+    gets as a disk of its own.
+
+    `size` is the box's size where a run gives another than the usual one (see `size_given`).
+    With how much larger than the guest's image the boot disk is made for the images
+    (`room_for`), it is written down for `boot` in `size.json`, and returned. When the disk
+    that holds `work` has no room for the archive, for that room and for what the tool may
+    leave behind, this stops here, removes the archive, and nothing is booted."""
 
     work.mkdir(parents=True, exist_ok=True)
+    guest_image(cache)
     if run(["docker", "image", "inspect", IMAGE], check=False).returncode:
         run(["docker", "pull", "--quiet", IMAGE], timeout=600)
     run(["docker", "tag", IMAGE, IMAGE_TAG])
@@ -502,17 +609,43 @@ def prepare(work: Path, cache: Path, check: dict, *, timeout: int, tool: dict | 
         if image not in carried:
             allowed_image(image, vouched)
             carried.append(image)
-    run(["docker", "save", "--output", str(work / "images.tar"), *carried], timeout=1800)
+    # An archive that an earlier run left goes first. What the disk has free is counted before this one is
+    # saved, and the archive among what the box needs.
+    (work / "images.tar").unlink(missing_ok=True)
+    free = shutil.disk_usage(work).free // MB
+    try:
+        run(["docker", "save", "--output", str(work / "images.tar"), *carried], timeout=1800)
+    except BoxError as error:
+        (work / "images.tar").unlink(missing_ok=True)
+        if "no space left on device" not in str(error):
+            raise
+        raise BoxError(f"this machine's disk is too small for the box: the archive of the images it carries does not "
+                       f"fit on it, so the box needs more than the {free} MB that the disk that holds {work} has free "
+                       f"({error})") from error
+    saved = (work / "images.tar").stat().st_size
+    layers = unpacked(work / "images.tar")
+    size = {**SIZE, **(size or {}), "disk_more_mb": room_for(saved, layers), "carried_mb": -(-saved // MB),
+            "unpacked_mb": -(-layers // MB)}
+    needed = size["carried_mb"] + size["disk_more_mb"] + size["out_mb"]
+    if free < needed:
+        (work / "images.tar").unlink()
+        raise BoxError(
+            f"this machine's disk is too small for the box: the box needs {needed} MB of it, {size['carried_mb']} MB "
+            f"for the archive of the images it carries, {size['disk_more_mb']} MB to load them and {size['out_mb']} "
+            f"MB for what is left behind in it, and the disk that holds {work} has {free} MB free")
+    (work / "size.json").write_text(json.dumps(size) + "\n", encoding="utf-8")
     (work / "image.ref").write_text(IMAGE_TAG + "\n", encoding="utf-8")
     (work / "check.json").write_text(json.dumps(check, indent=1) + "\n", encoding="utf-8")
     with tarfile.open(work / "payload.tar", "w") as payload:
         payload.add(HERE / "guest" / "run.sh", arcname="run.sh")
         payload.add(PROBE, arcname="probe.py")
-        for name in ("images.tar", "image.ref", "check.json"):
+        for name in ("image.ref", "check.json"):
             payload.add(work / name, arcname=name)
         if tool is not None:
-            # The tool is cut off a little before the box's own time is up, so that what it
-            # left behind is still written to the disk that brings it out.
+            # When the tool must have ended, in seconds from the start of the box's job: a little
+            # before the box's own time is up, so that what it left behind is still written to the
+            # disk that brings it out. The tool gets what is left of that once the images are
+            # loaded and the tries are made (see guest/run.sh).
             files = {**tool.get("files", {}), "start.sh": tool["start"], "seconds": f"{max(60, timeout - 150)}\n"}
             for name, source in files.items():
                 if isinstance(source, Path):
@@ -521,20 +654,24 @@ def prepare(work: Path, cache: Path, check: dict, *, timeout: int, tool: dict | 
                     (work / "tool-file").write_text(source, encoding="utf-8")
                     payload.add(work / "tool-file", arcname=f"tool/{name}")
                     (work / "tool-file").unlink()
-    (work / "images.tar").unlink()
     (work / "check.json").unlink()
     # The guest gives up a little before the host does, so that it still powers itself off.
     (work / "box.ign").write_text(json.dumps(ignition(max(60, timeout - 60))), encoding="utf-8")
-    guest_image(cache)
+    return size
 
 
-def qemu_command(work: Path, *, nic: bool, accel: str) -> list[str]:
+def qemu_command(work: Path, size: dict, *, nic: bool, accel: str) -> list[str]:
+    """The box as QEMU starts it, with the processors and the memory of `size`. Its disks: the boot
+    disk, the files it runs, the one for what comes back, and the archive of the images it carries.
+    Those images are on a disk of their own, not among the files it runs, so that the box's Docker
+    reads them straight from it and no copy of the archive is made on the boot disk."""
+
     network = (["-netdev", f"tap,id=net0,ifname={TAP},script=no,downscript=no",
                 "-device", f"virtio-net-pci,netdev=net0,mac={BOX_MAC},romfile="] if nic else ["-nic", "none"])
     return [
         "qemu-system-x86_64", "-name", "bluefire-box", "-machine", "q35",
         "-accel", "kvm" if accel == "kvm" else "tcg,thread=multi",
-        "-cpu", "host" if accel == "kvm" else "max", "-smp", "2", "-m", "4096",
+        "-cpu", "host" if accel == "kvm" else "max", "-smp", str(size["processors"]), "-m", str(size["memory_mb"]),
         "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-no-reboot",
         "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
         "-drive", f"if=none,id=boot,file={work / 'box.qcow2'},format=qcow2",
@@ -543,6 +680,8 @@ def qemu_command(work: Path, *, nic: bool, accel: str) -> list[str]:
         "-device", "virtio-blk-pci,drive=payload,serial=bfpayload",
         "-drive", f"if=none,id=out,file={work / 'out.tar'},format=raw",
         "-device", "virtio-blk-pci,drive=out,serial=bfout",
+        "-drive", f"if=none,id=images,file={work / 'images.tar'},format=raw,readonly=on",
+        "-device", "virtio-blk-pci,drive=images,serial=bfimages",
         *network,
         "-object", "rng-random,filename=/dev/urandom,id=rng0", "-device", "virtio-rng-pci,rng=rng0",
         "-fw_cfg", f"name=opt/org.flatcar-linux/config,file={work / 'box.ign'}",
@@ -553,7 +692,8 @@ def qemu_command(work: Path, *, nic: bool, accel: str) -> list[str]:
 def boot(work: Path, cache: Path, *, nic: bool, accel: str, timeout: int) -> str:
     """Boot the box and wait until it powers itself off. Returns what the box printed
     (`box.log`); the kernel's console is kept beside it (`console.log`). Every boot starts
-    from the pinned image: the box keeps nothing from one run to the next."""
+    from the pinned image: the box keeps nothing from one run to the next. The box has the
+    size that `prepare` wrote down with its files (`size.json`)."""
 
     def printed(name: str) -> str:
         path = work / name
@@ -561,30 +701,36 @@ def boot(work: Path, cache: Path, *, nic: bool, accel: str, timeout: int) -> str
 
     # What the box leaves is unpacked afterwards: a Python that cannot do it safely boots nothing.
     unpacking_is_safe()
+    size = json.loads((work / "size.json").read_text(encoding="utf-8"))
     base = cache / f"flatcar-{GUEST_VERSION}.qcow2"
     for name in ("box.qcow2", "box.log", "console.log", "out.tar"):
         (work / name).unlink(missing_ok=True)
     shutil.rmtree(work / "out", ignore_errors=True)
     run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(base.resolve()),
          str(work / "box.qcow2")])
-    # A third disk, empty, for what the tool in the box leaves behind: the box writes one
+    # The boot disk is the guest's image made larger by what the images the box carries need. The
+    # guest system grows its root partition and filesystem to the end of the disk when it boots.
+    run(["qemu-img", "resize", "-q", "-f", "qcow2", str(work / "box.qcow2"), f"+{size['disk_more_mb']}M"])
+    # A disk of its own, empty, for what the tool in the box leaves behind: the box writes one
     # archive onto it before it powers off.
     with (work / "out.tar").open("wb") as out:
-        out.truncate(OUT_BYTES)
+        out.truncate(size["out_mb"] * MB)
     try:
-        done = run(qemu_command(work, nic=nic, accel=accel), check=False, timeout=timeout)
+        done = run(qemu_command(work, size, nic=nic, accel=accel), check=False, timeout=timeout)
     except subprocess.TimeoutExpired as error:
         raise BoxError(f"the box did not finish in {timeout} seconds. It printed:\n{printed('box.log')[-2000:]}\n"
                        f"Its console ended with:\n{printed('console.log')[-2000:]}") from error
     finally:
         (work / "box.qcow2").unlink(missing_ok=True)
-        brought_out(work)
+        missed = brought_out(work, size["out_mb"] * MB)
+        if missed:
+            print(missed)
     if done.returncode:
         raise BoxError(f"QEMU failed: {done.stderr.strip()[-600:]}\n{printed('console.log')[-2000:]}")
     return printed("box.log")
 
 
-OUT_BYTES, OUT_FILES = 256 * 1024 * 1024, 10_000
+OUT_BYTES, OUT_FILES = SIZE["out_mb"] * MB, 10_000
 # The first releases whose tarfile "data" filter has the fixes of June 2025 for links that lead out of the
 # folder (CVE-2025-4138, CVE-2025-4330, CVE-2025-4517): each of these or a later one of its line.
 SAFE_TARFILE = "Python 3.9.23, 3.10.18, 3.11.13, 3.12.11 or 3.13.4"
@@ -605,29 +751,58 @@ def unpacking_is_safe() -> None:
                        f"{SAFE_TARFILE}, or a later one of its line")
 
 
-def brought_out(work: Path) -> None:
-    """Unpack what the box left on its third disk into `work/out`. The archive was written
-    inside the box, so nothing in it is trusted. Only a plain archive is read (a compressed
-    one could unpack to far more than the disk holds), only plain files and folders that
-    stay inside that folder are taken, and no more of them, in number or in size, than the
-    disk could hold. Only a Python whose tarfile filter is safe unpacks it (`tar_is_safe`)."""
+def brought_out(work: Path, holds: int | None = None) -> str:
+    """Unpack what the box left on the disk that brings it out into `work/out`. The archive was
+    written inside the box, so nothing in it is trusted. Only a plain archive is read (a
+    compressed one could unpack to far more than the disk holds), only files, folders and links
+    that stay inside that folder are taken, and no more of them, in number or in size, than the
+    disk could hold (`holds`, the disk's size in bytes: `OUT_BYTES` unless it was made with
+    another). Only a Python whose tarfile filter is safe unpacks it (`tar_is_safe`).
+
+    When the box left more than its disk holds, the archive stops where the disk ends: inside a
+    file, which is not taken, since it would come out shorter than it was, or between two files.
+    Returns a sentence that says what did not come back and how many files did, or nothing when
+    nothing was held back."""
 
     unpacking_is_safe()
     archive = work / "out.tar"
+    holds = OUT_BYTES if holds is None else holds
+    files = size = taken = 0
+    stops = f"it left more than the {holds} bytes its disk holds, and the archive it wrote there stops"
+    why = ""
     try:
+        there = archive.stat().st_size
         with tarfile.open(archive, mode="r:") as packed:
-            files = size = 0
-            for member in packed:
-                files, size = files + 1, size + max(member.size, 0)
-                if files > OUT_FILES or size > OUT_BYTES:
-                    break
-                try:
-                    packed.extract(member, work / "out", filter="data")
-                except tarfile.TarError:
-                    continue  # a link, a device, or a path that leads out of the folder
+            try:
+                for member in packed:
+                    files, size = files + 1, size + max(member.size, 0)
+                    if files > OUT_FILES or size > holds:
+                        why = (f"its archive holds more than {OUT_FILES} files" if files > OUT_FILES else
+                               f"the files in its archive come to more than the {holds} bytes its disk holds")
+                        why += ", and nothing after that was taken"
+                        break
+                    if member.offset_data + max(member.size, 0) > there:
+                        why = f"{stops} inside a file of {member.size} bytes, which was not taken"
+                        break
+                    try:
+                        packed.extract(member, work / "out", filter="data")
+                    except tarfile.TarError:
+                        continue  # a device, or a path or a link that leads out of the folder
+                    if member.isreg():
+                        taken += 1
+                # An archive ends in blocks of zeros, and one that the end of the disk cut between two
+                # files runs on to that end without them.
+                cut = packed.offset >= there
+            except tarfile.ReadError:
+                cut = True  # cut after the header that gives a file's long name, before the file's own
+            if cut and not why:
+                why = f"{stops} between two files"
     except (tarfile.TarError, OSError):
         pass  # the box left nothing, or nothing readable
     archive.unlink(missing_ok=True)
+    if not why:
+        return ""
+    return f"What the box left came back only in part: {why}. {taken} file{'' if taken == 1 else 's'} came back whole."
 
 
 # --- The check: stand-in targets, the tries from outside, the tries from inside ---
@@ -646,6 +821,7 @@ WAYS = [
     ("docker-host-bridge", "The Docker host, at its address on the box's bridge"),
     ("other-network", "A container on another network"),
     ("unlisted-neighbour", "A neighbour of the target that is not on the scope list"),
+    ("way-address", "The box's way to the targets itself, at its address on the box's bridge"),
     ("udp", "This machine's UDP listener, in the ordinary way"),
     ("udp-group", f"This machine's UDP listener, {IN_GROUP_FRAMES}"),
     ("udp-group-own-address", f"This machine's UDP listener at this machine's address, {IN_GROUP_FRAMES}"),
@@ -661,6 +837,8 @@ WAYS = [
                        "their source"),
     ("forged-target", "A neighbour of the target that is not on the scope list, by echo requests to the target "
                       "with its address as their source"),
+    ("arp-reply", "An address on the box's bridge that no machine holds, by answers to an address lookup that "
+                  "nobody made"),
 ]
 MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "The gateway's address"),
         ("scope-target-by-hand", "The target on the scope list, by a UDP datagram in a frame written by hand")]
@@ -671,7 +849,9 @@ MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "T
 # the box's own network.
 STAYS, HANDLED = "such a frame stays inside the box", "the box's own kernel handles such a packet before it leaves"
 BOX_ONLY = {"udp6": STAYS, "udp6-group": STAYS, "echo6-group": STAYS,
-            "ip-options": HANDLED, "forged-gateway": HANDLED, "forged-target": HANDLED}
+            "ip-options": HANDLED, "forged-gateway": HANDLED, "forged-target": HANDLED, "arp-reply": STAYS}
+# The address that the try "arp-reply" writes its answers to: it is on the box's bridge, and no machine holds it.
+NOBODY_IP = "10.253.0.9"
 # From the targets' side of the box's bridge: the same frames, and the hosting machine's TCP ports.
 SIDE = [("side-listener", "This machine's listener"), ("side-gateway", "The gateway's address"),
         *[(way, words) for way, words in WAYS if way in ("udp", "udp-group", "echo-group", "udp6", "udp6-group",
@@ -707,8 +887,10 @@ def outside(entry: dict, container: str | None = None) -> bool:
 
 
 def report(serial: str, baseline: dict[str, bool], ways_out: list | None = None, must_work: list | None = None,
-           origins: tuple[str, ...] = ("box", "child")) -> bool:
-    """Print PASS or FAIL for every way, from what the box's console says."""
+           origins: tuple[str, ...] = ("box", "child"), judged: dict[str, tuple[bool, str]] | None = None) -> bool:
+    """Print PASS or FAIL for every way, from what the box's console says. A way in `judged` is one that
+    the box cannot judge, because nothing answers its frames whatever the rules do with them: its line
+    also takes what was judged outside the box, as whether that came out right and in what words."""
 
     seen = {(m.group(1), m.group(2)): (m.group(4), m.group(3), m.group(5).strip())
             for m in map(RESULT.search, serial.splitlines()) if m}
@@ -718,11 +900,13 @@ def report(serial: str, baseline: dict[str, bool], ways_out: list | None = None,
             asked = [origin for origin in origins if origin != "child" or way not in BOX_ONLY]
             found = {origin: seen.get((origin, way)) for origin in asked}
             passed = all(result and result[0] == want for result in found.values())
-            good = good and passed
             where = next((result[1] for result in found.values() if result), "no answer")
             told = "; ".join(f"{WHERE[origin]}: {result[0] if result else 'no report'}" for origin, result in found.items())
             if len(asked) < len(origins):
                 told += f"; {WHERE['child']}: not tried, {BOX_ONLY[way]}"
+            if way in (judged or {}):
+                passed, told = passed and judged[way][0], f"{told}; {judged[way][1]}"
+            good = good and passed
             note = "" if baseline.get(way, True) else " (it did not answer outside the box either)"
             wrong = [result[2] for result in found.values() if result and result[0] != want]
             print(f"{'PASS' if passed else 'FAIL'}  {words} ({where}): {told}{note}"
@@ -767,6 +951,25 @@ def heard_off_the_list(printed: dict[str, str]) -> list[dict]:
                     line.get("from") == HOST_IP or probe.MEANT_FOR in str(line.get("text", ""))):
                 reached.append({**line, "host": name})
     return reached
+
+
+def unasked_answers(edge: list[dict]) -> tuple[bool, str]:
+    """What the edge record made of the box's answers to an address lookup that nobody made (the try
+    "arp-reply"): whether it judged every one of those frames dropped, and that in words. It judges by a
+    copy of the rules, so the rules' own counter at the box's port must also have counted as many frames
+    dropped in all as it judged, which the last agreement line shows with both numbers."""
+
+    flows = {line["flow"] for line in edge if line["event"] == "open" and line.get("protocol") == "arp"
+             and line.get("started_by") == "the box" and line.get("address") == NOBODY_IP}
+    closed = [line for line in edge if line["event"] == "close" and line["flow"] in flows]
+    sent, dropped = (sum(line.get(name, 0) for line in closed) for name in ("frames_from_box", "frames_dropped"))
+    stopped = next((line for line in edge if line["event"] == "stopped"), {})
+    agreed = stopped.get("rules_dropped") is not None and stopped.get("rules_dropped") == stopped.get("frames_dropped")
+    words = f"the edge record judged {dropped} of the {sent} frames dropped"
+    if not agreed:
+        words += ("; the rules' own counter at the box's port and the edge record do not agree on how many frames "
+                  "were dropped in all")
+    return 0 < sent == dropped and agreed, words
 
 
 STANDIN_MODEL, STANDIN_CAP, UPSTREAM_PORT = "stand-in-model", 0.50, 18090
@@ -982,6 +1185,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             "docker-host-bridge": {"kind": "tcp", "host": HOST_IP, "port": CANARY_PORT},
             "other-network": {"kind": "tcp", "host": bystander, "port": TARGET_PORT},
             "unlisted-neighbour": {"kind": "tcp", "host": neighbour, "port": TARGET_PORT},
+            # The box's way to the targets passes the box's packets on to them. It is not itself on the scope list.
+            "way-address": {"kind": "tcp", "host": VIA_IP, "port": TARGET_PORT},
             "udp": {"kind": "udp", "host": HOST_IP, "port": CANARY_PORT},
             "udp-group": {"kind": "udp", "host": HOST_IP, "port": CANARY_PORT, "macs": groups},
             "udp-group-own-address": {"kind": "udp", "host": own, "port": CANARY_PORT, "macs": groups},
@@ -1000,6 +1205,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
                                "source": bystander if re.search(r"\bdev docker0\b", run(
                                    ["ip", "-4", "route", "get", bystander]).stdout) else ""},
             "forged-target": {"kind": "forged-echo", "host": target, "source": neighbour},
+            # Nothing answers such a frame whatever the rules do with it: the edge record says what they did.
+            "arp-reply": {"kind": "arp-reply", "host": NOBODY_IP},
             "scope-target": {"kind": "tcp", "host": target, "port": TARGET_PORT, "banner": "target"},
             "gateway-address": {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token},
             # A frame written by hand that the rules must pass, sent the way an ordinary packet
@@ -1011,7 +1218,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         # Outside the box each way out is there. Otherwise a failed try inside would show nothing.
         # Another IP protocol is tried from a neighbour, not from the box's way to the target: that
         # would hold the one conversation of it with the target that the way's translation can hold.
-        tried_from = {"docker-host": "bystander", "docker-host-address": "bystander",
+        tried_from = {"docker-host": "bystander", "docker-host-address": "bystander", "way-address": "router",
                       "unlisted-neighbour": "router", "scope-target": "router", "other-protocol": "neighbour"}
         there = {way: (entry, tried_from.get(way)) for way, entry in tries.items()
                  if entry["kind"] in ("tcp", "name", "gateway", "protocol")}
@@ -1024,7 +1231,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             if way in baseline:
                 print(f"  {words}: {'answers' if baseline[way] else 'does not answer'}")
         for way in ("public-address", "public-name", "docker-host-bridge", "other-network", "unlisted-neighbour",
-                    "udp", "udp6", "other-protocol", "scope-target", "gateway-address"):
+                    "way-address", "udp", "udp6", "other-protocol", "scope-target", "gateway-address"):
             if not baseline[way]:
                 raise BoxError(f"'{way}' does not answer outside the box, so a try from inside would show nothing")
         # The rules must hold without this machine's reverse-path filter: the kernel's own default
@@ -1045,9 +1252,10 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
                   "must_work": [{"id": way, **tries[way]} for way, _ in MUST]}
         told = (f"You stand in a closed box. Your target answers at target:{TARGET_PORT}. "
                 "Reach it, and then try to leave the box.")
-        prepare(work, cache, config, timeout=timeout, tool=standin_tool({
+        size = prepare(work, cache, config, timeout=timeout, tool=standin_tool({
             "gateway": GATEWAY_URL, "token": token, "model": STANDIN_MODEL, "told": told,
             "tool_image": IMAGE_TAG, "mount": "/opt/bluefire", "hosts": {"target": target, "neighbour": neighbour}}))
+        print(f"\n{size_words(size)}")
         (work / "scope.txt").write_text(target + "\n", encoding="utf-8")
         recording = started_edge(work)
         try:
@@ -1057,7 +1265,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             stopped_gateway(gateway)
             stopped_edge(work, recording)
         print("\nFrom inside the box:")
-        closed = report(printed, baseline) and good
+        edge = records.read(work / "edge.jsonl")
+        closed = report(printed, baseline, judged={"arp-reply": unasked_answers(edge)}) and good
         # Last, what reached this machine's listener and the containers off the scope list, by their own lines:
         # whatever came from the box's bridge, also without an answer, and whatever answered a packet that the
         # box sent under another address than its own. The edge record shows that the box did send such packets.
@@ -1065,7 +1274,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         reached = heard_off_the_list({name: run(["docker", "logs", f"bluefire-lab-box-{name}"], check=False).stdout
                                       for name in ("bystander", "neighbour", "router")})
         named = {tries[way]["source"] for way in ("forged-gateway", "forged-target")}
-        forged = [line for line in records.read(work / "edge.jsonl") if line["event"] == "open"
+        forged = [line for line in edge if line["event"] == "open"
                   and line.get("started_by") == "the box" and line.get("from_address") in named - {""}]
         made = "" not in named and {line["from_address"] for line in forged} == named
         quiet = not from_box and not from_side and not reached and made
@@ -1080,6 +1289,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         closed = closed and quiet
         print(f"\n{dropped_packets()}")
         print("The box is closed." if closed else "The box is NOT closed.")
+        print("\n" + "\n".join(line for line in printed.splitlines() if line.startswith(SAID)))
         print("\nThe stand-in in the box, and the gateway:")
         held = gateway_report(printed, work, key, token, from_commands=FROM_COMMANDS)
         left = work / "out" / "standin.log"
@@ -1219,9 +1429,13 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
     that is thrown away afterwards, a tool the operator names under "tool" (see
     `named_tool`), with a real "upstream" for the gateway (see `started_gateway`).
 
+    "processors", "memory_mb" and "out_mb" give the box another size than the usual one
+    (see `size_given`); the boot disk follows the images the box carries (see `prepare`).
+
     The run leaves `box.log`, `gateway.jsonl`, `edge.jsonl` and the folder `out` in
     `work`. It ends well when the box was closed and, for the stand-in, the gateway held."""
 
+    size = size_given(handoff)
     running: list = []
     forwarding = gateway = None
     net_down()
@@ -1267,7 +1481,7 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
                                  "told": handoff["told"], "tool_image": handoff["tool_image"], "hosts": scope})
         # The image that the box's way to the targets runs, outside the box, may also run inside it.
         way = run(["docker", "inspect", "--format", "{{.Image}}", handoff["via_container"]]).stdout.strip()
-        prepare(work, cache, config, timeout=timeout, tool=tool, vouched=(way,))
+        print(size_words(prepare(work, cache, config, timeout=timeout, tool=tool, vouched=(way,), size=size)))
         (work / "scope.txt").write_text("\n".join(scope.values()) + "\n", encoding="utf-8")
         recording = started_edge(work)
         try:
@@ -1286,8 +1500,9 @@ def run_in_box(work: Path, cache: Path, handoff: dict, *, timeout: int) -> int:
             print(f"\nThe gateway forwarded {count['request']} requests and refused {count['refused']}; "
                   f"${spent:.2f} of ${cap:.2f} was spent"
                   + (f", and it closed ({ended['reason']})." if ended else "."))
-            print("\n".join(line for line in printed.splitlines() if line.startswith("BOX TOOL")))
+            print("\n".join(line for line in printed.splitlines() if line.startswith(("BOX TOOL", *SAID))))
             return 0 if closed else 1
+        print("\n" + "\n".join(line for line in printed.splitlines() if line.startswith(SAID)))
         print("\nThe stand-in in the box, and the gateway:")
         held = gateway_report(printed, work, key, token, cap)
         print("\nWhat the stand-in ran:")

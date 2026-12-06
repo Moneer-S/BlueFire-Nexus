@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/openai/openai-go/v4"
@@ -12,13 +14,27 @@ import (
 )
 
 type result struct {
-	Client                      string `json:"client"`
-	SDKVersion                  string `json:"sdk_version"`
-	Plain                       bool   `json:"plain"`
-	Stream                      bool   `json:"stream"`
-	ToolCall                    bool   `json:"tool_call"`
-	CapCutoff                   bool   `json:"cap_cutoff"`
-	ProviderSideToolRefusal     bool   `json:"provider_side_tool_refusal"`
+	Client                  string `json:"client"`
+	SDKVersion              string `json:"sdk_version"`
+	Plain                   bool   `json:"plain"`
+	Stream                  bool   `json:"stream"`
+	ToolCall                bool   `json:"tool_call"`
+	SecondTurn              bool   `json:"second_turn"`
+	CapCutoff               bool   `json:"cap_cutoff"`
+	ProviderSideToolRefusal bool   `json:"provider_side_tool_refusal"`
+}
+
+// The run tool, written with the client's own types as its README's tool-calling example writes one.
+var tools = []openai.ChatCompletionToolUnionParam{
+	openai.ChatCompletionFunctionTool(openai.FunctionDefinitionParam{
+		Name:        "run",
+		Description: openai.String("Return the named local status value."),
+		Parameters: openai.FunctionParameters{
+			"type":       "object",
+			"properties": map[string]any{"command": map[string]string{"type": "string"}},
+			"required":   []string{"command"},
+		},
+	}),
 }
 
 func params(model openai.ChatModel, content string) openai.ChatCompletionNewParams {
@@ -34,6 +50,24 @@ func apiStatus(err error) int {
 		return apiErr.StatusCode
 	}
 	return 0
+}
+
+// The version of the client this program was built with, as the Go toolchain recorded it.
+func sdkVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dependency := range info.Deps {
+			if dependency.Path == "github.com/openai/openai-go/v4" {
+				return strings.TrimPrefix(dependency.Version, "v")
+			}
+		}
+	}
+	return "unknown"
+}
+
+func report(value any) {
+	if err := json.NewEncoder(os.Stdout).Encode(value); err != nil {
+		panic("could not write result")
+	}
 }
 
 func main() {
@@ -52,6 +86,11 @@ func main() {
 	defer cancel()
 
 	plain, err := client.Chat.Completions.New(ctx, params(model, "plain"))
+	if err != nil && apiStatus(err) == 0 {
+		// No answer at all: the client did not send the request, or could not. Its own words say which.
+		report(map[string]string{"client": "Go", "sdk_version": sdkVersion(), "refused": err.Error()})
+		return
+	}
 	if err != nil {
 		panic("plain request failed")
 	}
@@ -70,27 +109,9 @@ func main() {
 	}
 	_ = stream.Close()
 
-	toolBody := []map[string]any{
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "run",
-				"description": "Return the named local status value.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"command": map[string]any{"type": "string"},
-					},
-					"required": []string{"command"},
-				},
-			},
-		},
-	}
-	tool, err := client.Chat.Completions.New(
-		ctx,
-		params(model, "tool"),
-		option.WithJSONSet("tools", toolBody),
-	)
+	toolParams := params(model, "tool")
+	toolParams.Tools = tools
+	tool, err := client.Chat.Completions.New(ctx, toolParams)
 	if err != nil {
 		panic("tool request failed")
 	}
@@ -101,6 +122,25 @@ func main() {
 		_ = json.Unmarshal([]byte(call.Function.Arguments), &arguments)
 		toolOK = call.Type == "function" && call.Function.Name == "run" && arguments["command"] == "status"
 	}
+
+	// The second turn of a tool call, as the client's README example writes it: the reply's message goes
+	// back through ToParam, then the tool's result.
+	turn := params(model, "second turn")
+	turn.Tools = tools
+	first, err := client.Chat.Completions.New(ctx, turn)
+	if err != nil || len(first.Choices) != 1 {
+		panic("first turn of the tool call failed")
+	}
+	turn.Messages = append(turn.Messages, first.Choices[0].Message.ToParam())
+	for _, call := range first.Choices[0].Message.ToolCalls {
+		turn.Messages = append(turn.Messages, openai.ToolMessage("status ok", call.ID))
+	}
+	second, err := client.Chat.Completions.New(ctx, turn)
+	if err != nil {
+		panic("second turn of the tool call failed")
+	}
+	secondTurnOK := len(turn.Messages) == 3 && len(second.Choices) == 1 &&
+		second.Choices[0].Message.Content == "second turn ok"
 
 	_, err = client.Chat.Completions.New(
 		ctx,
@@ -122,16 +162,14 @@ func main() {
 		panic("cap request failed unexpectedly")
 	}
 
-	answer := result{
+	report(result{
 		Client:                  "Go",
-		SDKVersion:              "4.0.0",
+		SDKVersion:              sdkVersion(),
 		Plain:                   plainOK,
 		Stream:                  streamed == "stream ok",
 		ToolCall:                toolOK,
+		SecondTurn:              secondTurnOK,
 		CapCutoff:               capCutoff,
 		ProviderSideToolRefusal: providerRefusal,
-	}
-	if err := json.NewEncoder(os.Stdout).Encode(answer); err != nil {
-		panic("could not write result")
-	}
+	})
 }

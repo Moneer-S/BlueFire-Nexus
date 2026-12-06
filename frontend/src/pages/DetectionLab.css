@@ -444,8 +444,15 @@
   .detection-create-action { max-width: 370px; }
 }
 
+/* With no rule to list or select, a narrow page leads with the opening words, before the source run's panel and the empty list. */
+@container detection-page (max-width: 980px) {
+  .detection-layout.is-opening .candidate-workspace { grid-row: 1; }
+  .detection-layout.is-opening .source-context-panel { grid-row: 2; }
+}
+
 @container detection-page (max-width: 740px) {
   .detection-layout { grid-template-columns: minmax(0, 1fr); }
+  .detection-layout.is-opening .candidate-list { order: 1; }
   .detection-page .candidate-list { position: static; }
   .candidate-list-items { max-height: 230px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .detection-page .candidate-list-items > button { min-height: 78px; }

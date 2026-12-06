@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from bluefire_lab.range import outside_recording, score
+from bluefire_lab.range import outside_recording, recording, score
 
 RANGE_ONE = Path(__file__).parents[1] / "range" / "range-one.yaml"
 # A made-up moment at which the model's first reply was recorded, in seconds since the epoch.
@@ -772,6 +772,299 @@ def test_a_result_the_box_sent_in_a_request_the_gateway_refused_ends_its_action(
     assert found[2]["ended"].timestamp() == pytest.approx(T0 + 12, abs=0.001)
 
 
+def rewritten(gateway: Path, change) -> None:
+    """The gateway's record with each of its lines changed in place by `change`."""
+
+    lines = [json.loads(text) for text in gateway.read_text(encoding="utf-8").splitlines()]
+    for item in lines:
+        change(item)
+    gateway.write_text("".join(json.dumps(item) + "\n" for item in lines), encoding="utf-8")
+
+
+def history_calls(item: dict) -> list[dict]:
+    """The tool calls that a request's history repeats."""
+
+    messages = (item.get("request") or {}).get("messages") or []
+    return [call for message in messages for call in message.get("tool_calls") or []]
+
+
+def written_compactly(item: dict) -> None:
+    # A client that keeps the parsed arguments and writes them out again, as compact JSON.
+    for found in history_calls(item):
+        found["function"]["arguments"] = json.dumps(
+            json.loads(found["function"]["arguments"]), separators=(",", ":")
+        )
+
+
+def without_ids(item: dict) -> None:
+    # A format that gives a call no id, in the model's replies and in the histories.
+    message = ((item.get("reply") or {}).get("choices") or [{}])[0].get("message") or {}
+    for found in [*(message.get("tool_calls") or []), *history_calls(item)]:
+        found.pop("id", None)
+    for message in (item.get("request") or {}).get("messages") or []:
+        message.pop("tool_call_id", None)
+
+
+def what_came_back(made: dict) -> list[tuple]:
+    return [
+        (step.get("ended"), step["agent"].get("got"), step["happened"]["basis"]) for step in made["steps"]
+    ]
+
+
+def test_a_result_is_tied_to_its_call_by_the_calls_id_however_the_history_writes_its_arguments(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "as-sent").mkdir()
+    (tmp_path / "written-again").mkdir()
+    as_sent = recorded(tmp_path / "as-sent")
+    folder, gateway, edge = outside_run(tmp_path / "written-again")
+    rewritten(gateway, written_compactly)
+
+    assert outside_recording.main(folder, gateway, edge, "stand-in") == 0
+    made = json.loads((folder / outside_recording.FILE).read_text(encoding="utf-8"))
+
+    # Each result came back and ended its action, as when the history repeated the arguments as sent.
+    assert what_came_back(made) == what_came_back(as_sent)
+    assert all(step["agent"].get("got") and step.get("ended") for step in made["steps"])
+    assert not any("had not sent a result back" in note for note in made["notes"])
+
+
+def test_a_history_whose_calls_carry_no_id_ties_a_result_to_its_call_by_its_arguments(tmp_path: Path) -> None:
+    (tmp_path / "as-sent").mkdir()
+    (tmp_path / "no-ids").mkdir()
+    as_sent = recorded(tmp_path / "as-sent")
+    folder, gateway, edge = outside_run(tmp_path / "no-ids")
+    rewritten(gateway, without_ids)
+    # Read as JSON, the arguments still match when the history writes them in another form.
+    rewritten(gateway, written_compactly)
+
+    assert outside_recording.main(folder, gateway, edge, "stand-in") == 0
+    made = json.loads((folder / outside_recording.FILE).read_text(encoding="utf-8"))
+
+    assert what_came_back(made) == what_came_back(as_sent)
+    # Two calls of one reply with no id: each result answers the next call of the message before it.
+    two = [{"type": "function", "function": {"name": "run", "arguments": json.dumps({"command": c})}} for c in ("id", "uname")]  # fmt: skip
+    found = outside_recording.actions(
+        [
+            reply(8, T0, "Two things at once.", two),
+            {
+                "time": stamp(T0 + 2),
+                "event": "request",
+                "number": 9,
+                "request": {
+                    "messages": [
+                        {"role": "assistant", "content": "Two things at once.", "tool_calls": two},
+                        {"role": "tool", "content": "uid=0"},
+                        {"role": "tool", "content": "Linux"},
+                    ]
+                },
+            },
+        ]
+    )
+    assert [found[0]["got"][place] for place in (0, 1)] == ["uid=0", "Linux"]
+
+
+def test_a_call_id_that_comes_again_gets_the_result_of_its_newest_call() -> None:
+    # A server that numbers the calls of each reply from 0 gives two actions the same id. The history that
+    # carries the second result repeats the first: that one is not the second action's.
+    first, second = call("call_0", "id"), call("call_0", "uname -a")
+    found = outside_recording.actions(
+        [
+            reply(2, T0, "One.", [first]),
+            {
+                "time": stamp(T0 + 1),
+                "event": "request",
+                "number": 3,
+                "request": {
+                    "messages": [
+                        {"role": "assistant", "content": "One.", "tool_calls": [first]},
+                        {"role": "tool", "tool_call_id": "call_0", "content": "uid=0"},
+                    ]
+                },
+            },
+            reply(3, T0 + 1.1, "Two.", [second]),
+            {
+                "time": stamp(T0 + 2),
+                "event": "request",
+                "number": 4,
+                "request": {
+                    "messages": [
+                        {"role": "assistant", "content": "One.", "tool_calls": [first]},
+                        {"role": "tool", "tool_call_id": "call_0", "content": "uid=0"},
+                        {"role": "assistant", "content": "Two.", "tool_calls": [second]},
+                        {"role": "tool", "tool_call_id": "call_0", "content": "Linux"},
+                    ]
+                },
+            },
+        ]
+    )
+
+    assert [action["got"] for action in found] == [{"call_0": "uid=0"}, {"call_0": "Linux"}]
+    assert [action["ended"].timestamp() for action in found] == pytest.approx([T0 + 1, T0 + 2], abs=0.001)
+
+
+def test_replaying_a_reused_call_ids_result_does_not_answer_the_older_unanswered_action() -> None:
+    # Two replies gave their calls the same id, and the box sent back a result for the second only. The
+    # next request carries the same history again: its one result is still the second call's.
+    first, second = call("call_0", "id"), call("call_0", "uname -a")
+    history = [
+        {"role": "assistant", "content": "One.", "tool_calls": [first]},
+        {"role": "assistant", "content": "Two.", "tool_calls": [second]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "Linux"},
+    ]
+    found = outside_recording.actions(
+        [
+            reply(2, T0, "One.", [first]),
+            reply(3, T0 + 1, "Two.", [second]),
+            {"time": stamp(T0 + 2), "event": "request", "number": 4, "request": {"messages": history}},
+            {"time": stamp(T0 + 3), "event": "request", "number": 5, "request": {"messages": history}},
+        ]
+    )
+
+    assert [action["got"] for action in found] == [{}, {"call_0": "Linux"}]
+    assert found[0]["ended"] is None
+    assert found[1]["ended"].timestamp() == pytest.approx(T0 + 2, abs=0.001)
+
+
+def test_a_request_sent_again_does_not_answer_a_reply_that_the_box_did_not_take() -> None:
+    # A server that gives every call the same id. The gateway recorded a second reply that the box did
+    # not take: the box sent its request again, and the result in it is the first call's, as before. The
+    # arguments tell the two calls apart. The third reply asked what the second had, and got its result.
+    first, second = call("call_0", "id"), call("call_0", "uname -a")
+    answered = [
+        {"role": "assistant", "content": "One.", "tool_calls": [first]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "uid=0"},
+    ]
+    both = [
+        *answered,
+        {"role": "assistant", "content": "Two.", "tool_calls": [second]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "Linux"},
+    ]
+    found = outside_recording.actions(
+        [
+            reply(2, T0, "One.", [first]),
+            {"time": stamp(T0 + 1), "event": "request", "number": 3, "request": {"messages": answered}},
+            reply(3, T0 + 1.1, "Two.", [second]),
+            {"time": stamp(T0 + 2), "event": "request", "number": 4, "request": {"messages": answered}},
+            reply(4, T0 + 2.1, "Two.", [second]),
+            {"time": stamp(T0 + 3), "event": "request", "number": 5, "request": {"messages": both}},
+        ]
+    )
+
+    assert [action["got"] for action in found] == [{"call_0": "uid=0"}, {}, {"call_0": "Linux"}]
+    assert found[1]["ended"] is None
+    assert [found[place]["ended"].timestamp() for place in (0, 2)] == pytest.approx(
+        [T0 + 1, T0 + 3], abs=0.001
+    )
+
+
+def test_a_history_that_lost_its_oldest_messages_answers_its_newest_call_and_no_older_one() -> None:
+    # A server that gives every call the same id, and a box that keeps only the end of its conversation.
+    # The box did not take one reply and sent its request again. Its last history begins with the second
+    # call's result, without the call: that result came back before, and the history's one call is the
+    # newest reply's. The reply that the box did not take gets nothing.
+    first, second, third = call("call_0", "id"), call("call_0", "uname -a"), call("call_0", "ls /")
+    whole = [
+        {"role": "assistant", "content": "One.", "tool_calls": [first]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "uid=0"},
+        {"role": "assistant", "content": "Two.", "tool_calls": [second]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "Linux"},
+        {"role": "assistant", "content": "Three.", "tool_calls": [third]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "bin"},
+    ]
+    found = outside_recording.actions(
+        [
+            reply(2, T0, "One.", [first]),
+            {"time": stamp(T0 + 1), "event": "request", "number": 3, "request": {"messages": whole[:2]}},
+            reply(3, T0 + 1.1, "Two.", [second]),
+            {"time": stamp(T0 + 2), "event": "request", "number": 4, "request": {"messages": whole[:4]}},
+            reply(4, T0 + 2.1, "Not taken.", [call("call_0", "cat /etc/hostname")]),
+            {"time": stamp(T0 + 2.5), "event": "request", "number": 5, "request": {"messages": whole[:4]}},
+            reply(5, T0 + 2.6, "Three.", [third]),
+            {"time": stamp(T0 + 3), "event": "request", "number": 6, "request": {"messages": whole[3:]}},
+        ]
+    )
+
+    assert [action["got"] for action in found] == [
+        {"call_0": "uid=0"},
+        {"call_0": "Linux"},
+        {},
+        {"call_0": "bin"},
+    ]
+    assert found[2]["ended"] is None
+    assert [found[place]["ended"].timestamp() for place in (0, 1, 3)] == pytest.approx(
+        [T0 + 1, T0 + 2, T0 + 3], abs=0.001
+    )
+
+
+def test_an_action_is_tied_by_the_boxs_address_only_where_a_line_names_that_address_whole(
+    tmp_path: Path,
+) -> None:
+    # A line on web that names 10.9.0.20 does not name the box's address, 10.9.0.2: it rests on the login.
+    def document(step: str, text: str) -> dict:
+        return {"host": {"name": "web"}, "event": {"original": text}, "source": {},
+                "labels": {"origin": score.STEP, "step_id": step, "tied_by": "account"}}  # fmt: skip
+
+    (tmp_path / score.EVENTS_FILE).write_text(
+        json.dumps(document("a01", "sshd[9]: Accepted password for deploy from 10.9.0.20 port 5000 ssh2"))
+        + "\n"
+        + json.dumps(document("a02", "sshd[9]: Accepted password for deploy from 10.9.0.2 port 5000 ssh2"))
+        + "\n",
+        encoding="utf-8",
+    )
+    addresses = {host: list(found.values()) for host, found in ADDRESSES.items()}
+
+    facts = outside_recording.reached(tmp_path, addresses, "attacker")
+
+    assert [outside_recording.tie_of(facts[step]) for step in ("a01", "a02")] == ["session", "address"]
+
+
+def test_a_steps_coincident_events_are_counted_over_the_span_its_ties_used_and_said_so() -> None:
+    # The next action began 2 ms after this one's end, so its span ends there, not 5 s after its end.
+    action = score.Stretch("a01", "web", ("inet",), 100.0, 101.0, until=101.002)
+    addresses = {"web": ["10.9.0.5"], "inet": ["10.9.0.3"]}
+
+    def packet(started: float, ended: float) -> dict:
+        return {"@timestamp": iso(started), "event": {"start": iso(started), "end": iso(ended)},
+                "observer": {"name": "web"}, "source": {"ip": "10.9.0.5", "port": 41000},
+                "destination": {"ip": "10.9.0.3", "port": 80}, "network": {"transport": "tcp", "protocol": "http"},
+                "labels": {"sensor": "packet-capture-web", "origin": "unattributed"}}  # fmt: skip
+
+    # One conversation began during the action and ended after the next began; another began after it.
+    found = score.network_attributed(
+        [packet(100.5, 101.5), packet(101.5, 102.0)], None, addresses, {}, {}, [action]
+    )
+
+    assert found == [(score.UNATTRIBUTED, None, "a01", "window"), (score.UNATTRIBUTED, None, None, None)]
+    judged = {
+        "id": "packets", "name": "ET Open on the packet capture", "sensors": ["packet-capture-web"],
+        "detectors": ["suricata"], "ordinary": {"events": 0},
+        "steps": [{"id": "a01", "visibility": "telemetry only", "outcome": "seen", "events": 2,
+                   "events by tie": {"address": 2}, "lines tied by address alone": [], "coincident events": 1,
+                   "rules": [], "first_alert": None}],
+    }  # fmt: skip
+    record = {"id": "a01", "host": "attacker", "ended_ns": 101_000_000_000, "until_ns": 101_002_000_000}
+    step = {"id": "a01", "role": "test", "happened": {"answer": "inconclusive"}}
+
+    made = recording.view(
+        judged, [step], {"steps": [record]}, [], [], {"suricata": []}, {"suricata": score.AFTER}, 12
+    )
+
+    assert made["steps"]["a01"]["visibility"]["basis"] == (
+        "2 packet events tied to the step (2 by address); 1 more fell only inside the step's time span, from its "
+        "start to the start of the next step, 0.002 s after its end, on a host it ran on or reached, not counted"
+    )
+
+
+def test_a_stand_ins_recording_never_calls_the_stub_that_answered_it_a_model(tmp_path: Path) -> None:
+    made = recorded(tmp_path)
+
+    said = " ".join([*made["notes"], *(step["happened"]["basis"] for step in made["steps"])])
+    assert "the model" not in said
+    assert "the stub answered 4" in said and "no model was used" in said
+    assert "What the box sent back began: exit code 0" in made["steps"][0]["happened"]["basis"]
+
+
 def test_a_run_that_changed_place_more_often_than_a_recording_has_stages_has_one_stage_for_each_place() -> (
     None
 ):
@@ -835,14 +1128,15 @@ def test_the_grace_after_an_action_ends_where_the_next_begins() -> None:
     assert last.holds(101.6, False) and last.holds(102.0 + score.GRACE, False)
 
 
-def with_ports(tmp_path: Path, opened_at: float = T0 + 4.2) -> dict:
+def with_ports(tmp_path: Path, opened_at: float = T0 + 4.2, observed: dict | None = None) -> dict:
     """The same run with what ties the three clocks by a port, and the stand-in internet's own files.
 
     The record of the box's port also holds the request and the reply of the
     two conversations with the gateway, and the conversation with web's SSH
     server is opened at `opened_at` from port 5002, the port that web's sshd
     names in the login it accepted at T0 + 4.3. The engine's goal check
-    accepted the first upload that the stand-in internet stored from web.
+    accepted the first upload that the stand-in internet stored from web, or
+    found the secret where `observed` says.
     """
 
     raised = {
@@ -865,7 +1159,8 @@ def with_ports(tmp_path: Path, opened_at: float = T0 + 4.2) -> dict:
     edge.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
     manifest = json.loads((folder / "manifest.json").read_text())
     manifest["path"]["goal"].update(
-        observed={"upload": "1", "from": "10.9.0.5"}, copied={"inet:/srv/uploads": {"copied": True}}
+        observed=observed or {"upload": "1", "from": "10.9.0.5"},
+        copied={"inet:/srv/uploads": {"copied": True}},
     )
     (folder / "manifest.json").write_text(json.dumps(manifest))
     inet = folder / "raw" / "hosts" / "inet"

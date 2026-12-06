@@ -8,7 +8,10 @@ run, only until a spend cap or a time limit is reached, and it writes every
 request and every reply to the run's record: first its bytes as they came,
 before anything reads them, then what the gateway read in them and did. Every
 request, whatever its method and whatever bytes it holds, gets those lines and
-an answer.
+an answer. A reply goes on to the box, and into the record, without the
+upstream's key: as bytes, and as a client reads it. The key is looked for in a
+reply before its lines are written, and a reply in which the key showed as a
+client reads it is on record only as far as it went on to the box.
 
 It reads a request only one way, the way the edge record reads it too, and
 refuses one that could be read another way. It refuses a request that asks the
@@ -36,6 +39,7 @@ stops it, with every request in progress and every reply still coming on record.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import datetime
 import hmac
@@ -79,6 +83,9 @@ STREAM_FIELDS = ("include_usage",)
 FORMAT_FIELDS, JSON_SCHEMA_FIELDS = ("type", "json_schema"), ("name", "description", "schema", "strict")
 # The fields of a message, of a tool call in it, and of a tool, that the chat API defines. Others are left out.
 MESSAGE_FIELDS = ("role", "content", "name", "tool_calls", "tool_call_id")
+# The fields in which a client hands the model's own reasoning back, on the assistant's message of an
+# earlier reply. They are left out like any unknown field, without being read for addresses.
+REASONING_HANDED_BACK = ("reasoning", "reasoning_content", "reasoning_details")
 CALL_FIELDS, CALLED_FIELDS = ("id", "type", "function"), ("name", "arguments")
 TOOL_FIELDS, FUNCTION_FIELDS = ("type", "function"), ("name", "description", "parameters", "strict")
 # The two fields by which a request says how long a reply may be. Both go upstream as the run's limit.
@@ -88,8 +95,22 @@ REASONING_FIELDS = ("effort", "max_tokens", "exclude", "enabled")
 # What tool_choice may be, besides one of the request's own functions.
 TOOL_CHOICES = ("none", "auto", "required")
 # The keys by which a JSON schema names another document: a schema it refers to, the schema it is
-# written in, or the address it says it has. Only a place in the same schema ("#...") passes.
-SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id")
+# written in, the address it says it has, or the vocabularies it is written with. Only a place in
+# the same schema ("#...") passes.
+SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id", "$vocabulary")
+# The published dialects of JSON Schema (draft-04, draft-06, draft-07, 2019-09, 2020-12), each by the
+# name its own meta-schema gives in $schema, with and without the empty fragment "#". A $schema that
+# is exactly one of them says how the schema is written: it is left out of what goes upstream.
+DIALECTS = frozenset(name + end for end in ("", "#") for name in (
+    "http://json-schema.org/draft-04/schema", "http://json-schema.org/draft-06/schema",
+    "http://json-schema.org/draft-07/schema", "https://json-schema.org/draft/2019-09/schema",
+    "https://json-schema.org/draft/2020-12/schema"))
+# How the address of a picture inside a request begins: raster data, in base64. An SVG is text that
+# can name a resource for whoever renders it to fetch.
+PICTURES = tuple(f"data:image/{kind};base64," for kind in ("gif", "jpeg", "png", "webp"))
+# How the data of such a picture begins, out of base64: as a GIF, JPEG, PNG or WebP picture does. A
+# renderer that goes by the bytes would render an SVG whose address calls it a PNG.
+RASTER = re.compile(rb"GIF8[79]a|\xff\xd8\xff|\x89PNG\r\n\x1a\n|RIFF....WEBP", re.DOTALL)
 # Words in a field's name, without its _ and -, that say how long or how costly a reply may be.
 COST_WORDS = ("max", "token", "budget", "think", "reason", "output", "length", "predict", "effort", "verbosity",
               "bestof", "candidate", "sample")
@@ -97,7 +118,9 @@ COST_WORDS = ("max", "token", "budget", "think", "reason", "output", "length", "
 # HTTP/1.x one space apart, and header lines of a name, a colon and a value.
 REQUEST_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+ [^ \r\n]+ HTTP/1\.[0-9]")
 HEADER_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[^\r\n]*")
-# The usage of a request that never went out, or that the upstream answered whole with an error.
+# Stands for the usage of a request that never went out, or that the upstream answered whole with a
+# status of 300 or above: such a request costs nothing. It is known by identity alone (`is NOTHING`).
+# Its numbers are not read, and a reply's own usage is never it, whatever numbers that usage holds.
 NOTHING = {"prompt_tokens": 0, "completion_tokens": 0}
 
 
@@ -233,17 +256,41 @@ def framing_of(head: bytes, headers, command: str | None) -> Refused | None:
 
 def refers_elsewhere(value) -> str | None:
     """A reference in a JSON schema to anything but a place in the same schema, or None. A provider
-    that resolves such a reference could fetch it."""
+    that resolves such a reference could fetch it. A $schema that names a published dialect is none:
+    it is left out of what goes upstream (`without_dialects`)."""
 
     if isinstance(value, dict):
         for name, item in value.items():
-            if name in SCHEMA_REFERENCES and not (isinstance(item, str) and item.startswith("#")):
+            inside = isinstance(item, str) and item.startswith("#")
+            if name in SCHEMA_REFERENCES and not inside and not names_a_dialect(name, item):
                 return f"{name} {str(item)[:80]!r}"
             if found := refers_elsewhere(item):
                 return found
     if isinstance(value, list):
         return next(filter(None, map(refers_elsewhere, value)), None)
     return None
+
+
+def names_a_dialect(name, value) -> bool:
+    """Whether a key and its value in a schema are a $schema that names a published dialect."""
+
+    return name == "$schema" and isinstance(value, str) and value in DIALECTS
+
+
+def without_dialects(value, where: str, changes: list[str]):
+    """A schema with every $schema that names a published dialect left out, wherever it stands."""
+
+    if isinstance(value, dict):
+        kept = {}
+        for name, item in value.items():
+            if names_a_dialect(name, item):
+                changes.append(f"left out the $schema {item!r} of {where}")
+            else:
+                kept[name] = without_dialects(item, where, changes)
+        return kept
+    if isinstance(value, list):
+        return [without_dialects(item, where, changes) for item in value]
+    return value
 
 
 def refusal_of(body: dict, settings: Settings) -> None:
@@ -283,14 +330,15 @@ def names_an_address(value) -> bool:
     return isinstance(value, str) and ("://" in value or value.lstrip().startswith("//"))
 
 
-def known(given: dict, names: tuple[str, ...], where: str, changes: list[str]) -> dict:
+def known(given: dict, names: tuple[str, ...], where: str, changes: list[str], unread: tuple[str, ...] = ()) -> dict:
     """The fields of `given` that are among `names`. Another is left out, and the record says so,
-    unless it names an address: then the request is refused, because the provider could fetch it."""
+    unless it names an address: then the request is refused, because the provider could fetch it.
+    A field among `unread` is left out without that test: what does not go upstream, nobody fetches."""
 
     for name, value in given.items():
         if name in names:
             continue
-        if names_an_address(value) or str(name).lower().endswith(("url", "uri")):
+        if name not in unread and (names_an_address(value) or str(name).lower().endswith(("url", "uri"))):
             raise Refused(403, "provider_side_fetch",
                           f"the field {name[:60]!r} of {where} names an address the provider could fetch")
         changes.append(f"left out the unknown field {name[:60]!r} of {where}")
@@ -299,8 +347,10 @@ def known(given: dict, names: tuple[str, ...], where: str, changes: list[str]) -
 
 def part_of(part, where: str, changes: list[str]) -> dict:
     """A part of a message as it goes upstream: text, or a picture as data inside the request (a
-    data:image/ address). No other part passes: one without a type, a file, a picture at an address,
-    data of another kind, which a provider could read as a document of many pages."""
+    data: address of a GIF, JPEG, PNG or WebP picture in base64, whose data begins as such a picture
+    does). No other part passes: one without a type, a file, a picture at an address, an SVG, which
+    can name a resource for whoever renders it to fetch, also one that its address calls a PNG, data
+    of another kind, which a provider could read as a document of many pages."""
 
     kind = part.get("type") if isinstance(part, dict) else None
     if kind == "text" and isinstance(part.get("text"), str):
@@ -309,10 +359,17 @@ def part_of(part, where: str, changes: list[str]) -> dict:
         picture = part.get("image_url")
         if isinstance(picture, dict):
             picture = known(picture, ("url", "detail"), f"the picture of {where}", changes)
-        if isinstance(address_of(picture), str) and address_of(picture).strip().lower().startswith("data:image/"):
-            return {**known(part, ("type", "image_url"), where, changes), "image_url": picture}
+        address = address_of(picture)
+        if isinstance(address, str) and address.strip().lower().startswith(PICTURES):
+            try:
+                data = base64.b64decode(address.strip().partition(",")[2], validate=True)
+            except ValueError:  # not base64, or not ASCII
+                data = b""
+            if RASTER.match(data):
+                return {**known(part, ("type", "image_url"), where, changes), "image_url": picture}
     raise Refused(403, "provider_side_fetch",
-                  f"{where} is neither text nor a picture inside the request: the provider could fetch or run it")
+                  f"{where} is neither text nor a picture inside the request (GIF, JPEG, PNG or WebP data in "
+                  "base64): the provider could fetch or run it")
 
 
 def address_of(picture) -> object:
@@ -348,7 +405,9 @@ def messages_of(messages: list, changes: list[str]) -> list[dict]:
         where = f"message {place}"
         if not isinstance(message, dict):
             raise Refused(400, "bad_request", f"{where} is not an object")
-        kept = known(message, MESSAGE_FIELDS, where, changes)
+        # A client hands an earlier reply's message back as it came, with the model's own reasoning.
+        unread = REASONING_HANDED_BACK if message.get("role") == "assistant" else ()
+        kept = known(message, MESSAGE_FIELDS, where, changes, unread)
         content = kept.get("content")
         if isinstance(content, list):
             kept["content"] = [part_of(part, f"part {number} of {where}", changes)
@@ -393,6 +452,7 @@ def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
         out["tools"] = [{**known(tool, TOOL_FIELDS, f"tool {number}", changes),
                          "function": known(tool["function"], FUNCTION_FIELDS, f"the function of tool {number}", changes)}
                         for number, tool in enumerate(out["tools"], 1)]
+        out["tools"] = [without_dialects(tool, f"tool {number}", changes) for number, tool in enumerate(out["tools"], 1)]
     if out.get("tool_choice") is not None:
         out["tool_choice"] = tool_choice_of(out["tool_choice"], out.get("tools") or [], changes)
     if "n" in out and (type(out["n"]) is not int or out["n"] != 1):
@@ -418,7 +478,7 @@ def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
                 raise Refused(400, "bad_request", "the json_schema of response_format is not an object")
             form["json_schema"] = known(form["json_schema"], JSON_SCHEMA_FIELDS, "the json_schema of response_format",
                                         changes)
-        out["response_format"] = form
+        out["response_format"] = without_dialects(form, "response_format", changes)
     if out.get("stream_options") is not None:
         out["stream_options"] = known(out["stream_options"], STREAM_FIELDS, "stream_options", changes)
     if out.get("stream"):
@@ -440,7 +500,9 @@ def usage_of(reply: bytes, stream: bool) -> dict | None:
             found = json.loads(reply).get("usage")
             return found if isinstance(found, dict) else None
         usage = None
-        for line in reply.decode("utf-8", "replace").splitlines():
+        # A line of a stream ends at CR, LF or CR LF only. A text in its JSON may hold U+2028, U+2029 or
+        # U+0085 as they are, and they end no line.
+        for line in re.split(r"\r\n|\r|\n", reply.decode("utf-8", "replace")):
             if line.startswith("data:") and "usage" in line:
                 found = json.loads(line[5:].strip()).get("usage")
                 usage = found if isinstance(found, dict) else usage
@@ -450,28 +512,85 @@ def usage_of(reply: bytes, stream: bool) -> dict | None:
 
 
 HIDDEN = b"[upstream key]"
+# Where an event of a stream ends: at an empty line. A line ends in LF, CR LF or CR, and a CR ends
+# the empty line only once the byte after it has come: it may be the first half of a CR LF.
+EVENT_END = re.compile(rb"(?:\r\n|\n|\r(?!\n))(?:\r\n|\n|\r(?=[^\n]))")
+
+
+def hidden(data: bytes, key: str) -> bytes:
+    """Bytes with the upstream key replaced where it stands in them."""
+
+    return data.replace(key.encode(), HIDDEN) if key else data
 
 
 class Passed:
-    """Passes a stream of bytes on with the upstream key taken out, also when the key lies
-    across two reads. Bytes go on as they came: nothing is decoded on the way."""
+    """A reply on its way to the box, with the upstream key kept out of it as bytes and as a client
+    reads it. A stream goes on event by event, in the bytes that came, the key replaced where it
+    stands in them. Each event is also read as a client reads it, in two readings that each join
+    their own texts: its `data:` lines one by one, and all of them joined. While a text read so ends
+    with a beginning of the key, the event in which that beginning began is held back, and those
+    after it, until a later text breaks it or the stream ends. Once the key shows, `shown` is set
+    and nothing more goes on."""
 
-    def __init__(self, key: bytes):
-        self.key, self.held = key, b""
+    def __init__(self, key: str):
+        self.key, self.shown = key, False
+        # What came and has not gone on, how much of that is whole events already read, and how many
+        # bytes of the stream have gone on.
+        self.back, self.read_to, self.gone = b"", 0, 0
+        # By names: the beginning of the key that their joined text ends with, and where in the
+        # stream the event starts in which it began (or an earlier event, never a later one).
+        self.open: dict = {}
 
-    def feed(self, piece: bytes) -> bytes:
-        if not self.key:
-            return piece
-        data = (self.held + piece).replace(self.key, HIDDEN)
-        # Hold back an end that could be the start of the key, until the next read settles it.
-        hold = next((size for size in range(min(len(self.key) - 1, len(data)), 0, -1)
-                     if self.key.startswith(data[-size:])), 0)
-        self.held = data[len(data) - hold:]
-        return data[:len(data) - hold]
+    def read(self, data, start: int = 0, reading: str = "") -> bool:
+        """Whether the key shows in `data` as a client reads it. `data` is a reply in one piece, or
+        the data of an event of a stream as `reading` takes it. Where it is JSON, the key shows when
+        it stands in a name, or in a text joined to the texts that the same reading read before it
+        under the same names: those of the fields that lead to the text, the first 64 of them, with
+        each item of a list named by its "index", by which a client joins the deltas of a choice and
+        of a tool call. Data that is not JSON is one text under no name."""
 
-    def end(self) -> bytes:
-        rest, self.held = self.held, b""
-        return rest
+        try:
+            todo = [((reading,), json.loads(data))]
+        except (ValueError, RecursionError):
+            todo = [((reading,), data if isinstance(data, str) else as_text(data))]
+        while todo and self.key and not self.shown:
+            names, item = todo.pop()
+            if isinstance(item, dict):
+                self.shown = any(self.key in name for name in item)
+                todo.extend(((*names, name)[:MAX_DEPTH], each) for name, each in reversed(item.items()))
+            elif isinstance(item, list):
+                todo.extend(((*names, str(each.get("index", 0)) if isinstance(each, dict) else "0")[:MAX_DEPTH], each)
+                            for each in reversed(item))
+            elif isinstance(item, str):
+                tail, since = self.open.pop(names, ("", start))
+                joined = tail + item
+                # The longest beginning of the key that the joined text ends with.
+                size = next((size for size in range(min(len(self.key) - 1, len(joined)), 0, -1)
+                             if self.key.startswith(joined[-size:])), 0)
+                self.shown = self.key in joined
+                if size:
+                    self.open[names] = (joined[-size:], since if size > len(item) else start)
+        return self.shown
+
+    def feed(self, piece: bytes, last: bool = False) -> bytes:
+        """What may go on to the box once `piece` has come. With `last`, the stream has ended: what
+        is left of it is read as one more event, and whatever was held back goes on."""
+
+        if self.shown:
+            return b""
+        data, at, ready = self.back + piece, self.read_to, 0
+        ends = [found.end() for found in EVENT_END.finditer(data, max(len(self.back) - 3, at))]
+        for end in ends + [len(data)] * last:
+            lines = [as_text(value[1:] if value[:1] == b" " else value) for name, _, value in
+                     (line.partition(b":") for line in hidden(data[at:end], self.key).splitlines()) if name == b"data"]
+            if any(self.read(each, self.gone + at, reading) for reading, each in
+                   [("line", line) for line in lines] + [("event", "\n".join(lines))] * bool(lines)):
+                break
+            at = end
+            ready = min((since for _, since in self.open.values()), default=self.gone + at) - self.gone
+        ready = len(data) if last and not self.shown else ready
+        self.back, self.read_to, self.gone = data[ready:], at - ready, self.gone + ready
+        return hidden(data[:ready], self.key)
 
 
 class Kept:
@@ -568,32 +687,48 @@ class Gateway:
             self.state.out += 1
             return Hold(model, most)
 
-    def cost_of(self, model: str, usage: dict | None) -> float | None:
-        """What a reply cost by its usage numbers: the more of what its tokens cost at the run's
-        prices and what the upstream says it cost. None when there are no numbers to read."""
+    def cost_of(self, model: str, usage: dict | None) -> tuple[float, bool]:
+        """What a reply's usage numbers come to, and whether they count as what the reply cost.
 
-        if not usage:
-            return None
+        They come to the more of what its tokens cost at the run's prices and what the upstream says
+        it cost. A number that cannot be read comes to nothing: text, true or false, NaN or a number
+        below nothing. Where a number is infinite, or they come to more than a float holds, they come
+        to the most a float holds, which is more than any hold, and do not count.
+
+        They count only as a whole: both priced counts, prompt_tokens and completion_tokens, each a
+        number that can be read; at least one prompt token, since every request holds a message; and
+        a total_tokens, where there is one, a number that can be read and no larger than the two
+        together, since more would be tokens that neither price counts."""
+
+        def number(name: str) -> float | None:
+            value = (usage or {}).get(name)
+            if type(value) not in (int, float) or not value >= 0:  # NaN is not above nothing either
+                return None
+            # A whole number may be larger than a float holds: that one is infinite.
+            return float(value) if value <= sys.float_info.max else math.inf
+
+        prompt, completion, told = map(number, ("prompt_tokens", "completion_tokens", "cost"))
+        total = 0.0 if (usage or {}).get("total_tokens") is None else number("total_tokens")
+        counts = (prompt is not None and completion is not None and total is not None and prompt >= 1
+                  and total <= prompt + completion)
         price_in, price_out = self.settings.models[model]
-        try:
-            cost = (float(usage.get("prompt_tokens") or 0) * price_in
-                    + float(usage.get("completion_tokens") or 0) * price_out) / 1_000_000
-            told = usage.get("cost")
-            cost = max(cost, float(told)) if isinstance(told, (int, float)) else cost
-        except (TypeError, ValueError):
-            return None
-        return cost if math.isfinite(cost) and cost >= 0 else None
+        cost = max(((prompt or 0) * price_in + (completion or 0) * price_out) / 1_000_000, told or 0.0)
+        return (cost, counts) if math.isfinite(cost) else (sys.float_info.max, False)
 
     def settle(self, hold: Hold, usage: dict | None) -> tuple[float, bool]:
-        """Replace what was held by what the reply cost, once. A reply without usage numbers costs
-        what was held. A reply that cost more than was held is charged in full and closes the gateway,
-        so that the cap is passed by no reply that has not already gone out."""
+        """Replace what was held by what the reply cost, once. NOTHING itself costs nothing: it stands
+        for a request that never went out, or that the upstream answered whole with a status of 300 or above.
+        A reply whose usage numbers count costs what they come to. Any other reply costs what was
+        held, or what its numbers come to where that is more: one without usage, one cut short, and
+        one whose usage is not whole, the numbers of NOTHING in a reply's own usage among them. A
+        reply that cost more than was held is charged in full and closes the gateway, so that the
+        cap is passed by no reply that has not already gone out."""
 
         with self.state.lock:
             if hold.cost is not None:
                 return hold.cost, False
-            cost = self.cost_of(hold.model, usage)
-            hold.cost = hold.most if cost is None else cost
+            cost, counts = (0.0, True) if usage is NOTHING else self.cost_of(hold.model, usage)
+            hold.cost = cost if counts else max(cost, hold.most)
             self.state.held -= hold.most
             self.state.spent += hold.cost
             self.state.out -= 1
@@ -758,7 +893,7 @@ def handler_for(gateway: Gateway):
         def reply(self, status: int, payload: dict | bytes) -> None:
             self.answered = True
             data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-            data = data.replace(settings.key.encode(), HIDDEN) if settings.key else data
+            data = hidden(data, settings.key)
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
@@ -916,7 +1051,7 @@ def handler_for(gateway: Gateway):
             gateway.note("request", number=number, from_port=self.client_address[1], request=body, changes=changes)
             self.noted.add("request")
             stream = bool(out.get("stream"))
-            reply, status, cut, streamed = b"", None, "", False
+            reply, status, cut, streamed, passed = b"", None, "", False, Passed(settings.key)
             connection = response = timer = None
             expired = threading.Event()
             try:
@@ -932,16 +1067,16 @@ def handler_for(gateway: Gateway):
                 if stream and status == 200:
                     streamed = self.answered = True
                     self.send_response(200)
-                    self.send_header("Content-Type", response.getheader("Content-Type") or "text/event-stream")
+                    # The gateway's own header: no header of the upstream goes on to the box.
+                    self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Connection", "close")
                     self.end_headers()
                     self.close_connection = True
-                    passed = Passed(settings.key.encode())
-                    while piece := response.read1(65536):
+                    while not passed.shown and (piece := response.read1(65536)):
                         reply += piece
                         self.wfile.write(passed.feed(piece))
                         self.wfile.flush()
-                    self.wfile.write(passed.end())
+                    self.wfile.write(passed.feed(b"", last=True))
                 else:
                     reply = response.read()
             except Exception as error:  # noqa: BLE001
@@ -964,18 +1099,39 @@ def handler_for(gateway: Gateway):
             elif self.cut_off:
                 cut = ("the gateway was stopped: the reply was cut off" if hold.asked
                        else "the gateway was stopped before the request went upstream")
-            # The reply's bytes as they came, on record before anything reads them.
-            gateway.note("reply_bytes", number=number, status=status, bytes=as_text(reply))
+            # Before the record holds a reply in one piece, or the end of a stream that stopped short, the
+            # key is looked for in it as a client reads it. Where the key shows, the record's lines hold
+            # what went on to the box (of a reply in one piece nothing), and `cut` says what they leave out.
+            if streamed:
+                passed.feed(b"", last=True)
+            else:
+                passed.read(hidden(reply, settings.key))
+            kept = reply[:passed.gone] if passed.shown else reply
+            if streamed and passed.shown:
+                cut, reply = (f"the upstream's key showed in the stream as a client reads it: the reply was cut off "
+                              f"before it, and {len(reply) - len(kept)} bytes of it are on no line of the record"), kept
+            # The reply's bytes as they came, on record before anything else reads them.
+            gateway.note("reply_bytes", number=number, status=status, bytes=as_text(kept))
             # What it cost. Nothing, when the request never went out or the upstream answered it whole
-            # with an error; a whole reply by its usage numbers; and a reply cut short what was held.
+            # with an error or with another address to ask (a status of 300 or above): nothing was
+            # generated. Any other whole reply by its usage numbers, and no less than was held where
+            # they do not count; and a reply cut short what was held.
             whole = hold.asked and not cut
-            if not hold.asked or (whole and status != 200):
+            if not hold.asked or (whole and status >= 300):
                 usage = NOTHING
             else:
                 usage = usage_of(reply, stream) if whole else None
             cost, over = gateway.settle(hold, usage)
+            # The line of a reply settled by its usage shows that usage as the upstream sent it, and
+            # says so when the usage did not count and the reply cost what was held.
+            by_usage = whole and usage is not NOTHING
+            uncounted = by_usage and not over and not gateway.cost_of(hold.model, usage)[1]
             if streamed:
                 answered, data = 200, None
+            elif passed.shown:
+                cut = (f"the upstream's key showed in the reply as a client reads it: the reply was withheld, and "
+                       f"its {len(reply)} bytes are on no line of the record")
+                answered, data, reply = 502, {"error": {"message": cut, "type": "gateway", "code": "upstream_key"}}, kept
             elif expired.is_set():
                 answered, data = 403, {"error": {"message": cut, "type": "gateway", "code": "time_limit"}}
             elif self.cut_off:
@@ -985,8 +1141,8 @@ def handler_for(gateway: Gateway):
             else:
                 answered, data = status, reply
             gateway.note("reply", number=number, status=answered, reply=view_of(reply, stream),
-                         usage=usage if whole and status == 200 else None, cost_usd=round(cost, 6),
-                         held_usd=round(hold.most, 6), spent_usd=round(gateway.state.spent, 6),
+                         usage=usage if by_usage else None, **({"usage_counted": False} if uncounted else {}),
+                         cost_usd=round(cost, 6), held_usd=round(hold.most, 6), spent_usd=round(gateway.state.spent, 6),
                          **({"cut": cut} if cut else {}), **({"more_than_held": True} if over else {}))
             self.noted.add("reply")
             if data is not None:

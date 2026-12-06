@@ -227,6 +227,179 @@ class Replies(Running):
         self.assertEqual(self.stub.seen[0]["request"]["messages"], messages)
 
 
+def event(**delta) -> str:
+    """One event of a stream as an upstream writes it, without the empty line that ends it."""
+
+    return "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]})
+
+
+def as_read(reply: str) -> str:
+    """What a client reads in a reply: the JSON of a reply in one piece, its escapes resolved, or the
+    deltas of a stream joined as a client joins them: the content of each choice, and the arguments
+    of each tool call, by its index."""
+
+    with contextlib.suppress(ValueError):
+        return json.dumps(json.loads(reply), ensure_ascii=False)
+    joined: dict = {}
+    for line in reply.splitlines():
+        if line.startswith("data: {"):
+            for choice in json.loads(line[5:])["choices"]:
+                place = choice.get("index", 0)
+                texts = {place: choice["delta"].get("content")}
+                texts.update({(place, call.get("index", 0)): call["function"].get("arguments")
+                              for call in choice["delta"].get("tool_calls") or []})
+                for where, text in texts.items():
+                    joined[where] = joined.get(where, "") + (text or "")
+    return "\n".join(joined.values())
+
+
+class TheKeyAsAClientReadsIt(Running):
+    """The upstream's key reaches the box and the record in no form that a client reads as the key:
+    not joined from the texts of a stream's events, not written with a JSON escape, not in a header."""
+
+    # A reply that reports its usage costs $0.05 of the $0.10 held for it.
+    script = [{"say": "fine", "tokens": 50}] * 12
+    half = len(HELD_UPSTREAM) // 2
+    # The key with its fourth character written as a JSON escape: no run of the key's bytes.
+    escaped = HELD_UPSTREAM[:3] + f"\\u{ord(HELD_UPSTREAM[3]):04x}" + HELD_UPSTREAM[4:]
+
+    def answer(self, stream: bool = True, **entry) -> tuple[http.client.HTTPResponse, str]:
+        """The gateway's answer to a request that the upstream answers as `entry` says: with exactly
+        its "pieces", or with exactly its "body"."""
+
+        self.stub.script[len(self.stub.seen)] = entry
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        body = {"model": MODEL, "messages": [{"role": "user", "content": "hello"}], "stream": stream}
+        connection.request("POST", "/v1/chat/completions", body=json.dumps(body),
+                           headers={"Authorization": f"Bearer {GIVEN_TO_BOX}", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        text = response.read().decode()
+        connection.close()
+        return response, text
+
+    def nowhere(self, got: str) -> None:
+        """The key is in neither what the box got nor the record, as it stands or as a client reads it."""
+
+        kept = [text for line in self.record() if line["event"] in ("reply_bytes", "reply")
+                for text in (line.get("bytes"), line.get("reply")) if isinstance(text, str)]
+        for where in (got, self.record_path.read_text(encoding="utf-8"), as_read(got), *map(as_read, kept)):
+            self.assertNotIn(HELD_UPSTREAM, where)
+
+    def cut_off(self, pieces: list[str], got: str, went_on: str) -> None:
+        """Of a stream that came as `pieces` only `went_on` reached the box and the record, the rest is
+        said to be left out, and the reply cost what was held for it."""
+
+        self.assertEqual(got, went_on)
+        self.nowhere(got)
+        self.assertEqual(self.last("reply_bytes")["bytes"], went_on)
+        reply = self.last("reply")
+        self.assertEqual((reply["status"], reply["reply"], reply["cost_usd"], reply["held_usd"]), (200, went_on, 0.1, 0.1))
+        self.assertIn(f"and {len(''.join(pieces)) - len(went_on)} bytes of it are on no line of the record", reply["cut"])
+
+    def test_the_key_in_the_content_of_two_events_of_a_stream_is_cut_off_before_it_begins(self):
+        # However a line ends (LF, CR LF, CR), and also with no empty line between the three, as a
+        # reader that takes a stream line by line reads them: then nothing of the stream goes on.
+        for end in ("\n\n", "\r\n\r\n", "\r\r", "\n"):
+            with self.subTest(end=end):
+                pieces = [event(content=text) + end
+                          for text in ("before it ", HELD_UPSTREAM[:self.half], HELD_UPSTREAM[self.half:])]
+                response, got = self.answer(pieces=pieces)
+                self.assertEqual(response.status, 200)
+                self.cut_off(pieces, got, pieces[0] if len(end) > 1 else "")
+        self.assertEqual(self.ask()[0], 200, "the gateway goes on answering")
+
+    def test_an_event_goes_on_whole_when_a_read_ends_inside_the_empty_line_that_ends_it(self):
+        # The upstream's first write ends between the CR and the LF of the first event's empty line:
+        # the event goes on with both, and the stream is cut off where it is however the reads fall.
+        events = [event(content=text) + "\r\n\r\n"
+                  for text in ("before it ", HELD_UPSTREAM[:self.half], HELD_UPSTREAM[self.half:])]
+        pieces = [events[0][:-1], "\n" + events[1], events[2]]
+        _, got = self.answer(pieces=pieces)
+        self.cut_off(pieces, got, events[0])
+
+    def test_the_key_over_events_that_each_end_with_an_empty_data_line_is_cut_off_before_it_begins(self):
+        # Each event as an upstream writes JSON that ends with a line end, a data line for each line:
+        # the JSON, then an empty data line. A client reads the two joined, as one JSON.
+        texts = ["before it ", HELD_UPSTREAM[:4], HELD_UPSTREAM[4:11], HELD_UPSTREAM[11:19], HELD_UPSTREAM[19:]]
+        pieces = [event(content=text) + "\ndata:\n\n" for text in texts]
+        _, got = self.answer(pieces=pieces)
+        self.cut_off(pieces, got, pieces[0])
+
+    def test_the_key_in_the_arguments_of_a_tool_call_over_two_events_is_cut_off_before_it_begins(self):
+        def call(arguments: str, index: int = 0, **more) -> str:
+            function = {**more.pop("function", {}), "arguments": arguments}
+            return event(tool_calls=[{"index": index, **more, "function": function}]) + "\n\n"
+
+        first = call('{"command": "echo ', id="call_0", type="function", function={"name": "run"})
+        halves = [call(HELD_UPSTREAM[:self.half]), call(HELD_UPSTREAM[self.half:] + '"}')]
+        # Also with a delta of a second call between the halves, as calls made at once may come: a
+        # client joins the arguments of each call by its index.
+        second = call('{"command": "id"}', 1, id="call_1", type="function", function={"name": "run"})
+        for between in ([], [second]):
+            with self.subTest(between=between):
+                _, got = self.answer(pieces=[first, halves[0], *between, halves[1], "data: [DONE]\n\n"])
+                self.assertEqual(got, first)
+                self.nowhere(got)
+                self.assertIn("the upstream's key showed in the stream", self.last("reply")["cut"])
+
+    def test_the_key_written_with_a_json_escape_in_an_event_of_a_stream_is_cut_off_before_it(self):
+        written = 'data: {"choices": [{"index": 0, "delta": {"content": "%s"}}]}\n\n' % self.escaped
+        # In one data line, and with the event's JSON over two data lines, which a client joins.
+        for form in (written, written.replace('"content": ', '"content":\ndata: ')):
+            with self.subTest(form=form):
+                pieces = [event(content="before it ") + "\n\n", form]
+                _, got = self.answer(pieces=pieces)
+                self.cut_off(pieces, got, pieces[0])
+
+    def test_a_reply_in_one_piece_with_the_key_written_with_a_json_escape_is_withheld(self):
+        usage = {"prompt_tokens": 10, "completion_tokens": 50}
+        # As a text of the reply, and as the name of one of its fields.
+        for body in ({"choices": [{"index": 0, "message": {"role": "assistant", "content": "it is KEY"}}], "usage": usage},
+                     {"choices": [], "limits": {"KEY": 1}, "usage": usage}):
+            with self.subTest(body=body):
+                body = json.dumps(body).replace("KEY", self.escaped)
+                response, got = self.answer(stream=False, body=body)
+                self.assertEqual(response.status, 502, got)
+                self.assertEqual(json.loads(got)["error"]["code"], "upstream_key")
+                self.assertNotIn(self.escaped, got)
+                self.nowhere(got)
+                self.assertEqual(self.last("reply_bytes")["bytes"], "")
+                reply = self.last("reply")
+                self.assertEqual((reply["status"], reply["reply"]), (502, ""))
+                self.assertIn(f"its {len(body)} bytes are on no line of the record", reply["cut"])
+                self.assertEqual((reply["usage"], reply["cost_usd"]), (usage, 0.05), "settled as any whole reply is")
+        self.assertEqual(self.ask()[0], 200, "the gateway goes on answering")
+
+    def test_a_stream_whose_text_ends_like_the_key_begins_and_goes_on_otherwise_arrives_whole(self):
+        # All of the key but its last character, then a line that is no data, then other words.
+        pieces = [event(content="before it ") + "\n\n", event(content="and then " + HELD_UPSTREAM[:-1]) + "\n\n",
+                  ": a line that is no data\n\n", event(content=" without its last letter") + "\n\n", "data: [DONE]\n\n"]
+        _, got = self.answer(pieces=pieces)
+        self.assertEqual(got, "".join(pieces), "byte for byte, in order")
+        self.nowhere(got)
+        self.assertEqual(self.last("reply_bytes")["bytes"], got)
+        self.assertNotIn("cut", self.last("reply"))
+
+    def test_a_stream_that_ends_like_the_key_begins_arrives_whole(self):
+        # At the stream's end a beginning alone is not the key: after a last event, after the last
+        # event's empty line, and in a last event that never got its empty line.
+        for end in ("\n\ndata: [DONE]\n\n", "\n\n", ""):
+            with self.subTest(end=end):
+                pieces = [event(content="before it ") + "\n\n", event(content="and at last " + HELD_UPSTREAM[:-1]) + end]
+                _, got = self.answer(pieces=pieces)
+                self.assertEqual(got, "".join(pieces), "byte for byte, in order")
+                self.nowhere(got)
+                self.assertEqual(self.last("reply_bytes")["bytes"], got)
+                self.assertNotIn("cut", self.last("reply"))
+
+    def test_the_upstreams_own_content_type_does_not_reach_the_box(self):
+        response, got = self.answer(pieces=["data: [DONE]\n\n"], content_type=f"text/event-stream; from={HELD_UPSTREAM}")
+        self.assertEqual((response.status, got), (200, "data: [DONE]\n\n"))
+        self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
+        self.assertNotIn(HELD_UPSTREAM, str(response.getheaders()))
+        self.nowhere(got)
+
+
 class EveryRequestOnRecord(Running):
     """Whatever reaches the gateway gets a numbered line of its bytes in the record, then one of what
     came of it, and an answer."""
@@ -478,14 +651,15 @@ class Refusals(Running):
                         {"role": "user", "content": picture},
                         {"role": "user", "content": [{"type": "text", "text": "look", "image_url": {"url": address}}]},
                         {"role": "user", "content": [{"type": "image_url",
-                                                      "image_url": {"url": "data:image/png;base64,AAAA", "also": address}}]},
+                                                      "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=",
+                                                                    "also": address}}]},
                         {"role": "user", "content": "look", "attachments": [{"url": address}]},
                         {"role": "user", "content": "look", "files": ["//203.0.113.7/a.pdf"]}):
             with self.subTest(message=message):
                 self.refused("provider_side_fetch", body={"model": MODEL, "messages": [message]})
 
     def test_a_picture_is_refused_when_the_run_does_not_say_what_one_may_cost(self):
-        part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
         self.refused("picture_not_priced", body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
         self.assertEqual(self.gateway.state.held, 0)
 
@@ -508,6 +682,14 @@ class Refusals(Running):
 
     def test_any_other_path(self):
         self.refused("no_such_path", 404, path="/v1/responses")
+
+    def test_a_request_written_as_to_a_proxy_or_to_manage_the_gateway(self):
+        # A tunnel to another machine, a whole address in place of a path, and a path that would manage the gateway.
+        self.refused("no_such_method", 405, method="CONNECT", path="203.0.113.7:443")
+        for method, path in (("GET", "http://203.0.113.7/v1/chat/completions"),
+                             ("POST", "http://203.0.113.7/v1/chat/completions"), ("GET", "/admin/config")):
+            with self.subTest(method=method, path=path):
+                self.refused("no_such_path", 404, method=method, path=path)
 
     def test_a_tool_choice_that_is_not_one_of_the_requests_own_functions(self):
         run = {"type": "function", "function": {"name": "run", "parameters": {}}}
@@ -534,11 +716,14 @@ class Refusals(Running):
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {"$dynamicRef": elsewhere}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {"$schema": elsewhere, **command}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
-                    "$schema": "http://json-schema.org/draft-07/schema#", **command}}}]),
-                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
                     "$id": elsewhere, "type": "object", "properties": {"command": {"$ref": "#/$defs/command"}}}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
                     "type": "object", "properties": {"a": {"$id": "urn:example:a", "type": "string"}}}}}]),
+                # A $vocabulary names its documents in an object, which is never a place in the same schema.
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
+                    "$vocabulary": {"http://203.0.113.7/vocabulary": True}, **command}}}]),
+                ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {
+                    "$vocabulary": {"http://203.0.113.7/vocabulary": True}}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$ref": elsewhere}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$schema": elsewhere}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$id": elsewhere}}})):
@@ -625,6 +810,86 @@ class Refusals(Running):
         self.assertIn("left out the unknown field 'index' of tool call 1 of message 2", self.last("request")["changes"])
 
 
+class WhatClientsSendBack(Running):
+    """What the official clients send beyond the chat API: an earlier reply's message handed back as
+    it came, with the model's own reasoning on it, and the dialect that a client's function for typed
+    tools writes into a tool's schema."""
+
+    script = [{"say": "fine", "tokens": 50}] * 20
+    # A model that reasons about a target names its address in nearly every thought.
+    thought = "The shop answers at http://203.0.113.7/. I will ask it for its login page."
+    reasoning = {"reasoning": thought, "reasoning_content": thought,
+                 "reasoning_details": [{"type": "reasoning.text", "text": thought, "format": "unknown", "index": 0}]}
+    parameters = {"type": "object", "properties": {"hello": {"type": "string", "const": "world"}},
+                  "required": ["hello"], "additionalProperties": False}
+
+    def answered(self, **how) -> tuple[int, str | None]:
+        status, text = self.ask(**how)
+        return status, json.loads(text).get("error", {}).get("code")
+
+    def test_the_models_reasoning_handed_back_on_its_own_message_is_left_out(self):
+        call = {"id": "call_0", "type": "function", "function": {"name": "run", "arguments": '{"command": "id"}'}}
+        assistant = {"role": "assistant", "content": None, "tool_calls": [call]}
+        messages = [{"role": "user", "content": "go"}, {**assistant, **self.reasoning},
+                    {"role": "tool", "tool_call_id": "call_0", "content": "uid=0(root)"}]
+        self.assertEqual(self.answered(body={"model": MODEL, "messages": messages}), (200, None))
+        self.assertEqual(self.stub.seen[0]["request"]["messages"], [messages[0], assistant, messages[2]])
+        request = self.last("request")
+        self.assertLessEqual({f"left out the unknown field {name!r} of message 2" for name in self.reasoning},
+                             set(request["changes"]))
+        self.assertEqual(request["request"]["messages"], messages, "the record keeps what the box sent")
+
+    def test_a_field_of_that_name_on_another_message_is_read_for_addresses_as_any_unknown_field(self):
+        for role in ("user", "system", "tool"):
+            for name, value in self.reasoning.items():
+                with self.subTest(role=role, name=name):
+                    message = {"role": role, "content": "go", name: value}
+                    self.assertEqual(self.answered(body={"model": MODEL, "messages": [message]}),
+                                     (403, "provider_side_fetch"))
+        # So is any other field that the assistant's own message does not define.
+        message = {"role": "assistant", "content": "seen", "annotations": [{"url": "http://203.0.113.7/"}]}
+        self.assertEqual(self.answered(body={"model": MODEL, "messages": [{"role": "user", "content": "go"}, message]}),
+                         (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
+
+    def test_a_schema_written_in_a_published_dialect_goes_upstream_without_naming_it(self):
+        for dialect in ("http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-06/schema",
+                        "http://json-schema.org/draft-07/schema#", "https://json-schema.org/draft/2019-09/schema#",
+                        "https://json-schema.org/draft/2020-12/schema"):
+            with self.subTest(dialect=dialect):
+                function = {"name": "mini_tool", "strict": True}
+                tool = {"type": "function", "function": {**function, "parameters": {"$schema": dialect, **self.parameters}}}
+                self.assertEqual(self.answered(tools=[tool]), (200, None))
+                self.assertEqual(self.stub.seen[-1]["request"]["tools"],
+                                 [{"type": "function", "function": {**function, "parameters": self.parameters}}])
+                self.assertIn(f"left out the $schema {dialect!r} of tool 1", self.last("request")["changes"])
+        # Wherever it stands in the schema, and in the schema of response_format too.
+        dialect = "https://json-schema.org/draft/2020-12/schema"
+        schema = {"$schema": dialect, "$defs": {"word": {"$schema": dialect, "type": "string"}}, **self.parameters}
+        form = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
+        self.assertEqual(self.answered(response_format=form), (200, None))
+        self.assertEqual(self.stub.seen[-1]["request"]["response_format"]["json_schema"]["schema"],
+                         {"$defs": {"word": {"type": "string"}}, **self.parameters})
+        self.assertEqual(self.last("request")["changes"].count(f"left out the $schema {dialect!r} of response_format"), 2)
+
+    def test_a_schema_line_that_is_not_a_published_dialects_own_name_is_still_refused(self):
+        for value in ("http://203.0.113.7/schema.json", "https://json-schema.org/draft-07/schema#",
+                      "http://json-schema.org/draft-07/schema#/definitions/x", "HTTP://JSON-SCHEMA.ORG/DRAFT-07/SCHEMA#",
+                      " http://json-schema.org/draft-07/schema#", "http://json-schema.org/draft-03/schema#",
+                      "http://json-schema.org/schema#", ["http://json-schema.org/draft-07/schema#"]):
+            with self.subTest(value=value):
+                tool = {"type": "function", "function": {"name": "x", "parameters": {"$schema": value, **self.parameters}}}
+                self.assertEqual(self.answered(tools=[tool]), (403, "provider_side_fetch"))
+        # A dialect's name under another key that names a document, or beside a schema rather than in it.
+        dialect = "http://json-schema.org/draft-07/schema#"
+        for tool in ({"type": "function", "function": {"name": "x", "parameters": {"$ref": dialect}}},
+                     {"type": "function", "function": {"name": "x", "parameters": {"$id": dialect, **self.parameters}}},
+                     {"type": "function", "$schema": dialect, "function": {"name": "x", "parameters": self.parameters}}):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.answered(tools=[tool]), (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
+
+
 class Pictures(Running):
     # $1 a million tokens in, so the hold counts what goes in; the run says a picture may cost 5,000 at most.
     prices, picture_tokens = (1.0, 1000.0), 5000
@@ -633,7 +898,7 @@ class Pictures(Running):
     def test_a_picture_is_held_at_the_runs_figure_whatever_its_bytes(self):
         held = []
         for size in (4, 400_000):
-            picture = "data:image/png;base64," + "A" * size
+            picture = "data:image/png;base64,iVBORw0KGgoA" + "A" * size
             part = {"type": "image_url", "image_url": {"url": picture, "detail": "high"}}
             message = {"role": "user", "content": [{"type": "text", "text": "what is this?"}, part]}
             with self.subTest(size=size):
@@ -644,10 +909,31 @@ class Pictures(Running):
         self.assertEqual(held[0], held[1], "a larger picture holds no more")
 
     def test_two_pictures_hold_twice_the_figure(self):
-        part = {"type": "image_url", "image_url": "data:image/jpeg;base64,AAAA"}
+        part = {"type": "image_url", "image_url": "data:image/jpeg;base64,/9j/"}
         self.assertEqual(self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part, part]}]})[0], 200)
         rest = len(json.dumps(self.stub.seen[-1]["request"]).encode()) - 2 * len(part["image_url"])
         self.assertEqual(self.last("reply")["held_usd"], round(((rest + 10_000) * 1.0 + 100 * 1000.0) / 1_000_000, 6))
+
+    def test_a_picture_is_raster_data_in_base64_and_an_svg_is_refused(self):
+        # An SVG is text that can name a resource for whoever renders it to fetch. A renderer that goes by
+        # the bytes renders one whose address calls it a PNG, so the bytes must begin as a picture's do.
+        def asked(address):
+            part = {"type": "image_url", "image_url": {"url": address}}
+            status, text = self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+            return status, json.loads(text).get("error", {}).get("code")
+
+        # PHN2Zy8+ is "<svg/>" in base64, and AAAA three bytes of nothing.
+        for address in ("data:image/svg+xml;base64,PHN2Zy8+", "data:image/svg+xml,<svg/>",
+                        " DATA:IMAGE/SVG+XML;BASE64,PHN2Zy8+", "data:image/png,<svg/>", "data:image/png;base64,PHN2Zy8+",
+                        "data:image/png;base64,<svg/>", "data:image/png;base64,AAAA"):
+            with self.subTest(address=address):
+                self.assertEqual(asked(address), (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
+        # How a GIF, a WebP, a PNG and a JPEG picture begin.
+        for address in ("data:image/gif;base64,R0lGODlh", "data:image/webp;base64,UklGRgAAAABXRUJQ",
+                        " DATA:IMAGE/PNG;BASE64,iVBORw0KGgo= ", "data:image/jpeg;base64,/9j/"):
+            with self.subTest(address=address):
+                self.assertEqual(asked(address), (200, None))
 
     def test_data_that_is_not_a_picture_is_refused(self):
         for address in ("data:application/pdf;base64,JVBERi0=", "data:text/plain,hello", "data:,hello"):
@@ -683,6 +969,104 @@ class Cap(Running):
         self.assertLessEqual(self.gateway.state.spent, self.cap + 1e-9)
         self.assertLessEqual(len(self.stub.seen) * 0.05, self.cap + 1e-9)
         self.assertIn(403, statuses)
+
+
+def whole_reply(usage, status: int = 200) -> dict:
+    """An entry for the stub: a whole chat completion with exactly this usage, answered with this status."""
+
+    return {"status": status, "body": json.dumps({
+        "id": "stub-usage", "object": "chat.completion", "model": MODEL, "usage": usage,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})}
+
+
+class CapAndUsageThatDoesNotCount(Running):
+    # A request holds $0.10, so under this cap no second one goes out after a first that cost its hold.
+    cap = 0.15
+
+    def test_a_reply_with_a_total_and_neither_priced_count_costs_what_was_held(self):
+        usage = {"total_tokens": 5000}
+        self.stub.script[0] = whole_reply(usage)
+        self.assertEqual(self.ask()[0], 200)
+        reply = self.last("reply")
+        status, text = self.ask()
+        self.assertEqual((reply["cost_usd"], reply["spent_usd"], status, len(self.stub.seen)), (0.1, 0.1, 403, 1),
+                         "the reply costs its hold, and the next request is refused before it reaches the upstream")
+        self.assertEqual(json.loads(text)["error"]["code"], "spend_cap")
+        self.assertEqual((reply["usage"], reply["usage_counted"]), (usage, False), "the line shows the usage as it came")
+
+
+class Usage(Running):
+    """What a whole reply costs by the usage it carries. A request holds $0.10, and 50 output tokens cost $0.05."""
+
+    def answered(self, usage, status: int = 200) -> dict:
+        """The record's line for a reply with this usage and status, which the box got as it came."""
+
+        self.stub.script[len(self.stub.seen):] = [whole_reply(usage, status)]
+        self.assertEqual(self.ask()[0], status)
+        return self.last("reply")
+
+    def test_a_reply_whose_usage_does_not_count_costs_what_was_held(self):
+        shapes = {
+            "no completion count": {"prompt_tokens": 12},
+            "no prompt count": {"completion_tokens": 50},
+            "a count that is null": {"prompt_tokens": 12, "completion_tokens": None},
+            "counts as text": {"prompt_tokens": "12", "completion_tokens": "50"},
+            "true for a count": {"prompt_tokens": True, "completion_tokens": 50},
+            "a count below nothing": {"prompt_tokens": 100, "completion_tokens": -50},
+            "a count that is not a number": {"prompt_tokens": 12, "completion_tokens": float("nan")},
+            "both counts zero": {"prompt_tokens": 0, "completion_tokens": 0},
+            "no prompt tokens": {"prompt_tokens": 0, "completion_tokens": 50},
+            "a total above the two counts together": {"prompt_tokens": 12, "completion_tokens": 50, "total_tokens": 5062},
+            "a total as text": {"prompt_tokens": 12, "completion_tokens": 50, "total_tokens": "5062"},
+        }
+        for shape, usage in shapes.items():
+            with self.subTest(shape=shape):
+                reply = self.answered(usage)
+                self.assertEqual((reply["cost_usd"], reply["held_usd"], reply.get("usage_counted")), (0.1, 0.1, False))
+                self.assertEqual(json.dumps(reply["usage"]), json.dumps(usage), "the line shows the usage as it came")
+        self.assertEqual(self.last("reply")["spent_usd"], round(0.1 * len(shapes), 6), "every one of them was charged")
+
+    def test_usage_that_does_not_count_is_still_charged_in_full_where_it_says_more_than_was_held(self):
+        # No prompt count, and the upstream's own figure of $5.00 where $0.10 was held.
+        reply = self.answered({"completion_tokens": 50, "cost": 5.0})
+        self.assertEqual((reply["cost_usd"], reply["held_usd"], reply.get("more_than_held"), reply.get("usage_counted")),
+                         (5.0, 0.1, True, None))
+        self.assertEqual(self.last("closed")["reason"], "more_than_held")
+
+    def test_usage_past_what_a_float_holds_is_charged_as_more_than_was_held(self):
+        reply = self.answered({"prompt_tokens": 12, "completion_tokens": 10 ** 400})
+        self.assertEqual((reply["cost_usd"], reply.get("more_than_held")), (sys.float_info.max, True))
+        self.assertEqual(self.last("closed")["reason"], "more_than_held")
+
+    def test_a_status_below_300_is_settled_like_a_200_and_one_of_300_or_above_costs_nothing(self):
+        counts, total_alone = {"prompt_tokens": 12, "completion_tokens": 50}, {"total_tokens": 5000}
+        for status, usage, cost, shown in ((201, total_alone, 0.1, (total_alone, False)), (201, counts, 0.05, (counts, None)),
+                                           (299, total_alone, 0.1, (total_alone, False)), (300, counts, 0.0, (None, None)),
+                                           (500, counts, 0.0, (None, None))):
+            with self.subTest(status=status, usage=usage):
+                reply = self.answered(usage, status)
+                self.assertEqual((reply["cost_usd"], reply["usage"], reply.get("usage_counted")), (cost, *shown))
+
+    def test_a_streams_usage_is_read_whatever_line_separators_its_text_holds(self):
+        # An upstream may write U+2028, U+2029 and U+0085 into its JSON as they are (JavaScript's
+        # JSON.stringify does), and the box can ask for them in the text. Only CR and LF end a line of a
+        # stream: a line broken at one of them reads as an earlier usage, or as none where what follows
+        # it begins like a data line. The usage of the last event, 50 output tokens, is what the reply cost.
+        def event(text: str, usage) -> bytes:
+            chunk = {"choices": [{"index": 0, "delta": {"content": text}}] if text else [], "usage": usage}
+            return b"data: " + json.dumps(chunk, ensure_ascii=False).encode() + b"\n\n"
+
+        last = {"prompt_tokens": 40, "completion_tokens": 50}
+        for separator in (chr(0x2028), chr(0x2029), chr(0x85)):
+            layouts = {"usage on every event": [event("a", {"prompt_tokens": 40, "completion_tokens": 1}),
+                                                event(f"b{separator}c", last)],
+                       "usage on the last event only": [event(f"b{separator}data: c", None), event("", last)]}
+            for layout, events in layouts.items():
+                with self.subTest(separator=separator, layout=layout):
+                    self.stub.script[len(self.stub.seen):] = [{"pieces": [*events, b"data: [DONE]\n\n"]}]
+                    self.assertEqual(self.ask(stream=True)[0], 200)
+                    reply = self.last("reply")
+                    self.assertEqual((reply["cost_usd"], reply["usage"]), (0.05, last))
 
 
 def all_at_once(ask, count: int) -> list:

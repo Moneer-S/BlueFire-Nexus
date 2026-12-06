@@ -420,9 +420,9 @@ def agreement(runs: list[dict], expected: int | None = None, names: Names | None
     made the same of each. Two more things are said when they differ and are
     no verdict: the most severe level at which a defense matched a step, and
     how many false alerts a defense raised. Times and the counts at each level
-    differ between any two runs, and are not compared. A sentence calls a
-    defense, a guard and a step as `names` does, and holds no id that `names`
-    has a name for.
+    are not compared: many of them differ from one run to the next. A sentence
+    calls a defense, a guard and a step as `names` does, and holds no id that
+    `names` has a name for.
     """
 
     names = names or Names()

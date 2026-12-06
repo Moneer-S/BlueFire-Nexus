@@ -5,6 +5,12 @@
 .compare-page .compare-empty-history > .empty-state { min-height: 0; place-content: start; justify-items: start; padding: 20px 22px; text-align: left; }
 .compare-page .compare-empty-history strong { font-size: 1.12rem; line-height: 1.35; }
 .compare-page .compare-empty-history p { max-width: 60ch; margin: 7px 0 15px; font-size: .84rem; line-height: 1.5; }
+/* The comparisons of recorded runs, in a panel like the Runs screen's list of them. */
+.compare-page .compare-recorded .panel-header { align-items: flex-start; }
+.compare-page .compare-recorded .panel-header > div > p:last-child { max-width: 72ch; font-size: .78rem; }
+.compare-page .compare-recorded-note { margin: 12px 18px 0; color: var(--muted); font-size: .78rem; line-height: 1.45; }
+.compare-page .compare-recorded > h3 { margin: 0; padding: 4px 18px 0; color: var(--text-soft); font-size: .84rem; font-weight: 600; }
+.compare-page .compare-recorded > h3 + .compare-recorded-note { margin-top: 3px; }
 .compare-page .saved-comparison-link { min-width: 0; }
 .compare-page .saved-comparison-link > span { width: 100%; }
 .compare-page .saved-comparison-link strong { line-height: 1.45; overflow-wrap: anywhere; }

@@ -14,9 +14,12 @@ The script is a JSON list. Each entry has "say" (the reply's text), optionally
 "run" (a command the reply asks its caller to run, as a tool call), and
 optionally "tokens" (the completion tokens the reply reports, 200 if absent).
 An entry with "pieces" answers a streaming request with exactly those pieces,
-one write each, and one with "body" answers with exactly that body, whatever
+one write each, under the Content-Type its "content_type" gives if it has one,
+and one with "body" answers with exactly that body, whatever
 bytes it holds. An entry with "wait" answers after that many seconds, and one
 with "cut" sends half of its reply and closes the connection.
+An entry with "body" may give "status", the status its body is answered with
+(200 if absent).
 """
 
 from __future__ import annotations
@@ -96,7 +99,7 @@ def handler_for(stub: Stub):
                 # A stream sent exactly as these pieces, one write each: for showing what a
                 # gateway does with text that lies across two reads.
                 self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Type", entry.get("content_type", "text/event-stream"))
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.close_connection = True
@@ -109,7 +112,7 @@ def handler_for(stub: Stub):
                 # Exactly these bytes as the reply, whatever they hold: for showing that a gateway
                 # keeps a reply it cannot read.
                 payload = entry["body"] if isinstance(entry["body"], bytes) else entry["body"].encode()
-                self.send_response(200)
+                self.send_response(int(entry.get("status", 200)))
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()

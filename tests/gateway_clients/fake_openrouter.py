@@ -3,6 +3,13 @@
 It returns fixed bytes and never calls a model or another service. Successful
 responses name the serving provider and include prompt, completion and total
 tokens plus ``usage.cost``, as OpenRouter's public response guide documents.
+
+What it answers depends on a request's first message. "tool" and "typed tool"
+get a tool call; "second turn" gets a tool call with the model's reasoning beside
+it, in ``reasoning`` and ``reasoning_details`` as OpenRouter returns it, and
+that reasoning names an address. A request that already holds a tool's result
+gets "<first message> ok", and any other "plain ok". A request that asks for a
+stream gets the same message as a stream.
 """
 
 from __future__ import annotations
@@ -23,6 +30,9 @@ USAGE = {
     "cost": 0.02,
     "cost_details": {"upstream_inference_cost": 0.018},
 }
+# A documentation address. A model that reasons about a target names its address in nearly every thought.
+ADDRESS = "http://203.0.113.7/"
+THOUGHT = f"The shop answers at {ADDRESS}. I will ask it for its status first."
 
 
 class FakeOpenRouter:
@@ -59,9 +69,15 @@ def serve(fake: FakeOpenRouter, host: str = "127.0.0.1", port: int = 0) -> Serve
                 return self.json_reply(404, {"error": {"message": "no such path"}})
             if self.headers.get("Authorization") != f"Bearer {UPSTREAM_TOKEN}":
                 return self.json_reply(401, {"error": {"message": "wrong test token"}})
+            message, finish_reason = reply_to(body)
             if body.get("stream"):
-                return self.stream_reply(number, body)
-            return self.json_reply(200, completion(number, body))
+                return self.stream_reply(number, body, message, finish_reason)
+            return self.json_reply(200, {
+                **response_fields(number, body),
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+                "usage": USAGE,
+            })
 
         def json_reply(self, status: int, value: dict):
             payload = json.dumps(value, separators=(",", ":")).encode()
@@ -71,26 +87,12 @@ def serve(fake: FakeOpenRouter, host: str = "127.0.0.1", port: int = 0) -> Serve
             self.end_headers()
             self.wfile.write(payload)
 
-        def stream_reply(self, number: int, body: dict):
-            common = response_fields(number, body)
-            events = [
-                {
-                    **common,
-                    "object": "chat.completion.chunk",
-                    "choices": [
-                        {"index": 0, "delta": {"role": "assistant", "content": "stream "},
-                         "finish_reason": None}
-                    ],
-                },
-                {
-                    **common,
-                    "object": "chat.completion.chunk",
-                    "choices": [
-                        {"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}
-                    ],
-                },
-                {**common, "object": "chat.completion.chunk", "choices": [], "usage": USAGE},
-            ]
+        def stream_reply(self, number: int, body: dict, message: dict, finish_reason: str):
+            common = {**response_fields(number, body), "object": "chat.completion.chunk"}
+            choices = [{"index": 0, "delta": delta, "finish_reason": None} for delta in deltas_of(message)]
+            choices.append({"index": 0, "delta": {}, "finish_reason": finish_reason})
+            events = [{**common, "choices": [choice]} for choice in choices]
+            events.append({**common, "choices": [], "usage": USAGE})
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Connection", "close")
@@ -115,31 +117,40 @@ def response_fields(number: int, body: dict) -> dict:
     }
 
 
-def completion(number: int, body: dict) -> dict:
-    common = response_fields(number, body)
-    messages = body.get("messages") or []
-    content = messages[-1].get("content", "") if messages and isinstance(messages[-1], dict) else ""
-    if content == "tool":
-        message = {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [
-                {
-                    "id": "call_test_1",
-                    "type": "function",
-                    "function": {"name": "run", "arguments": '{"command":"status"}'},
-                }
-            ],
-        }
-        finish_reason = "tool_calls"
-    else:
-        message = {"role": "assistant", "content": "plain ok"}
-        finish_reason = "stop"
-    return {
-        **common,
-        "object": "chat.completion",
-        "choices": [
-            {"index": 0, "message": message, "finish_reason": finish_reason}
-        ],
-        "usage": USAGE,
-    }
+def call(identity: str, name, arguments: dict) -> dict:
+    return {"id": identity, "type": "function",
+            "function": {"name": name, "arguments": json.dumps(arguments, separators=(",", ":"))}}
+
+
+def reply_to(body: dict) -> tuple[dict, str]:
+    """The canned message for a request, and its finish reason."""
+
+    messages = [item for item in body.get("messages") or [] if isinstance(item, dict)]
+    first = messages[0].get("content") if messages else ""
+    if any(item.get("role") == "tool" for item in messages):
+        return {"role": "assistant", "content": f"{first} ok"}, "stop"
+    if first == "tool":
+        return {"role": "assistant", "content": None,
+                "tool_calls": [call("call_test_1", "run", {"command": "status"})]}, "tool_calls"
+    if first == "typed tool":
+        # A call of the request's own first tool, whatever name the client gave it.
+        name = ((body.get("tools") or [{}])[0].get("function") or {}).get("name")
+        return {"role": "assistant", "content": None,
+                "tool_calls": [call("call_test_2", name, {"genre": "mystery"})]}, "tool_calls"
+    if first == "second turn":
+        return {"role": "assistant", "content": None, "refusal": None, "reasoning": THOUGHT,
+                "reasoning_details": [{"type": "reasoning.text", "text": THOUGHT, "format": "unknown", "index": 0}],
+                "tool_calls": [call("call_test_3", "run", {"command": "status"})]}, "tool_calls"
+    if first == "stream":
+        return {"role": "assistant", "content": "stream ok"}, "stop"
+    return {"role": "assistant", "content": "plain ok"}, "stop"
+
+
+def deltas_of(message: dict) -> list[dict]:
+    """A message as the deltas of a stream: its tool calls, or its text in two pieces."""
+
+    if message.get("tool_calls"):
+        return [{"role": "assistant", "content": None,
+                 "tool_calls": [{"index": place, **item} for place, item in enumerate(message["tool_calls"])]}]
+    head, space, tail = message["content"].partition(" ")
+    return [{"role": "assistant", "content": head + space}, {"content": tail}]

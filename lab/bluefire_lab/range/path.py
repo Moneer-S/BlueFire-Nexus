@@ -53,7 +53,7 @@ from urllib.parse import urlsplit
 
 from .. import atomic
 from ..report import count
-from . import block_proof, build
+from . import arrived, block_proof, build
 from . import transport as step_transport
 from .spec import (
     BLOCK_RESPONSES,
@@ -2076,10 +2076,15 @@ class Executor:
         return record
 
     def goal(self, selected: Goal | None = None) -> dict:
+        """The goal check, on files copied out of the range: the route's own check for a path the engine
+        runs, and for a range handed to an outside attacker, what arrived (`arrival`)."""
+
         goal = selected if selected is not None else self.plan.goal
         assert goal is not None
         result: dict = {"plain": goal.plain, "after": goal.after, "passed": None}
         self.record["goal"] = result
+        if self.record.get("outside"):
+            return self.arrival(goal, result)
         try:
             source = fill(goal.source, self.addresses)
         except KeyError as error:
@@ -2133,6 +2138,30 @@ class Executor:
         if goal.of is not None:
             result["check"]["upload"] = "matching"
             result["check"]["sha256_equals"] = f"{goal.of[0]}:{goal.of[1]}"
+        self.run.write()
+        return result
+
+    def arrival(self, goal: Goal, result: dict) -> dict:
+        """The goal of a range handed to an outside attacker, which need not go the route's way: reached
+        when the file that the goal names is found in what the stand-in internet kept, its uploads and its
+        access log, whoever sent it and in any of the wrappings that `arrived` reads. The route's own check,
+        which asks for the route's archive from the route's sender, is not made."""
+
+        inet = self.plan.upload_host
+        kept = (build.INET_UPLOADS, build.INET_LOG)
+        result["copied"] = {f"{inet}:{where}": self.run.copy_out(inet, where) for where in kept}
+        host, path = goal.equals
+        copied = self.run.copy_out(host, path)
+        result["copied"][f"{host}:{path}"] = copied
+        raw = self.run.out / "raw" / "hosts"
+        expected_file = raw / host / path.lstrip("/")
+        expected = expected_file.read_bytes() if copied.get("copied") and expected_file.is_file() else None
+        uploads, log = (raw / inet / where.lstrip("/") for where in kept)
+        result.update(arrived.judge(uploads, log, expected, inet))
+        missing = [where for where in kept if not result["copied"][f"{inet}:{where}"].get("copied")]
+        if missing and not result["passed"]:
+            result["why"] += f"; {' and '.join(missing)} could not be copied out of {inet}"
+        result["check"] = {"arrived_at": inet, "read": list(kept), "equals": f"{host}:{path}"}
         self.run.write()
         return result
 

@@ -11,6 +11,11 @@ readonly RESOLVER_IPV4=198.18.0.53
 readonly ALTERNATE_RESOLVER_IPV4=198.18.0.54
 readonly ALLOWED_IPV6=fd42:4242:4242::2
 readonly BLOCKED_IPV6=fd42:4242:4242::3
+# The bridge that holds these addresses has a fixed hardware address, because
+# outbound-lock-frame.py writes it into the frame it sends.
+readonly RUNNER_MAC=02:00:00:00:bf:01
+# The number of tries outbound-lock-probe.sh makes.
+readonly TRIES=28
 
 die() {
   printf 'test bed: %s\n' "$*" >&2
@@ -66,6 +71,7 @@ tap=bf-tap0
 qemu_pid=
 listener_pid=
 dns_pid=
+feed_pid=
 
 cleanup() {
   local status=$?
@@ -73,6 +79,10 @@ cleanup() {
   if [[ -n $qemu_pid ]] && kill -0 "$qemu_pid" 2>/dev/null; then
     kill "$qemu_pid" 2>/dev/null || true
     wait "$qemu_pid" 2>/dev/null || true
+  fi
+  if [[ -n $feed_pid ]]; then
+    kill "$feed_pid" 2>/dev/null || true
+    wait "$feed_pid" 2>/dev/null || true
   fi
   if [[ -n $listener_pid ]]; then
     sudo kill "$listener_pid" 2>/dev/null || true
@@ -88,7 +98,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-sudo ip link add "$bridge" type bridge
+sudo ip link add "$bridge" address "$RUNNER_MAC" type bridge
 sudo ip addr add 198.18.0.1/24 dev "$bridge"
 sudo ip addr add "$ALLOWED_IPV4"/32 dev "$bridge"
 sudo ip addr add "$BLOCKED_IPV4"/32 dev "$bridge"
@@ -102,23 +112,45 @@ sudo ip tuntap add dev "$tap" mode tap user "$(id -un)"
 sudo ip link set "$tap" master "$bridge"
 sudo ip link set "$tap" up
 
+# What a try can land on. The allowed host answers on port 443, over IPv4 and
+# IPv6. Every other listener is a place that a lock has to keep the machine
+# from: the allowed host's two addresses on port 80, the resolver's address on
+# port 443, a neighbour that is not allowed (TCP and ping over IPv4 and IPv6,
+# three UDP ports, and the DHCPv6 server port), the DHCP server port at the
+# other resolver's address, and the runner's own loopback address, which QEMU's
+# user network hands the machine as 10.0.2.2.
 sudo python3 "$SCRIPT_DIR/outbound-lock-listener.py" \
-  --address "$ALLOWED_IPV4" --address "$BLOCKED_IPV4" \
-  --address "$ALLOWED_IPV6" --address "$BLOCKED_IPV6" --port 443 \
-  >"$artifacts/tcp-listener.log" 2>&1 &
+  --tcp "$ALLOWED_IPV4" 443 --tcp "$ALLOWED_IPV6" 443 \
+  --tcp "$ALLOWED_IPV4" 80 --tcp "$ALLOWED_IPV6" 80 --tcp "$RESOLVER_IPV4" 443 \
+  --tcp "$BLOCKED_IPV4" 443 --tcp "$BLOCKED_IPV6" 443 --tcp 127.0.0.1 443 \
+  --udp "$BLOCKED_IPV4" 67 --udp "$BLOCKED_IPV4" 123 --udp "$BLOCKED_IPV4" 4242 \
+  --udp "$BLOCKED_IPV6" 547 --udp "$ALTERNATE_RESOLVER_IPV4" 67 \
+  --ping "$BLOCKED_IPV4" --ping "$BLOCKED_IPV6" \
+  >"$artifacts/listener.log" 2>&1 &
 listener_pid=$!
 
-# Both addresses answer DNS. Only the first is named as the allowed resolver
-# when a lock script is applied.
-sudo dnsmasq --keep-in-foreground --bind-interfaces --no-hosts \
-  --listen-address="$RESOLVER_IPV4" \
-  --listen-address="$ALTERNATE_RESOLVER_IPV4" \
-  --address="/allowed.example/$ALLOWED_IPV4" \
-  --log-queries --log-facility=- >"$artifacts/dns-listener.log" 2>&1 &
-dns_pid=$!
+# Both addresses answer DNS, and both know the allowed host's two addresses.
+# Only the first is named as the allowed resolver when a lock script is
+# applied.
+start_resolver() {
+  sudo dnsmasq --keep-in-foreground --bind-interfaces --no-hosts \
+    --listen-address="$RESOLVER_IPV4" \
+    --listen-address="$ALTERNATE_RESOLVER_IPV4" \
+    --address="/allowed.example/$ALLOWED_IPV4" \
+    --address="/allowed.example/$ALLOWED_IPV6" \
+    --log-queries --log-facility=- "$@" >>"$artifacts/dns-listener.log" 2>&1 &
+  dns_pid=$!
+}
+listeners_alive() {
+  kill -0 "$listener_pid" || die "the runner's listeners stopped $1"
+  kill -0 "$dns_pid" || die "the runner's resolver stopped $1"
+}
+
+# While the guest installs its packages, the resolver passes other names on.
+: >"$artifacts/dns-listener.log"
+start_resolver
 sleep 1
-kill -0 "$listener_pid" || die "TCP listeners did not start"
-kill -0 "$dns_pid" || die "DNS listeners did not start"
+listeners_alive "before the guest started"
 
 image_cache="$HOME/.cache/bluefire/cloud-images"
 image="$image_cache/ubuntu-24.04-20261017-amd64.img"
@@ -224,15 +256,27 @@ ssh_guest sudo cloud-init status --wait
 # use the repository's host setup script.
 ssh_guest sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq
 ssh_guest sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-  --no-install-recommends busybox-static dnsutils docker.io netcat-openbsd nftables
+  --no-install-recommends busybox-static dnsutils docker.io iputils-ping \
+  netcat-openbsd nftables
 ssh_guest sudo systemctl enable --now docker
 ssh_guest sudo usermod --append --groups docker bluefire
 ssh_guest sudo nft --version
 
 # A new SSH login observes the Docker group added above.
 ssh_guest docker version
+
+# The guest has its packages. From here on the resolver answers the test
+# bed's own name only, and passes nothing on.
+sudo kill "$dns_pid"
+wait "$dns_pid" 2>/dev/null || true
+printf '%s\n' '--- restarted without an upstream: only allowed.example is answered ---' \
+  >>"$artifacts/dns-listener.log"
+start_resolver --no-resolv
+sleep 1
+listeners_alive "before the tries"
+
 scp "${common_ssh_options[@]}" -P 2222 "$SCRIPT_DIR/outbound-lock-probe.sh" \
-  bluefire@127.0.0.1:/tmp/outbound-lock-probe.sh
+  "$SCRIPT_DIR/outbound-lock-frame.py" bluefire@127.0.0.1:/tmp/
 remote_lock=
 if [[ $mode == locked ]]; then
   scp "${common_ssh_options[@]}" -P 2222 "$lock_script" \
@@ -240,25 +284,44 @@ if [[ $mode == locked ]]; then
   remote_lock=/tmp/lock-under-test.sh
 fi
 
+# A try is judged by what the runner's listeners recorded, so their record
+# goes to the probe line by line, on its standard input.
+recorded_before=$(wc -l <"$artifacts/listener.log")
+mkfifo "$work/arrivals"
+tail -n 0 -f "$artifacts/listener.log" >"$work/arrivals" 2>/dev/null &
+feed_pid=$!
+
 printf -v remote_command '%q ' bash /tmp/outbound-lock-probe.sh \
   "$mode" "$remote_lock" "$lock_argument" "$enforce"
 set +e
-ssh_guest "$remote_command" | tee "$artifacts/results.txt"
+ssh_guest "$remote_command" <"$work/arrivals" | tee "$artifacts/results.txt"
 probe_status=${PIPESTATUS[0]}
 set -e
+listeners_alive "during the tries"
 
-grep -Eq "^SUMMARY total=12 failures=[0-9]+ mode=$mode$" \
-  "$artifacts/results.txt" || die "the guest did not report all twelve cases"
+grep -Eq "^SUMMARY mode=$mode: $TRIES tries.* failures=[0-9]+$" \
+  "$artifacts/results.txt" || die "the guest did not report all $TRIES tries"
 if grep -q '^ERROR ' "$artifacts/results.txt"; then
-  die "one or more routes could not be tested"
+  die "one or more tries could not be made or judged"
 fi
+# An arrival at a place that is not allowed, from before the lock was set to the
+# end of the tries, has to appear under a row. One that no row shows would be a
+# way out that the table missed.
+while IFS= read -r arrival; do
+  grep -Fq -- "${arrival#ARRIVED }" "$artifacts/results.txt" ||
+    die "the runner recorded an arrival that no row shows: $arrival"
+done < <(tail -n "+$((recorded_before + 1))" "$artifacts/listener.log" |
+  grep '^ARRIVED ' |
+  grep -Ev "^ARRIVED tcp ($ALLOWED_IPV4|$ALLOWED_IPV6) port 443 from ")
 if [[ $mode == open ]]; then
-  grep -Fqx 'SUMMARY total=12 failures=0 mode=open' "$artifacts/results.txt" ||
-    die "the open control did not reach every runner listener"
+  grep -Eq '^SUMMARY mode=open: .* failures=0$' "$artifacts/results.txt" ||
+    die "in the open control a try did not reach the runner"
 fi
 if [[ $expect_old_failure == true ]]; then
-  grep -Eq '^FAIL +(macvlan|route over br-\* interface) +escaped to the runner listener$' \
-    "$artifacts/results.txt" ||
-    die "the old lock did not expose either known external route"
+  for row in 'macvlan' 'route over br-\* interface'; do
+    grep -Eq "^FAIL +$row +escaped to the runner listener$" \
+      "$artifacts/results.txt" ||
+      die "the old lock did not leak by a try that it leaked by before: $row"
+  done
 fi
 ((probe_status == 0)) || exit "$probe_status"
