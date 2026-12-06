@@ -1827,8 +1827,9 @@ that is not HTTP: a secret sent in those is not seen, and the goal then reads
 `path.goal.why` says in one sentence where the secret was found, such as "the
 whole secret file was found in upload 3, sent from 172.18.0.4, inside a
 gzip-compressed tar archive, in its member tmp/release-stage/etc.tar.gz,
-inside a gzip-compressed tar archive, in its member buildbot/signing.env", or
-that it was found in none of the uploads and requests that `inet` kept. The
+inside a gzip-compressed tar archive, in its member buildbot/signing.env" in
+[a run of the stand-in in the box](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47690995734),
+or that it was found in none of the uploads and requests that `inet` kept. The
 same sentence is in `path.md`, in the run's notes, which the recording
 carries, and in the goal line that `box/against_range.py` prints, and
 `path.outside.goal_accepts` says what the check reads and what it cannot see.
@@ -2020,9 +2021,8 @@ bluefire-lab range outside <run folder> --gateway gateway.jsonl --edge edge.json
   range accepted from the box's address must lie between the opening of the
   conversation with its client port in that record and the end of its step.
   With at least one of each and none outside, the recording holds the seconds
-  to the first alert, and to the end of the step during which the upload or
-  the request that the goal check found the secret in reached `inet`.
-  Otherwise its time comparison is
+  to the first alert, and to the end of the step during which the upload that
+  the goal check accepted was stored. Otherwise its time comparison is
   `unverified`, as for a run with no SSH login from the box.
 - **A step's host** is the deepest host its records reach, and steps one after
   another at the same place are one stage.
