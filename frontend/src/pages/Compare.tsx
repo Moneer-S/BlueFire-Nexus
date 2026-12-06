@@ -334,7 +334,7 @@ function ComparisonWorkspace() {
   const recordedComparisons = recordedPairs.length ? <Panel className="compare-recorded" aria-labelledby="compare-recorded-heading">
     <header className="panel-header"><div>
       <h2 id="compare-recorded-heading">Before against after</h2>
-      <p>Recorded runs compared two at a time. Those shipped with BlueFire are real runs of this repository's CI; imported ones are shown as their files say.</p>
+      <p>Each comparison is a pair of recorded runs, or one recorded run evaluated with two rule sets. Those shipped with BlueFire are real runs of this repository's CI; imported ones are shown as their files say.</p>
     </div></header>
     {recordedTurns.length ? <>
       <p className="compare-recorded-note">Each turn is one change to the defense, in the order it was made, with what it moved.</p>

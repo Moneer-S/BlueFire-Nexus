@@ -34,6 +34,13 @@ function pair(id: string, declared: string | null): DeltaSummary {
   } as DeltaSummary;
 }
 
+/** One run whose telemetry was read with the rules before a change and after it: both sides are the same run. */
+function oneRun(id: string): DeltaSummary {
+  const both = run(`${id}-run`, "2026-11-24T12:00:00Z");
+  const side = (sha256: string) => ({ sha256, id: both.id, environment: "GitHub-hosted runner", started: both.source.started });
+  return { ...pair(id, "detectors:lab"), one_run: true, before: side("b".repeat(64)), after: side("c".repeat(64)), recordings: { before: both, after: both } } as DeltaSummary;
+}
+
 function mount(deltas: DeltaSummary[], runs: RunRecord[] = []) {
   vi.spyOn(api, "runs").mockResolvedValue({ runs, unavailable_run_count: 0 });
   vi.spyOn(api, "catalog").mockResolvedValue(structuredClone(demoCatalog));
@@ -54,6 +61,13 @@ describe("the recorded comparisons on Compare", () => {
     expect(own).toHaveTextContent("No experiment runs of your own yet");
     expect(within(own).getByRole("link", { name: "Start an experiment" })).toHaveAttribute("href", "/getting-started");
     expect(recorded.compareDocumentPosition(own) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("say what a comparison is in words that hold for a turn that is one run evaluated twice", async () => {
+    mount([pair("0000000000000001", "sensors:auditd"), oneRun("0000000000000002")]);
+    const recorded = await screen.findByRole("region", { name: "Before against after" });
+    expect(within(recorded).getByText(/^One run evaluated with two rule sets/)).toBeVisible();
+    expect(recorded).toHaveTextContent("Each comparison is a pair of recorded runs, or one recorded run evaluated with two rule sets.");
   });
 
   it("list a comparison that declares no change apart from the turns of the loop", async () => {
