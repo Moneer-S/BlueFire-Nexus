@@ -487,7 +487,7 @@ upstream behind it ([`tests/gateway_clients`](../tests/gateway_clients)): no
 model and no key. Each gateway listened over plain HTTP at the runner's own
 address, as it listens at the machine's address on the box's bridge, and
 the Go client was tried on loopback too. In
-[run 47703932664](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47703932664),
+[run 47717336111](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47717336111),
 whose summary holds the table it printed:
 
 - **Python, `openai` 3.62.2.** A plain reply, a stream, a tool call, a tool
@@ -496,13 +496,14 @@ whose summary holds the table it printed:
   tool call, the refusal of a tool that runs at the provider and the cut-off
   at the cap all went as the client expected. For the second turn the
   client sent the earlier reply's message back with the model's reasoning
-  on it (`reasoning`, `reasoning_details`), and the gateway left the
-  reasoning out.
+  on it (`reasoning`, `reasoning_details`), and the reasoning reached the
+  canned upstream as the client sent it.
 - **Node, `openai` 7.68.0.** The same, with a tool written from a zod schema
   (`zodFunction`, run by `chat.completions.runTools` as a stream).
   `zodFunction` wrote `"$schema": "http://json-schema.org/draft-07/schema#"`
   into the tool, and the gateway left it out. The client sent the reasoning
-  back on its second turn too, and the gateway left it out.
+  back on its second turn too, and it reached the canned upstream as the
+  client sent it.
 - **Go, `openai-go` 4.0.0.** At the runner's address it sent nothing. Given a
   key, this client sends it over plain HTTP only to `localhost` or a
   loopback address, even with `option.WithUnsafeAllowHTTP()`, and it said
@@ -519,8 +520,9 @@ whose summary holds the table it printed:
 For each client that sent, the check also read what reached the canned
 upstream and what the gateway's record holds. Every request reached the
 upstream with the gateway's token and not the client's, and the stream with
-a request for the usage. Neither the reasoning a client sent back nor a
-`$schema` reached it. Every reply is on record with its usage and its cost.
+a request for the usage. The reasoning a client sent back reached it as the
+client sent it, and no `$schema` did. Every reply is on record with its
+usage and its cost.
 
 What a client's author should know:
 
