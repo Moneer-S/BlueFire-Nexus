@@ -755,7 +755,9 @@ From then on the machine's network cards let out these frames:
 - TCP to port 443 of `HOST`, at the IPv4 addresses that `RESOLVER` gave for
   its name when the lock was set, to which the name is pinned in `/etc/hosts`
   (*allowed host over IPv4*). If `RESOLVER` gives none, `lock` sets nothing
-  (not shown).
+  (not shown). The gateway's upstream must therefore be `https://` at `HOST`
+  with no other port: the gateway would take another port or plain `http`,
+  and the lock drops them (*allowed host's address, port 80*).
 - Lookups at `RESOLVER`, over UDP and TCP to its port 53
   (*allowed resolver*).
 - ARP requests and replies. `lock` empties the machine's neighbour table
@@ -774,10 +776,10 @@ Every other frame is dropped and counted: another port of the host's address
 ping (*ping*), a datagram to the port of the clock's protocol
 (*UDP to port 123*), the DHCP client's datagram to any address but the
 broadcast one (*host process, UDP port 68 to port 67*;
-*bridge container, UDP port 68 to 67*), and a connection from the SSH port to
-another address (*bridge container, TCP from port 22*) or to the session's own
-(*bridge container, port 22 to SSH client*). No IPv6 leaves, also not to the
-allowed host (*IPv6*; *allowed host over IPv6*;
+*bridge container, UDP port 68 to 67*), and the first segment of a connection
+from the SSH port to another address (*bridge container, TCP from port 22*)
+or to the session's own (*bridge container, port 22 to SSH client*). No IPv6
+leaves, also not to the allowed host (*IPv6*; *allowed host over IPv6*;
 *allowed host's IPv6 address, port 80*; *ping over IPv6*), so the machine's
 IPv6 address and its DHCPv6 go silent
 (*host process, UDP port 546 to port 547*).
@@ -799,10 +801,12 @@ A frame is judged by its own headers. In this family a rule such as
 `ip daddr ...` reads a frame only when the kernel's label for it says IPv4,
 and a program with a packet socket chooses that label. So every allowance
 also reads the type field of the frame's Ethernet header, and a frame passes
-only where the two agree. A frame labelled ARP that is IPv4 on the wire is
-dropped (*macvlan container, frame labelled ARP*;
-*host namespace, frame labelled ARP*). A frame labelled IPv4 that is
-something else on the wire is not shown.
+only where the two agree. Two frames labelled ARP that are IPv4 on the wire
+were dropped (*macvlan container, frame labelled ARP*;
+*host namespace, frame labelled ARP*), but they fail the ARP rule's own
+fields as well, so these rows do not show the type field at work. What it
+closes, such as a frame labelled IPv4 that is something else on the wire,
+is not shown.
 
 The chain keeps no state, because on Ubuntu 24.04's kernel a `netdev` table
 cannot read a connection's state (by the kernel's source; not shown). The
@@ -827,29 +831,40 @@ python3 box/against_range.py --prepare-only --work "$WORK" --lab "$LAB"
 box/setup_ubuntu.sh lock HOST RESOLVER
 ```
 
-`lock` comes last because the first two fetch. The user who logged in runs it
-over SSH, as the bed does, and not through `sudo`, which would hide the
-session from it. `lock` tries itself with TCP connections of up to 5 seconds
-each: to every address of `HOST` on port 443, to `RESOLVER` on port 53, to
-`1.1.1.1` on port 443, and to a public resolver on port 53 (`9.9.9.9`, or
-`8.8.8.8` when `RESOLVER` is `9.9.9.9`). Before it sets the rules all of them
-must answer, or it sets nothing: the silence of the last two under the lock
-shows something only if they answered without it. Under the rules the first
-two must answer and the last two must not. Then it prints the rules as the
-kernel holds them, each with the frames it has counted, prints
-`The lock holds.` and ends with 0. If a try comes out otherwise, it takes the
-rules off again and fails. In the run below `lock` took about 15 seconds,
-by the times at which the runner recorded its tries of the allowed host and
-the bed's first row, most of it the two tries that had to time out.
+`lock` comes last because the first two fetch. `box.py check` comes before
+it, or runs on another machine: it needs a public address and a public name
+to answer from the machine itself, so under the lock it fails, while a run
+does not need them (by reading the code; neither is shown).
+
+The user who logged in runs `lock` in the SSH session, as the bed does, and
+not through `sudo` or `su`, which would hide the session from it: where
+`SSH_CONNECTION` is empty, as at a console or after `su -` or `sudo -i`,
+`lock` refuses (not shown). `lock` tries itself with TCP connections of up
+to 5 seconds each: to every address of `HOST` on port 443, to `RESOLVER` on
+port 53, to `1.1.1.1` on port 443, and to a public resolver on port 53
+(`9.9.9.9`, or `8.8.8.8` when `RESOLVER` is `9.9.9.9`). All of them must
+answer before it sets the rules, or it sets nothing (not shown): the silence
+of the last two under the lock shows something only if they answered
+without it. It takes off a lock that an earlier `lock` set before those
+first tries, so a second `lock` behind a provider's firewall that is already
+closed leaves the machine with no lock. Under the rules the first two must
+answer and the last two must not. Then it prints the rules as the kernel
+holds them, each with the frames it has counted, prints `The lock holds.`
+and ends with 0. If a try comes out otherwise, it takes the rules off again
+and fails (not shown). In the run below `lock` took about 15 seconds, by the
+times at which the runner recorded its tries of the allowed host and the
+bed's first row, most of it the two tries that had to time out.
 
 The lock is not kept: a restart of the machine clears it, and so does
 `sudo nft delete table netdev bluefire_lock` (neither is shown).
 `box/setup_ubuntu.sh locked HOST RESOLVER` makes the tries under the lock
 again and prints the rules, and on a machine with no lock it fails
 ([run 47615895319](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47615895319),
-with an earlier version of the rules). Nothing else in this repository asks
-whether the machine is locked: `against_range.py` starts a run on a machine
-that is not locked just the same (not shown).
+with an earlier version of the rules). It fails as well where the lock's
+chain is gone, does not drop by default, or leaves out a network card that
+the machine has (not shown). Nothing else in this repository asks whether
+the machine is locked: `against_range.py` starts a run on a machine that is
+not locked just the same (not shown).
 
 ### What the lock does not stop
 
@@ -865,26 +880,44 @@ that is not locked just the same (not shown).
   position: the brought-in tool runs inside the box, whose frames leave
   through the machine's bridges as a container's do (by reading the code; a
   box under the lock is not shown).
-- What the lock lets out can carry data. A lookup at `RESOLVER` can hold a
-  few bytes in the name it asks for, which the resolver passes on to whoever
-  answers for that name's domain (not shown). The box itself has no
+- What the lock lets out can carry data. Lookups at `RESOLVER` carry it at
+  the rate of lookups, a few hundred bytes in the name that each one asks
+  for, which the resolver passes on to whoever answers for that name's
+  domain. The rules read only the port, so whatever a program sends to port
+  53 of `RESOLVER` leaves, lookup or not (not shown). The box itself has no
   resolver: this is about programs on the machine. Port 443 at the host's
   addresses is open to every program on the machine, also for other names
   served from those addresses, and the lock does not read what is said
   there (not shown).
-- ARP and the DHCP client's broadcasts reach the machine's network segment,
-  and the rules look neither at the hardware address a frame goes to nor at
-  the addresses an ARP frame names (not shown).
+- No rule reads the address a frame comes from, the hardware address it goes
+  to, or the addresses an ARP frame names. ARP and the DHCP client's
+  broadcasts reach the machine's network segment, and any frame that an
+  allowance lets out can go to any machine on it. A program that may write
+  its own packets (root, or a container on a Docker bridge with Docker's
+  default capabilities) can send a lookup to `RESOLVER` from another
+  address, and the answer, with the name it asked for, goes to that address.
+  How far such frames get depends on the provider's network (not shown).
 - The SSH allowance lets out TCP segments that open no connection, from the
   SSH server's port to the session's address, whoever writes them, and root
   or a container with Docker's default capabilities can write such segments
-  (not shown). A port forwarded through the session is a way out that the
-  lock does not see (not shown). The rule is made from `SSH_CONNECTION`:
-  where that names another address than the one the operator logs in from,
-  as it can in a terminal multiplexer that an older session started, the
-  lock cuts the operator off, and the way back in is a restart from the
-  provider's console (not shown). `lock` refuses to start from a session that
-  came in over IPv6 (not shown).
+  (not shown). It lets a whole connection through as well, by TCP
+  simultaneous open: a container on a Docker bridge that tries a connection
+  from the SSH server's port to the session's address gets it if a program
+  at that address opens one to the server's port from the matching port at
+  the same time. The container's first segment is dropped, but the machine's
+  connection tracking passes the other end's segment on to the container,
+  whose answer is a SYN-ACK, which the rule lets out (by the kernel's
+  source; not shown). A port forwarded through the session is a way out that
+  the lock does not see (not shown).
+- Only SSH from the session's address keeps working. Any other way in is cut,
+  such as a console in the browser that connects over SSH from the
+  provider's own addresses, mosh or a VPN, and so is a self-hosted Actions
+  runner, which loses GitHub when the rules load (not shown). The rule is
+  made from `SSH_CONNECTION`: where that names another address than the one
+  the operator logs in from, as it can in a terminal multiplexer that an
+  older session started, the lock cuts the operator off, and the way back in
+  is a restart from the provider's console (not shown). `lock` refuses to
+  start from a session that came in over IPv6 (not shown).
 - DHCP: the client's renewal at half the lease goes to the server alone and
   is dropped. Its broadcast at seven eighths of the lease passes, and renews
   the lease if the server answers it. During a run of an hour the machine
@@ -912,10 +945,12 @@ that is not locked just the same (not shown).
   runner. It counts a TCP try only once the runner accepted the connection,
   and a lookup only by its answer, so a lone segment or question that got
   out is not counted.
-- The further wall for all of these is the provider's own firewall for the
-  machine, outside it: set it to the same two destinations, port 443 of the
-  host's addresses and port 53 of the resolver. Set it after `lock`, whose
-  tries need the two public addresses to answer before it sets anything.
+- The provider's own firewall for the machine, outside it, set to the same
+  two destinations (port 443 of the host's addresses and port 53 of the
+  resolver), is a further wall for what would leave for other places: root's
+  traffic, a frame from an AF_XDP socket, a card added later. It does not
+  close what the lock itself lets out. Set it after `lock`, whose tries need
+  the two public addresses to answer before it sets anything.
 
 ### What a hosted run of the lock showed
 

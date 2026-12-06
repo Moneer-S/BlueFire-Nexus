@@ -22,9 +22,10 @@ install prepares a fresh Ubuntu 24.04 machine for box/against_range.py.
 lock is for a machine that is rented for one run and destroyed after it, and
 it is the last of three steps there: install, then
 `python3 box/against_range.py --prepare-only` while the machine can still
-fetch, then lock. HOST is the host that the gateway forwards to, and
-RESOLVER the IPv4 address of a resolver that knows its name. From then on
-the machine's network cards let out these frames and drop every other one:
+fetch, then lock. HOST is the host that the gateway forwards to, over https
+on port 443, the one port the lock opens there. RESOLVER is the IPv4
+address of a resolver that knows its name. From then on the machine's
+network cards let out these frames and drop every other one:
   - TCP to port 443 of HOST, at the IPv4 addresses that RESOLVER gave for
     its name, to which the name is pinned in /etc/hosts;
   - lookups at RESOLVER, over UDP and TCP to its port 53;
@@ -36,31 +37,43 @@ the machine's network cards let out these frames and drop every other one:
   - the SSH server's answers to the address that the session running lock
     came from: TCP from the server's port to that address, except a segment
     that opens a connection. A new session from that address works after
-    the lock, and no connection from the server's port to it can start.
+    the lock, and the first segment of a connection from the server's port
+    to that address is dropped.
 The lock lets no IPv6 out, so the machine's IPv6 address and DHCPv6 go
-silent. Run lock as the user who logged in, not through sudo. It ends with 0
-only if HOST and RESOLVER still answer under the lock and two public
-addresses, which answered before it, no longer do. Otherwise it leaves no
-lock set. A restart of the machine clears the lock, and so does
-`sudo nft delete table netdev bluefire_lock`.
+silent. Run lock in the SSH session, as the user who logged in, not through
+sudo or su: where SSH_CONNECTION is empty, it refuses. It ends with 0 only
+if HOST and RESOLVER still answer under the lock and two public addresses,
+which answered before it, no longer do. Otherwise it leaves no lock set: it
+takes an earlier one off before its first tries. A restart of the machine
+clears the lock, and so does `sudo nft delete table netdev bluefire_lock`.
 
-What the lock does not stop: root on the machine, who can take it off; a
-frame from an AF_XDP socket in the machine's own network, which root and a
-container on the host network can open (by Docker's defaults) and which
-goes past the lock; TCP segments that open no connection, written by a
-program that may write its own (root, or a container by Docker's
-defaults), from the SSH server's port to the session's address; data in the
-names that lookups at RESOLVER ask for; ARP and DHCP broadcasts to the
-machine's network segment; a network card added after the lock. A run
-starts nothing that can open such a socket there: its tool runs inside the
-box, whose frames meet the lock as a container's do. Frames from a packet
-socket meet it too, also with PACKET_QDISC_BYPASS. Set the provider's
-firewall to the same two destinations as well, after lock, whose tries need
-the two public addresses to answer first.
+What the lock does not stop:
+  - root on the machine, who can take it off;
+  - a frame from an AF_XDP socket in the machine's own network, which goes
+    past the lock. Root and a container on the host network can open one
+    (by Docker's defaults). A run starts nothing that can: its tool runs
+    inside the box, whose frames meet the lock as a container's do. Frames
+    from a packet socket meet it too, also with PACKET_QDISC_BYPASS;
+  - TCP that opens no connection, from the SSH server's port to the
+    session's address, written by a program that may write its own (root,
+    or a container by Docker's defaults);
+  - TCP simultaneous open: a container on a Docker bridge that tries a
+    connection from the SSH server's port to the session's address gets it
+    if a program at that address opens one to the server's port from the
+    matching port at the same time, because the container's answer is a
+    SYN-ACK, which the lock lets out;
+  - data in lookups at RESOLVER, and whatever else is sent to its port 53;
+  - ARP and DHCP broadcasts to the machine's network segment;
+  - a network card added after the lock.
+Only SSH from the session's address keeps working: any other way in, and a
+self-hosted Actions runner, is cut. Set the provider's firewall to the same
+two destinations as well, after lock, whose tries need the two public
+addresses to answer first.
 
-locked makes the tries that lock ends with, prints the rules, and does
-nothing else. It ends with 0 only if the rules are loaded, HOST and RESOLVER
-answer and the two public addresses do not.
+locked makes the tries that lock ends with, prints the lock's chain, and
+does nothing else. It ends with 0 only if the chain drops by default on
+every network card, HOST and RESOLVER answer and the two public addresses
+do not.
 EOF
 }
 
@@ -249,15 +262,38 @@ tries() {
   return "$failed"
 }
 
-# The tries under a lock, at the addresses this machine has for the host, and then the rules
-# as the kernel holds them, each with the frames it has counted.
+# The network cards, one name a line: the devices that hardware backs. A frame from any other
+# device (a bridge, a tunnel, a container's port, a macvlan child) leaves the machine through one.
+network_cards() {
+  local card
+  for card in /sys/class/net/*/device; do
+    if [[ -e $card ]]; then
+      card=${card%/device}
+      printf '%s\n' "${card##*/}"
+    fi
+  done
+}
+
+# The tries under a lock, at the addresses this machine has for the host, and then the lock's
+# chain as the kernel holds it, each rule with the frames it has counted. The table alone shows
+# nothing: its chain can be gone or let frames pass by default, or a card can be missing from
+# it, and behind a provider's firewall that is closed the tries would not tell.
 locked_machine() {
-  local host=$1 resolver=$2 failed=0
-  local -a addresses
+  local host=$1 resolver=$2 failed=0 chain hook names card
+  local -a addresses cards
   mapfile -t addresses < <(getent ahostsv4 "$host" | cut -d' ' -f1 | sort -u)
   ((${#addresses[@]})) || { echo "  The allowed host: this machine has no IPv4 address for $host"; failed=1; }
   tries "no answer" "$resolver" "${addresses[@]}" || failed=1
-  sudo nft list table netdev "$LOCK_TABLE" || failed=1
+  chain=$(sudo nft list chain netdev "$LOCK_TABLE" out) || return 1
+  printf '%s\n' "$chain"
+  hook=$(grep -m 1 ' hook egress ' <<<"$chain") || true
+  [[ $hook == *' policy drop;'* ]] || { echo "  The lock's chain does not drop by default"; failed=1; }
+  # The chain names its cards as `device "eth0"`, or as `devices = { eth0, eth1 }`.
+  names=" $(tr '",{}' '    ' <<<"$hook") "
+  mapfile -t cards < <(network_cards)
+  for card in "${cards[@]}"; do
+    [[ $names == *" $card "* ]] || { echo "  The network card $card is not under the lock"; failed=1; }
+  done
   return "$failed"
 }
 
@@ -265,38 +301,31 @@ lock_machine() {
   require_ubuntu_2404
   require_ordinary_user
 
-  local host=$1 resolver=$2 card session=""
+  local host=$1 resolver=$2 session
   local ipv4='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
   local -a cards=() addresses=() ssh=()
   [[ $host =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || die "HOST must be a host name"
   [[ $resolver =~ $ipv4 ]] || die "RESOLVER must be an IPv4 address: the lock lets no IPv6 out"
 
-  # The network cards are the devices that hardware backs. A frame from any other device (a
-  # bridge, a tunnel, a container's port, a macvlan child) leaves the machine through one.
-  for card in /sys/class/net/*/device; do
-    if [[ -e $card ]]; then
-      card=${card%/device}
-      cards+=("\"${card##*/}\"")
-    fi
-  done
+  mapfile -t cards < <(network_cards)
   ((${#cards[@]})) || die "found no network card"
 
-  # sudo would hide the session, which is why this runs as the user who logged in.
+  # sudo and su hide the session, which is why this runs in it, as the user who logged in.
   read -r -a ssh <<<"${SSH_CONNECTION:-}"
-  if ((${#ssh[@]})); then
-    [[ ${ssh[0]} =~ $ipv4 && ${ssh[3]:-} =~ ^[0-9]+$ ]] ||
-      die "this SSH session came in over IPv6, which the lock drops: log in over IPv4 and run this again"
-    session="@ll,96,16 0x0800 ip daddr ${ssh[0]} tcp sport ${ssh[3]} tcp flags & (syn | ack) != syn counter accept comment \"the SSH server's answers to the session's address\""
-  fi
+  ((${#ssh[@]})) ||
+    die "SSH_CONNECTION is empty, as at a console or after su or sudo -i, so the lock would let no SSH session in: run lock in the SSH session itself, as the user who logged in"
+  [[ ${ssh[0]} =~ $ipv4 && ${ssh[3]:-} =~ ^[0-9]+$ ]] ||
+    die "this SSH session came in over IPv6, which the lock drops: log in over IPv4 and run this again"
+  session="@ll,96,16 0x0800 ip daddr ${ssh[0]} tcp sport ${ssh[3]} tcp flags & (syn | ack) != syn counter accept comment \"the SSH server's answers to the session's address\""
 
   # A lock that an earlier run of this step set comes off first: the tries before the new one
   # are made with nothing in the way.
   sudo nft destroy table netdev "$LOCK_TABLE" || die "nft could not take an earlier lock off"
   mapfile -t addresses < <(addresses_of "$host" "$resolver")
-  ((${#addresses[@]})) || die "$resolver gave no IPv4 address for $host: the lock is not set"
+  ((${#addresses[@]})) || die "$resolver gave no IPv4 address for $host: no lock is set"
   echo "Before the lock:"
   tries answered "$resolver" "${addresses[@]}" ||
-    die "every one of these must answer before the lock, or the tries under it show nothing: the lock is not set"
+    die "every one of these must answer before the lock, or the tries under it show nothing: no lock is set"
 
   # The name stays with the addresses that the lock lets out.
   sudo sed -i "/ # $LOCK_TABLE\$/d" /etc/hosts
@@ -315,11 +344,13 @@ lock_machine() {
   # The chain keeps no state, because on this kernel a netdev table cannot read a
   # connection's state (nft's ct expression does not load there). The SSH server's answers
   # are told from a new connection by their flags: a connection's first segment has SYN and
-  # no ACK, and every other segment of it has ACK.
-  sudo nft -f - <<EOF || die "nft did not load the rules: the lock is not set"
+  # no ACK, and every other segment of it has ACK. A connection that the far end opens at the
+  # moment a container here tries the same one needs only a SYN-ACK from this end, which
+  # passes: the usage text names that limit.
+  sudo nft -f - <<EOF || die "nft did not load the rules: no lock is set"
 table netdev $LOCK_TABLE {
   chain out {
-    type filter hook egress devices = { $(IFS=,; echo "${cards[*]}") } priority 0; policy drop;
+    type filter hook egress devices = { $(printf '"%s"\n' "${cards[@]}" | paste -s -d , -) } priority 0; policy drop;
 $(printf '    @ll,96,16 0x0800 ip daddr %s tcp dport 443 counter accept comment "the allowed host"\n' "${addresses[@]}")
     @ll,96,16 0x0800 ip daddr $resolver udp dport 53 counter accept comment "the resolver"
     @ll,96,16 0x0800 ip daddr $resolver tcp dport 53 counter accept comment "the resolver"
