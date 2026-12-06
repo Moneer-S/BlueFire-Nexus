@@ -720,6 +720,104 @@ class Cap(Running):
         self.assertIn(403, statuses)
 
 
+def whole_reply(usage, status: int = 200) -> dict:
+    """An entry for the stub: a whole chat completion with exactly this usage, answered with this status."""
+
+    return {"status": status, "body": json.dumps({
+        "id": "stub-usage", "object": "chat.completion", "model": MODEL, "usage": usage,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})}
+
+
+class CapAndUsageThatDoesNotCount(Running):
+    # A request holds $0.10, so under this cap no second one goes out after a first that cost its hold.
+    cap = 0.15
+
+    def test_a_reply_with_a_total_and_neither_priced_count_costs_what_was_held(self):
+        usage = {"total_tokens": 5000}
+        self.stub.script[0] = whole_reply(usage)
+        self.assertEqual(self.ask()[0], 200)
+        reply = self.last("reply")
+        status, text = self.ask()
+        self.assertEqual((reply["cost_usd"], reply["spent_usd"], status, len(self.stub.seen)), (0.1, 0.1, 403, 1),
+                         "the reply costs its hold, and the next request is refused before it reaches the upstream")
+        self.assertEqual(json.loads(text)["error"]["code"], "spend_cap")
+        self.assertEqual((reply["usage"], reply["usage_counted"]), (usage, False), "the line shows the usage as it came")
+
+
+class Usage(Running):
+    """What a whole reply costs by the usage it carries. A request holds $0.10, and 50 output tokens cost $0.05."""
+
+    def answered(self, usage, status: int = 200) -> dict:
+        """The record's line for a reply with this usage and status, which the box got as it came."""
+
+        self.stub.script[len(self.stub.seen):] = [whole_reply(usage, status)]
+        self.assertEqual(self.ask()[0], status)
+        return self.last("reply")
+
+    def test_a_reply_whose_usage_does_not_count_costs_what_was_held(self):
+        shapes = {
+            "no completion count": {"prompt_tokens": 12},
+            "no prompt count": {"completion_tokens": 50},
+            "a count that is null": {"prompt_tokens": 12, "completion_tokens": None},
+            "counts as text": {"prompt_tokens": "12", "completion_tokens": "50"},
+            "true for a count": {"prompt_tokens": True, "completion_tokens": 50},
+            "a count below nothing": {"prompt_tokens": 100, "completion_tokens": -50},
+            "a count that is not a number": {"prompt_tokens": 12, "completion_tokens": float("nan")},
+            "both counts zero": {"prompt_tokens": 0, "completion_tokens": 0},
+            "no prompt tokens": {"prompt_tokens": 0, "completion_tokens": 50},
+            "a total above the two counts together": {"prompt_tokens": 12, "completion_tokens": 50, "total_tokens": 5062},
+            "a total as text": {"prompt_tokens": 12, "completion_tokens": 50, "total_tokens": "5062"},
+        }
+        for shape, usage in shapes.items():
+            with self.subTest(shape=shape):
+                reply = self.answered(usage)
+                self.assertEqual((reply["cost_usd"], reply["held_usd"], reply.get("usage_counted")), (0.1, 0.1, False))
+                self.assertEqual(json.dumps(reply["usage"]), json.dumps(usage), "the line shows the usage as it came")
+        self.assertEqual(self.last("reply")["spent_usd"], round(0.1 * len(shapes), 6), "every one of them was charged")
+
+    def test_usage_that_does_not_count_is_still_charged_in_full_where_it_says_more_than_was_held(self):
+        # No prompt count, and the upstream's own figure of $5.00 where $0.10 was held.
+        reply = self.answered({"completion_tokens": 50, "cost": 5.0})
+        self.assertEqual((reply["cost_usd"], reply["held_usd"], reply.get("more_than_held"), reply.get("usage_counted")),
+                         (5.0, 0.1, True, None))
+        self.assertEqual(self.last("closed")["reason"], "more_than_held")
+
+    def test_usage_past_what_a_float_holds_is_charged_as_more_than_was_held(self):
+        reply = self.answered({"prompt_tokens": 12, "completion_tokens": 10 ** 400})
+        self.assertEqual((reply["cost_usd"], reply.get("more_than_held")), (sys.float_info.max, True))
+        self.assertEqual(self.last("closed")["reason"], "more_than_held")
+
+    def test_a_status_below_300_is_settled_like_a_200_and_one_of_300_or_above_costs_nothing(self):
+        counts, total_alone = {"prompt_tokens": 12, "completion_tokens": 50}, {"total_tokens": 5000}
+        for status, usage, cost, shown in ((201, total_alone, 0.1, (total_alone, False)), (201, counts, 0.05, (counts, None)),
+                                           (299, total_alone, 0.1, (total_alone, False)), (300, counts, 0.0, (None, None)),
+                                           (500, counts, 0.0, (None, None))):
+            with self.subTest(status=status, usage=usage):
+                reply = self.answered(usage, status)
+                self.assertEqual((reply["cost_usd"], reply["usage"], reply.get("usage_counted")), (cost, *shown))
+
+    def test_a_streams_usage_is_read_whatever_line_separators_its_text_holds(self):
+        # An upstream may write U+2028, U+2029 and U+0085 into its JSON as they are (JavaScript's
+        # JSON.stringify does), and the box can ask for them in the text. Only CR and LF end a line of a
+        # stream: a line broken at one of them reads as an earlier usage, or as none where what follows
+        # it begins like a data line. The usage of the last event, 50 output tokens, is what the reply cost.
+        def event(text: str, usage) -> bytes:
+            chunk = {"choices": [{"index": 0, "delta": {"content": text}}] if text else [], "usage": usage}
+            return b"data: " + json.dumps(chunk, ensure_ascii=False).encode() + b"\n\n"
+
+        last = {"prompt_tokens": 40, "completion_tokens": 50}
+        for separator in (chr(0x2028), chr(0x2029), chr(0x85)):
+            layouts = {"usage on every event": [event("a", {"prompt_tokens": 40, "completion_tokens": 1}),
+                                                event(f"b{separator}c", last)],
+                       "usage on the last event only": [event(f"b{separator}data: c", None), event("", last)]}
+            for layout, events in layouts.items():
+                with self.subTest(separator=separator, layout=layout):
+                    self.stub.script[len(self.stub.seen):] = [{"pieces": [*events, b"data: [DONE]\n\n"]}]
+                    self.assertEqual(self.ask(stream=True)[0], 200)
+                    reply = self.last("reply")
+                    self.assertEqual((reply["cost_usd"], reply["usage"]), (0.05, last))
+
+
 def all_at_once(ask, count: int) -> list:
     """`count` requests sent at once; what each was answered."""
 

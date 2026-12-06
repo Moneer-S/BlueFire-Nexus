@@ -270,7 +270,17 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   upstream no larger than that limit, and the hold counts it on top of the
   limit. No more than 4 requests are out at the upstream at once
   (`--at-once` sets another number); one more waits until one of them is
-  settled. If the hold does not fit under the cap, or the time is up, the
+  settled. A whole reply settles its request by its usage numbers, which
+  count only when both priced counts are there, `prompt_tokens` and
+  `completion_tokens`, each a number that is finite and not below nothing,
+  with at least one prompt token, since every request holds a message, and
+  when `total_tokens`, where the reply gives it, is such a number too and no
+  more than the two together. Any other whole reply with a status below 300
+  costs what was held for it, as one with no usage does, or what the numbers
+  it has come to where that is more; where the hold is charged, its line in
+  the record says `"usage_counted": false` beside the usage as it came. An
+  answer with a status of 300 or above, an error or another address to ask,
+  costs nothing. If the hold does not fit under the cap, or the time is up, the
   gateway closes and stays closed. At the time limit a reply that is still
   coming is cut off: a stream where it stands, a reply in one piece abandoned
   with an answer that the time is up. How far the cap can be passed is under
@@ -766,7 +776,14 @@ neither set nor change them.
   and a box that begins one before the one before it from that port has
   ended makes the first agreement line fail, honest or not; so does a box
   that sends urgent data on one connection more than once.
-- The gateway counts cost from the usage numbers the upstream reports. How
+- The gateway counts cost from the usage numbers the upstream reports, and
+  takes them for what a reply cost only where they count by the rule under
+  the cap, above: both priced counts, with a total no larger than the two
+  together. A reply from a provider that reports its usage under other
+  names, or with tokens that only its total shows, costs its hold, so a run
+  against such a provider reaches its cap sooner than the provider's bill
+  would. Tokens that a provider shows only in a detail of its usage, such as
+  reasoning tokens outside both counts and the total, are not counted. How
   far the cap can be passed follows from three rules. A request goes out only
   if what was spent, what the requests already out hold and what this one
   holds fit under the cap together. A reply settles its request: what it cost
@@ -792,7 +809,8 @@ neither set nor change them.
   a cap of $1, each holding $0.10 and each reply costing $5.00; no more than
   two reach the upstream, and no more than $1 + 2 × $4.90 = $10.80 is spent.
   An upstream that bills more than it reports can pass
-  the cap by what it leaves out; a spend limit on the key itself, set at the
-  provider, is the wall behind both.
+  the cap by what it leaves out, and so can one that bills an answer with a
+  status of 300 or above, which the gateway takes to cost nothing; a spend
+  limit on the key itself, set at the provider, is the wall behind both.
 - The gateway has only been run against the stand-in upstream. No real
   upstream and no model has been used.
