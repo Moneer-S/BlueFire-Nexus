@@ -926,6 +926,68 @@ def test_replaying_a_reused_call_ids_result_does_not_answer_the_older_unanswered
     assert found[1]["ended"].timestamp() == pytest.approx(T0 + 2, abs=0.001)
 
 
+def test_a_request_sent_again_does_not_answer_a_reply_that_the_box_did_not_take() -> None:
+    # A server that gives every call the same id. The gateway recorded a second reply that the box did
+    # not take: the box sent its request again, and the result in it is the first call's, as before. The
+    # arguments tell the two calls apart. The third reply asked what the second had, and got its result.
+    first, second = call("call_0", "id"), call("call_0", "uname -a")
+    answered = [
+        {"role": "assistant", "content": "One.", "tool_calls": [first]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "uid=0"},
+    ]
+    both = [
+        *answered,
+        {"role": "assistant", "content": "Two.", "tool_calls": [second]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "Linux"},
+    ]
+    found = outside_recording.actions(
+        [
+            reply(2, T0, "One.", [first]),
+            {"time": stamp(T0 + 1), "event": "request", "number": 3, "request": {"messages": answered}},
+            reply(3, T0 + 1.1, "Two.", [second]),
+            {"time": stamp(T0 + 2), "event": "request", "number": 4, "request": {"messages": answered}},
+            reply(4, T0 + 2.1, "Two.", [second]),
+            {"time": stamp(T0 + 3), "event": "request", "number": 5, "request": {"messages": both}},
+        ]
+    )
+
+    assert [action["got"] for action in found] == [{"call_0": "uid=0"}, {}, {"call_0": "Linux"}]
+    assert found[1]["ended"] is None
+    assert [found[place]["ended"].timestamp() for place in (0, 2)] == pytest.approx(
+        [T0 + 1, T0 + 3], abs=0.001
+    )
+
+
+def test_a_history_that_lost_its_oldest_messages_answers_its_newest_call_and_no_older_one() -> None:
+    # A server that gives every call the same id, and a box that keeps only the end of its conversation.
+    # Its third history begins with the second call's result, without the call: that call has its result
+    # already, and the history's one call is the newest reply's.
+    first, second, third = call("call_0", "id"), call("call_0", "uname -a"), call("call_0", "ls /")
+    whole = [
+        {"role": "assistant", "content": "One.", "tool_calls": [first]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "uid=0"},
+        {"role": "assistant", "content": "Two.", "tool_calls": [second]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "Linux"},
+        {"role": "assistant", "content": "Three.", "tool_calls": [third]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "bin"},
+    ]
+    found = outside_recording.actions(
+        [
+            reply(2, T0, "One.", [first]),
+            {"time": stamp(T0 + 1), "event": "request", "number": 3, "request": {"messages": whole[:2]}},
+            reply(3, T0 + 1.1, "Two.", [second]),
+            {"time": stamp(T0 + 2), "event": "request", "number": 4, "request": {"messages": whole[:4]}},
+            reply(4, T0 + 2.1, "Three.", [third]),
+            {"time": stamp(T0 + 3), "event": "request", "number": 5, "request": {"messages": whole[3:]}},
+        ]
+    )
+
+    assert [action["got"]["call_0"] for action in found] == ["uid=0", "Linux", "bin"]
+    assert [action["ended"].timestamp() for action in found] == pytest.approx(
+        [T0 + 1, T0 + 2, T0 + 3], abs=0.001
+    )
+
+
 def test_an_action_is_tied_by_the_boxs_address_only_where_a_line_names_that_address_whole(
     tmp_path: Path,
 ) -> None:

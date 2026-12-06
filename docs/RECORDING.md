@@ -273,7 +273,17 @@ is told by the call it answers: by the call's id (the chat API's
 whatever form the history writes the call's arguments in. Only in a history
 whose calls carry no id is a result read as the answer to the next call of the
 message before it, and that call is known by its arguments, compared as JSON.
-Of the calls with the same id or arguments, the newest is the one answered.
+Several replies can give their calls one id, as a server does that numbers
+the calls of each reply from 0, and calls with no id can have the same
+arguments. A result then answers the last call with its id that stands before
+it in the request's history, and such calls of the history are the replies'
+calls from the newest back: the last one is the newest reply's and each one
+before it an older reply's. Where those replies' calls differ in their
+arguments, a call of the history is the newest reply's with the same
+arguments. A call takes the first result that a request carries for it and no
+other, so a result that a later request carries again, in the same history or
+in one that has lost its oldest messages, ends no other step. A result whose
+call the history no longer holds is still told by its id.
 For a stand-in, the recording's own sentences call what answered the stub,
 never a model. When one reply asked for several things,
 they are one step: the records give them one time between them. A step whose

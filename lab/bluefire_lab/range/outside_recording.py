@@ -21,8 +21,9 @@ stand-in, of the stub that answers in its place) that asked for something to
 be run (its tool calls), from the moment the gateway recorded the reply to the
 moment the box sent the result back, which is the first later request that
 carries it: a result answers its call by the call's id, and by the call's
-arguments only in a history whose calls carry no id. The tool calls of one
-reply are one step, because the
+arguments only in a history whose calls carry no id. Every later request
+carries the result again, and it stays with the call it first answered
+(`actions`). The tool calls of one reply are one step, because the
 records give them one time between them. A request the gateway refused, and a
 reply that asked for nothing, is no step: `gateway` counts them. An action that
 was still running when the next one began ends, here, where the next begins.
@@ -249,21 +250,26 @@ def same_arguments(arguments: str) -> str:
         return arguments.strip()
 
 
-def results(messages: list) -> list[tuple[tuple[str, str], str]]:
-    """What a request's history says came back for each call, as ((how, key), what came back).
+def results(messages: list) -> list[tuple[tuple[str, str], str | None, str | None]]:
+    """The calls that a request's history holds, in its order, each as ((how, key), its arguments, what
+    came back for it): the last is None for a call that the history holds no result of.
 
-    A result answers a call by its id: the chat API's `tool_call_id`, which
-    names the `id` of one of the assistant's `tool_calls`. Only in a history
-    whose calls carry no id is a result read as the answer to the next call
-    of the assistant's message before it that has none yet, and that call is
-    known by its arguments (`same_arguments`). A history repeats the older
-    results too, so only the result of the newest call with each id or
-    arguments counts.
+    A result answers a call by its id: the chat API's `tool_call_id` names the
+    `id` of one of the assistant's `tool_calls`, and where the history holds
+    several calls with that id, the last of them that stands before the
+    result. A result whose call the history does not hold, as after a client
+    dropped its oldest messages, stands here for that call, with no
+    arguments. Only a result that names no id is read as the answer to the
+    next call of the assistant's message before it that has none yet. A call
+    with no id is known by its arguments (`same_arguments`). The first result
+    that a history holds for a call is the one that counts.
     """
 
-    answered: dict[tuple[str, str], str | None] = {}
+    found: list[list] = []
+    # Where the last call with each id stands in `found`.
+    last: dict[str, int] = {}
     # The calls of the newest assistant message that no result in the history has answered yet.
-    waiting: list[tuple[str, str]] = []
+    waiting: list[int] = []
     for message in messages:
         if not isinstance(message, dict):
             continue
@@ -274,27 +280,27 @@ def results(messages: list) -> list[tuple[tuple[str, str], str]]:
                 function = call.get("function") if isinstance(call, dict) else None
                 if not isinstance(function, dict):
                     continue
-                key = (
-                    ("id", str(call["id"]))
-                    if call.get("id")
-                    else ("arguments", same_arguments(str(function.get("arguments") or "")))
-                )
-                # A newer call with the same id or arguments: what came back before was not for it.
-                answered[key] = None
-                waiting.append(key)
+                arguments = same_arguments(str(function.get("arguments") or ""))
+                key = ("id", str(call["id"])) if call.get("id") else ("arguments", arguments)
+                if call.get("id"):
+                    last[key[1]] = len(found)
+                waiting.append(len(found))
+                found.append([key, arguments, None])
         elif message.get("role") == "tool":
             call_id = str(message.get("tool_call_id") or "")
             if call_id:
-                key = ("id", call_id)
+                place = last.setdefault(call_id, len(found))
+                if place == len(found):
+                    found.append([("id", call_id), None, None])
             elif waiting:
-                key = waiting[0]
+                place = waiting[0]
             else:
                 continue
-            if key in waiting:
-                waiting.remove(key)
-            if answered.get(key) is None:
-                answered[key] = _text(message.get("content"))
-    return [(key, got) for key, got in answered.items() if got is not None]
+            if place in waiting:
+                waiting.remove(place)
+            if found[place][2] is None:
+                found[place][2] = _text(message.get("content"))
+    return [(key, arguments, got) for key, arguments, got in found]
 
 
 def actions(gateway: list[dict]) -> list[dict]:
@@ -304,16 +310,29 @@ def actions(gateway: list[dict]) -> list[dict]:
     reply was recorded (`started`), what the model said, its tool calls, and,
     once the box sent a request that carries their results, when that was
     (`ended`) and what came back for each call (`got`, by the call's id, or by
-    its place in the reply for a call with none). A request holds the whole
-    conversation before it, so a result is told from an older one by the call
-    it answers (`results`): by the call's id, and by its arguments only where
-    the history gives the call no id. A request the gateway refused, such as
-    one after its cap was reached, still carried the results it holds back
-    from the box: it ends their action, and is no action itself.
+    its place in the reply for a call with none).
+
+    A request holds the conversation before it, results and all, so it is
+    read call by call (`results`), and each call of its history is first
+    told to be one reply's: by its id, and by its arguments where the
+    history gives it no id. Several replies can give their calls one id, as
+    a server does that numbers the calls of each reply from 0, and calls
+    with no id can have the same arguments. Of such calls the history's
+    last is the newest reply's and each one before it an older reply's;
+    where those replies' calls differ in their arguments, a call of the
+    history is the newest reply's with the same arguments. A call takes the
+    first result that a request carries for it and no other. So a result
+    that a later request carries again, in the same history or in one that
+    has lost its oldest messages, stays with its call and ends no other
+    action.
+
+    A request the gateway refused, such as one after its cap was reached,
+    still carried the results it holds back from the box: it ends their
+    action, and is no action itself.
     """
 
     found: list[dict] = []
-    # The calls that wait for their result, by their id and by their arguments.
+    # Every call that a reply asked for, by its id and by its arguments, in the record's order.
     by: dict[str, dict[str, list[dict]]] = {"id": {}, "arguments": {}}
     for line in gateway:
         if line.get("event") == "reply" and line.get("status") == 200:
@@ -331,24 +350,34 @@ def actions(gateway: list[dict]) -> list[dict]:
             }
             found.append(action)
             for place, (call_id, _, arguments) in enumerate(calls):
-                waiting = {"action": action, "key": call_id or place, "answered": False}
+                written = same_arguments(arguments)
+                waiting = {"action": action, "key": call_id or place, "arguments": written, "answered": False}
                 if call_id:
                     by["id"].setdefault(call_id, []).append(waiting)
-                by["arguments"].setdefault(same_arguments(arguments), []).append(waiting)
+                by["arguments"].setdefault(written, []).append(waiting)
         elif line.get("event") in ("request", "refused"):
             # A refused request may be of any shape: only what has the API's shape is read.
             request = line.get("request") if isinstance(line.get("request"), dict) else {}
             messages = request.get("messages") if isinstance(request.get("messages"), list) else []
-            for (how, key), got in results(messages):
-                pending = [waiting for waiting in by[how].get(key, []) if not waiting["answered"]]
-                if not pending:
-                    continue
-                # The newest call with that id or those arguments, and of its reply's calls the first.
-                newest = pending[-1]["action"]
-                waiting = next(entry for entry in pending if entry["action"] is newest)
-                waiting["answered"] = True
-                newest["got"][waiting["key"]] = got
-                newest["ended"] = moment(line["time"])
+            carried: dict[tuple[str, str], list[tuple[str | None, str | None]]] = {}
+            for key, arguments, got in results(messages):
+                carried.setdefault(key, []).append((arguments, got))
+            for (how, key), held in carried.items():
+                known = by[how].get(key, [])
+                # From the history's last call with this id or these arguments back: each is a reply's call
+                # older than the one taken before it, and of those the newest with its arguments, or else
+                # the newest.
+                place = len(known)
+                for arguments, got in reversed(held):
+                    older = reversed(range(place))
+                    place = next((one for one in older if known[one]["arguments"] == arguments), place - 1)
+                    if place < 0:
+                        break
+                    waiting = known[place]
+                    if got is not None and not waiting["answered"]:
+                        waiting["answered"] = True
+                        waiting["action"]["got"][waiting["key"]] = got
+                        waiting["action"]["ended"] = moment(line["time"])
     return found
 
 
