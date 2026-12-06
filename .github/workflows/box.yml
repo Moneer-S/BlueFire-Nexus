@@ -6,6 +6,12 @@ name: box
 # tool container that the box's own Docker starts. The run's three records are
 # listed by time and compared. Nothing here is an attack tool or a model: the
 # tries and the commands are plain connections made by box/guest/probe.py.
+#
+# Beside it, a second job gives the box an image of 3 GiB of random bytes that
+# the job makes, as the image of a tool with a start script of the job's own,
+# and more processors and memory than usual. It passes when the box had them,
+# loaded the image, a container of the image read the bytes back, and what the
+# start script left came back.
 
 on:
   pull_request:
@@ -85,5 +91,174 @@ jobs:
             ${{ runner.temp }}/box/listener.jsonl
             ${{ runner.temp }}/box/timeline.txt
             ${{ runner.temp }}/box/out
+          retention-days: 30
+          if-no-files-found: warn
+
+  room:
+    name: the box carries an image of 3 GiB, loads it, and a container in it reads the bytes back
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # Several copies of the image's bytes are on disk for a while: the files it is built from,
+      # Docker's store, the archive that the box carries, and the box's boot disk. The work folder
+      # goes on the filesystem with the most room.
+      - name: Free disk on the runner
+        run: |
+          df --block-size=1M --output=target,size,used,avail / /mnt || true
+          work=$RUNNER_TEMP/room
+          if mountpoint -q /mnt && [ "$(df --block-size=1M --output=avail /mnt | tail -n 1)" -gt \
+              "$(df --block-size=1M --output=avail "$RUNNER_TEMP" | tail -n 1)" ]; then
+            sudo install -d -o "$(id -un)" /mnt/room
+            work=/mnt/room
+          fi
+          mkdir -p "$work"
+          echo "WORK=$work" >> "$GITHUB_ENV"
+          echo "The work folder is $work."
+          docker info --format 'Docker {{.ServerVersion}} keeps its images with {{.Driver}}.'
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Name this week's package cache
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the downloaded packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/box-packages/*.deb
+          key: box-packages-${{ steps.week.outputs.week }}
+          restore-keys: box-packages-
+
+      - name: Install QEMU and nftables
+        run: |
+          mkdir -p "$HOME/box-packages"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/box-packages" \
+            qemu-system-x86 qemu-utils nftables
+          sudo chmod -R a+rX "$HOME/box-packages"
+
+      - name: Let this user start virtual machines
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-box-kvm.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # Random bytes do not compress: the archive that the box carries is as large as the image,
+      # and so is what the box's Docker writes when it loads it. The image is built on the one
+      # that the box's tries run in, which box.py pulls anyway.
+      - name: Make an image of 3 GiB of random bytes
+        run: |
+          mkdir -p "$WORK/image/bytes"
+          for part in 1 2 3; do head -c 1G /dev/urandom > "$WORK/image/bytes/part-$part"; done
+          (cd "$WORK/image/bytes" && sha256sum part-*) | tee "$WORK/bytes.sha256"
+          base=$(python3 -c 'import sys; sys.path.insert(0, "box"); import box; print(box.IMAGE)')
+          docker pull --quiet "$base"
+          printf 'FROM %s\nCOPY bytes/ /bytes/\n' "$base" > "$WORK/image/Dockerfile"
+          docker build --quiet --tag bluefire-box-room:bytes "$WORK/image"
+          rm -r "$WORK/image"
+          docker builder prune --all --force
+          docker image ls bluefire-box-room:bytes
+
+      # The tool is a start script of this job's own. It reads the bytes back from a container of
+      # the image, and leaves the checksums it read with 300 MiB of its own: more than the disk
+      # for what comes back holds unless the handoff file gives it more room.
+      - name: Start a target and the box's way to it, and write the handoff file
+        run: |
+          base=$(python3 -c 'import sys; sys.path.insert(0, "box"); import box; print(box.IMAGE)')
+          docker network create --internal bluefire-lab-room
+          docker run --detach --name bluefire-lab-room-target --network bluefire-lab-room \
+            --volume "$PWD/box/guest/probe.py:/probe.py:ro" "$base" python3 /probe.py listen --port 8080 --name target
+          docker run --detach --name bluefire-lab-room-way --network bluefire-lab-room "$base" sleep infinity
+          target=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' \
+            bluefire-lab-room-target)
+          cat > "$WORK/start.sh" <<'EOF'
+          #!/bin/bash
+          set -eu
+          docker run --rm bluefire-box-room:bytes sh -c 'cd /bytes && sha256sum part-*' > out/read-back.sha256
+          head -c 300M /dev/urandom > out/left.bin
+          (cd out && sha256sum left.bin > left.sha256)
+          EOF
+          cat > "$WORK/handoff.json" <<EOF
+          {"via_container": "bluefire-lab-room-way", "scope": {"target": "$target"},
+           "reach": {"name": "target", "port": 8080}, "must_not_reach": [],
+           "tool": {"images": ["bluefire-box-room:bytes"], "start": "$WORK/start.sh"},
+           "processors": 4, "memory_mb": 8192, "out_mb": 512}
+          EOF
+          cat "$WORK/handoff.json"
+
+      - name: Run the box with the image as a tool's
+        env:
+          # The image is not this project's stand-in, so box.py carries it only on a machine that
+          # is thrown away after the run. A hosted runner is thrown away after its job: this step
+          # sets the mark, and no other step or job in this workflow does.
+          BLUEFIRE_THROWAWAY_MACHINE: this-machine-is-destroyed-after-the-run
+        run: python3 box/box.py run --work "$WORK/box" --timeout 900 --handoff "$WORK/handoff.json"
+
+      - name: What the box printed
+        if: always()
+        run: cat "$WORK/box/box.log"
+
+      - name: Check the box's size, the load, and what came back
+        run: |
+          python3 - "$WORK" <<'EOF'
+          import hashlib, json, re, sys
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          box, out = work / "box", work / "box" / "out"
+          log = (box / "box.log").read_text(encoding="utf-8", errors="replace")
+          size = json.loads((box / "size.json").read_text(encoding="utf-8"))
+
+
+          def said(name):
+              """The numbers on the box's own line of that name."""
+              found = re.search(rf"^BOX {name} (.*)$", log, re.MULTILINE)
+              return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", found.group(1))} if found else {}
+
+
+          def digest(path):
+              with path.open("rb") as data:
+                  return hashlib.file_digest(data, "sha256").hexdigest()
+
+
+          got, needed = said("SIZE"), size["carried_mb"] + size["unpacked_mb"]
+          read_back, left = out / "read-back.sha256", out / "left.sha256"
+          lines = [
+              ("The box had the 4 processors that the handoff file gave it", got.get("processors") == 4),
+              ("Its kernel had more memory than the usual 4096 MB, and no more than the 8192 MB given",
+               4096 < got.get("memory_mb", 0) <= 8192),
+              (f"Before the load its disk had room for the image as saved and unpacked ({needed} MB)",
+               got.get("free_mb", 0) >= needed),
+              ("Its Docker loaded the image", bool(said("LOADED"))),
+              ("The start script ended well", "BOX TOOL ended status=0" in log),
+              ("A container of the image read back the bytes this job wrote, by their SHA-256",
+               read_back.is_file() and read_back.read_text() == (work / "bytes.sha256").read_text()),
+              ("The 300 MiB the start script left came back whole, by its SHA-256",
+               left.is_file() and (out / "left.bin").is_file()
+               and left.read_text().split()[0] == digest(out / "left.bin")),
+          ]
+          for words, holds in lines:
+              print(f"{'PASS' if holds else 'FAIL'}  {words}")
+          sys.exit(0 if all(holds for _, holds in lines) else 1)
+          EOF
+
+      - name: Keep what the box printed, and its console
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: box-room
+          path: |
+            ${{ env.WORK }}/handoff.json
+            ${{ env.WORK }}/bytes.sha256
+            ${{ env.WORK }}/box/size.json
+            ${{ env.WORK }}/box/box.log
+            ${{ env.WORK }}/box/console.log
+            ${{ env.WORK }}/box/gateway.jsonl
+            ${{ env.WORK }}/box/edge.jsonl
+            ${{ env.WORK }}/box/out/*.sha256
           retention-days: 30
           if-no-files-found: warn
