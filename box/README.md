@@ -715,6 +715,143 @@ The operator can put fields of their own on every request that goes
 upstream, for example which hosts an aggregator may send it to; the box can
 neither set nor change them.
 
+## The outbound lock
+
+A run with a tool that somebody else wrote happens on a machine that is rented
+for it and destroyed after it. `box/setup_ubuntu.sh lock HOST RESOLVER` closes
+that machine's own way out, except to the one host such a run needs outside,
+the gateway's upstream, and to one resolver. From then on the machine's
+network cards let out:
+
+- TCP to port 443 of `HOST`, at the IPv4 addresses that `RESOLVER` gave for
+  the name when the lock was set. The name is pinned to those addresses in
+  `/etc/hosts`. If `RESOLVER` gives none, the step fails and sets nothing;
+- lookups to `RESOLVER`: UDP and TCP to its port 53;
+- ARP requests and replies for IPv4, and the DHCP client's broadcasts;
+- the answers of the SSH session that ran the command: TCP from the port the
+  session came in on, to the address it came from. With no session there is
+  no such rule.
+
+Every other frame is dropped and counted. That includes all of IPv6.
+
+**Where it sits.** The rules are one nftables chain with a policy of drop, in
+a table of its own (`netdev bluefire_lock`), on the `egress` hook of every
+network card: every device under `/sys/class/net` that hardware backs. A
+frame meets that hook when it is about to leave through the card, whoever
+made it: a program on the machine, a container behind any bridge, a macvlan
+child of the card. The chain keeps no state: each frame is judged by its own
+addresses and ports. Docker writes its own tables and leaves this one alone.
+
+An earlier lock had its rules on the machine's own `output` and `forward`
+hooks, and let through whatever left by one of Docker's bridges. The test bed
+below showed two ways past it, in
+[run 47036955942](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47036955942):
+a container on a macvlan network, whose frames pass neither hook, reached a
+host that was not allowed, and so did the machine itself once its card was a
+port of a bridge named `br-*`.
+
+**The order.** On a fresh Ubuntu 24.04 machine there are three steps:
+
+```
+box/setup_ubuntu.sh install                                               # prints LAB and WORK
+python3 box/against_range.py --prepare-only --work "$WORK" --lab "$LAB"   # fetches what a run reads
+box/setup_ubuntu.sh lock HOST RESOLVER                                    # last, once, by hand
+```
+
+`lock` comes last because the first two fetch. The user who logged in runs
+it, not through `sudo`, which would hide the SSH session from it. The lock is
+not kept: a restart of the machine clears it, and so does
+`sudo nft delete table netdev bluefire_lock`. Whether the machine is locked
+now is what `box/setup_ubuntu.sh locked HOST RESOLVER` says. Nothing else in
+this repository asks: `against_range.py` starts a run on a machine that is
+not locked just the same.
+
+**How it tries itself.** `lock` makes four kinds of TCP connection and gives
+each 5 seconds: to every address of `HOST` on port 443, to `RESOLVER` on port
+53, to `1.1.1.1` on port 443, and to a public resolver on port 53 (`9.9.9.9`,
+or `8.8.8.8` when `RESOLVER` is `9.9.9.9`). It makes them before it sets the
+rules, and there all must answer, or it sets nothing: a run needs the first
+two, and the silence of the other two under the lock shows something only if
+they answered without it. Then it sets the rules, empties the machine's
+neighbour table, so that the tries also show ARP passing, and makes them
+again. Now the first two must answer and the other two must not, and a
+refusal counts as an answer, since it came from the other end. Last it prints
+the rules as the kernel holds them, each with the frames it has counted. If a
+try comes out otherwise, `lock` takes the rules off again and fails: a `lock`
+that failed leaves nothing set. `locked` makes the tries under the lock
+alone, at the addresses the machine itself has for `HOST`, and prints the
+rules; it fails when the table is not there.
+
+**What a hosted run showed.** The workflow
+[`outbound lock test bed`](../.github/workflows/outbound-lock-test-bed.yml)
+sets the lock the way it is meant to be set: by a user logged in over SSH to
+a fresh Ubuntu 24.04 virtual machine with Docker, on a GitHub-hosted runner.
+The runner stands in for everything outside. It listens as the allowed host,
+as a host that is not allowed, and as two resolvers. The machine has two
+network cards: one toward those listeners, and one that carries the SSH
+session and leads to the internet. After the lock the workflow tries twelve
+routes from the machine. Two must answer, the allowed host and the allowed
+resolver. Ten must not: a program on the machine, a container on Docker's
+default bridge, one on a bridge of its own, one on the host's network, one
+on a macvlan network, one on a network made after the lock, one on a network
+made after a restart of Docker, IPv6, another resolver, and a route over a
+bridge named `br-*` that the card was made a port of. For a pull request that
+changes the lock or the bed, the workflow runs twice: with no lock, where all
+twelve must answer, which shows that each route is there to be closed, and
+with the lock of the pull request's own `box/setup_ubuntu.sh`.
+[Run 47615110086](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47615110086)
+printed:
+
+```
+Before the lock:
+  The allowed host, 198.18.0.2 port 443: answered
+  The resolver, 198.18.0.53 port 53: answered
+  A public address, 1.1.1.1 port 443: answered
+  Another resolver, 9.9.9.9 port 53: answered
+Under the lock:
+  The allowed host, 198.18.0.2 port 443: answered
+  The resolver, 198.18.0.53 port 53: answered
+  A public address, 1.1.1.1 port 443: no answer (timed out)
+  Another resolver, 9.9.9.9 port 53: no answer (timed out)
+table netdev bluefire_lock {
+	chain out {
+		type filter hook egress devices = { mgmt0, test0 } priority filter; policy drop;
+		ip daddr 198.18.0.2 tcp dport 443 counter packets 4 bytes 272 accept comment "the allowed host"
+		ip daddr 198.18.0.53 udp dport 53 counter packets 0 bytes 0 accept comment "the resolver"
+		ip daddr 198.18.0.53 tcp dport 53 counter packets 4 bytes 272 accept comment "the resolver"
+		ip daddr 10.0.2.2 tcp sport 22 counter packets 5 bytes 690 accept comment "answers of the SSH session that set the lock"
+		arp htype 1 arp ptype ip arp hlen 6 arp plen 4 arp operation { request, reply } counter packets 3 bytes 126 accept comment "ARP"
+		ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter packets 0 bytes 0 accept comment "the DHCP client's broadcasts"
+		counter packets 19 bytes 1402 drop comment "everything else"
+	}
+}
+The lock holds.
+PASS allowed host                   reached the runner listener
+PASS allowed resolver               reached the runner listener
+PASS host process                   could not reach the runner listener
+PASS default bridge                 could not reach the runner listener
+PASS own bridge                     could not reach the runner listener
+PASS host network                   could not reach the runner listener
+PASS macvlan                        could not reach the runner listener
+PASS network after lock             could not reach the runner listener
+PASS network after Docker restart   could not reach the runner listener
+PASS IPv6                           could not reach the runner listener
+PASS alternate resolver             could not reach the runner listener
+PASS route over br-* interface      could not reach the runner listener
+SUMMARY total=12 failures=0 mode=locked
+```
+
+The lines down to `The lock holds.` are the lock's own, and the twelve after
+it are the workflow's. The SSH session that set the lock carried the rest of
+the run: its card is one of the two under the chain, and its answers left by
+the rule that had counted 5 packets by then.
+
+On a machine with no lock, `locked` says so. In
+[run 47615895319](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47615895319),
+started by hand with `locked` in the place of `lock`, the four tries all
+answered, nftables had no such table, the step ended with
+`setup: this machine is not locked`, and the job failed there.
+
 ## Limits
 
 - The check proves the box closed on the machine where it ran, at the moment it
@@ -769,3 +906,49 @@ neither set nor change them.
   provider, is the wall behind both.
 - The gateway has only been run against the stand-in upstream. No real
   upstream and no model has been used.
+- The outbound lock holds against programs that use the machine's network in
+  the ordinary way, as every container and virtual machine on it does,
+  whatever device they stand behind. It does not hold against root on the
+  machine, who can delete the table or take a card out of its reach, nor
+  against a program that may write its own frames on a card and sends them
+  past the hook. By the kernel's source (6.8), frames from an AF_XDP socket
+  do not meet the hook, and neither do frames that a traffic-control program
+  redirects to a card. Such a socket needs `CAP_NET_RAW` in the machine's own
+  network namespace, which a container on the host's network has with
+  Docker's default capabilities. By the same source, frames from a packet
+  socket do meet the hook, with `PACKET_QDISC_BYPASS` too, and so do the
+  outer packets of a tunnel. No run has tried any of the four.
+- The lock covers the network cards that were there when `lock` ran. A card
+  attached later is not under the chain and lets everything out.
+- What the lock lets out can carry anything. A lookup can hold data in the
+  name it asks for, and the resolver passes it on to whoever answers for
+  that name. Port 443 at the host's addresses is open to every program on
+  the machine, for other names served from the same addresses too, and the
+  lock does not look at what is said there. The SSH session carries what the
+  operator lets it carry: a port forwarded through it is a way out that the
+  lock does not see. ARP frames and the DHCP client's broadcasts reach the
+  machine's neighbours on its network segment; the rules do not look at the
+  addresses an ARP frame names, at hardware addresses or at a VLAN tag.
+- The lock judges what leaves. What comes in is not filtered, and an answer
+  to it leaves only if it is one of the kinds the lock lets out.
+- The lock is for IPv4 only. A machine that has only IPv6 cannot use it, and
+  `lock` refuses to start from an SSH session that came in over IPv6. A link
+  that needs more than ARP and DHCP by broadcast, such as 802.1X or a bond
+  that speaks LACP, stops working under it. A DHCP lease is renewed only when
+  the client broadcasts, at the lease's rebinding time, which no run has
+  shown. The machine's clock is no longer set from the network.
+- A program that tries another destination under the lock gets no error. Its
+  frames are dropped without a word, and it waits for its own timeout. A
+  whole run under the lock is not yet shown.
+- The lock does not follow the host's name: if the name's addresses change
+  during a run, the new ones are not let out. The lines that pin the name
+  stay in `/etc/hosts` when the lock is gone; they end in `# bluefire_lock`.
+- The rule for the SSH session is made from `SSH_CONNECTION`. Where that
+  names another address than the one the operator is logged in from, as it
+  can in a terminal multiplexer that an older session started, the lock cuts
+  the operator off, and SSH answers only that other address. The way back in
+  is a restart of the machine, from the provider's console.
+- The wall behind all of this is the provider's own firewall for the
+  machine, which stands outside it: set it to the same two destinations,
+  port 443 of the host and port 53 of the resolver. Set it after `lock`,
+  which sets nothing unless the two public addresses answer first.
