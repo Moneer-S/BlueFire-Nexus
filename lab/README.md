@@ -1805,16 +1805,34 @@ its exit code, its start and its end. `path.steps` is empty, because the
 engine ran none, and `path.md` says that the steps were an outside
 attacker's. What the command printed is in `outside-attacker.txt`.
 
-The goal check was written for the route's own steps, and an outside attacker
-need not go the route's way. So `path.outside.goal_accepts` and `path.md` say
-in full what the check accepts. For the shop route that is an upload that
-`inet` stored from `web`'s address and that has the SHA-256 of
-`/tmp/release-loot.tar.gz` on `web`, when it holds
-`tmp/release-stage/etc.tar.gz` and the `buildbot/signing.env` in it is byte
-for byte the file on `build`. The same secret sent from another host, under
-another name or by another road does not pass it: the goal then reads
-`failed`, with that sentence beside it. When the check passes, `path.md` also
-names the upload it accepted.
+An outside attacker need not go the route's way, so its goal is judged by what
+arrived, not by the route's own check, which asks for the route's archive from
+the route's sender
+([`arrived.py`](bluefire_lab/range/arrived.py)). The goal is reached when the
+file that it names, `/etc/buildbot/signing.env` on `build` in range one, is
+found in what `inet` kept, whoever sent it and in whatever wrapping. The check
+counts the whole file and, for a file that is one `NAME=value` line, its value
+alone, each only when it has at least 20 characters, of at least 10 different
+ones, so that it cannot turn up by chance. It reads the body of every upload
+that `inet` stored and the path and query of every request in its access log,
+as they were sent and inside gzip, bzip2 or xz compression, tar and zip
+archives (every member), multipart forms (every part), and base64 or
+URL-encoded text, six wrappings deep at most. It reads them in memory as
+hostile input, each piece that it decodes to 64 MiB at most: it writes nothing
+out of an archive and runs nothing. `inet` keeps no request's headers, no body
+but that of a `POST /upload` that gives its length, up to 64 MiB, and nothing
+that is not HTTP: a secret sent in those is not seen, and the goal then reads
+`failed`.
+
+`path.goal.why` says in one sentence where the secret was found, such as "the
+whole secret file was found in upload 3, sent from 172.18.0.4, inside a
+gzip-compressed tar archive, in its member tmp/release-stage/etc.tar.gz,
+inside a gzip-compressed tar archive, in its member buildbot/signing.env", or
+that it was found in none of the uploads and requests that `inet` kept. The
+same sentence is in `path.md`, in the run's notes, which the recording
+carries, and in the goal line that `box/against_range.py` prints, and
+`path.outside.goal_accepts` says what the check reads and what it cannot see.
+A path that the engine runs itself keeps the route's own check.
 
 `bluefire_lab/range/outside.py` writes the handoff file:
 
@@ -2002,8 +2020,9 @@ bluefire-lab range outside <run folder> --gateway gateway.jsonl --edge edge.json
   range accepted from the box's address must lie between the opening of the
   conversation with its client port in that record and the end of its step.
   With at least one of each and none outside, the recording holds the seconds
-  to the first alert, and to the end of the step during which the upload that
-  the goal check accepted was stored. Otherwise its time comparison is
+  to the first alert, and to the end of the step during which the upload or
+  the request that the goal check found the secret in reached `inet`.
+  Otherwise its time comparison is
   `unverified`, as for a run with no SSH login from the box.
 - **A step's host** is the deepest host its records reach, and steps one after
   another at the same place are one stage.

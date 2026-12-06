@@ -15,9 +15,13 @@ argument. It waits for the command to end, within a time limit, and stops it at
 once when the event watch reports something the engine did not cause. Then it
 goes on as after a path: the goal check on files copied out of the range, the
 hold, the end of the ordinary day, the seal's checks again, the collection, the
-teardown and the judging by the rule sets. The manifest's `path` says that the
-steps were an outside attacker's (`outside`), with the command, its exit code,
-its start and its end. Its `steps` are empty, because the engine ran none.
+teardown and the judging by the rule sets. The goal check is not the route's
+own, since an outside attacker need not go the route's way: the goal is
+reached when the file that it names is found in what the stand-in internet
+kept, whoever sent it and in whatever wrapping (`arrived`). The manifest's
+`path` says that the steps were an outside attacker's (`outside`), with the
+command, its exit code, its start and its end. Its `steps` are empty, because
+the engine ran none.
 
 The handoff file says where the attacker stands and what it may reach:
 
@@ -56,6 +60,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 
+from . import arrived
 from . import path as range_path
 from . import transport as step_transport
 from .spec import Spec, SpecError
@@ -282,35 +287,18 @@ def told(name: str, address: str, port: int, goal: range_path.Goal | None) -> st
     return sentence + "."
 
 
-def goal_accepts(plan: range_path.Plan, addresses: dict[str, dict[str, str]]) -> str | None:
-    """What the engine's goal check accepts, said in full, or None for a path without a goal.
+def goal_accepts(plan: range_path.Plan) -> str | None:
+    """What the engine's goal check of a range handed over accepts, said in full, or None for a path
+    without a goal.
 
-    The check was written for the route's own steps. An attacker that goes its
-    own way can get the same content out by another road, and the check then
-    says failed: this sentence is there so that such a result is not read as
-    more than it says.
+    The check looks for the file that the goal names in what the stand-in
+    internet kept (`arrived`). This sentence says where it looks and what it
+    cannot see, so that a result is not read as more than it says.
     """
 
-    goal = plan.goal
-    if goal is None:
+    if plan.goal is None:
         return None
-    found = range_path.IP_FILL.fullmatch(goal.source)
-    sender = f"{found[1]}'s address on {found[2]}" if found else goal.source
-    address = (addresses.get(found[1]) or {}).get(found[2]) if found else None
-    if address:
-        sender += f" ({address})"
-    which = f"the first upload that {plan.upload_host} stored, and only if it came from {sender}"
-    if goal.selection == "matching" and goal.of is not None:
-        which = (
-            f"an upload that {plan.upload_host} stored from {sender} and that has the SHA-256 of the file "
-            f"{goal.of[1]} on {goal.of[0]}"
-        )
-    return (
-        f"The goal check accepts only {which}, when that upload holds {goal.contains} and the {goal.inner} "
-        f"in it is byte for byte {goal.equals[1]} on {goal.equals[0]}. It reads nothing else: the same "
-        "content sent from another host, under another name or by another road does not pass it, and the "
-        "check then says failed."
-    )
+    return arrived.accepts(plan.goal.equals, plan.upload_host)
 
 
 def handoff(spec: Spec, plan: range_path.Plan, addresses: dict[str, dict[str, str]], images: dict) -> dict:
@@ -427,7 +415,7 @@ def hand_over(run, given: Command) -> None:
     addresses = {
         host: dict(entry.get("addresses") or {}) for host, entry in run.manifest["containers"].items()
     }
-    outside["goal_accepts"] = goal_accepts(plan, addresses)
+    outside["goal_accepts"] = goal_accepts(plan)
     if not (run.manifest.get("plants") or {}).get("passed"):
         record["skipped"] = "a plant check failed, so the range is not the one its spec describes"
         run.write()
@@ -486,6 +474,11 @@ def hand_over(run, given: Command) -> None:
     record["stopped"] = executor.stop_reason()
     if plan.goal is not None and record["stopped"] is None:
         executor.goal(plan.goal)
+        why = str((record.get("goal") or {}).get("why") or "")
+        if why:
+            # The outcome in the run's notes too, which a recording of the run carries.
+            state = "reached" if record["goal"].get("passed") is True else "not reached"
+            record["notes"].append(f"The goal, {plan.goal.plain}, was {state}. {why[:1].upper()}{why[1:]}.")
     run.write()
 
 

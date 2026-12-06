@@ -346,9 +346,10 @@ for such a run the tie is a port, and the check has two parts:
 The times are compared when each part checked at least one and none lay
 outside, and one of the `notes` gives the counts. The scores then hold
 `first_alert_seconds`, counted from the first step's `started`, and
-`goal_seconds`, to the end of the step during which the upload that the goal
-check accepted was stored, when the files of the host that stored it say
-which upload that is; a note says so when they do not. Otherwise
+`goal_seconds`, to the end of the step during which the upload or the request
+that the goal check found the secret in reached the stand-in internet, when
+that host's files say which upload that is, or its access log gives the
+request's time; a note says so when they do not. Otherwise
 `source.setup.time_comparison` is `unverified`, the note gives the counts that
 fell short, and no score holds either: a run in which the attacker made no SSH
 login from the box has nothing to tie its clocks by.

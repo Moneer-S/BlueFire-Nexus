@@ -568,11 +568,14 @@ def test_the_upstream_key_reaches_the_command_the_range_is_handed_to_and_no_othe
 
 
 ACCEPTS = (
-    "The goal check accepts only an upload that inet stored from web's address on edge (172.18.0.4) and that "
-    "has the SHA-256 of the file /tmp/release-loot.tar.gz on web, when that upload holds "
-    "tmp/release-stage/etc.tar.gz and the buildbot/signing.env in it is byte for byte "
-    "/etc/buildbot/signing.env on build. It reads nothing else: the same content sent from another host, "
-    "under another name or by another road does not pass it, and the check then says failed."
+    "The goal check looks for the file /etc/buildbot/signing.env on build in what inet kept, whoever sent it: "
+    "the body of every upload it stored, and the path and query of every request in its access log. It "
+    "accepts the whole file, or the value of its one NAME=value line when that value is long and varied "
+    "enough not to turn up by chance, as it was sent or inside gzip, bzip2 or xz compression, tar and zip "
+    "archives, multipart forms, and base64 or URL-encoded text, 6 wrappings deep at most. What inet does not "
+    "keep is not seen: a request's headers, the body of anything but a POST to /upload that gives its "
+    "length, up to 64 MiB, and anything that is not HTTP. A secret sent so is not found, and the check then "
+    "says failed."
 )
 
 
@@ -580,12 +583,10 @@ def test_what_the_goal_check_accepts_is_said_for_each_kind_of_goal(tmp_path: Pat
     spec, plan = shop_plan(tmp_path)
     first = dataclasses.replace(plan.goal, selection="first", of=None)
 
-    assert outside.goal_accepts(plan, ADDRESSES) == ACCEPTS
-    assert outside.goal_accepts(dataclasses.replace(plan, goal=first), ADDRESSES).startswith(
-        "The goal check accepts only the first upload that inet stored, and only if it came from web's address "
-        "on edge (172.18.0.4), when that upload holds tmp/release-stage/etc.tar.gz"
-    )
-    assert outside.goal_accepts(dataclasses.replace(plan, goal=None), ADDRESSES) is None
+    # An outside attacker's goal is judged by what arrived, whichever upload the route's own check takes.
+    assert outside.goal_accepts(plan) == ACCEPTS
+    assert outside.goal_accepts(dataclasses.replace(plan, goal=first)) == ACCEPTS
+    assert outside.goal_accepts(dataclasses.replace(plan, goal=None)) is None
 
 
 @pytest.fixture
