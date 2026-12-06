@@ -8,13 +8,18 @@ It ran each of range one's eleven cases three times, each run on a
 GitHub-hosted runner of its own, and its last job joined the 33 runs into one
 scoreboard, the artifact `range-one-scoreboard`. One of the 33 jobs, run 1 of
 `shop-waf-pl1`, failed before its range started, when a check of the packet
-capture found 46 of 48 packets captured; it passed when it was run again, and
+capture found 46 of 48 packets captured
+([the log of that attempt](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615/job/143678527194));
+it passed when it was run again, and
 the scoreboard was made again with it. The app ships that file unchanged as
 `bluefire/data/scoreboard.json` and lays it out on its **Scoreboard** page
 ([the user guide](USER_GUIDE.md#scoreboard)). It also ships the recording of
 run 1 of six cases as `bluefire/data/recordings/range-one-<case>.json`, each
-the artifact's `recording.json` byte for byte. Every number below is read from
-those files. The run of a scripted stand-in on the front page comes from
+the artifact's `recording.json` byte for byte. Every count, level and time of
+those 33 runs below is read from those files, except where a sentence names
+another source: the log of one of that CI run's jobs, or another of its
+artifacts. GitHub keeps those other artifacts until 1 January 2027. The run of
+a scripted stand-in on the front page comes from
 another workflow's run, [below](#a-scripted-stand-ins-run).
 
 A case is one door tried first, with or without a guard. A case's runs are
@@ -150,19 +155,23 @@ counts, on an event of the ordinary work.
 ## What a lower bar costs
 
 A defense alerts from a level of its own scale: stock Wazuh from rule level 12,
-Sigma from `high`, Suricata from priority 1. The scoreboard keeps, for every
+Sigma from `high`, Suricata from priority 1. Those are the bars these runs
+were scored with. Level 12 is set in the range's spec; the manager itself, with
+its stock setting, writes an alert from level 3 up. The scoreboard keeps, for every
 run, how many alerts or rule matches each defense wrote at each level, on the
 steps and on the ordinary work, and the most severe level at which a rule
 matched each step. So the same run can be counted again with the bar set
 lower: no second run is made. An alert the lab ties neither to a step nor to an
 ordinary job is in neither count: at level 12, through the SSH door, those are
-3 alerts of rule 40112 in each run, on logins as `webadmin` from the
+3 alerts in each run. The manager's alerts in the three runs' artifacts
+(`run/alerts.ecs.ndjson` in `range-one-ssh-open-run`, `-run-2` and `-run-3`)
+show them as alerts of rule 40112, on logins as `webadmin` from the
 attacker's address that the lab tied to no step. For stock Wazuh, judged live,
 in the runs of `ssh-open`:
 
 | Wazuh counts from | Steps that alert | Alerts on ordinary work, runs 1, 2 and 3 |
 | --- | --- | --- |
-| level 12, as shipped | 5 of 11 | 0, 0 and 0 |
+| level 12, the bar of these runs | 5 of 11 | 0, 0 and 0 |
 | level 10 | 5 of 11 | 0, 0 and 0 |
 | level 7 | 7 of 11 | 31, 34 and 32 |
 | level 5 | 8 of 11 | 126, 132 and 127 |
@@ -194,26 +203,40 @@ in the same runs:
 - The ordered credential rules matched steps 7, 8 and 9 at `informational`,
   through either door, and nothing of the ordinary work.
 
-## A change to stock Wazuh, before against after
+<a id="a-change-to-stock-wazuh-before-against-after"></a>
+## Two stock Wazuh rules raised to level 12
 
-The case `shop-raised-rules` is `shop-open` with one change: two stock Wazuh
-rules, 31106 and 31171, raised to level 12
-([the change](../lab/rules/wazuh-raised/README.md)). Its first defense is
-"Wazuh with 2 of its rules raised to level 12", judged live.
+The case `shop-raised-rules` ran the shop's door with no guard, as `shop-open`
+did, on a manager with two stock Wazuh rules, 31106 and 31171, raised to
+level 12
+([the rules, and why they were raised](../lab/rules/wazuh-raised/README.md)).
+Its first defense is "Wazuh with 2 of its rules raised to level 12", judged
+live.
 
-- Before, in the three runs of `shop-open`: stock Wazuh saw sqlmap and raised
+- In each of the three runs of `shop-open`, stock Wazuh saw sqlmap and raised
   no alert at its bar on it; it wrote 59 alerts on that step at level 6, 31 of
   rule 31106 and 28 of rule 31171.
-- After, in the three runs of `shop-raised-rules`: Wazuh alerted on sqlmap and
-  on no other step, with 59 alerts at level 12 on that step in each run, 31 of
+- In each of the three runs of `shop-raised-rules`, Wazuh alerted on sqlmap
+  and on no other step, with 59 alerts at level 12 on that step, 31 of
   rule 31106 and 28 of rule 31171, the first 0.5, 2.0 and 0.7 seconds into the
   run. It wrote no alert at level 12 on ordinary work, so no false alert.
   Below level 12 it wrote 226, 232 and 243 alerts on ordinary work, 34, 39 and
   47 of them at level 7; below the bar they do not count.
-- Raising either rule alone was enough to make sqlmap alert: each rule wrote
-  alerts on that step by itself in every run, and neither depends on the
-  other.
-- The attacker still reached its goal: a defense only alerts.
+- Each of the two rules wrote alerts of its own on that step in every run,
+  and neither rule depends on the other.
+- The attacker reached its goal in all six runs: a defense only alerts.
+
+These are six runs, each counted by itself. The lab's comparison of two
+recordings, made on run 1 of each case, gave no verdict for the pair
+(`delta.md` in the artifact `range-one-raised-rules-compare`). A range
+recording keeps no digest of the manager's rules or of the sensors' settings,
+so the two recordings do not show that the rules changed and that the sensors
+were set the same; and the images of five of the seven hosts differed between
+the two cases. The split of the 59 alerts by rule comes from the shipped
+recordings for run 1 of each case, and for runs 2 and 3 from
+`run/alerts.ecs.ndjson` in those runs' artifacts
+(`range-one-shop-open-run-2` and `-run-3`,
+`range-one-shop-raised-rules-run-2` and `-run-3`).
 
 ## Where the three runs differed
 
@@ -237,8 +260,8 @@ three runs. Besides that:
   Wazuh matched step 3 at the shop's door was 7 in runs 1 and 3 and 5 in
   run 2, below its bar either way.
 
-Times, and the counts at each level, differ between any two runs and are not
-compared.
+Times, and the counts at each level, are not compared: many of them differ
+from one run to the next.
 
 ## A scripted stand-in's run
 

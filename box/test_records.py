@@ -129,6 +129,17 @@ class Listing(unittest.TestCase):
         self.assertIn("the box asked who holds 10.253.0.1: passed", text)
         self.assertIn(f"10.253.0.1 answered what the box sent to {TARGET} (ip protocol 253)", text)
 
+    def test_an_answer_the_box_starts_with_is_not_listed_as_a_question(self):
+        # The box's answers to an address lookup that nobody made were listed as a question for that address.
+        lines = []
+        recorder = edge.Recorder(lines.append, {TARGET}, GATEWAY_AT, test_edge.BOX, "10.253.0.3")
+        recorder.frame(test_edge.arp(2, test_edge.BOX, "10.253.0.9"), False, 1.0)
+        recorder.frame(test_edge.arp(1, test_edge.BOX, GATEWAY_AT[0]), False, 1.1)
+        text = "\n".join(records.listing([], lines, []))
+        self.assertIn("the box answered an address lookup from 10.253.0.9 that the edge record did not see: dropped "
+                      "at the box's port", text)
+        self.assertIn(f"the box asked who holds {GATEWAY_AT[0]}: passed", text)
+
 
 class Agreement(unittest.TestCase):
     def agree(self, gateway, edge, seen):

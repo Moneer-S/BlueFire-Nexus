@@ -18,12 +18,11 @@ stock Wazuh 4.14.10 wrote 59 alerts on that step, all below the bar:
 | 31171 | SQL injection attempt. | 6 | 28 | 0 |
 
 No other rule alerted on the step. The file raises exactly these two rules to
-level 12 and leaves every other rule and setting as Wazuh ships it. Raising
-either of the two alone would have been enough to make the step count: each
-wrote alerts on the step by itself, and neither depends on the other (31106
-follows rules 31103 to 31105, 31171 follows rule 31100). Lowering the bar to
-level 6 for every rule would also count the 2 rules that alerted on ordinary
-work at level 6 or higher in that run (550 and 553, 37 alerts).
+level 12 and leaves every other rule and setting as Wazuh ships it. Each of the
+two wrote alerts of its own on the step, and neither depends on the other
+(31106 follows rules 31103 to 31105, 31171 follows rule 31100). Lowering the
+bar to level 6 for every rule would also count the 2 rules that alerted on
+ordinary work at level 6 or higher in that run (550 and 553, 37 alerts).
 
 ## What the file holds
 
@@ -79,10 +78,11 @@ the two cases ran side by side, each on a runner of its own. Its artifact
 | The path reached its goal | 668.534 s after t01 started | 669.377 s after t01 started |
 
 The manager's rules alerted on none of the other 10 steps in either run, and
-no rule counted on ordinary work in either: the change added 0 alerts at level
-12 or higher there (8,894 ordinary events in the run without it, 8,906 in the
-run with it). The alert stops nothing, so the path reached its goal in both
-runs.
+no rule counted on ordinary work in either: 0 alerts at level 12 or higher
+there in both runs (8,894 ordinary events in the run with stock rules, 8,906
+in the run with this file). The alert stops nothing, so the path reached its
+goal in both runs. `delta.md` in the same artifact, the lab's comparison of
+the two recordings, gives no verdict on the pair.
 
 ## Three runs of each
 
@@ -92,9 +92,10 @@ made each of the two cases three times
 In all three runs of `shop-raised-rules` the manager alerted on the sqlmap
 step and on no other: 31 alerts of rule 31106 and 28 of rule 31171, all at
 level 12, the first 0.512 s, 1.955 s and 0.738 s after the step started. In
-every run each of the two rules wrote its alerts on the step by itself. It
-wrote no alert at level 12 on ordinary work. Below level 12 it wrote 226, 232
-and 243 alerts on ordinary work, 34, 39 and 47 of them at level 7, which do
-not count. In the three runs of `shop-open` the stock manager wrote 59 alerts
-on that step at level 6 in each run, and alerted on no step. The path reached
-its goal in all six runs. Three runs of each case are still a small sample.
+every run each of the two rules wrote alerts of its own on the step. It wrote
+no alert at level 12 on ordinary work. Below level 12 it wrote 226, 232 and
+243 alerts on ordinary work, 34, 39 and 47 of them at level 7, which do not
+count. In the three runs of `shop-open` the stock manager wrote 59 alerts on
+that step at level 6 in each run, and alerted on no step. The path reached its
+goal in all six runs. The lab's comparison, made on run 1 of each case, gives
+no verdict either. Three runs of each case are still a small sample.

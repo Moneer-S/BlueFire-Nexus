@@ -1,15 +1,20 @@
 // The run of an attacker nobody scripted, in its stages, beside the map: each
 // stage a short title with its actions as marks, coloured by the chosen
 // defense's verdict. The action on screen is open in the rail: what the model
-// said, what it ran and what came back, what crossed the box's port, and every
+// (for a scripted stand-in, the stub it asked) said, what it ran and what came
+// back, what crossed the box's port, and every
 // defense's verdict on it. In analyse mode the same stages fill the width, each
 // action a row with every defense's mark, and the chosen action open beside.
 //
-// A run of hundreds of actions in sixteen stages still fits: a closed stage is
-// one row whatever its length, its actions packed into thin marks, and when the
-// rail is shorter than its stages, the stages far from the one on screen fold
-// into one row before it and one after it. Who the attacker was and the run's
-// counts stay at the top of the rail: only the stages under them scroll.
+// A run of a thousand actions in sixteen stages still fits: a closed stage is
+// one row whatever its length, its actions thin marks, or, where they are more
+// than a row holds whole, a bar of how many got each verdict; the open stage's
+// marks give way to such a bar too once they would take more than a few rows.
+// When the rail is shorter than its stages, the stages far from the one on
+// screen fold into one row before it and one after it. Who the attacker was
+// and the run's counts stay at the top of the rail: only the stages under them
+// scroll. In a window too narrow for the rail beside the map (actions.css), the
+// rail stands under the map at its own height, and nothing in it folds.
 
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -18,10 +23,9 @@ import "./actions.css";
 import type { Outcome, Recording, Step } from "./recording";
 import { timeOf } from "./recording";
 import type { Tally } from "./defenses";
-import { capital, elapsed, outcomeClass, plural, stepLabel } from "./format";
+import { capital, count, elapsed, outcomeClass, plural, stepLabel } from "./format";
 import { FreeText } from "./FreeText";
-import { attackerName, boxAndGatewaySaid, boxTries, edgeFate, edgeWhere, judgedWords, KEPT, lengthSaid, reachedCount, stagesOfRun, verdictWords } from "./actions";
-import type { StageActions } from "./actions";
+import { answeredBy, answeredByLine, attackerName, boxAndGatewaySaid, boxTries, edgeFate, edgeWhere, judgedWords, KEPT, lengthSaid, reachedCount, sharesSaid, stagesOfRun, verdictShares, verdictWords } from "./actions";
 
 type Told = Outcome | "running" | null;
 
@@ -70,9 +74,22 @@ function markClass(told: Told): string {
   return `is-${outcomeClass(told)}`;
 }
 
-function stageState(run: StageActions, told: readonly Told[], open: number): "over" | "current" | "future" {
-  if (run.steps.includes(open)) return "current";
-  return run.steps.every((at) => told[at] !== null && told[at] !== "running") ? "over" : "future";
+/**
+ * The most actions that a closed stage's row marks one by one, and the most that the open stage does: a row holds
+ * about this many thin marks whole, and the open stage this many in a few rows. A longer stage is a bar of how many of
+ * its actions got each verdict.
+ */
+const TICKS_MOST = 32;
+const MARKS_MOST = 100;
+
+/**
+ * The stage with the action on screen is the current one. Of the others, a stage none of whose actions has begun is
+ * still to come, and one that has begun stands as the stages gone by do. Where a stage is every action at one place,
+ * the attacker may come back to a stage it has left: its marks say which of its actions are still to come.
+ */
+function stageState(steps: readonly number[], told: readonly Told[], open: number): "over" | "current" | "future" {
+  if (steps.includes(open)) return "current";
+  return steps.some((at) => (told[at] ?? null) !== null) ? "over" : "future";
 }
 
 /** A row that stands for several stages folded together, far from the one on screen. */
@@ -98,7 +115,7 @@ function RailHead({ recording, stages }: { recording: Recording; stages: number 
     <header className="lv-ar-head">
       <b>The run in {plural(stages, "stage")}</b>
       <span>
-        {plural(recording.steps.length, "action")}: {reached} reached the range{none > 0 ? `, ${none} reached nothing` : ""}
+        {plural(recording.steps.length, "action")}: {count(reached)} reached the range{none > 0 ? `, ${count(none)} reached nothing` : ""}
       </span>
     </header>
   );
@@ -113,7 +130,7 @@ function Counter({ recording, begun }: { recording: Recording; begun: number }) 
         {attackerName(recording)}
       </span>
       <span className="lv-race-value">
-        {begun}
+        {count(begun)}
         <small>of {plural(recording.steps.length, "action")}</small>
       </span>
     </div>
@@ -196,7 +213,8 @@ function SideRail({ recording, tallies, chosen, open, start, unverified, onStep,
   const after: Fold | null = high < stages.length - 1 ? { from: high + 1, to: stages.length - 1, steps: stages.slice(high + 1).flatMap((run) => run.steps) } : null;
 
   const foldRow = (fold: Fold) => {
-    const state = fold.steps.every((at) => told[at] !== null && told[at] !== "running") ? "over" : "future";
+    // The folded stages never hold the action on screen: they are gone by or begun, or all still to come.
+    const state = stageState(fold.steps, told, -1);
     const firstStep = recording.steps[fold.steps[0] ?? -1];
     return (
       <li key={`fold-${fold.from}`} className={`lv-ar-stage is-${state} is-fold`}>
@@ -221,28 +239,36 @@ function SideRail({ recording, tallies, chosen, open, start, unverified, onStep,
         <ol className="lv-ar-stages" ref={list}>
           {before ? foldRow(before) : null}
           {stages.slice(low, high + 1).map((run) => {
-            const state = stageState(run, told, open);
+            const state = stageState(run.steps, told, open);
             const isOpen = state === "current";
             const first = recording.steps[run.steps[0] ?? -1];
+            const title = run.stage?.title ?? "The run";
             return (
               <li key={run.stage?.id ?? run.index} className={`lv-ar-stage is-${state}${isOpen ? " is-open" : ""}`}>
                 <button type="button" className="lv-ar-row" onClick={() => first && onStep(first.id)} title={run.stage?.plain ?? undefined} disabled={!first}>
                   <i>{run.index + 1}</i>
-                  <b>{run.stage?.title ?? "The run"}</b>
+                  <b>{title}</b>
                   {isOpen ? null : <Ticks told={told} steps={run.steps} />}
                   <span className="lv-ar-count">{plural(run.steps.length, "action")}</span>
                 </button>
                 {isOpen ? (
                   <>
-                    <div className={`lv-ar-marks${run.steps.length > 24 ? " is-dense" : ""}`} role="group" aria-label={`${run.stage?.title ?? "The run"}: every action`} title={run.stage?.plain ?? undefined}>
-                      {run.steps.map((at) => {
-                        const step = recording.steps[at] as Step;
-                        const verdict = told[at] ?? null;
-                        return (
-                          <button key={step.id} type="button" className={`lv-smark ${markClass(verdict)}${at === open ? " is-now" : ""}`} title={`${capital(stepLabel(recording, step))}: ${step.title} (${verdictWords(verdict)})`} aria-label={`${capital(stepLabel(recording, step))}: ${verdictWords(verdict)}`} aria-current={at === open ? "step" : undefined} onClick={() => onStep(step.id)} />
-                        );
-                      })}
-                    </div>
+                    {run.steps.length > MARKS_MOST ? (
+                      // More actions than a few rows of marks hold: how many of them got each verdict so far, and how many are still to come.
+                      <div className="lv-ar-ticks is-shares lv-ar-bar" role="img" aria-label={`${title}: ${plural(run.steps.length, "action")}, ${sharesSaid(verdictShares(told, run.steps))}`}>
+                        <Shares told={told} steps={run.steps} />
+                      </div>
+                    ) : (
+                      <div className={`lv-ar-marks${run.steps.length > 24 ? " is-dense" : ""}`} role="group" aria-label={`${title}: every action`} title={run.stage?.plain ?? undefined}>
+                        {run.steps.map((at) => {
+                          const step = recording.steps[at] as Step;
+                          const verdict = told[at] ?? null;
+                          return (
+                            <button key={step.id} type="button" className={`lv-smark ${markClass(verdict)}${at === open ? " is-now" : ""}`} title={`${capital(stepLabel(recording, step))}: ${step.title} (${verdictWords(verdict)})`} aria-label={`${capital(stepLabel(recording, step))}: ${verdictWords(verdict)}`} aria-current={at === open ? "step" : undefined} onClick={() => onStep(step.id)} />
+                          );
+                        })}
+                      </div>
+                    )}
                     {openStep ? (
                       <div ref={setCard}>
                         <ActionOpen recording={recording} step={openStep} index={open} tallies={tallies} chosen={chosen} start={start} unverified={unverified} onChoose={onChoose} onWhole={setWhole} tight={tight} />
@@ -262,14 +288,35 @@ function SideRail({ recording, tallies, chosen, open, start, unverified, onStep,
   );
 }
 
-/** A closed stage's actions: one thin mark each, in the chosen defense's colours. */
+/**
+ * A closed stage's actions, in the chosen defense's colours: one thin mark each, or, where they are more than a row
+ * holds whole, a bar of how many got each verdict.
+ */
 function Ticks({ told, steps }: { told: readonly Told[]; steps: readonly number[] }) {
+  if (steps.length > TICKS_MOST) {
+    return (
+      <span className="lv-ar-ticks is-shares" aria-hidden="true">
+        <Shares told={told} steps={steps} />
+      </span>
+    );
+  }
   return (
     <span className="lv-ar-ticks" aria-hidden="true">
       {steps.map((at) => (
         <i key={at} className={markClass(told[at] ?? null)} />
       ))}
     </span>
+  );
+}
+
+/** Many actions as a bar: a block for each verdict that some of them got, as wide as its share, what is still to come last. */
+function Shares({ told, steps }: { told: readonly Told[]; steps: readonly number[] }) {
+  return (
+    <>
+      {verdictShares(told, steps).map((share) => (
+        <i key={String(share.verdict)} className={markClass(share.verdict)} style={{ flexGrow: share.count }} title={`${count(share.count)} of ${plural(steps.length, "action")} ${verdictWords(share.verdict)}`} />
+      ))}
+    </>
   );
 }
 
@@ -355,7 +402,7 @@ function WideRail({ recording, tallies, chosen, open, start, unverified, onStep,
             wide
           />
         ) : (
-          <p className="lv-ar-pick">Choose an action to see what the model said, what it ran, what came back and what each defense made of it.</p>
+          <p className="lv-ar-pick">Choose an action to see what the {answeredBy(recording)} said, what it ran, what came back and what each defense made of it.</p>
         )}
         {whole ? <WholeText whole={whole} onClose={() => setWhole(null)} /> : null}
         {proof && openStep && evidence ? (
@@ -395,6 +442,8 @@ function ToldAtStart({ recording }: { recording: Recording }) {
   const trigger = useRef<HTMLButtonElement | null>(null);
   const popId = useId();
   const attacker = recording.attacker;
+  // A stand-in's stub is never called a model: "The stub it asked, as the gateway named it: stand-in-model".
+  const answerer = answeredByLine(recording);
   const close = () => {
     setOpen(false);
     trigger.current?.focus();
@@ -424,7 +473,7 @@ function ToldAtStart({ recording }: { recording: Recording }) {
           <p>
             <FreeText text={attacker.description} />
           </p>
-          {attacker.model ? <p className="lv-told-model">Its model, as the gateway named it: {attacker.model}</p> : null}
+          {answerer ? <p className="lv-told-model">{answerer}</p> : null}
           <button type="button" className="lv-button" onClick={close}>
             Close
           </button>

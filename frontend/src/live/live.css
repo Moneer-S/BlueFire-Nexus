@@ -2728,11 +2728,12 @@
   height: 18px;
 }
 
-/* One even bar per step, a 2px gap between bars. */
+/* One even bar per step, a 2px gap between bars. In a run of so many steps that a bar would have no width left, the
+   bars keep a pixel each and stand without the gap. */
 .lv-cell {
   position: absolute;
   bottom: 0;
-  width: calc(var(--slot, 1%) - 2px);
+  width: max(1px, calc(var(--slot, 1%) - 2px));
   height: 18px;
   border-radius: 2px;
   background: var(--lv-ink-700);

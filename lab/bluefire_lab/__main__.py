@@ -237,21 +237,51 @@ def main(arguments: list[str] | None = None) -> int:
     )
     alerting = actions.add_parser(
         "alert-file",
-        help="judge plain alert files against the exact hosts and step windows of a finished scripted run",
+        help="judge plain alert files against the exact hosts and step windows of a finished scripted run "
+        "that ended sealed: each line is placed on a step by its host and time alone, so the report counts "
+        "lines placed on a step, which is not the same as alerts about the step",
     )
     alerting.add_argument(
-        "folder", type=Path, help="finished folder that `range run` wrote with recorded path steps"
+        "folder",
+        type=Path,
+        help="finished folder that `range run` wrote with recorded path steps, of a run that ended sealed",
     )
     alerting.add_argument(
         "alerts",
         type=Path,
         nargs="+",
-        help="JSONL files whose lines have exactly time, host, rule, severity and product",
+        help="JSONL files whose lines have exactly time, host, rule, severity and product, each a string: "
+        "host is the range's short host name, such as web, and time is an ISO 8601 time with its zone on "
+        "the clock of the machine that hosted the range",
     )
     alerting.add_argument(
         "--defense", required=True, help="native defense id whose per-step alert answers are compared"
     )
-    alerting.add_argument("--out", type=Path, required=True, help="the JSON comparison report to write")
+    alerting.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="the JSON comparison report to write: for each step, what the files say of it and the number of "
+        "lines placed on it by host and time, which is not a number of alerts about the step",
+    )
+    exporting = actions.add_parser(
+        "alerts",
+        help="write the alerts of one defense of a finished run folder as a plain alert file that `range "
+        "alert-file` reads, one line an alert with time, host, rule, severity and product and nothing added",
+    )
+    exporting.add_argument("folder", type=Path, help="the folder a run of `range run` wrote")
+    exporting.add_argument(
+        "--defense", required=True, help="the id of a defense that judged the run, such as sigma-public"
+    )
+    exporting.add_argument(
+        "--counting",
+        action="store_true",
+        help="write only the alerts at a level that the run's judging counts as an alert for that defense; "
+        "without it, every alert of its rules",
+    )
+    exporting.add_argument(
+        "--out", type=Path, required=True, help="the plain alert file to write, outside the run folder"
+    )
     recorded = actions.add_parser(
         "outside",
         help="write the recording of a run whose range was handed to an outside attacker, from its three "
@@ -475,6 +505,8 @@ def main(arguments: list[str] | None = None) -> int:
             return range_seen.main(options.folder, options.out)
         if options.action == "alert-file":
             return range_alert_file.main(options.folder, options.alerts, options.defense, options.out)
+        if options.action == "alerts":
+            return range_alert_file.write(options.folder, options.defense, options.out, options.counting)
         if options.action == "outside":
             return range_outside_recording.main(
                 options.folder,

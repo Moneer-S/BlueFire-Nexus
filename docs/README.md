@@ -20,7 +20,7 @@ These are the documents of BlueFire Nexus: how to watch a recorded attack run, h
 ## Change a defense and see before and after
 
 - [Before against after in the app](USER_GUIDE.md#recorded-runs): the pairs of runs the app lists, and what the page of a pair shows; [the two it ships](LIVE_VIEW.md#change-a-defense-see-before-and-after), on one Linux machine.
-- [A change to stock Wazuh in range one](RESULTS.md#a-change-to-stock-wazuh-before-against-after): two stock rules raised to level 12, three runs before and three after, and what the change cost ordinary work.
+- [Two stock Wazuh rules raised to level 12 in range one](RESULTS.md#a-change-to-stock-wazuh-before-against-after): six runs, three with the stock rules and three with the two raised, what Wazuh alerted on in each, and why the lab's comparison of the two cases gave no verdict.
 - [The defender loop](../lab/README.md#the-defender-loop-so-far): the one unseen test, followed through a sensor change and then a new rule.
 - [A pair of runs for a change to the defense](../lab/README.md#a-pair-of-runs-for-a-change-to-the-defense): how a pull request that changes a sensor's settings gets a fresh run before and after.
 - [One run evaluated with two rule sets](../lab/README.md#a-change-of-the-labs-rules-one-run-evaluated-twice): how a change to the lab's own rules is shown without running the tests again.

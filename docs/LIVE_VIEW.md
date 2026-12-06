@@ -288,19 +288,29 @@ The view plays it in the same frame, with these differences.
   this run.", then the chosen defense's count over the actions that reached
   the range: "Public Sigma rules on host logs alerted on 1 of 11 actions that
   reached the range. 3 actions reached nothing and are not counted." While the
-  run plays the count is "so far". One line under the title says the box and
+  run plays the count is "so far". Where the recording's times are unverified,
+  "Time unverified" stands in the track's place over the outcome, and the
+  count under the outcome has the room of two lines, so neither cuts the
+  other. A run that lasts an hour or more tells its
+  times with the hours first: "5:48:52.5 into the run", and in words to the
+  minute, "5 h 49 min before the goal". One line under the title says the box and
   the gateway once: "The box was closed; the gateway carried 47 requests,
   refused 5, spent $0.40 of $0.50; its spending cap closed it." Its tooltip
   lists the box's own tries, and "What it was told" beside it opens the
-  sentence the attacker started from, what drove it, and its model as the
-  gateway named it.
+  sentence the attacker started from, what drove it, and what answered it as
+  the gateway named it. A scripted stand-in asked a stub of this project in a
+  model's place, and the view's own words never call the stub a model: "The
+  stub it asked, as the gateway named it: stand-in-model". An attack tool's is
+  "Its model, as the gateway named it". The lab's notes on the run, under
+  "details", are shown as the lab wrote them, and they still say "the model".
 - **The rail of stages.** Beside the map the run stands in its stages, where
   the attacker acted, in order: "The run in 9 stages", "14 actions: 11 reached
   the range, 3 reached nothing", and each stage with its actions as marks in
   the chosen defense's colours. The current stage is open with a mark for each
   of its actions, and the current action is open under it: its time into the
   run (or "Time unverified"), where it acted ("from web to build", "in the
-  box"), the gateway's number for it, what the model said, what it ran and
+  box"), the gateway's number for it, what the model (for a stand-in, the
+  stub) said, what it ran and
   what came back, each cut to two lines with "Open whole · 202 characters"
   (the recording keeps at most 2,000 characters of each), what crossed the
   box's port, and each defense's verdict on it under "Judged live" or "Judged
@@ -312,11 +322,32 @@ The view plays it in the same frame, with these differences.
   how many of its actions have begun and the run's counts stay at the top of
   the rail; only the stages under them scroll. Where the rail is shorter than
   the stages, those far from the current one fold into one row before it and
-  one after it ("Stages 1 to 4", "Stages to come 11 to 16"), and where even
-  that is too long, what the action ran and what came back are cut to one
-  line each. The rail's words are never smaller than the map's labels: its
-  small words are the size of a host's role, its titles the size of a host's
-  name.
+  one after it ("Stages 1 to 4"), and where even that is too long, what the
+  action ran and what came back are cut to one line each. Folded stages are
+  called still to come ("Stages to come 11 to 16") only when none of their
+  actions has begun. The rail's words are never smaller than the map's labels:
+  its small words are the size of a host's role, its titles the size of a
+  host's name.
+- **A long run in the rail.** A closed stage marks its actions one by one up
+  to 32 of them. A stage of more is a bar: a block for each verdict that some
+  of its actions got, as wide as its share, with what is still to come last,
+  and each block's tooltip says its count ("31 of 60 actions seen, no alert").
+  Every such bar has one width, so the bars stand in a column and are read
+  against each other. The open stage keeps a mark to go to for each action up to 100 actions;
+  beyond that it is such a bar across the rail, named with its counts, with
+  the action on screen as a bright block between what was judged and what is
+  still to come. In a run of more stretches than a recording has stages, a
+  stage is every action at one place, and the attacker comes back to stages
+  it has left: such a stage stands as one it has been to, and its marks say
+  how many of its actions are still to come.
+- **A narrow window.** In a window up to 900 pixels wide there is no room for
+  the rail beside the map. The line of the box and the gateway is whole on as
+  many lines as it needs, since a touch screen shows no tooltip. The
+  attacker's counter and the outcome lead across the width, each line whole
+  on as many lines as it needs; then the map; then
+  the run in its stages, none folded, with the action on screen open; and the
+  page scrolls. The transport stays at the window's foot and covers what
+  scrolls under it.
 - **The map.** Only the action on screen is drawn: one line from where the
   attacker stood to where it acted, with its number, and its stage's name
   where the name can stand close by the line without touching any other
@@ -334,11 +365,38 @@ The view plays it in the same frame, with these differences.
 - **Analyse** leads with the outcome, sets the defenses side by side with their
   counts over the actions that reached the range, each with how it judged
   ("Judged live", "Judged after the run"), then lists every stage with
-  one row per action and each defense's mark. A row opens the action beside the
+  one row per action and each defense's mark. In the table each defense's
+  verdicts are one strip under the head "Actions by stage", a part for each
+  stage. In a run of up to 80 actions each action is a slice in the chosen
+  colours, whose tooltip names the action, its stage and the verdict; the
+  slices narrow alike where room is short. In a longer run a slice would be
+  thinner than a pixel and an alert among hundreds could not be seen, so each
+  stage's part shows how many of its actions got each verdict: a block for
+  each verdict, as wide as its share and never too thin to see, whose tooltip
+  says the count ("On web: 3 of 128 actions alerted"). The strip takes the
+  room the names and the counts leave, so every defense's name, its counts,
+  its first alert and its false alerts stay on screen for a run of a thousand
+  actions. In a window up to 1180 pixels wide each defense takes two lines:
+  its name, how it judged and its counts under their heads, then its strip
+  and its first alert. In one up to 640 pixels wide each defense is a block:
+  its name whole, its strip on a line of its own, its three counts together
+  under it, each with its own word ("48 alerted", "723 seen, no alert"), and
+  its first alert. In a window up
+  to 900 pixels wide the list of every action keeps its own scroll and the
+  chosen action opens under it, so a long run does not make a long page. The
+  browser test `frontend/tests/service/action-run-page.spec.ts` checks the
+  table at 1280 by 720 and at 1440 by 900 on the shipped run and on a copy of
+  it lengthened to 314 actions for the test, and checks at 820 by 1180 and at
+  390 by 844 that the outcome leads, that the line of the box and the gateway
+  is whole, that every count stays inside the window, on a phone the three
+  together under the strip, and that the page never scrolls sideways. A row
+  opens the action beside the
   list, with "Watch from here", and under it "What the range recorded · 80
   events, 2 rules matched", which opens, as the chosen defense judged it, the
   rules that matched the action, what each sensor recorded of it and its
-  events, as a scripted step's detail shows them. The Runs screen's row counts the same way:
+  events, as a scripted step's detail shows them. The Runs screen's row leads
+  with the outcome, as the view does, and counts the same way after it: "The
+  attacker reached its goal, 10:15.4 into the run. No action was stopped." then
   "Alerted on 0 of 11 actions that reached the range, 11 seen, 0 unseen (3
   reached nothing)".
 
@@ -540,11 +598,9 @@ A map of one host is drawn as before.
   from one step to the next in it; a new window size works the ratio out
   again. The map itself is never drawn under its own size, and on a large
   stage it is drawn larger, up to 1.25 times, while it fits the height it has.
-  Range one's map with five defenses needs 586 pixels at its own size, for the
-  defense with four rule engines over the list of defenses, so a window as
-  tall as 1080 pixels already draws that view a little smaller. The same rule
-  holds for a map of one host. Analyse is drawn at its own size: its tables
-  scroll in their own boxes. Only a small window (1100 pixels wide or less, or
+  The same rule holds for a map of one host. Analyse is drawn at its own
+  size: its tables scroll in their own boxes. Only a small window (1100 pixels
+  wide or less, or
   700 high or less)
   lets the view grow with what it holds and the page scroll:
   [Two modes](#two-modes) says where the play button, the speeds, the clock

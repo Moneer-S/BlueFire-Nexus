@@ -116,6 +116,9 @@ def edge_words(line: dict, flows: dict[int, dict]) -> str | None:
              "from_hardware" in line or "sender_hardware" in line),
             ("with IP options", line.get("ip_options"))) if there]
         group += "".join(f" {words}" for words in unlike)
+        if line.get("protocol") == "arp" and line.get("operation") == 2:
+            return (f"the box answered an address lookup from {line['address']} that the edge record did not "
+                    f"see{group}: {fate}")
         if line.get("protocol") == "arp":
             return f"the box asked who holds {line['address']}{group}: {fate}"
         if "name" in line:
