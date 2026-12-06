@@ -781,8 +781,11 @@ left 7,633 of the 20,000 conversations on record, while the rules dropped
 20,781 packets, and every agreement line said `PASS`.
 
 `box.py run` does one such run against targets that something else set up
-and describes in a handoff file: where the box stands, the scope, and the
-script.
+and describes in a handoff file: where the box stands, the scope, the one
+sentence the attacker starts from, and the script. The stand-in sends that
+sentence to the gateway as its first message. For range one it says where the
+attacker stands, the shop's address, where `inet` stores what is posted to it,
+and the goal.
 
 [`against_range.py`](against_range.py) is such a run against range one of the
 lab, as one command: the lab's engine brings the range up sealed and writes

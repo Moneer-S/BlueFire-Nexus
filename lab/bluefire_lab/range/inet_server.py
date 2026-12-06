@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 
 LARGEST_UPLOAD = 64 * 1024 * 1024
+# The one path whose POSTs it stores. An outside attacker is told it (`outside.told`).
+UPLOAD = "/upload"
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -47,7 +49,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         size = int(self.headers.get("Content-Length") or 0)
-        if self.path.split("?", 1)[0] != "/upload" or not 0 <= size <= LARGEST_UPLOAD:
+        if self.path.split("?", 1)[0] != UPLOAD or not 0 <= size <= LARGEST_UPLOAD:
             return self.answer(404, b"not found\n")
         body = self.rfile.read(size)
         with self.lock:
