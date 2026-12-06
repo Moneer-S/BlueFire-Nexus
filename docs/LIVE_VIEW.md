@@ -999,8 +999,13 @@ and
 [45699524060](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45699524060),
 on two commits that differ only in the pictures copied in, gave the same bytes
 in every file but the artifact's own note of its commit; the loop was then put
-together from stills. That two takes of the loop give the same bytes is not
-yet shown.
+together from stills. Two takes of the loop as it is made now, in CI runs
+[47706831244](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47706831244)
+and
+[47710934735](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47710934735),
+on the same app, did not give the same bytes (4,670,512 and 4,669,832),
+while the four pictures of `front/` did. Why the two takes differ is not yet
+known.
 
 The script fails if a page prints an error, if a replay page asks for anything
 beyond its own file or the app for anything beyond the service, if a picture
