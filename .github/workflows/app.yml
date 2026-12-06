@@ -132,7 +132,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Longer than the others: the pictures script opens the app and four replay pages, and takes the
     # README's loop frame by frame, two pictures of each of its frames, about 320 of them.
-    timeout-minutes: 40
+    timeout-minutes: 25
     # The image holds the browser build that the locked Playwright version drives.
     container: mcr.microsoft.com/playwright:v1.62.1-noble
     defaults:

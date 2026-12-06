@@ -8,7 +8,7 @@ export default defineConfig({
   globalSetup: "./tests/service/start-service.ts",
   // The README's loop is taken frame by frame in the app, two pictures of each of its frames, about 320 of them,
   // which takes most of the script's time.
-  timeout: 1_800_000,
+  timeout: 900_000,
   workers: 1,
   retries: 0,
   reporter: "list",
