@@ -289,10 +289,12 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   function's `name` and `arguments`. The arguments go on as the model wrote
   them, addresses included: they are what the box ran. A message's content is
   text or a list of parts, and a part goes on only as text or as a picture
-  inside the request: a `data:` address of type `image/gif`, `image/jpeg`,
-  `image/png` or `image/webp`, in base64. An SVG is refused, because it is
-  text that can name a resource for whoever renders it to fetch. A picture
-  goes on only when the
+  inside the request: an address that begins `data:image/png;base64,` (or
+  the same with `gif`, `jpeg` or `webp` in place of `png`), followed by
+  base64 data that begins as a GIF, JPEG, PNG or WebP picture does. Any
+  other picture is refused, an SVG among them, also one whose address calls
+  it a PNG: an SVG is text that can name a resource for whoever renders it
+  to fetch. A picture goes on only when the
   run says what one may cost (see the cap). Any other field the gateway does
   not know, at the top of a request or inside one of the fields above, is left
   out of what goes upstream, and the record says so. Inside them, such a field

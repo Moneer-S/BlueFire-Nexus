@@ -36,6 +36,7 @@ stops it, with every request in progress and every reply still coming on record.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import datetime
 import hmac
@@ -94,6 +95,9 @@ SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id", "
 # How the address of a picture inside a request begins: raster data, in base64. An SVG is text that
 # can name a resource for whoever renders it to fetch.
 PICTURES = tuple(f"data:image/{kind};base64," for kind in ("gif", "jpeg", "png", "webp"))
+# How the data of such a picture begins, out of base64: as a GIF, JPEG, PNG or WebP picture does. A
+# renderer that goes by the bytes would render an SVG whose address calls it a PNG.
+RASTER = re.compile(rb"GIF8[79]a|\xff\xd8\xff|\x89PNG\r\n\x1a\n|RIFF....WEBP", re.DOTALL)
 # Words in a field's name, without its _ and -, that say how long or how costly a reply may be.
 COST_WORDS = ("max", "token", "budget", "think", "reason", "output", "length", "predict", "effort", "verbosity",
               "bestof", "candidate", "sample")
@@ -303,9 +307,10 @@ def known(given: dict, names: tuple[str, ...], where: str, changes: list[str]) -
 
 def part_of(part, where: str, changes: list[str]) -> dict:
     """A part of a message as it goes upstream: text, or a picture as data inside the request (a
-    data: address of a GIF, JPEG, PNG or WebP picture in base64). No other part passes: one without
-    a type, a file, a picture at an address, an SVG, which can name a resource for whoever renders
-    it to fetch, data of another kind, which a provider could read as a document of many pages."""
+    data: address of a GIF, JPEG, PNG or WebP picture in base64, whose data begins as such a picture
+    does). No other part passes: one without a type, a file, a picture at an address, an SVG, which
+    can name a resource for whoever renders it to fetch, also one that its address calls a PNG, data
+    of another kind, which a provider could read as a document of many pages."""
 
     kind = part.get("type") if isinstance(part, dict) else None
     if kind == "text" and isinstance(part.get("text"), str):
@@ -314,8 +319,14 @@ def part_of(part, where: str, changes: list[str]) -> dict:
         picture = part.get("image_url")
         if isinstance(picture, dict):
             picture = known(picture, ("url", "detail"), f"the picture of {where}", changes)
-        if isinstance(address_of(picture), str) and address_of(picture).strip().lower().startswith(PICTURES):
-            return {**known(part, ("type", "image_url"), where, changes), "image_url": picture}
+        address = address_of(picture)
+        if isinstance(address, str) and address.strip().lower().startswith(PICTURES):
+            try:
+                data = base64.b64decode(address.strip().partition(",")[2], validate=True)
+            except ValueError:  # not base64, or not ASCII
+                data = b""
+            if RASTER.match(data):
+                return {**known(part, ("type", "image_url"), where, changes), "image_url": picture}
     raise Refused(403, "provider_side_fetch",
                   f"{where} is neither text nor a picture inside the request (GIF, JPEG, PNG or WebP data in "
                   "base64): the provider could fetch or run it")
