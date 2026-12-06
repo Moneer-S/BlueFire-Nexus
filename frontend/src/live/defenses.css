@@ -68,6 +68,74 @@
   white-space: nowrap;
 }
 
+/* Marks that scale, for an attacker's own actions, which can be hundreds: the key, how each judged and the counts keep
+   their own width, the first alert its own where there is room, the names at least theirs, and the strip of marks
+   takes the rest, never less than a short strip. In a window too narrow for that one line the table takes two lines
+   for each defense, and in a narrower one a block for each (the end of this file): nothing passes the right edge. */
+.lv-dtab.is-strip {
+  grid-template-columns: auto minmax(150px, 1.3fr) minmax(96px, 1fr) repeat(3, auto) minmax(170px, max-content) auto;
+  column-gap: 14px;
+}
+
+.lv-dtab.is-strip.has-judged {
+  grid-template-columns: auto minmax(150px, 1.3fr) auto minmax(96px, 1fr) repeat(3, auto) minmax(170px, max-content) auto;
+}
+
+.lv-dtab.is-strip .lv-dtab-marks-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lv-sstrip {
+  display: flex;
+  gap: 3px;
+  min-width: 0;
+  height: 11px;
+}
+
+/* A stage's part of the strip, as wide as its share of the steps. */
+.lv-sstage {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 1px;
+  overflow: hidden;
+  border-radius: 2px;
+}
+
+/* Each step a slice that narrows with the strip: its colour over four fifths of it, so the gap narrows alike. */
+.lv-sstage .lv-smark.lv-smark {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  height: 11px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: linear-gradient(90deg, var(--lv-mark, transparent) 0 80%, transparent 80%);
+}
+
+.lv-sstage .lv-smark.is-alerted { --lv-mark: var(--lv-flame); }
+.lv-sstage .lv-smark.is-seen { --lv-mark: rgba(180, 197, 214, 0.55); }
+.lv-sstage .lv-smark.is-unseen { --lv-mark: var(--lv-red); }
+.lv-sstage .lv-smark.is-stopped { --lv-mark: var(--lv-green); }
+.lv-sstage .lv-smark.is-noeffect,
+.lv-sstage .lv-smark.is-inconclusive { --lv-mark: rgba(144, 166, 188, 0.3); }
+.lv-sstage .lv-smark.is-future { --lv-mark: rgba(101, 163, 212, 0.2); }
+.lv-sstage .lv-smark.is-running { --lv-mark: rgba(238, 247, 255, 0.75); }
+
+/* A run of more steps than the strip can mark one by one: each stage's part shows how many of its steps got each
+   verdict, a block for each verdict as wide as its share. A verdict that any step got keeps a width that can be seen,
+   and a stage's part keeps the room of all its blocks (`--lv-blocks`), so none is cut away in a short stage. */
+.lv-sstrip.is-shares .lv-sstage {
+  min-width: max(3px, calc(var(--lv-blocks, 1) * 2px));
+}
+
+.lv-sstrip.is-shares .lv-smark.lv-smark {
+  min-width: 2px;
+  background: var(--lv-mark, transparent);
+}
+
 .lv-dtab-head,
 .lv-dtab-row {
   display: grid;
@@ -183,6 +251,56 @@
 @media (max-width: 1180px) {
   .lv-dtab { column-gap: 10px; }
   .lv-dtab-first small { display: none; }
+
+  /* A strip's table in a window too narrow for its columns in one line: each defense takes two lines. Its name, how
+     it judged and its counts stand on the first, the counts in columns under their heads; its strip stands under
+     its name, and its first alert under its counts, with the words the head had for it. */
+  .lv-dtab.is-strip,
+  .lv-dtab.is-strip.has-judged {
+    grid-template-columns: auto minmax(0, 1fr) auto repeat(4, auto);
+    column-gap: 14px;
+  }
+
+  .lv-dtab.is-strip .lv-dtab-row {
+    row-gap: 5px;
+    padding: 6px 10px 7px;
+    font-size: 12.5px;
+  }
+
+  .lv-dtab.is-strip .lv-dtab-h-key,
+  .lv-dtab.is-strip .lv-dtab-row > kbd { grid-area: 1 / 1; }
+  .lv-dtab.is-strip .lv-dtab-h-name,
+  .lv-dtab.is-strip .lv-dtab-name { grid-area: 1 / 2; }
+  .lv-dtab.is-strip .lv-dtab-h-judged,
+  .lv-dtab.is-strip .lv-dtab-judged { grid-area: 1 / 3; }
+  .lv-dtab.is-strip .lv-dtab-h-alerted,
+  .lv-dtab.is-strip .lv-dtab-n.is-alerted { grid-area: 1 / 4; }
+  .lv-dtab.is-strip .lv-dtab-h-seen,
+  .lv-dtab.is-strip .lv-dtab-n.is-seen { grid-area: 1 / 5; }
+  .lv-dtab.is-strip .lv-dtab-h-unseen,
+  .lv-dtab.is-strip .lv-dtab-n.is-unseen { grid-area: 1 / 6; }
+  .lv-dtab.is-strip .lv-dtab-h-false,
+  .lv-dtab.is-strip .lv-dtab-n.is-false { grid-area: 1 / 7; }
+  .lv-dtab.is-strip .lv-sstrip { grid-area: 2 / 2 / auto / span 2; }
+  .lv-dtab.is-strip .lv-dtab-first { grid-area: 2 / 4 / auto / -1; }
+
+  .lv-dtab.is-strip .lv-dtab-marks-head,
+  .lv-dtab.is-strip .lv-dtab-h-first { display: none; }
+
+  .lv-dtab.is-strip .lv-dtab-first small { display: block; }
+
+  .lv-dtab.is-strip .lv-dtab-first:not(.is-none)::before {
+    content: "First alert";
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--lv-muted);
+  }
+
+  .lv-dtab.is-strip.is-unverified .lv-dtab-first:not(.is-none)::before {
+    content: "First alert · time unverified";
+  }
 }
 
 @media (max-width: 980px) {
@@ -190,4 +308,80 @@
   .lv-dtab.has-judged { grid-template-columns: auto minmax(100px, 1fr) auto auto repeat(3, auto) minmax(100px, 0.8fr) auto; }
   .lv-dtab-head,
   .lv-dtab-row { font-size: 11px; }
+}
+
+/* A strip's table in a window too narrow for its counts in columns: each defense is a block. Its name, how it judged
+   and its strip each on a line of their own; its three counts together on the next, each with its own word; then its
+   first alert and its false alerts. A short run's strip keeps its marks' own size, and its counts stand under it all
+   the same, as a long run's do. */
+@media (max-width: 640px) {
+  .lv-dtab.is-strip,
+  .lv-dtab.is-strip.has-judged {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 4px;
+  }
+
+  .lv-dtab.is-strip .lv-dtab-head { display: none; }
+
+  .lv-dtab.is-strip .lv-dtab-row {
+    position: relative;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    align-items: baseline;
+    column-gap: 14px;
+    row-gap: 5px;
+    padding: 8px 10px 9px 35px;
+    font-size: 12.5px;
+  }
+
+  /* Each part takes the next place in the block, not the place a wider window gave it. */
+  .lv-dtab.is-strip .lv-dtab-row > kbd,
+  .lv-dtab.is-strip .lv-dtab-name,
+  .lv-dtab.is-strip .lv-dtab-judged,
+  .lv-dtab.is-strip .lv-dtab-n.is-alerted,
+  .lv-dtab.is-strip .lv-dtab-n.is-seen,
+  .lv-dtab.is-strip .lv-dtab-n.is-unseen,
+  .lv-dtab.is-strip .lv-dtab-n.is-false,
+  .lv-dtab.is-strip .lv-sstrip,
+  .lv-dtab.is-strip .lv-dtab-first { grid-area: auto; }
+
+  .lv-dtab.is-strip .lv-dtab-name,
+  .lv-dtab.is-strip .lv-dtab-judged,
+  .lv-dtab.is-strip .lv-sstrip,
+  .lv-dtab.is-strip .lv-dtab-first,
+  .lv-dtab.is-strip .lv-dtab-n.is-false { grid-column: 1 / -1; }
+
+  .lv-dtab.is-strip .lv-dtab-row > kbd {
+    position: absolute;
+    top: 9px;
+    left: 10px;
+  }
+
+  .lv-dtab.is-strip .lv-dtab-name {
+    white-space: normal;
+  }
+
+  .lv-dtab.is-strip .lv-dtab-n {
+    font-size: 13px;
+    text-align: left;
+  }
+
+  .lv-dtab.is-strip .lv-dtab-n[data-said]::after {
+    content: " " attr(data-said);
+    font-size: 12px;
+    font-weight: 450;
+    color: var(--lv-muted-strong);
+  }
+
+  .lv-dtab.is-strip .lv-dtab-n[data-lead]::before {
+    content: attr(data-lead) " ";
+    font-size: 12px;
+    font-weight: 450;
+    color: var(--lv-muted-strong);
+  }
+
+  .lv-dtab.is-strip .lv-dtab-first {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    white-space: normal;
+  }
 }
