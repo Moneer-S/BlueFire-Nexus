@@ -269,6 +269,15 @@ typed() {
   on_machine "cd BlueFire-Nexus && ${lab:+LAB=$lab WORK=$machine_work && }$1"
 }
 
+# What Docker Hub still allows the machine's address to pull without a login, asked the way
+# Docker's own pages say to ask. The question is not counted as a pull.
+hub_allows() {
+  echo 'Docker Hub, on the pulls it allows the address of this machine without a login:'
+  on_machine 'token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:ratelimitpreview/test:pull" | python3 -c "import json, sys; print(json.load(sys.stdin)[\"token\"])") &&
+    curl -sS --head -H "Authorization: Bearer $token" https://registry-1.docker.io/v2/ratelimitpreview/test/manifests/latest |
+    grep -i -E "^HTTP/|^ratelimit-"' || true
+}
+
 ready=false
 for _attempt in $(seq 1 120); do
   kill -0 "$qemu_pid" 2>/dev/null || die 'the machine stopped during boot'
@@ -285,8 +294,13 @@ step 'The machine: what it has, and whether it can host a virtual machine of its
 on_machine 'nproc; free -m; df -h /; uname -r; python3 --version'
 on_machine 'lscpu | grep -E "Model name|Virtualization|Hypervisor"; grep -c -w -E "vmx|svm" /proc/cpuinfo; ls -l /dev/kvm' || true
 
-step "The repository's files, at this commit"
-git -C "$REPO_ROOT" archive --format=tar HEAD | on_machine 'mkdir BlueFire-Nexus && tar -x -C BlueFire-Nexus'
+# A person clones the repository with git. Here this runner's own checkout is carried over
+# whole, with its .git folder: the lab reads the rule sets that range one keeps in this
+# repository only from a Git repository, and refuses a copy of the files without one.
+step 'The repository at this commit, as a clone of it'
+tar -c -C "$REPO_ROOT" . | on_machine 'mkdir BlueFire-Nexus && tar -x -C BlueFire-Nexus'
+[[ $(on_machine 'git -C BlueFire-Nexus rev-parse HEAD') == "$(git -C "$REPO_ROOT" rev-parse HEAD)" ]] ||
+  die 'the machine does not hold the repository at this commit'
 
 # A machine that had no Docker gets it here, and its user joins Docker's group. A login has
 # its groups from its start, so the first run says so and stops there, and the same command
@@ -313,10 +327,22 @@ if ! typed 'docker buildx version'; then
   line NOTE 'box/setup_ubuntu.sh install left the machine without Docker Buildx, which builds the images of the range: the rehearsal installed the package docker-buildx after it'
 fi
 
+# The command keeps what it has fetched and built, so a person whom a registry or a download
+# turned away types it again. A hosted runner shares its address with others, and Docker Hub
+# counts the pulls of an address without a login: that turned this step away once.
 step 'box/against_range.py --prepare-only'
-typed 'python3 box/against_range.py --prepare-only --work "$WORK" --lab "$LAB"'
+hub_allows
+prepared=1
+until typed 'python3 box/against_range.py --prepare-only --work "$WORK" --lab "$LAB"'; do
+  ((prepared < 3)) || die 'box/against_range.py --prepare-only failed three times'
+  prepared=$((prepared + 1))
+  sleep 60
+done
 [[ $(on_machine 'docker ps -q | wc -l') == 0 ]] || die 'a container runs after --prepare-only'
 line PASS 'box/against_range.py --prepare-only fetched and built what a run reads from outside, and left nothing running'
+((prepared == 1)) ||
+  line NOTE "box/against_range.py --prepare-only was typed $prepared times before it went through: what it holds already it does not fetch or build again"
+hub_allows
 typed 'df -h /; docker system df; du -sh "$WORK"/*'
 
 # The stand-in, named in a fragment by its images, its files and its start script, and the
@@ -520,7 +546,7 @@ fi
   echo 'What it took:'
   echo "  The machine had $MACHINE_PROCESSORS processors, $MACHINE_MEMORY_MB MB of memory and a disk of $MACHINE_DISK."
   echo "  Its disk held $disk_used when the run was over, and the file behind it on the runner had grown to $disk_file."
-  echo "  The least memory it had available during the run was ${memory_low:-unknown} MB."
+  [[ -z $memory_low ]] || echo "  The least memory it had available during the run was $memory_low MB."
 } | tee -a "$artifacts/rehearsal.txt"
 finished=yes
 exit "$failed"
