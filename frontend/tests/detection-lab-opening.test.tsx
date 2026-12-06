@@ -91,6 +91,7 @@ describe("the Detection Lab with no rule of its own", () => {
     // Only the test the score counts as unseen is listed: not the canary, nor the rerun. The run with nothing unseen is not listed.
     expect(within(gaps).getAllByRole("link", { name: /^Fix this/ })).toHaveLength(1);
     expect(within(gaps).queryByText("A run with nothing unseen")).not.toBeInTheDocument();
+    expect(within(gaps).queryByText(/more runs? with unseen steps/)).not.toBeInTheDocument();
   });
 
   it("leaves a run of a pair to its comparison", async () => {
@@ -101,6 +102,15 @@ describe("the Detection Lab with no rule of its own", () => {
     expect(await within(gaps).findByRole("link", { name: "Fix this: Clear Bash history (echo)" })).toBeVisible();
     expect(within(gaps).queryByText("The before run")).not.toBeInTheDocument();
     expect(within(gaps).getAllByRole("link", { name: /^Fix this/ })).toHaveLength(1);
+  });
+
+  it("counts the runs with unseen steps past the first three, with the way to them on Runs", async () => {
+    mount({ recordings: ["one", "two", "three", "four", "five"].map((name, index) => summary(`lab-run-${index + 1}`, `Run ${name}`, 1)) });
+    const gaps = await screen.findByRole("region", { name: GAPS });
+    expect(within(gaps).getByRole("link", { name: "Run three" })).toHaveAttribute("href", "/runs/recorded/lab-run-3");
+    expect(within(gaps).queryByRole("link", { name: "Run four" })).not.toBeInTheDocument();
+    expect(within(gaps).getByText(/^And 2 more runs with unseen steps\./)).toBeVisible();
+    expect(within(gaps).getByRole("link", { name: "See them on Runs" })).toHaveAttribute("href", "/runs");
   });
 
   it("shows no heading over nothing when no recorded run has an unseen step", async () => {

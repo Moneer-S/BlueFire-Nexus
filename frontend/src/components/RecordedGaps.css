@@ -51,6 +51,7 @@
 .rg-fix:focus-visible { border-radius: 999px; }
 
 .rg-wait { margin: 8px 0 0; color: var(--muted); font-size: .78rem; line-height: 1.5; }
+.rg-more { margin-top: 16px; }
 .rg-wait a { color: var(--blue-soft); text-decoration: none; }
 .rg-wait a:hover { text-decoration: underline; }
 

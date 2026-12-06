@@ -16,7 +16,7 @@ import { firstView, readRecording, type Recording, type Step } from "../live/rec
 import { OutcomeMark } from "./PairStages";
 import "./RecordedGaps.css";
 
-/** How many runs are read, and how many steps of each are listed: a recording is a file of a megabyte or more. */
+/** How many runs are read, and how many steps of each are listed: a recording is a file of a megabyte or more. The rest are counted. */
 const RUNS = 3;
 const STEPS = 5;
 
@@ -40,14 +40,17 @@ export function RecordedGaps() {
   // The runs the Runs screen lists on their own: a run of a pair is told with its comparison, on the step's page.
   if (!recordings.data || pairs.isPending) return null;
   const listed = ownRuns(recordings.data.recordings, pairs.data?.deltas ?? []);
-  const runs = listed.filter((summary) => !summary.running && summary.score.unseen > 0).slice(0, RUNS);
+  const unseen = listed.filter((summary) => !summary.running && summary.score.unseen > 0);
+  const runs = unseen.slice(0, RUNS);
   if (!runs.length) return null;
+  const more = unseen.length - runs.length;
   return <section className="rg" aria-labelledby={heading}>
     <h3 id={heading}>Unseen steps in the recorded runs</h3>
     <p className="rg-note">A recorded run cannot be chosen as a source run here. Each of its steps has a page of its own, which says where a fix starts and what was already tried.</p>
     <ul className="rg-runs">
       {runs.map((summary) => <RunGaps key={summary.id} summary={summary} title={listedTitle(summary, listed)} />)}
     </ul>
+    {more > 0 ? <p className="rg-wait rg-more">And {plural(more, "more run")} with unseen steps. <Link to="/runs">See them on Runs</Link></p> : null}
   </section>;
 }
 
