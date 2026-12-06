@@ -108,7 +108,14 @@ def read_file_access_enrollment(*, now_ms: int | None = None) -> dict[str, Any]:
     from .file_access_files import _identity
     from .linux_session_facts import isolation_facts
 
-    current = isolation_facts()
+    try:
+        current = isolation_facts()
+    except ValueError as error:
+        # Under the lab account's UID outside the isolated lab session, as in the app's own
+        # container, no setup is enrolled for this session.
+        raise FileAccessContractError(
+            "file-access setup is not enrolled outside the isolated lab session"
+        ) from error
     _root_owned(Path("/run"), directory=True)
     _root_owned(Path(ANCHOR), directory=True)
     path = Path(ENROLLMENT_PATH)
