@@ -51,8 +51,12 @@ goes past the lock; TCP segments that open no connection, written by a
 program that may write its own (root, or a container by Docker's
 defaults), from the SSH server's port to the session's address; data in the
 names that lookups at RESOLVER ask for; ARP and DHCP broadcasts to the
-machine's network segment; a network card added after the lock. Set the
-provider's firewall to the same two destinations as well, after lock.
+machine's network segment; a network card added after the lock. A run
+starts nothing that can open such a socket there: its tool runs inside the
+box, whose frames meet the lock as a container's do. Frames from a packet
+socket meet it too, also with PACKET_QDISC_BYPASS. Set the provider's
+firewall to the same two destinations as well, after lock, whose tries need
+the two public addresses to answer first.
 
 locked makes the tries that lock ends with, prints the rules, and does
 nothing else. It ends with 0 only if the rules are loaded, HOST and RESOLVER
