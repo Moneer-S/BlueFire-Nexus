@@ -183,26 +183,32 @@ export function clockTime(ms: number): string {
   return new Date(ms).toISOString().slice(11, 23);
 }
 
-/** Seconds as minutes and seconds: 04:05.4, or 00:00.138 under a second when `fine`. */
+/** Seconds as minutes and seconds: 04:05.4. From an hour up the hours lead: 5:48:52.5, never 348:52.5. */
 export function elapsed(seconds: number, decimals = 1): string {
   const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
   // Round first, so 239.95 s reads 04:00.0 and never 03:60.0.
   const factor = 10 ** decimals;
   const rounded = Math.round(safe * factor) / factor;
-  const minutes = Math.floor(rounded / 60);
-  const rest = rounded - minutes * 60;
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor((rounded - hours * 3600) / 60);
+  const rest = rounded - hours * 3600 - minutes * 60;
   const text = rest.toFixed(decimals);
   const width = decimals > 0 ? 3 + decimals : 2;
-  return `${String(minutes).padStart(2, "0")}:${text.padStart(width, "0")}`;
+  return `${hours > 0 ? `${hours}:` : ""}${String(minutes).padStart(2, "0")}:${text.padStart(width, "0")}`;
 }
 
-/** A length of time in words: 144 ms, 4.2 s, 1 min 5 s. */
+/** A length of time in words: 144 ms, 4.2 s, 1 min 5 s. From an hour up it is told to the minute: 5 h 49 min. */
 export function span(ms: number): string {
   const safe = Number.isFinite(ms) ? Math.max(0, ms) : 0;
   if (safe < 1000) return `${Math.round(safe)} ms`;
   const seconds = safe / 1000;
   if (seconds < 59.5) return `${seconds < 9.95 ? seconds.toFixed(1) : Math.round(seconds)} s`;
   const whole = Math.round(seconds);
+  if (whole >= 3600) {
+    const inMinutes = Math.round(whole / 60);
+    const left = inMinutes % 60;
+    return left > 0 ? `${Math.floor(inMinutes / 60)} h ${left} min` : `${Math.floor(inMinutes / 60)} h`;
+  }
   const minutes = Math.floor(whole / 60);
   const rest = whole % 60;
   return rest > 0 ? `${minutes} min ${rest} s` : `${minutes} min`;
