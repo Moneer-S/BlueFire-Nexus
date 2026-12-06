@@ -226,6 +226,12 @@ class Rules(unittest.TestCase):
             with self.subTest(data=data.hex()):
                 self.assertFalse(self.recorder.passes(data))
 
+    def test_an_answer_to_an_address_lookup_passes_only_to_the_gateways_address_or_the_way_to_the_targets(self):
+        # An answer passed whatever address it was written to: only the addresses it came from were looked at.
+        written_to = (GATEWAY, "10.253.0.3", "10.253.0.9", TARGET)
+        self.assertEqual([self.recorder.passes(arp(2, BOX, address)) for address in written_to],
+                         [True, True, False, False])
+
     def test_to_the_gateway_only_a_whole_first_fragment_passes(self):
         # The kernel reads a TCP port only from a header it takes for whole, of a first fragment.
         whole = frame(BOX, GATEWAY, "tcp", 40000, 8787, flags=0x02)

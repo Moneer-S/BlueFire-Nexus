@@ -313,6 +313,26 @@ describe("the Runs screen's recorded runs", () => {
     expect(within(second).getByText("The attacker reached the goal after 1 min 3 s with no alert")).toBeVisible();
   });
 
+  it("leads a run nobody scripted with its outcome, then its counts over the actions that reached the range, where a scripted path leads with its score", async () => {
+    const standIn: RecordingSummary = {
+      ...running, id: "stand-in", running: false, title: "14 actions of a scripted stand-in against a network of 7 hosts",
+      source: { ...running.source, finished: "2026-11-24T10:15:00Z" },
+      score: { counts: "actions", steps: 14, reached: 11, took_effect: 0, alerted: 0, seen: 11, unseen: 0, stopped: 0, goal_reached: true, goal_seconds: 615.41 },
+    };
+    const scripted: RecordingSummary = { ...running, id: "scripted", running: false, source: { ...running.source, started: "2026-11-23T10:00:00Z", finished: "2026-11-23T10:15:00Z" }, score: { ...running.score, goal_reached: true } };
+    vi.spyOn(api, "recordings").mockResolvedValue({ recordings: [standIn, scripted], unreadable_count: 0, omitted_count: 0 });
+    mount();
+    const recorded = await screen.findByRole("region", { name: "Recorded runs" });
+    const [actions, path] = await within(recorded).findAllByRole("listitem");
+    if (!actions || !path) throw new Error("The list holds fewer than two runs.");
+    const before = (first: HTMLElement, second: HTMLElement) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const outcome = within(actions).getByText("The attacker reached its goal, 10:15.4 into the run. No action was stopped.");
+    const counts = within(actions).getByText("Alerted on 0 of 11 actions that reached the range, 11 seen, 0 unseen (3 reached nothing)");
+    expect(before(outcome, counts)).toBe(true);
+    const score = within(path).getByText("1 of 2 steps alerted, 1 seen, 0 unseen");
+    expect(before(score, within(path).getByText("The attacker reached its goal, 01:03.0 into the run. No step was stopped."))).toBe(true);
+  });
+
   it("lists a run of a case by the case's title, says whose judgement its score is, and never gives two cases one title", async () => {
     const stock = { id: "wazuh-stock", name: "Wazuh with its stock rules", judged: "live" as const };
     const day = (id: string, started: string): RecordingSummary => ({

@@ -138,6 +138,9 @@ function ScoreBar({ summary }: { summary: RecordingSummary }) {
 function RecordedRunItem({ summary, title }: { summary: RecordingSummary; title: string }) {
   const outcome = recordedOutcomeWords(summary);
   const race = recordedRaceWords(summary);
+  // An attacker's own actions: as in the live view, the outcome leads, and the counts over the actions follow it.
+  const outcomeFirst = summary.score.counts === "actions";
+  const outcomeWords = outcome ? <span className="recorded-run-outcome">{outcome}</span> : null;
   return <li className={`recorded-run-item${summary.running ? " is-running" : ""}`}>
     <span className="recorded-run-symbol" aria-hidden="true"><Radio /></span>
     <div className="recorded-run-main">
@@ -149,9 +152,10 @@ function RecordedRunItem({ summary, title }: { summary: RecordingSummary; title:
         {summary.running ? <span className="recorded-run-live"><i aria-hidden="true" />Still running</span> : null}
       </p>
       <p className="recorded-run-score">
+        {outcomeFirst ? outcomeWords : null}
         <ScoreBar summary={summary} />
         <span>{recordedScoreWords(summary)}</span>
-        {outcome ? <span className="recorded-run-outcome">{outcome}</span> : null}
+        {outcomeFirst ? null : outcomeWords}
         {race ? <span className="recorded-run-race">{race}</span> : null}
       </p>
     </div>

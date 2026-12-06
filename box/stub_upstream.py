@@ -18,6 +18,8 @@ one write each, under the Content-Type its "content_type" gives if it has one,
 and one with "body" answers with exactly that body, whatever
 bytes it holds. An entry with "wait" answers after that many seconds, and one
 with "cut" sends half of its reply and closes the connection.
+An entry with "body" may give "status", the status its body is answered with
+(200 if absent).
 """
 
 from __future__ import annotations
@@ -110,7 +112,7 @@ def handler_for(stub: Stub):
                 # Exactly these bytes as the reply, whatever they hold: for showing that a gateway
                 # keeps a reply it cannot read.
                 payload = entry["body"] if isinstance(entry["body"], bytes) else entry["body"].encode()
-                self.send_response(200)
+                self.send_response(int(entry.get("status", 200)))
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
