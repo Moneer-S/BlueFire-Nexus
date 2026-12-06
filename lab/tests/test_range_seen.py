@@ -374,7 +374,8 @@ def test_the_boxes_own_reader_lists_the_record_and_pairs_its_connections_with_th
         == f"18:40:10.123  targets  web accepted a connection from {ATTACKER} (its port 40000) on port 80"
     )
     assert agreed[1] == (
-        "The targets' own record holds 2 connections they accepted from the box, and the edge saw the box make 2 "
-        "whole handshakes with them; paired one to one by address, port and the box's port, 2 agree",
+        "For connections opened in the ordinary way, not written by hand: the targets' own record holds 2 "
+        "connections they accepted from the box, and the edge saw the box make 2 whole handshakes with them; "
+        "paired one to one by address, port and the box's port, 2 agree",
         True,
     )

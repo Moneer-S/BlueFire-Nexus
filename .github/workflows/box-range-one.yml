@@ -31,6 +31,8 @@ on:
   pull_request:
     paths:
       - box/**
+      - '!box/**/*.md'
+      - '!box/test_*.py'
       - lab/bluefire_lab/range/outside.py
       - lab/bluefire_lab/range/outside_recording.py
       - lab/bluefire_lab/range/prepared.py
@@ -86,36 +88,11 @@ jobs:
           key: box-packages-${{ steps.week.outputs.week }}
           restore-keys: box-packages-
 
-      - name: Install QEMU and nftables
-        run: |
-          mkdir -p "$HOME/box-packages"
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/box-packages" \
-            qemu-system-x86 qemu-utils nftables
-          sudo chmod -R a+rX "$HOME/box-packages"
-
-      - name: Let this user start virtual machines
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-box-kvm.rules > /dev/null
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      # What the range needs: the lab, and its images. The same steps as in range-one.yml, for
-      # its case without a guard.
-      - name: Install the lab
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet ./lab
-          echo "LAB=$RUNNER_TEMP/venv/bin/bluefire-lab" >> "$GITHUB_ENV"
-          echo "WORK=$RUNNER_TEMP/box-range-one" >> "$GITHUB_ENV"
-          docker version
-
-      # Keep the range program's dependencies separate from the app contract it must satisfy.
-      - name: Install the recording validator
-        run: |
-          python3 -m venv "$RUNNER_TEMP/app-venv"
-          "$RUNNER_TEMP/app-venv/bin/pip" install --quiet -e .
+      # One command prepares the same fresh Ubuntu 24.04 machine that can later host this run:
+      # QEMU and nftables, secure KVM access, Docker when absent, and the separate lab and app
+      # environments. It writes LAB and WORK to GITHUB_ENV for every step below.
+      - name: Set up Ubuntu for the box and range
+        run: box/setup_ubuntu.sh install
 
       # The command below builds the range's images itself when Docker does not hold them.
       # Here they are built first, from the layer cache that range-one.yml keeps, which only
@@ -164,7 +141,7 @@ jobs:
         id: offline
         run: |
           sudo useradd --create-home --shell /bin/bash bluefire-offline
-          sudo usermod --append --groups docker bluefire-offline
+          sudo usermod --append --groups docker,kvm bluefire-offline
           # box.py sets up the box's network and its edge record with sudo -n.
           printf '%s\n' 'Defaults:bluefire-offline !authenticate' 'bluefire-offline ALL=(ALL) ALL' \
             | sudo tee /etc/sudoers.d/bluefire-offline > /dev/null

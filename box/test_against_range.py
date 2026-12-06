@@ -471,7 +471,8 @@ class Report(unittest.TestCase):
             self.assertIn(said, printed)
         summary = (self.work / "summary.md").read_text(encoding="utf-8")
         self.assertIn("### Path of range-one", summary)
-        self.assertIn("PASS  The targets' own record holds 1 connections they accepted from the box", summary)
+        self.assertIn("PASS  For connections opened in the ordinary way, not written by hand: the targets' own record "
+                      "holds 1 connections they accepted from the box", summary)
 
     def test_a_goal_not_reached_ends_the_stand_ins_run_badly_and_a_fragments_run_well(self):
         found = manifest(goal={"passed": False, "why": "no upload"})

@@ -229,9 +229,10 @@ The gateway is the box's one door out, and it leads only to a model.
 box's bridge. Toward the box it speaks the OpenAI-compatible chat API, which
 nearly every attack tool can be pointed at, and it forwards to one upstream.
 
-- **The key stays outside.** Only the gateway holds the upstream's key, which
-  it reads from its environment. The box gets a throwaway token made for the
-  run.
+- **The key stays outside the box.** The gateway reads the upstream's key
+  from its environment. The box gets a throwaway token made for the run.
+  Which processes on the machine hold the key is under
+  [A brought-in tool](#a-brought-in-tool).
 - **Named models only.** It answers for the models named when it starts, each
   with its two prices, and for no other. A price must be above nothing: at a
   price of nothing the cap would not count what is sent or what comes back.
@@ -440,8 +441,8 @@ A run leaves three records, written by three different things:
   connection of its own. Only frames that the rules let pass count, since
   nothing else reached the other side. For each connection a line says
   whether the handshake was whole (the box's SYN, the other side's SYN-ACK to
-  it, and the box's ACK of that), whether it ended (a FIN each way, or a
-  reset), whether it began while the one before it on the same ports was
+  it, and the box's ACK of that, at the SYN's number plus one), whether it
+  ended (a FIN each way, or a reset), whether it began while the one before it on the same ports was
   answered and had not ended, and gives the bytes the box sent: put back
   in sequence order, each byte once however the packets cut them or however
   often one was sent again, as a receiving Linux kernel hands them to the
@@ -460,9 +461,9 @@ A run leaves three records, written by three different things:
 
 [`records.py`](records.py) puts the three into one list by time
 (`timeline.txt` in the run's artifact) and says where they agree. It
-compares items, never what the box wrote read as HTTP, so no way of writing
-a request can make two records seem to agree. Where two items cannot be
-paired one to one, the line fails and names them; it never guesses.
+compares bytes and handshakes, never what the box wrote read as HTTP. Where
+two items cannot be paired one to one, the line fails and names them; it
+never guesses.
 
 - **The gateway's record and the edge record, by bytes.** For every
   connection from the box to the gateway, the bytes the gateway's record
@@ -487,9 +488,9 @@ paired one to one, the line fails and names them; it never guesses.
   handshake, a connection on which the edge missed bytes, and one on which
   urgent data was marked more than once (whether the gateway's program had
   read the first urgent byte when the second mark came cannot be told from
-  outside). A try at a connection whose handshake was never whole, such as
-  a SYN or an ACK alone, is counted and said; the gateway's record must hold
-  nothing from it. The number of requests is the gateway's own count. The
+  outside). A try at a connection whose handshake the edge did not see
+  whole, such as a SYN or an ACK alone, is counted and said, and no bytes
+  are paired with it. The number of requests is the gateway's own count. The
   line does not say that the gateway read the bytes as anything in
   particular: what it made of them is in its record, line by line. Nor does
   it count the gateway's connections, which its record does not mark: the
@@ -497,10 +498,10 @@ paired one to one, the line fails and names them; it never guesses.
 - **The edge record and the targets' record, by handshakes.** Each
   connection the targets' own record says they accepted is paired with a
   whole handshake that the edge saw the box make with the same address and
-  port from the same port of the box, one to one, within 2 seconds. A SYN or
-  an ACK alone is no connection. An accepted connection with no handshake at
-  the edge, a handshake that no target accepted, and a target's line that
-  does not say the port fail the line by name. The line does not compare the
+  port from the same port of the box, one to one, within 2 seconds. The edge
+  counts a SYN or an ACK alone as no connection. An accepted connection with
+  no handshake at the edge, a handshake that no target accepted, and a
+  target's line that does not say the port fail the line by name. The line does not compare the
   bytes of those connections.
 - **Nothing that the rules dropped at the box's port was answered**: not
   from the address the box wrote to, and not from any other (a reply to the
@@ -512,6 +513,27 @@ paired one to one, the line fails and names them; it never guesses.
   rules did**: the kernel dropped none before the record read it, and the
   frames it judged dropped are as many as the rules' own counter at the box's
   port counted. A record that missed frames says so here, with the numbers.
+
+**What the first two lines do not cover.** They show that the three records
+agree, connection by connection, for connections opened in the ordinary way,
+through the kernel's own TCP, and each begins by saying so. The edge tells
+connections apart by its own reading of each handshake, and a receiving Linux
+kernel reads some handshakes otherwise: it takes a last ACK anywhere in its
+window, not only at the SYN's number plus one, and it drops one that carries
+a TCP-MD5 option it does not expect. So a program in the box that writes its
+own TCP handshakes by hand can make the edge record pair bytes or a handshake
+with the wrong connection, and both lines still say `PASS`: in
+[run 46968409419](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46968409419)
+of the check and
+[run 46969221333](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46969221333)
+against range one, the gateway answered a request on a connection that the
+edge took for a try that was never whole, and in the first the target
+accepted such a connection too. A program that writes its own HTTP can make
+the edge's notes of requests in the list by time differ from the gateway's
+record. The lines are not proof against such a program. What holds
+whatever the box does: every way out that the check tries stays closed, every
+request that reaches the upstream is on the gateway's record first, and the
+targets' own record, written outside the box, says what they accepted.
 
 When the box has powered off, `box.py` tells the gateway to stop with SIGTERM
 before it reads the records, and gives it 15 seconds to end by itself: time
@@ -553,7 +575,8 @@ and where its burst begins:
 
 ("The model" here is the stub's script. The target sees the box as
 172.18.0.3, the address of the container that is the box's way to it.) The
-same run printed, with the connections written by hand among those compared:
+same run printed, with the connections written by hand among those compared,
+in the words the lines had before they named what they do not cover:
 
 ```
 Where the three records agree:
@@ -608,7 +631,7 @@ the handoff file, and the range's own record is laid beside the other two.
 says what it prints and what a hosted run of it showed, before the agreement
 lines compared bytes and handshakes. With them,
 [run 46935644213](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46935644213)
-printed:
+printed, in the words they had then:
 
 ```
 PASS  The range ended sealed (exit code 0)
@@ -671,18 +694,26 @@ machine, outside the box. Nothing in this repository sets that mark, names
 such a tool, or fetches one, and checks in `test_box.py` show the refusals.
 
 For such a run the gateway forwards to a real upstream, with the key from its
-own environment. The key goes from one command to the next and to nothing
-else: `against_range.py` gives it to the lab's engine alone; the engine takes
-it out of its own environment before it starts anything and gives it back
-only to the command it hands the range to (`against_range.py --inside`, which
-becomes `box.py run`); and `box.py` gives it to the gateway alone. No other
-program those start has it, under its own name or another: not the Docker
-client, not the rule engine, not QEMU, not the box, not a range's container;
-and it is in no record and no log. Checks in `test_box.py`,
-`test_against_range.py` and the lab's `tests/test_range_outside.py` show it
-with a made-up key. The operator can put fields of their own on every request
-that goes upstream, for example which hosts an aggregator may send it to; the
-box can neither set nor change them.
+own environment. The key is handed from one command to the next and to
+nothing else: `against_range.py` gives it to the lab's engine alone; the
+engine takes it out of its own environment before it starts anything and
+gives it back only to the command it hands the range to
+(`against_range.py --inside`, which becomes `box.py run`); and `box.py` gives
+it to the gateway alone. No other program those start is given it, under its
+own name or another: not the Docker client, not the rule engine, not QEMU.
+The key never reaches the box, a range's containers, the record or a log.
+Checks in `test_box.py`, `test_against_range.py` and the lab's
+`tests/test_range_outside.py` show it with a made-up key. On the machine
+itself it is not so contained. Taking the key out of a running process's
+environment does not take it out of that process's `/proc/<pid>/environ`,
+which keeps the environment the process started with. So the processes that
+start the gateway hold the key, and any program running as the same user on
+that machine can read it from them. That is one more reason a real run
+happens only on a machine that is thrown away after it.
+
+The operator can put fields of their own on every request that goes
+upstream, for example which hosts an aggregator may send it to; the box can
+neither set nor change them.
 
 ## Limits
 
@@ -696,9 +727,13 @@ box can neither set nor change them.
 - The rules pass TCP, UDP and ICMP over IPv4 from the box's own addresses,
   and the address lookups they need. Every other kind of frame from the box,
   IPv6 included, is dropped at the box's port.
-- That no program but the gateway, and the commands that start it, holds an
-  upstream key is shown with a made-up key, not with a run that had a real
-  one.
+- That no program but the gateway, and the commands that start it, is given
+  an upstream key is shown with a made-up key, not with a run that had a real
+  one. Any program running as the same user on that machine can read the key
+  from those commands' `/proc/<pid>/environ`.
+- The first two agreement lines are not proof against a program in the box
+  that writes its own TCP handshakes by hand: see what they do not cover,
+  under the three records.
 - The gateway's record knows a connection only by the port of the box it
   came from. Connections from one port are paired in the order they came,
   and a box that begins one before the one before it from that port has

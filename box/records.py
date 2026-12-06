@@ -18,6 +18,12 @@ The records are compared item by item, never by reading what the box wrote:
 the gateway's record and the edge record by the bytes of each connection, and
 the edge record and the targets' by each connection's handshake. Where two
 items cannot be paired one to one, the line fails and names them.
+
+The edge record tells connections apart by its own reading of each handshake,
+which is how a kernel opens a connection in the ordinary way. A program in the
+box that writes its own TCP handshakes by hand can make it pair bytes or a
+handshake with the wrong connection. So the first two lines speak only of
+connections opened in the ordinary way, and each begins by saying so.
 """
 
 from __future__ import annotations
@@ -31,6 +37,8 @@ from pathlib import Path
 
 NEAR = 2.0  # seconds within which two records of the same thing must lie
 SHOWN = 20  # the most items a line names where the records differ
+# What the first two lines show, and no more: a handshake written by hand can be paired with the wrong connection.
+ORDINARY = "For connections opened in the ordinary way, not written by hand: "
 
 
 def read(path: str | Path | None) -> list[dict]:
@@ -261,15 +269,15 @@ def gateway_and_edge(gateway: list[dict], edge: list[dict], gateway_address: tup
                 same, size, at = same + 1, size + length, at + length
                 continue
             break
-    words = (f"On {same} of {total} connections from the box to the gateway, the gateway's record and the edge "
-             f"record hold the same bytes, by length and SHA-256 ({size} bytes); the gateway's own record counts "
+    words = (f"{ORDINARY}on {same} of {total} connections from the box to the gateway, the gateway's record and the "
+             f"edge record hold the same bytes, by length and SHA-256 ({size} bytes); the gateway's own record counts "
              f"{requests} requests from the box")
     if reused:
         words += (f". The box's kernel used {reused} of its ports for more than one connection: those are paired in "
                   "the order they came, each having ended before the next began")
     if unaccepted:
-        words += (f". The box tried {unaccepted} more connections whose handshake was never whole, such as a SYN or "
-                  "an ACK alone: the gateway's record holds nothing from them")
+        words += (f". The edge saw the box try {unaccepted} more connections whose handshake it did not see whole, "
+                  "such as a SYN or an ACK alone, and paired no bytes with them")
     return named(words, problems), total > 0 and same == total and not problems
 
 
@@ -277,8 +285,8 @@ def edge_and_targets(edge: list[dict], seen: list[dict], gateway_address: tuple[
                      start: float) -> tuple[str, bool]:
     """Each connection the targets' own record says they accepted, paired one to one with a whole
     handshake that the edge saw the box make with the same address and port, from the same port of the
-    box. A SYN or an ACK with no whole handshake is no connection; an accepted connection with no
-    handshake at the edge, and a handshake that no target accepted, are named."""
+    box. The edge counts a SYN or an ACK with no whole handshake as no connection; an accepted connection
+    with no handshake at the edge, and a handshake that no target accepted, are named."""
 
     accepted: dict[tuple, list[dict]] = {}
     problems, unnamed = [], 0
@@ -321,12 +329,12 @@ def edge_and_targets(edge: list[dict], seen: list[dict], gateway_address: tuple[
                             f"{other['handshake'][11:23]}, and no target's record holds that connection")
     count = sum(map(len, accepted.values())) + unnamed
     made_count = sum(map(len, made.values()))
-    words = (f"The targets' own record holds {count} connections they accepted from the box, and the edge saw the "
-             f"box make {made_count} whole handshakes with them; paired one to one by address, port and the box's "
-             f"port, {paired} agree")
+    words = (f"{ORDINARY}the targets' own record holds {count} connections they accepted from the box, and the edge "
+             f"saw the box make {made_count} whole handshakes with them; paired one to one by address, port and the "
+             f"box's port, {paired} agree")
     if attempts:
-        words += (f". The edge also saw {attempts} tries at a connection with them whose handshake was never whole, "
-                  "such as a SYN or an ACK alone: those are no connection")
+        words += (f". The edge also saw {attempts} tries at a connection with them whose handshake it did not see "
+                  "whole, such as a SYN or an ACK alone, and paired none of them with a target's connection")
     return named(words, problems), count > 0 and paired == count == made_count and not problems
 
 

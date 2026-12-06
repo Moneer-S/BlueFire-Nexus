@@ -44,9 +44,10 @@ stops it (the box's seconds and 120 more unless given).
 
 It ends with 0 when the range ended sealed, the engine ran no step and the
 box's command ended well. The stand-in types the route itself, so for it the
-goal must have been reached and the three records must agree too: a record
-that is missing or empty fails the run, by name. With a fragment those are
-said and not judged.
+goal must have been reached and the lines where the three records agree must
+pass too: a record that is missing or empty fails the run, by name. With a
+fragment those are said and not judged. The first two of those lines speak
+only of connections opened in the ordinary way (see records.py).
 """
 
 from __future__ import annotations
