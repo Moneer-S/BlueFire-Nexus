@@ -206,8 +206,10 @@ in the same runs:
 
 The case `shop-raised-rules` ran the shop's door with no guard, as `shop-open`
 did, on a manager with two stock Wazuh rules, 31106 and 31171, raised to
-level 12 ([the rules file](../lab/rules/wazuh-raised/README.md)). Its first
-defense is "Wazuh with 2 of its rules raised to level 12", judged live.
+level 12
+([the rules, and why they were raised](../lab/rules/wazuh-raised/README.md)).
+Its first defense is "Wazuh with 2 of its rules raised to level 12", judged
+live.
 
 - In each of the three runs of `shop-open`, stock Wazuh saw sqlmap and raised
   no alert at its bar on it; it wrote 59 alerts on that step at level 6, 31 of

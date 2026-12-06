@@ -967,8 +967,9 @@ a run fetches as before.
   its services from a plain script, without systemd.
 - **Images from the spec.** `range render` writes one multi-stage Dockerfile
   and a bake file. Every image is tagged with the spec's prefix and a hash of
-  the build context, so `range run` builds with `docker buildx bake --load`
-  only when a tag is missing or its image is not built on the pinned image
+  the build context, so `range run` builds with
+  `docker buildx bake --file bake.json --load`, in that context, only when a
+  tag is missing or its image is not built on the pinned image
   (the pinned image's layers are read from its registry, or from the folder
   that `--prepared` names), and starts each
   container from the image ID it found. A local image under the right tag and
@@ -1900,9 +1901,10 @@ engine's own probes from `attacker`'s address, before and after, are left out.
 [`box/against_range.py`](../box/against_range.py) is the whole of such a run
 as one command. It needs a Linux machine with the lab's command `bluefire-lab`
 on the search path (`pip install ./lab`; `--lab` names it otherwise), Docker
-with Buildx, and what [the box's check](../box/README.md#the-check) needs:
-KVM, QEMU, nftables, the commands `ip`, `sysctl` and `nsenter`, a `sudo` that
-asks for no password, and a Python with the tarfile fixes of June 2025.
+Engine 28 or later with Buildx, and what
+[the box's check](../box/README.md#the-check) needs: KVM, QEMU, nftables, the
+commands `ip`, `sysctl` and `nsenter`, a `sudo` that asks for no password,
+and a Python with the tarfile fixes of June 2025.
 
 ```bash
 python3 box/against_range.py --route shop --work <a new folder>

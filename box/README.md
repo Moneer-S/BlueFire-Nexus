@@ -221,10 +221,11 @@ To run it, a Linux machine needs QEMU (`qemu-system-x86_64` and `qemu-img`),
 nftables, the commands `ip`, `sysctl` and `nsenter`, and KVM and Docker
 Engine 28 or later, both open to the account that runs it. Unless that
 account is root, it must be able to use `sudo` without a password: the script
-calls `sudo -n`. Its Python must have the tarfile fixes of June 2025: Python
-3.9.23, 3.10.18, 3.11.13, 3.12.11 or 3.13.4, or a later one of the same line.
-Without them `box.py` boots no box
-([A brought-in tool](#a-brought-in-tool) says why).
+calls `sudo -n`. Its Python must have the tarfile fixes of June 2025, which
+Python 3.9.23, 3.10.18, 3.11.13, 3.12.11 and 3.13.4 brought, every later
+release has, and a build of an earlier version may carry back: `box.py` looks
+for `os.path.ALLOW_MISSING`, which came with them. Without them `box.py` boots
+no box ([A brought-in tool](#a-brought-in-tool) says why).
 
 ```
 python3 box/box.py check --work /var/tmp/box

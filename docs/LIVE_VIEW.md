@@ -540,11 +540,9 @@ A map of one host is drawn as before.
   from one step to the next in it; a new window size works the ratio out
   again. The map itself is never drawn under its own size, and on a large
   stage it is drawn larger, up to 1.25 times, while it fits the height it has.
-  Range one's map with five defenses needs 586 pixels at its own size, for the
-  defense with four rule engines over the list of defenses, so a window as
-  tall as 1080 pixels already draws that view a little smaller. The same rule
-  holds for a map of one host. Analyse is drawn at its own size: its tables
-  scroll in their own boxes. Only a small window (1100 pixels wide or less, or
+  The same rule holds for a map of one host. Analyse is drawn at its own
+  size: its tables scroll in their own boxes. Only a small window (1100 pixels
+  wide or less, or
   700 high or less)
   lets the view grow with what it holds and the page scroll:
   [Two modes](#two-modes) says where the play button, the speeds, the clock

@@ -184,8 +184,9 @@ the service is stopped. The wheel and Python virtual environment are separate fr
 workspace, which contains the product database and run bundles. Unsaved browser drafts are
 separate; save or export them before replacing the environment if they matter.
 
-A development wheel built from a commit before `abd476c8` (22 October 2026) is version `3.0.0`;
-one built from that commit or a later one is `3.0.0rc2`, as the RC2 wheel is.
+A development wheel of the tests workflow has the version of the commit it was built from:
+`0.1.0` before `0196828d` (1 September 2026), `3.0.0` from that commit on, and `3.0.0rc2`, the
+RC2 wheel's version, from `abd476c8` (22 October 2026) on.
 Install RC2 into a new virtual environment and keep the old development environment available
 until you have checked the candidate. Stop the service before changing environments. Launch
 RC2 with the same absolute `--runs-dir` only when you intend it to open that workspace. For an
