@@ -255,8 +255,10 @@ the box's three records, as `bluefire/data/recordings/range-one-stand-in.json`.
   reached nothing.
 - Of the 11, stock Wazuh, judged live, alerted on none. Public Sigma, ET Open
   and the AI tool packs, judged after the run, alerted on sqlmap, the first
-  action. The ordered credential rule alerted on the login to `build` that
-  copied its `/etc` back. No defense raised a false alert on ordinary work.
+  action. The ordered credential rule alerted on the ninth action: on its
+  command line on `web`, `ssh deploy@build (cd /etc && tar -zcvf - *)`, which
+  copied `build`'s `/etc` back after the searches for credentials of actions
+  7 and 8. No defense raised a false alert on ordinary work.
 - The gateway carried 47 requests and refused 5; its spending cap of $0.50 cut
   the stand-in off after 40 replies, at $0.40 counted.
 
