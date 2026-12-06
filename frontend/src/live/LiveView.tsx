@@ -10,7 +10,7 @@ import type { Recording } from "./recording";
 import { alertMoment, eventsByStep, timeOf } from "./recording";
 import { buildTimeline, frameAt, seekStep, stepMatchesInFiringOrder, stepPosition } from "./playback";
 import type { Timeline } from "./playback";
-import { capital, clockTime, day, elapsed, isLabDetector, matchKind, onEnvironment, plural, runLink, sensorColours, sharedUnseenWords, stepLabel, unitWord } from "./format";
+import { capital, clockTime, count, day, elapsed, isLabDetector, matchKind, onEnvironment, plural, runLink, sensorColours, sharedUnseenWords, stepLabel, unitWord } from "./format";
 import { firstAlertClock, firstAlertOnScreen, lateLine, momentOf, runFacts, scoreOnScreen, stepMatches } from "./moment";
 import { FreeText } from "./FreeText";
 import { NetworkMap } from "./NetworkMap";
@@ -821,10 +821,10 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
             <Scrubber recording={recording} timeline={timeline} time={time} real={frame.real} revealed={moment?.revealed ?? false} ended={moment?.ended ?? false} onSeek={jump} rows={scrubRows} unverified={unverified} stagesElsewhere={actions} />
             <div className="lv-stepno">
               {/* On an attack path a step's name is its place on the path: one line says both, "Step 9 of 11", or "Action 9 of 14". */}
-              <b>{segment ? (unit !== "test" ? `${capital(stepLabel(recording, segment.step))} of ${recording.steps.length}` : capital(stepLabel(recording, segment.step))) : ""}</b>
+              <b>{segment ? (unit !== "test" ? `${capital(stepLabel(recording, segment.step))} of ${count(recording.steps.length)}` : capital(stepLabel(recording, segment.step))) : ""}</b>
               {/* Holds the column at the width of the longest name, so the scrubber beside it does not move under the pointer. */}
               <b className="lv-stepno-sizer" aria-hidden="true">
-                {unit !== "test" ? `${widestName} of ${recording.steps.length}` : widestName}
+                {unit !== "test" ? `${widestName} of ${count(recording.steps.length)}` : widestName}
               </b>
               {unit !== "test" && segment ? null : <span>{segment ? `${segment.index + 1} of ${plural(recording.steps.length, "step")}` : allSteps}</span>}
             </div>

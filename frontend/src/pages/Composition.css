@@ -12,6 +12,10 @@
 .composition-section { border-top: 1px solid var(--line); padding-block: 24px; }
 .composition-heading, .composition-attempts header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .composition-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-block: 16px; }
+/* With no control chosen: what the workspace is for and what feeds it, the heading first. */
+.composition-start h2 { margin-bottom: 10px; }
+.composition-start p { margin-block: 0 10px; color: var(--muted-strong); }
+.composition-start p strong { color: var(--text); font-weight: 600; }
 .composition-page .button svg { flex: 0 0 16px; width: 16px; height: 16px; }
 .composition-objective-list { display: grid; gap: 0; }
 .composition-objective-list a { padding: 12px 0; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 16px; }

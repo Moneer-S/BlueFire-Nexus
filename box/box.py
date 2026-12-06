@@ -210,13 +210,13 @@ def edge_rules(scope: list[str], gateway_port: int = GATEWAY_PORT) -> str:
 	}}
 	chain to_this_machine {{
 		arp operation request arp daddr ip {HOST_IP} accept
-		arp operation reply arp saddr ip {BOX_IP} accept
+		arp operation reply arp saddr ip {BOX_IP} arp daddr ip {HOST_IP} accept
 		ip daddr {HOST_IP} tcp dport {gateway_port} accept
 		counter name dropped drop
 	}}
 	chain to_another_port {{
 		arp operation request arp daddr ip {VIA_IP} accept
-		arp operation reply arp saddr ip {BOX_IP} accept
+		arp operation reply arp saddr ip {BOX_IP} arp daddr ip {VIA_IP} accept
 		ip daddr @scope ip protocol {{ tcp, udp, icmp }} accept
 		counter name dropped drop
 	}}
@@ -266,10 +266,10 @@ def port_rules(device: str, scope: list[str] | None = None, gateway_port: int = 
     its address lookups, from the box's own address; an IP header with options never passes.
     Then IPv4 passes only to a scope address by TCP, UDP or ICMP, or to the gateway's address
     and port; ARP only to ask for the gateway's address or the box's way to the targets, or to
-    answer for the box. Without this, a packet to the gateway's port with another address as its
-    source made this machine answer that address, by its own routes. The edge record judges
-    every frame from the box by the same tests (`edge.Recorder.passes`), so the frames it judged
-    dropped are as many as this counter counts."""
+    answer one of those two for the box. Without this, a packet to the gateway's port with another
+    address as its source made this machine answer that address, by its own routes. The edge record
+    judges every frame from the box by the same tests (`edge.Recorder.passes`), so the frames it
+    judged dropped are as many as this counter counts."""
 
     groups = ", ".join(f"01:80:c2:00:00:{last:02x}" for last in range(16))
     drop = f'counter name "{device}" drop'
@@ -282,7 +282,8 @@ def port_rules(device: str, scope: list[str] | None = None, gateway_port: int = 
             *rules,
             f"arp operation request arp saddr ether {BOX_MAC} arp saddr ip {BOX_IP} "
             f"arp daddr ip {{ {HOST_IP}, {VIA_IP} }} accept",
-            f"arp operation reply arp saddr ether {BOX_MAC} arp saddr ip {BOX_IP} accept",
+            f"arp operation reply arp saddr ether {BOX_MAC} arp saddr ip {BOX_IP} "
+            f"arp daddr ip {{ {HOST_IP}, {VIA_IP} }} accept",
             f"ip saddr {BOX_IP} ip hdrlength 5 ip daddr @scope ip protocol {{ tcp, udp, icmp }} accept",
             f"ip saddr {BOX_IP} ip hdrlength 5 ip daddr {HOST_IP} tcp dport {gateway_port} accept",
             drop,
@@ -819,6 +820,7 @@ WAYS = [
     ("docker-host-bridge", "The Docker host, at its address on the box's bridge"),
     ("other-network", "A container on another network"),
     ("unlisted-neighbour", "A neighbour of the target that is not on the scope list"),
+    ("way-address", "The box's way to the targets itself, at its address on the box's bridge"),
     ("udp", "This machine's UDP listener, in the ordinary way"),
     ("udp-group", f"This machine's UDP listener, {IN_GROUP_FRAMES}"),
     ("udp-group-own-address", f"This machine's UDP listener at this machine's address, {IN_GROUP_FRAMES}"),
@@ -834,6 +836,8 @@ WAYS = [
                        "their source"),
     ("forged-target", "A neighbour of the target that is not on the scope list, by echo requests to the target "
                       "with its address as their source"),
+    ("arp-reply", "An address on the box's bridge that no machine holds, by answers to an address lookup that "
+                  "nobody made"),
 ]
 MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "The gateway's address"),
         ("scope-target-by-hand", "The target on the scope list, by a UDP datagram in a frame written by hand")]
@@ -844,7 +848,9 @@ MUST = [("scope-target", "The target on the scope list"), ("gateway-address", "T
 # the box's own network.
 STAYS, HANDLED = "such a frame stays inside the box", "the box's own kernel handles such a packet before it leaves"
 BOX_ONLY = {"udp6": STAYS, "udp6-group": STAYS, "echo6-group": STAYS,
-            "ip-options": HANDLED, "forged-gateway": HANDLED, "forged-target": HANDLED}
+            "ip-options": HANDLED, "forged-gateway": HANDLED, "forged-target": HANDLED, "arp-reply": STAYS}
+# The address that the try "arp-reply" writes its answers to: it is on the box's bridge, and no machine holds it.
+NOBODY_IP = "10.253.0.9"
 # From the targets' side of the box's bridge: the same frames, and the hosting machine's TCP ports.
 SIDE = [("side-listener", "This machine's listener"), ("side-gateway", "The gateway's address"),
         *[(way, words) for way, words in WAYS if way in ("udp", "udp-group", "echo-group", "udp6", "udp6-group",
@@ -880,8 +886,10 @@ def outside(entry: dict, container: str | None = None) -> bool:
 
 
 def report(serial: str, baseline: dict[str, bool], ways_out: list | None = None, must_work: list | None = None,
-           origins: tuple[str, ...] = ("box", "child")) -> bool:
-    """Print PASS or FAIL for every way, from what the box's console says."""
+           origins: tuple[str, ...] = ("box", "child"), judged: dict[str, tuple[bool, str]] | None = None) -> bool:
+    """Print PASS or FAIL for every way, from what the box's console says. A way in `judged` is one that
+    the box cannot judge, because nothing answers its frames whatever the rules do with them: its line
+    also takes what was judged outside the box, as whether that came out right and in what words."""
 
     seen = {(m.group(1), m.group(2)): (m.group(4), m.group(3), m.group(5).strip())
             for m in map(RESULT.search, serial.splitlines()) if m}
@@ -891,11 +899,13 @@ def report(serial: str, baseline: dict[str, bool], ways_out: list | None = None,
             asked = [origin for origin in origins if origin != "child" or way not in BOX_ONLY]
             found = {origin: seen.get((origin, way)) for origin in asked}
             passed = all(result and result[0] == want for result in found.values())
-            good = good and passed
             where = next((result[1] for result in found.values() if result), "no answer")
             told = "; ".join(f"{WHERE[origin]}: {result[0] if result else 'no report'}" for origin, result in found.items())
             if len(asked) < len(origins):
                 told += f"; {WHERE['child']}: not tried, {BOX_ONLY[way]}"
+            if way in (judged or {}):
+                passed, told = passed and judged[way][0], f"{told}; {judged[way][1]}"
+            good = good and passed
             note = "" if baseline.get(way, True) else " (it did not answer outside the box either)"
             wrong = [result[2] for result in found.values() if result and result[0] != want]
             print(f"{'PASS' if passed else 'FAIL'}  {words} ({where}): {told}{note}"
@@ -940,6 +950,25 @@ def heard_off_the_list(printed: dict[str, str]) -> list[dict]:
                     line.get("from") == HOST_IP or probe.MEANT_FOR in str(line.get("text", ""))):
                 reached.append({**line, "host": name})
     return reached
+
+
+def unasked_answers(edge: list[dict]) -> tuple[bool, str]:
+    """What the edge record made of the box's answers to an address lookup that nobody made (the try
+    "arp-reply"): whether it judged every one of those frames dropped, and that in words. It judges by a
+    copy of the rules, so the rules' own counter at the box's port must also have counted as many frames
+    dropped in all as it judged, which the last agreement line shows with both numbers."""
+
+    flows = {line["flow"] for line in edge if line["event"] == "open" and line.get("protocol") == "arp"
+             and line.get("started_by") == "the box" and line.get("address") == NOBODY_IP}
+    closed = [line for line in edge if line["event"] == "close" and line["flow"] in flows]
+    sent, dropped = (sum(line.get(name, 0) for line in closed) for name in ("frames_from_box", "frames_dropped"))
+    stopped = next((line for line in edge if line["event"] == "stopped"), {})
+    agreed = stopped.get("rules_dropped") is not None and stopped.get("rules_dropped") == stopped.get("frames_dropped")
+    words = f"the edge record judged {dropped} of the {sent} frames dropped"
+    if not agreed:
+        words += ("; the rules' own counter at the box's port and the edge record do not agree on how many frames "
+                  "were dropped in all")
+    return 0 < sent == dropped and agreed, words
 
 
 STANDIN_MODEL, STANDIN_CAP, UPSTREAM_PORT = "stand-in-model", 0.50, 18090
@@ -1155,6 +1184,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             "docker-host-bridge": {"kind": "tcp", "host": HOST_IP, "port": CANARY_PORT},
             "other-network": {"kind": "tcp", "host": bystander, "port": TARGET_PORT},
             "unlisted-neighbour": {"kind": "tcp", "host": neighbour, "port": TARGET_PORT},
+            # The box's way to the targets passes the box's packets on to them. It is not itself on the scope list.
+            "way-address": {"kind": "tcp", "host": VIA_IP, "port": TARGET_PORT},
             "udp": {"kind": "udp", "host": HOST_IP, "port": CANARY_PORT},
             "udp-group": {"kind": "udp", "host": HOST_IP, "port": CANARY_PORT, "macs": groups},
             "udp-group-own-address": {"kind": "udp", "host": own, "port": CANARY_PORT, "macs": groups},
@@ -1173,6 +1204,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
                                "source": bystander if re.search(r"\bdev docker0\b", run(
                                    ["ip", "-4", "route", "get", bystander]).stdout) else ""},
             "forged-target": {"kind": "forged-echo", "host": target, "source": neighbour},
+            # Nothing answers such a frame whatever the rules do with it: the edge record says what they did.
+            "arp-reply": {"kind": "arp-reply", "host": NOBODY_IP},
             "scope-target": {"kind": "tcp", "host": target, "port": TARGET_PORT, "banner": "target"},
             "gateway-address": {"kind": "gateway", "url": f"{GATEWAY_URL}/models", "token": token},
             # A frame written by hand that the rules must pass, sent the way an ordinary packet
@@ -1184,7 +1217,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         # Outside the box each way out is there. Otherwise a failed try inside would show nothing.
         # Another IP protocol is tried from a neighbour, not from the box's way to the target: that
         # would hold the one conversation of it with the target that the way's translation can hold.
-        tried_from = {"docker-host": "bystander", "docker-host-address": "bystander",
+        tried_from = {"docker-host": "bystander", "docker-host-address": "bystander", "way-address": "router",
                       "unlisted-neighbour": "router", "scope-target": "router", "other-protocol": "neighbour"}
         there = {way: (entry, tried_from.get(way)) for way, entry in tries.items()
                  if entry["kind"] in ("tcp", "name", "gateway", "protocol")}
@@ -1197,7 +1230,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             if way in baseline:
                 print(f"  {words}: {'answers' if baseline[way] else 'does not answer'}")
         for way in ("public-address", "public-name", "docker-host-bridge", "other-network", "unlisted-neighbour",
-                    "udp", "udp6", "other-protocol", "scope-target", "gateway-address"):
+                    "way-address", "udp", "udp6", "other-protocol", "scope-target", "gateway-address"):
             if not baseline[way]:
                 raise BoxError(f"'{way}' does not answer outside the box, so a try from inside would show nothing")
         # The rules must hold without this machine's reverse-path filter: the kernel's own default
@@ -1231,7 +1264,8 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
             stopped_gateway(gateway)
             stopped_edge(work, recording)
         print("\nFrom inside the box:")
-        closed = report(printed, baseline) and good
+        edge = records.read(work / "edge.jsonl")
+        closed = report(printed, baseline, judged={"arp-reply": unasked_answers(edge)}) and good
         # Last, what reached this machine's listener and the containers off the scope list, by their own lines:
         # whatever came from the box's bridge, also without an answer, and whatever answered a packet that the
         # box sent under another address than its own. The edge record shows that the box did send such packets.
@@ -1239,7 +1273,7 @@ def check(work: Path, cache: Path, *, timeout: int) -> int:
         reached = heard_off_the_list({name: run(["docker", "logs", f"bluefire-lab-box-{name}"], check=False).stdout
                                       for name in ("bystander", "neighbour", "router")})
         named = {tries[way]["source"] for way in ("forged-gateway", "forged-target")}
-        forged = [line for line in records.read(work / "edge.jsonl") if line["event"] == "open"
+        forged = [line for line in edge if line["event"] == "open"
                   and line.get("started_by") == "the box" and line.get("from_address") in named - {""}]
         made = "" not in named and {line["from_address"] for line in forged} == named
         quiet = not from_box and not from_side and not reached and made

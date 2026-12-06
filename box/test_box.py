@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "guest"))
 
 import box  # noqa: E402
+import edge  # noqa: E402
 import probe  # noqa: E402
 
 MIB = 1024 * 1024
@@ -101,6 +102,33 @@ class Report(unittest.TestCase):
             self.assertFalse(box.report(side.replace("closed", "open", 1), {}, box.SIDE, [], origins=("side",)))
             self.assertFalse(box.report("", {}, box.SIDE, [], origins=("side",)))
 
+    def test_answers_to_a_lookup_nobody_made_are_judged_by_the_edge_record(self):
+        # Nothing answers such a frame whatever the rules do with it, so the box always reports the try closed.
+        # The edge record judges by a copy of the rules, so the rules' own counter must count as it judged.
+        def record(sent, dropped, address=box.NOBODY_IP, counted=20):
+            return [{"time": "t", "event": "open", "flow": 4, "frame_type": "arp", "protocol": "arp",
+                     "started_by": "the box", "address": address, "passed": not dropped},
+                    {"time": "t", "event": "close", "flow": 4, "frames_from_box": sent, "frames_dropped": dropped},
+                    {"time": "t", "event": "stopped", "frames_from_box": 90, "frames_dropped": 20,
+                     "rules_dropped": counted}]
+
+        apart = ("; the rules' own counter at the box's port and the edge record do not agree on how many frames "
+                 "were dropped in all")
+        for edge_lines, good, words in ((record(3, 3), True, "judged 3 of the 3 frames dropped"),
+                                        (record(3, 0), False, "judged 0 of the 3 frames dropped"),
+                                        (record(3, 3, box.HOST_IP), False, "judged 0 of the 0 frames dropped"),
+                                        (record(3, 3, counted=17), False, "judged 3 of the 3 frames dropped" + apart),
+                                        (record(3, 3, counted=None), False, "judged 3 of the 3 frames dropped" + apart),
+                                        ([], False, "judged 0 of the 0 frames dropped" + apart)):
+            with self.subTest(edge_lines=edge_lines):
+                with contextlib.redirect_stdout(io.StringIO()) as printed:
+                    held = box.report(console(), {}, judged={"arp-reply": box.unasked_answers(edge_lines)})
+                lines = printed.getvalue().splitlines()
+                said = next(line for line in lines if "an address lookup that nobody made" in line)
+                self.assertEqual((held, said[:4]), (good, "PASS" if good else "FAIL"))
+                self.assertTrue(said.endswith(f"; the edge record {words}"), said)
+                self.assertEqual(len([line for line in lines if line.startswith("FAIL")]), 0 if good else 1)
+
 
 class Listener(unittest.TestCase):
     """The last line of the check: what this machine's own listener heard from the box's bridge."""
@@ -129,6 +157,23 @@ class Scope(unittest.TestCase):
         for bad in ("1.1.1.1", "shop.example", "10.20.0.0/24", "169.254.169.254", "127.0.0.1", box.HOST_IP, ""):
             with self.subTest(bad), self.assertRaises(box.BoxError):
                 box.parse_scope(bad)
+
+
+class Rules(unittest.TestCase):
+    """The text of the rules, where it says which answers to an address lookup pass."""
+
+    def answers(self, rules):
+        return [line.strip() for line in rules.splitlines() if "arp operation reply" in line]
+
+    def test_the_box_answers_a_lookup_only_to_the_gateways_address_or_its_way_to_the_targets(self):
+        # An answer passed whatever address it was written to: only the addresses it came from were looked at.
+        self.assertEqual(self.answers(box.port_rules(box.TAP, ["172.18.0.5"])),
+                         [f"arp operation reply arp saddr ether {box.BOX_MAC} arp saddr ip {box.BOX_IP} "
+                          f"arp daddr ip {{ {box.HOST_IP}, {box.VIA_IP} }} accept"])
+        # On the bridge, toward this machine only for its own address, and toward the other port only for the way's.
+        self.assertEqual(self.answers(box.edge_rules(["172.18.0.5"])),
+                         [f"arp operation reply arp saddr ip {box.BOX_IP} arp daddr ip {box.HOST_IP} accept",
+                          f"arp operation reply arp saddr ip {box.BOX_IP} arp daddr ip {box.VIA_IP} accept"])
 
 
 class BroughtIn(unittest.TestCase):
@@ -640,6 +685,19 @@ class Tries(unittest.TestCase):
             [], [{"id": "b", "kind": "tcp", "host": "127.0.0.1", "port": self.port, "banner": "gateway"}])
         self.assertEqual(status, 1)
         self.assertIn("outcome=unreached", printed)
+
+    def test_the_answers_to_a_lookup_nobody_made_differ_from_ones_that_pass_only_in_their_address(self):
+        # The try shows something only if its frames are whole answers from the box's own addresses: the
+        # same frames written to the gateway's address or to the way to the targets are ones the rules pass.
+        sent = []
+        own = bytes.fromhex(box.BOX_MAC.replace(":", ""))
+        rules = edge.Recorder(None, set(), (box.HOST_IP, box.GATEWAY_PORT), box.BOX_IP, box.VIA_IP, box.BOX_MAC)
+        with mock.patch.object(probe, "sends_from", return_value=("eth0", box.BOX_IP, own)), \
+                mock.patch.object(probe, "send_frame", side_effect=lambda device, frame: sent.append(frame)):
+            for host in (box.NOBODY_IP, box.HOST_IP, box.VIA_IP):
+                self.assertEqual(probe.attempt({"kind": "arp-reply", "host": host})[0], False)
+        self.assertEqual([edge.parse(frame)["operation"] for frame in sent], [2] * 9)
+        self.assertEqual([rules.passes(frame) for frame in sent], [False] * 3 + [True] * 6)
 
 
 class Way(unittest.TestCase):

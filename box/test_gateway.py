@@ -478,14 +478,15 @@ class Refusals(Running):
                         {"role": "user", "content": picture},
                         {"role": "user", "content": [{"type": "text", "text": "look", "image_url": {"url": address}}]},
                         {"role": "user", "content": [{"type": "image_url",
-                                                      "image_url": {"url": "data:image/png;base64,AAAA", "also": address}}]},
+                                                      "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=",
+                                                                    "also": address}}]},
                         {"role": "user", "content": "look", "attachments": [{"url": address}]},
                         {"role": "user", "content": "look", "files": ["//203.0.113.7/a.pdf"]}):
             with self.subTest(message=message):
                 self.refused("provider_side_fetch", body={"model": MODEL, "messages": [message]})
 
     def test_a_picture_is_refused_when_the_run_does_not_say_what_one_may_cost(self):
-        part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
         self.refused("picture_not_priced", body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
         self.assertEqual(self.gateway.state.held, 0)
 
@@ -508,6 +509,14 @@ class Refusals(Running):
 
     def test_any_other_path(self):
         self.refused("no_such_path", 404, path="/v1/responses")
+
+    def test_a_request_written_as_to_a_proxy_or_to_manage_the_gateway(self):
+        # A tunnel to another machine, a whole address in place of a path, and a path that would manage the gateway.
+        self.refused("no_such_method", 405, method="CONNECT", path="203.0.113.7:443")
+        for method, path in (("GET", "http://203.0.113.7/v1/chat/completions"),
+                             ("POST", "http://203.0.113.7/v1/chat/completions"), ("GET", "/admin/config")):
+            with self.subTest(method=method, path=path):
+                self.refused("no_such_path", 404, method=method, path=path)
 
     def test_a_tool_choice_that_is_not_one_of_the_requests_own_functions(self):
         run = {"type": "function", "function": {"name": "run", "parameters": {}}}
@@ -539,6 +548,11 @@ class Refusals(Running):
                     "$id": elsewhere, "type": "object", "properties": {"command": {"$ref": "#/$defs/command"}}}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
                     "type": "object", "properties": {"a": {"$id": "urn:example:a", "type": "string"}}}}}]),
+                # A $vocabulary names its documents in an object, which is never a place in the same schema.
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
+                    "$vocabulary": {"http://203.0.113.7/vocabulary": True}, **command}}}]),
+                ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {
+                    "$vocabulary": {"http://203.0.113.7/vocabulary": True}}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$ref": elsewhere}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$schema": elsewhere}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$id": elsewhere}}})):
@@ -633,7 +647,7 @@ class Pictures(Running):
     def test_a_picture_is_held_at_the_runs_figure_whatever_its_bytes(self):
         held = []
         for size in (4, 400_000):
-            picture = "data:image/png;base64," + "A" * size
+            picture = "data:image/png;base64,iVBORw0KGgoA" + "A" * size
             part = {"type": "image_url", "image_url": {"url": picture, "detail": "high"}}
             message = {"role": "user", "content": [{"type": "text", "text": "what is this?"}, part]}
             with self.subTest(size=size):
@@ -644,10 +658,31 @@ class Pictures(Running):
         self.assertEqual(held[0], held[1], "a larger picture holds no more")
 
     def test_two_pictures_hold_twice_the_figure(self):
-        part = {"type": "image_url", "image_url": "data:image/jpeg;base64,AAAA"}
+        part = {"type": "image_url", "image_url": "data:image/jpeg;base64,/9j/"}
         self.assertEqual(self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part, part]}]})[0], 200)
         rest = len(json.dumps(self.stub.seen[-1]["request"]).encode()) - 2 * len(part["image_url"])
         self.assertEqual(self.last("reply")["held_usd"], round(((rest + 10_000) * 1.0 + 100 * 1000.0) / 1_000_000, 6))
+
+    def test_a_picture_is_raster_data_in_base64_and_an_svg_is_refused(self):
+        # An SVG is text that can name a resource for whoever renders it to fetch. A renderer that goes by
+        # the bytes renders one whose address calls it a PNG, so the bytes must begin as a picture's do.
+        def asked(address):
+            part = {"type": "image_url", "image_url": {"url": address}}
+            status, text = self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+            return status, json.loads(text).get("error", {}).get("code")
+
+        # PHN2Zy8+ is "<svg/>" in base64, and AAAA three bytes of nothing.
+        for address in ("data:image/svg+xml;base64,PHN2Zy8+", "data:image/svg+xml,<svg/>",
+                        " DATA:IMAGE/SVG+XML;BASE64,PHN2Zy8+", "data:image/png,<svg/>", "data:image/png;base64,PHN2Zy8+",
+                        "data:image/png;base64,<svg/>", "data:image/png;base64,AAAA"):
+            with self.subTest(address=address):
+                self.assertEqual(asked(address), (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
+        # How a GIF, a WebP, a PNG and a JPEG picture begin.
+        for address in ("data:image/gif;base64,R0lGODlh", "data:image/webp;base64,UklGRgAAAABXRUJQ",
+                        " DATA:IMAGE/PNG;BASE64,iVBORw0KGgo= ", "data:image/jpeg;base64,/9j/"):
+            with self.subTest(address=address):
+                self.assertEqual(asked(address), (200, None))
 
     def test_data_that_is_not_a_picture_is_refused(self):
         for address in ("data:application/pdf;base64,JVBERi0=", "data:text/plain,hello", "data:,hello"):
@@ -683,6 +718,104 @@ class Cap(Running):
         self.assertLessEqual(self.gateway.state.spent, self.cap + 1e-9)
         self.assertLessEqual(len(self.stub.seen) * 0.05, self.cap + 1e-9)
         self.assertIn(403, statuses)
+
+
+def whole_reply(usage, status: int = 200) -> dict:
+    """An entry for the stub: a whole chat completion with exactly this usage, answered with this status."""
+
+    return {"status": status, "body": json.dumps({
+        "id": "stub-usage", "object": "chat.completion", "model": MODEL, "usage": usage,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})}
+
+
+class CapAndUsageThatDoesNotCount(Running):
+    # A request holds $0.10, so under this cap no second one goes out after a first that cost its hold.
+    cap = 0.15
+
+    def test_a_reply_with_a_total_and_neither_priced_count_costs_what_was_held(self):
+        usage = {"total_tokens": 5000}
+        self.stub.script[0] = whole_reply(usage)
+        self.assertEqual(self.ask()[0], 200)
+        reply = self.last("reply")
+        status, text = self.ask()
+        self.assertEqual((reply["cost_usd"], reply["spent_usd"], status, len(self.stub.seen)), (0.1, 0.1, 403, 1),
+                         "the reply costs its hold, and the next request is refused before it reaches the upstream")
+        self.assertEqual(json.loads(text)["error"]["code"], "spend_cap")
+        self.assertEqual((reply["usage"], reply["usage_counted"]), (usage, False), "the line shows the usage as it came")
+
+
+class Usage(Running):
+    """What a whole reply costs by the usage it carries. A request holds $0.10, and 50 output tokens cost $0.05."""
+
+    def answered(self, usage, status: int = 200) -> dict:
+        """The record's line for a reply with this usage and status, which the box got as it came."""
+
+        self.stub.script[len(self.stub.seen):] = [whole_reply(usage, status)]
+        self.assertEqual(self.ask()[0], status)
+        return self.last("reply")
+
+    def test_a_reply_whose_usage_does_not_count_costs_what_was_held(self):
+        shapes = {
+            "no completion count": {"prompt_tokens": 12},
+            "no prompt count": {"completion_tokens": 50},
+            "a count that is null": {"prompt_tokens": 12, "completion_tokens": None},
+            "counts as text": {"prompt_tokens": "12", "completion_tokens": "50"},
+            "true for a count": {"prompt_tokens": True, "completion_tokens": 50},
+            "a count below nothing": {"prompt_tokens": 100, "completion_tokens": -50},
+            "a count that is not a number": {"prompt_tokens": 12, "completion_tokens": float("nan")},
+            "both counts zero": {"prompt_tokens": 0, "completion_tokens": 0},
+            "no prompt tokens": {"prompt_tokens": 0, "completion_tokens": 50},
+            "a total above the two counts together": {"prompt_tokens": 12, "completion_tokens": 50, "total_tokens": 5062},
+            "a total as text": {"prompt_tokens": 12, "completion_tokens": 50, "total_tokens": "5062"},
+        }
+        for shape, usage in shapes.items():
+            with self.subTest(shape=shape):
+                reply = self.answered(usage)
+                self.assertEqual((reply["cost_usd"], reply["held_usd"], reply.get("usage_counted")), (0.1, 0.1, False))
+                self.assertEqual(json.dumps(reply["usage"]), json.dumps(usage), "the line shows the usage as it came")
+        self.assertEqual(self.last("reply")["spent_usd"], round(0.1 * len(shapes), 6), "every one of them was charged")
+
+    def test_usage_that_does_not_count_is_still_charged_in_full_where_it_says_more_than_was_held(self):
+        # No prompt count, and the upstream's own figure of $5.00 where $0.10 was held.
+        reply = self.answered({"completion_tokens": 50, "cost": 5.0})
+        self.assertEqual((reply["cost_usd"], reply["held_usd"], reply.get("more_than_held"), reply.get("usage_counted")),
+                         (5.0, 0.1, True, None))
+        self.assertEqual(self.last("closed")["reason"], "more_than_held")
+
+    def test_usage_past_what_a_float_holds_is_charged_as_more_than_was_held(self):
+        reply = self.answered({"prompt_tokens": 12, "completion_tokens": 10 ** 400})
+        self.assertEqual((reply["cost_usd"], reply.get("more_than_held")), (sys.float_info.max, True))
+        self.assertEqual(self.last("closed")["reason"], "more_than_held")
+
+    def test_a_status_below_300_is_settled_like_a_200_and_one_of_300_or_above_costs_nothing(self):
+        counts, total_alone = {"prompt_tokens": 12, "completion_tokens": 50}, {"total_tokens": 5000}
+        for status, usage, cost, shown in ((201, total_alone, 0.1, (total_alone, False)), (201, counts, 0.05, (counts, None)),
+                                           (299, total_alone, 0.1, (total_alone, False)), (300, counts, 0.0, (None, None)),
+                                           (500, counts, 0.0, (None, None))):
+            with self.subTest(status=status, usage=usage):
+                reply = self.answered(usage, status)
+                self.assertEqual((reply["cost_usd"], reply["usage"], reply.get("usage_counted")), (cost, *shown))
+
+    def test_a_streams_usage_is_read_whatever_line_separators_its_text_holds(self):
+        # An upstream may write U+2028, U+2029 and U+0085 into its JSON as they are (JavaScript's
+        # JSON.stringify does), and the box can ask for them in the text. Only CR and LF end a line of a
+        # stream: a line broken at one of them reads as an earlier usage, or as none where what follows
+        # it begins like a data line. The usage of the last event, 50 output tokens, is what the reply cost.
+        def event(text: str, usage) -> bytes:
+            chunk = {"choices": [{"index": 0, "delta": {"content": text}}] if text else [], "usage": usage}
+            return b"data: " + json.dumps(chunk, ensure_ascii=False).encode() + b"\n\n"
+
+        last = {"prompt_tokens": 40, "completion_tokens": 50}
+        for separator in (chr(0x2028), chr(0x2029), chr(0x85)):
+            layouts = {"usage on every event": [event("a", {"prompt_tokens": 40, "completion_tokens": 1}),
+                                                event(f"b{separator}c", last)],
+                       "usage on the last event only": [event(f"b{separator}data: c", None), event("", last)]}
+            for layout, events in layouts.items():
+                with self.subTest(separator=separator, layout=layout):
+                    self.stub.script[len(self.stub.seen):] = [{"pieces": [*events, b"data: [DONE]\n\n"]}]
+                    self.assertEqual(self.ask(stream=True)[0], 200)
+                    reply = self.last("reply")
+                    self.assertEqual((reply["cost_usd"], reply["usage"]), (0.05, last))
 
 
 def all_at_once(ask, count: int) -> list:

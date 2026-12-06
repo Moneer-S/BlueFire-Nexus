@@ -391,7 +391,7 @@ class Recorder:
         tagged frame and a frame of any other type than IPv4 and ARP never pass. Then IPv4 passes
         to an address on the scope list by TCP, UDP or ICMP, or to the gateway's address and port by
         TCP; and ARP passes when it asks for the gateway's address or the box's way to the targets,
-        or answers for the box."""
+        or answers one of those two for the box."""
 
         if self.box_hardware is not None and data[6:12] != self.box_hardware:
             return False
@@ -404,9 +404,9 @@ class Recorder:
                 return False
             if box is not None and body[14:18] != box:
                 return False
-            if body[6:8] == b"\x00\x01":
-                return socket.inet_ntoa(body[24:28]) in (self.gateway[0], self.way)
-            return body[6:8] == b"\x00\x02"
+            # A question or an answer, and either only for the gateway's address or the box's way to the targets.
+            return (body[6:8] in (b"\x00\x01", b"\x00\x02")
+                    and socket.inet_ntoa(body[24:28]) in (self.gateway[0], self.way))
         if kind != b"\x08\x00" or len(body) < 20 or body[0] & 0x0F != 5 or (box is not None and body[12:16] != box):
             return False
         destination = socket.inet_ntoa(body[16:20])
@@ -457,6 +457,8 @@ class Recorder:
                 line["port"], line["box_port"] = there_port, seen.get(f"{here}_port")
             if "echo" in seen:
                 line["echo"] = seen["echo"]
+            if "operation" in seen:
+                line["operation"] = seen["operation"]
             if to:
                 line["frame_to"] = to
             if not toward_box:
@@ -629,7 +631,7 @@ def main() -> int:
     parser.add_argument("--gateway", required=True, help="ADDRESS:PORT of the model gateway")
     parser.add_argument("--box", help="the box's own address, which its address lookups may answer for")
     parser.add_argument("--box-hardware", help="the hardware address of the box's own network card")
-    parser.add_argument("--way", help="the address of the box's way to the targets, which it may look up")
+    parser.add_argument("--way", help="the address of the box's way to the targets, which it may look up and answer")
     parser.add_argument("--rules-counter", nargs=3, metavar=("FAMILY", "TABLE", "NAME"),
                         help="the nftables counter of what the rules at the box's port dropped")
     parser.add_argument("--out", required=True)
