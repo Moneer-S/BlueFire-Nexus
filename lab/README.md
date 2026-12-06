@@ -1972,9 +1972,12 @@ bluefire-lab range outside <run folder> --gateway gateway.jsonl --edge edge.json
   answers, whatever form the request's history writes the call's arguments
   in; only a history whose calls carry no id is read by the arguments,
   compared as JSON. Every later request carries the result again, and it
-  stays with the call it first answered, also where several calls share an
-  id. A refused request, and a reply that asked for nothing, is
-  no step: the recording's `gateway` counts them. Each step holds what the
+  stays with the call it first answered. Where several calls share an id and
+  the history cannot tell them apart, as with a reply that the box did not
+  take, another of them that has no result yet can take it too
+  ([the rule](../docs/RECORDING.md#a-run-that-nobody-scripted)). A refused
+  request, and a reply that asked for nothing, is no step: the recording's
+  `gateway` counts them. Each step holds what the
   model (for a stand-in, the stub) said, asked to run and got back (`agent`),
   and the conversations the record of the box's port holds during it, with the
   lab's name for each address (`edge`).

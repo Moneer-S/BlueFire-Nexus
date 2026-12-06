@@ -280,10 +280,17 @@ it in the request's history, and such calls of the history are the replies'
 calls from the newest back: the last one is the newest reply's and each one
 before it an older reply's. Where those replies' calls differ in their
 arguments, a call of the history is the newest reply's with the same
-arguments. A call takes the first result that a request carries for it and no
-other, so a result that a later request carries again, in the same history or
-in one that has lost its oldest messages, ends no other step. A result whose
-call the history no longer holds is still told by its id.
+arguments. A result whose call the history no longer holds, as after a client
+dropped its oldest messages, answers the newest call with its id, and nothing
+when the history holds a call with its id: that call is of a later reply, so
+an earlier request carried the result already. A call takes the first result
+that a request carries for it and no other, so a result that a later request
+carries again stays with the call it first answered. It ends another step only
+where the history cannot tell that step's call from its own: a call with its
+id that has no result yet, such as one of a reply that the box did not take,
+takes it when the history gives the result's call that reply's arguments, or
+arguments that match no reply's, or holds the result without any call of its
+id.
 For a stand-in, the recording's own sentences call what answered the stub,
 never a model. When one reply asked for several things,
 they are one step: the records give them one time between them. A step whose

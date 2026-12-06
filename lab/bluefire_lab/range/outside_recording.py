@@ -259,7 +259,9 @@ def results(messages: list) -> list[tuple[tuple[str, str], str | None, str | Non
     several calls with that id, the last of them that stands before the
     result. A result whose call the history does not hold, as after a client
     dropped its oldest messages, stands here for that call, with no
-    arguments. Only a result that names no id is read as the answer to the
+    arguments, unless the history holds a call with its id: that call came
+    after it, in a later reply, so an earlier request carried the result
+    already. Only a result that names no id is read as the answer to the
     next call of the assistant's message before it that has none yet. A call
     with no id is known by its arguments (`same_arguments`). The first result
     that a history holds for a call is the one that counts.
@@ -300,7 +302,10 @@ def results(messages: list) -> list[tuple[tuple[str, str], str | None, str | Non
                 waiting.remove(place)
             if found[place][2] is None:
                 found[place][2] = _text(message.get("content"))
-    return [(key, arguments, got) for key, arguments, got in found]
+    called = {key for key, arguments, _ in found if arguments is not None}
+    return [
+        (key, arguments, got) for key, arguments, got in found if arguments is not None or key not in called
+    ]
 
 
 def actions(gateway: list[dict]) -> list[dict]:
@@ -320,11 +325,15 @@ def actions(gateway: list[dict]) -> list[dict]:
     with no id can have the same arguments. Of such calls the history's
     last is the newest reply's and each one before it an older reply's;
     where those replies' calls differ in their arguments, a call of the
-    history is the newest reply's with the same arguments. A call takes the
-    first result that a request carries for it and no other. So a result
-    that a later request carries again, in the same history or in one that
-    has lost its oldest messages, stays with its call and ends no other
-    action.
+    history is the newest reply's with the same arguments. A result whose
+    call the history no longer holds answers the newest call with its id.
+    A call takes the first result that a request carries for it and no
+    other. So a result that a later request carries again stays with its
+    call, and ends another action only where the history cannot tell that
+    action's call from its own: a call with its id that has no result
+    yet, such as a reply's that the box did not take, takes it when the
+    history gives the result's call that reply's arguments, or arguments
+    that match no reply's, or holds the result without any call of its id.
 
     A request the gateway refused, such as one after its cap was reached,
     still carried the results it holds back from the box: it ends their
