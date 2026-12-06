@@ -13,8 +13,8 @@
 #
 # The app accepts connections from this machine only (127.0.0.1:8765), which
 # is why the container shares the host's network. Docker Engine on Linux does
-# that as it is. Docker Desktop needs version 4.34 or later, with "Enable host
-# networking" switched on in its settings first.
+# that as it is. Docker Desktop needs version 4.34 or later, signed in to a
+# Docker account, with "Enable host networking" switched on in its settings.
 #
 # What you save stays in the volumes "workspace" and "state" between starts.
 # The container reads the checkout as user 1000. If your clone is not readable
