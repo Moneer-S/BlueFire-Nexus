@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { isRecordingSummary } from "../src/lib/api";
 import type { RecordingStop, RecordingSummary } from "../src/lib/api";
-import { listedTitle, recordedOutcomeWords } from "../src/lib/recorded-runs";
+import { listedTitle, recordedOutcomeWords, recordedScoreWords } from "../src/lib/recorded-runs";
 
 function entry(score: Partial<RecordingSummary["score"]>, stops?: RecordingStop[], running = false): RecordingSummary {
   return {
@@ -65,6 +65,23 @@ describe("the outcome in a recorded run's row", () => {
   it("says nothing of a path that says neither, nor of a list of tests", () => {
     expect(recordedOutcomeWords(entry({ goal_seconds: 717.8 }))).toBeNull();
     expect(recordedOutcomeWords({ ...entry({}), kind: "test list" })).toBeNull();
+  });
+});
+
+describe("the score in a recorded run's row when no step took effect", () => {
+  const wazuh = { first_defense: { id: "wazuh-stock", name: "Wazuh with its stock rules", judged: "live" as const } };
+  const none = { took_effect: 0, alerted: 0, seen: 0, unseen: 0 };
+
+  it("says that the one step that ran did not take effect and is not counted, never \"0 of the 0 steps\"", () => {
+    // shop-waf-pl1: the web firewall stopped the only step, at the shop's door.
+    expect(recordedScoreWords({ ...entry({ steps: 1, ...none, stopped: 1, goal_reached: false }), ...wazuh }))
+      .toBe("Wazuh with its stock rules, judged live: 1 step ran and did not take effect, so it is not counted as alerted, seen or unseen");
+  });
+
+  it("says the same of several steps, of tests, and of a run that is still going", () => {
+    expect(recordedScoreWords(entry({ steps: 3, ...none }))).toBe("3 steps ran and none took effect, so none is counted as alerted, seen or unseen");
+    expect(recordedScoreWords({ ...entry({ steps: 2, ...none }), kind: "test list" })).toBe("2 tests ran and none took effect, so none is counted as alerted, seen or unseen");
+    expect(recordedScoreWords(entry({ steps: 1, ...none }, undefined, true))).toBe("1 step ran and did not take effect, so it is not counted as alerted, seen or unseen so far");
   });
 });
 
