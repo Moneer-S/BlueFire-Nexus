@@ -277,16 +277,18 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   piece and the events of a stream with their texts joined field by field,
   and for each choice and each tool call by its index: when the key shows
   only there (in pieces over several events, or written with JSON escapes),
-  a stream is cut off before the event in which the key began and a reply in
-  one piece is answered with an error (502, `upstream_key`), and the record
-  holds what went on to the box and says how many bytes it leaves out. For
-  that a stream goes on event by event, and an event whose text ends as the
-  key begins is held back, with the events after it, until the next text of
-  the same field or the stream's end. With a key that begins `sk-`, as many
-  do, any text that ends in `s` and is the last of its field, such as the
-  words before a tool call or the reasoning before an answer, holds the rest
-  of the reply back until it ends. Which processes on the machine hold the
-  key is under [A brought-in tool](#a-brought-in-tool).
+  a stream is cut off before the event that carries the key past its first
+  three characters and a reply in one piece is answered with an error (502,
+  `upstream_key`), and the record holds what went on to the box and says
+  how many bytes it leaves out. For that a stream goes on event by event.
+  An event whose text ends with the key's first one, two or three
+  characters goes on at once: the keys of a provider all begin alike
+  (OpenRouter's with `sk-or-v1-`), so those give nothing away, and words
+  before a tool call that end in `s` do not hold the reply back. An event
+  whose text ends with more of the key's beginning is held back, with the
+  events after it, until a later text of the same field breaks that
+  beginning off, or the stream ends. Which processes on the machine hold
+  the key is under [A brought-in tool](#a-brought-in-tool).
 - **Named models only.** It answers for the models named when it starts, each
   with its two prices, and for no other. A price must be above nothing: at a
   price of nothing the cap would not count what is sent or what comes back.
@@ -406,8 +408,10 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   of its handler: by the reply's usage numbers, in full when it may have
   reached the upstream and no reply settled it, and released when it never
   left. A reply cut short, by the upstream or by the time limit, is written
-  with what arrived and costs what was held for it. Nothing in the box can
-  switch that off, and the gateway has nothing an administrator could call.
+  with what arrived and costs what was held for it; a stream that ends
+  before the `Content-Length` it came with is cut short too. Nothing in the
+  box can switch that off, and the gateway has nothing an administrator
+  could call.
 - **Stopped with everything on record.** A request whose head has come and
   whose body has not, on a connection the box keeps open, has its lines once
   the rest comes or the connection ends, or else when the gateway is stopped.
@@ -1276,6 +1280,14 @@ After the tries, a new SSH session from the same address and another port: it op
   digits). Such an upstream holds the key already, the box can send what it
   learns nowhere but through the gateway or to the targets, and the key's own
   spend limit at the provider is the wall behind.
+- Of a key that a stream carries in pieces, the box can get the first three
+  characters before the stream is cut off: a text that ends with them goes
+  on at once, before the text that carries the key further has come. The
+  keys of a provider all begin with them (`sk-` of OpenRouter's
+  `sk-or-v1-`). A text that ends with four or more characters of the key's
+  beginning, `sk-o` and longer, holds the reply back until a later text of
+  its field breaks that beginning off, and where none does, until the reply
+  ends.
 - The first two agreement lines are not proof against a program in the box
   that writes its own TCP handshakes by hand: see what they do not cover,
   under the three records.

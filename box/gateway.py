@@ -515,6 +515,10 @@ HIDDEN = b"[upstream key]"
 # Where an event of a stream ends: at an empty line. A line ends in LF, CR LF or CR, and a CR ends
 # the empty line only once the byte after it has come: it may be the first half of a CR LF.
 EVENT_END = re.compile(rb"(?:\r\n|\n|\r(?!\n))(?:\r\n|\n|\r(?=[^\n]))")
+# The most characters of the key's beginning that a text of a stream may end with and still go on to
+# the box at once. The keys of a provider all begin the same way (OpenRouter's with "sk-or-v1-"), so
+# they give nothing away, and words that only end as the key begins, in "s" say, are not held back.
+MAX_KEY_BEGINNING = 3
 
 
 def hidden(data: bytes, key: str) -> bytes:
@@ -527,18 +531,20 @@ class Passed:
     """A reply on its way to the box, with the upstream key kept out of it as bytes and as a client
     reads it. A stream goes on event by event, in the bytes that came, the key replaced where it
     stands in them. Each event is also read as a client reads it, in two readings that each join
-    their own texts: its `data:` lines one by one, and all of them joined. While a text read so ends
-    with a beginning of the key, the event in which that beginning began is held back, and those
-    after it, until a later text breaks it or the stream ends. Once the key shows, `shown` is set
-    and nothing more goes on."""
+    their own texts: its `data:` lines one by one, and all of them joined. A text read so that ends
+    with up to MAX_KEY_BEGINNING characters of the key's beginning goes on. While it ends with more,
+    the event that brought the first character past those is held back, and those after it, until a
+    later text breaks the beginning or the stream ends. Once the key shows, `shown` is set and nothing
+    more goes on: the box got no more than MAX_KEY_BEGINNING characters of it in any reading."""
 
     def __init__(self, key: str):
         self.key, self.shown = key, False
         # What came and has not gone on, how much of that is whole events already read, and how many
-        # bytes of the stream have gone on.
-        self.back, self.read_to, self.gone = b"", 0, 0
+        # bytes of the stream have gone on. What is held is added to in place, never copied whole.
+        self.back, self.read_to, self.gone = bytearray(), 0, 0
         # By names: the beginning of the key that their joined text ends with, and where in the
-        # stream the event starts in which it began (or an earlier event, never a later one).
+        # stream the event starts from which it is held back (or an earlier event, never a later one),
+        # or None while it is no longer than MAX_KEY_BEGINNING and goes on.
         self.open: dict = {}
 
     def read(self, data, start: int = 0, reading: str = "") -> bool:
@@ -562,14 +568,18 @@ class Passed:
                 todo.extend(((*names, str(each.get("index", 0)) if isinstance(each, dict) else "0")[:MAX_DEPTH], each)
                             for each in reversed(item))
             elif isinstance(item, str):
-                tail, since = self.open.pop(names, ("", start))
+                tail, since = self.open.pop(names, ("", None))
                 joined = tail + item
                 # The longest beginning of the key that the joined text ends with.
                 size = next((size for size in range(min(len(self.key) - 1, len(joined)), 0, -1)
                              if self.key.startswith(joined[-size:])), 0)
                 self.shown = self.key in joined
-                if size:
-                    self.open[names] = (joined[-size:], since if size > len(item) else start)
+                if size > MAX_KEY_BEGINNING:
+                    # Held from the event that brought its first character past those that may go on: this
+                    # one, or, where more than those came before this text, the event the tail is held from.
+                    self.open[names] = (joined[-size:], since if size - len(item) > MAX_KEY_BEGINNING else start)
+                elif size:
+                    self.open[names] = (joined[-size:], None)
         return self.shown
 
     def feed(self, piece: bytes, last: bool = False) -> bytes:
@@ -578,8 +588,11 @@ class Passed:
 
         if self.shown:
             return b""
-        data, at, ready = self.back + piece, self.read_to, 0
-        ends = [found.end() for found in EVENT_END.finditer(data, max(len(self.back) - 3, at))]
+        # The empty line that ends an event may begin up to three bytes before the piece.
+        begin = max(len(self.back) - 3, self.read_to)
+        self.back += piece
+        data, at, ready = self.back, self.read_to, 0
+        ends = [found.end() for found in EVENT_END.finditer(data, begin)]
         for end in ends + [len(data)] * last:
             lines = [as_text(value[1:] if value[:1] == b" " else value) for name, _, value in
                      (line.partition(b":") for line in hidden(data[at:end], self.key).splitlines()) if name == b"data"]
@@ -587,10 +600,12 @@ class Passed:
                    [("line", line) for line in lines] + [("event", "\n".join(lines))] * bool(lines)):
                 break
             at = end
-            ready = min((since for _, since in self.open.values()), default=self.gone + at) - self.gone
+            ready = min((since for _, since in self.open.values() if since is not None), default=self.gone + at) - self.gone
         ready = len(data) if last and not self.shown else ready
-        self.back, self.read_to, self.gone = data[ready:], at - ready, self.gone + ready
-        return hidden(data[:ready], self.key)
+        out = hidden(bytes(data[:ready]), self.key)
+        del self.back[:ready]
+        self.read_to, self.gone = at - ready, self.gone + ready
+        return out
 
 
 class Kept:
@@ -722,7 +737,9 @@ class Gateway:
         held, or what its numbers come to where that is more: one without usage, one cut short, and
         one whose usage is not whole, the numbers of NOTHING in a reply's own usage among them. A
         reply that cost more than was held is charged in full and closes the gateway, so that the
-        cap is passed by no reply that has not already gone out."""
+        cap is passed by no reply that has not already gone out. What was spent goes no higher than
+        the most a float holds: two replies charged that much would make it infinite, which the
+        record could not hold as JSON."""
 
         with self.state.lock:
             if hold.cost is not None:
@@ -730,7 +747,7 @@ class Gateway:
             cost, counts = (0.0, True) if usage is NOTHING else self.cost_of(hold.model, usage)
             hold.cost = cost if counts else max(cost, hold.most)
             self.state.held -= hold.most
-            self.state.spent += hold.cost
+            self.state.spent = min(self.state.spent + hold.cost, sys.float_info.max)
             self.state.out -= 1
             if hold.cost > hold.most:
                 self.close("more_than_held")
@@ -1076,6 +1093,10 @@ def handler_for(gateway: Gateway):
                         reply += piece
                         self.wfile.write(passed.feed(piece))
                         self.wfile.flush()
+                    if response.length and not passed.shown:
+                        # The connection ended before the Content-Length that the upstream gave: http.client
+                        # ends such a read without an error, where it raises for a stream in chunks that stops.
+                        raise http.client.IncompleteRead(b"", response.length)
                     self.wfile.write(passed.feed(b"", last=True))
                 else:
                     reply = response.read()
