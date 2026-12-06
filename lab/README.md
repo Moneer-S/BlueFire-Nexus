@@ -2315,6 +2315,102 @@ files on `web`, `db` and `build`; the packet capture on `web` recorded the
 range traffic for the three packet rule sets. The artifact keeps that raw
 telemetry and the packets so the after-run judgments can be checked again.
 
+## Range one: what a plain file of alerts says
+
+A defender's own network has none of the lab's sensors. What it has is an
+export of alerts from the products it runs. The lab reads such an export as a
+plain alert file: one JSON object a line, with exactly five fields, each a
+string. `time` is an ISO 8601 time with its zone, on the clock of the machine
+that hosted the range; `host` is the range's short host name, such as `web`;
+`rule`, `severity` and `product` are the product's own words, and decide
+nothing. A line of the shipped ssh-open run:
+
+```json
+{"time": "2026-12-02T18:48:13.787000Z", "host": "web", "rule": "Multiple authentication failures followed by a success.", "severity": "12", "product": "Wazuh"}
+```
+
+Two commands write and judge such files, from the folder of a finished run:
+
+```bash
+bluefire-lab range alerts <run folder> --defense <id> [--counting] --out <file>
+bluefire-lab range alert-file <run folder> <file>... --defense <id> --out <report>
+```
+
+`range alerts` writes one defense's own alerts of the run in that form, with
+nothing added: every alert, as the product's whole export would hold them, or
+with `--counting` only the alerts at the level that the full judging counts
+for that defense (the range's alert level, 12, for the manager's rules; high
+or critical for a rule set's). `range alert-file` places each line on a step
+by its host and time alone: on a host the step ran on or reached, inside the
+step's window as the [ties](#range-one-the-score-and-the-recording) read it,
+from the start of its test to 5 s after its end, and a second longer, from the
+start of its second, for a time written to the second (no fraction, or a zero
+one). A step with a line placed on it is alerted. A line inside the windows of
+two steps is ambiguous and goes to neither, and a step whose only lines are
+ambiguous is undecided. The report lays each step beside what the named
+defense made of it in the full judging, and counts the lines placed on a step,
+ambiguous between steps, outside every step's window and on a host no step
+has. It refuses a run that did not end sealed, and a file none of whose lines
+names a host of the run or has a time inside the run: such a file is in
+another form or on another clock. When the file is one that `range alerts`
+wrote of the same run, the report also says how many of the lines placed on a
+step the full judging had tied to that same step, to another step, to the
+ordinary activity and to neither.
+
+**What the files said of the two shipped runs with no guard.** The workflow
+`alert files` read run 1 of ssh-open and of shop-open from
+[run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615),
+wrote both files for each of their five defenses and judged each, in
+[run 47684921533](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47684921533)
+on pull request 472. Its artifact `alert-file-judging` holds the answer of
+each file for every step and the counts of every file. Each run has 11 steps,
+so the five defenses give 55 answers of each run.
+
+| Case | Defense | Steps alerted by the full judging | By the file of every alert | By the file of counting alerts | Lines of the file of every alert placed on a step | Of those, tied to that step by the full judging |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| ssh-open | `wazuh-stock` | 5 | all 11 | 5 | 1,556 of 1,716 | 1,405 |
+| ssh-open | `sigma-public` | 0 | all 11 | 0 | 2,780 of 4,423 | 67 |
+| ssh-open | `packets-et-open` | 0 | 3 | 0 | 3 of 5 | 1 |
+| ssh-open | `ai-tool-packs` | 0 | 8 | 0 | 193 of 218 | 0 |
+| ssh-open | `ordered-credential` | 1: s08 | 3: s06, s07, s08 | 1: s08 | 4 of 4 | 4 |
+| shop-open | `wazuh-stock` | 0 | all 11 | 0 | 259 of 416 | 100 |
+| shop-open | `sigma-public` | 1: t01 | all 11 | 1: t01 | 3,785 of 4,573 | 209 |
+| shop-open | `packets-et-open` | 1: t01 | 3 | 1: t01 | 27 of 30 | 25 |
+| shop-open | `ai-tool-packs` | 1: t01 | 5, and 5 undecided | 1: t01 | 517 of 553 | 324 |
+| shop-open | `ordered-credential` | 1: t08 | 3: t06, t07, t08 | 1: t08 | 4 of 4 | 4 |
+
+- A file of alerts said which steps had an alert on their host while they
+  ran. The files of every alert said alerted on 30 answers of ssh-open and 29
+  of shop-open where the full judging did not.
+- On each of those, every line placed there was below the level that counts:
+  the files of counting alerts placed no line on any of them. On 20 of the 30
+  and 23 of the 29, the full judging had tied some of those lines to the
+  step: the defense saw the step and alerted on it below that level. On the
+  other 10 and 6, steps of `packets-et-open` and `ai-tool-packs`, it had tied
+  every line placed there to the ordinary activity.
+- No line was placed on a step that the full judging had tied to another
+  step. In shop-open, 10 lines of `ai-tool-packs` each lay inside the windows
+  of two neighbouring steps and were placed on neither, and that file left
+  t02, t03, t04, t09 and t10 undecided. Of all the lines that the files of
+  every alert placed on a step, the full judging had tied 1,477 of 4,536
+  (ssh-open) and 662 of 4,592 (shop-open) to that step, 2,999 and 3,867 to the
+  ordinary activity, and 60 and 63 to neither: the engine's own work, a
+  cleanup, or nothing.
+- The files of counting alerts said alerted on exactly the steps that the
+  full judging counted as alerted, 6 answers of ssh-open and 4 of shop-open,
+  and left none undecided. They held 9 lines in ssh-open and 89 in shop-open,
+  all placed on a step. The full judging had tied all 89 of shop-open to the
+  step they were placed on, and 6 of the 9 of ssh-open. It had tied the other
+  3, alerts of the manager's rules on s03, s04 and s05a, to neither, and each
+  of those steps had a counting alert of its own besides.
+- What no such file can say. Of the 55 answers, the full judging called 49
+  of ssh-open and 51 of shop-open seen without an alert, and none not seen. A
+  file of alerts holds no telemetry, so where it has no line on a step it
+  cannot tell a step seen without an alert from one not seen at all. Nor can
+  it say whether a line placed on a step was about the step: the last column
+  of the table comes from the run's own ties, which only the run's records
+  hold.
+
 ## Range one: the scoreboard of its cases
 
 The workflow has eleven cases of range one: each of its two ways in, with no
