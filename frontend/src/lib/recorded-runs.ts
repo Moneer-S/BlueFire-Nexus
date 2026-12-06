@@ -98,7 +98,10 @@ export function recordedViewWords(summary: Pick<RecordingSummary, "first_defense
  * The score in plain words: "3 of 60 tests alerted, 56 seen, 1 unseen", and of
  * an attack path, in the live view's word for its steps: "1 of 11 steps
  * alerted, 10 seen, 0 unseen". When some did not take effect, the count says
- * of how many: only one that took effect can alert, be seen or go unseen. A
+ * of how many: only one that took effect can alert, be seen or go unseen. When
+ * every one was stopped, the words say that none took effect and count
+ * nothing: "1 step ran and did not take effect, so it is not counted as
+ * alerted, seen or unseen". A
  * recording judged by several defenses is scored as its first judged it, and
  * the words name it first: "Wazuh with its stock rules, judged live: 0 of 11
  * steps alerted, 11 seen, 0 unseen".
@@ -119,6 +122,12 @@ export function recordedScoreWords(summary: Pick<RecordingSummary, "score" | "ru
     return `${view === null ? "Alerted" : `${view}: alerted`} on ${count(score.alerted)} of ${plural(reached, "action")} that reached the range, ${rest}${none > 0 ? ` (${count(none)} reached nothing)` : ""}`;
   }
   if (score.took_effect === score.steps) return `${lead}${count(score.alerted)} of ${plural(score.steps, unit)} alerted, ${rest}`;
+  // Every step was stopped, as when a guard stopped the only one: "0 of the 0 steps that took effect alerted" counts
+  // nothing, so the words say what happened. A step that was not attempted, or whose effect is unknown, keeps the count.
+  if (score.took_effect === 0 && score.stopped === score.steps && score.alerted + score.seen + score.unseen === 0) {
+    const ran = plural(score.steps, unit);
+    return `${lead}${score.steps === 1 ? `${ran} ran and did not take effect, so it is not` : `${ran} ran and none took effect, so none is`} counted as alerted, seen or unseen${soFar}`;
+  }
   return `${lead}${count(score.alerted)} of the ${plural(score.took_effect, unit)} that took effect alerted, ${rest} (${plural(score.steps, unit)} ran)`;
 }
 

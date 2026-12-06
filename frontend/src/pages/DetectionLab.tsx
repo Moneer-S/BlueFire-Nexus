@@ -18,6 +18,7 @@ import { DetectionRunEvaluations } from "../components/DetectionRunEvaluations";
 import { DetectionValidationSummary } from "../components/DetectionValidationSummary";
 import { DetectionAIRevision } from "../components/DetectionAIRevision";
 import { DetectionAICreation } from "../components/DetectionAICreation";
+import { RecordedGaps } from "../components/RecordedGaps";
 import { PermissionConditionControl, isLegacyPermissionSelection, isPermissionCondition, permissionConditionForSelection, permissionPredictedFields, permissionSelection, type PermissionCondition } from "../components/PermissionConditionControl";
 import { StructuredRuleEditor } from "../components/StructuredRuleEditor";
 import { NewInternalRuleConditions } from "../components/NewInternalRuleConditions";
@@ -518,6 +519,8 @@ function DetectionRegistryPage() {
   const manualLanguageAvailable = manualRuleLanguages.some(([value]) => value === language);
   const manualCanSave = Boolean(title.trim()) && title.length <= 200 && manualBehaviorAvailable && manualLanguageAvailable && manualDefinition !== null && !retainedInternalPending;
   const recoverableAIWork = Boolean(searchParams.get("ai_job") || readDetectionAIReceipt());
+  // Nothing saved, nothing from a source run and nothing asked for: the workspace opens on what feeds this page.
+  const opening = !candidates.length && !selectedId;
 
   const sourceContext = <Panel className="context-rail-section source-context-panel">
     <header className="context-panel-heading"><Database aria-hidden="true" /><h3>Evidence &amp; context</h3></header>
@@ -531,7 +534,7 @@ function DetectionRegistryPage() {
         ]} />{independentObservationCount === undefined ? <small>The run did not report its evidence inventory. Eligible observations cannot be established.</small> : independentObservationCount === 0 ? <small>Run-linked records may inform a hypothesis, but cannot support observed exercise.</small> : null}<p className="context-rail-note">Available evidence does not mean this detector has been evaluated on the run.</p></details>{!sourceQuery.isError ? <details className="detection-source-details"><summary><span>{sourceObservationLabel(sourceRun)}</span> · inspect source evidence</summary><SourceRunEvidence run={sourceRun} /></details> : null}</> : sourceRunId ? <span>{sourceQuery.isError ? "Source eligibility unavailable" : "Loading selected source eligibility"}</span> : <span>No source run selected</span>}
       </div>
       {sourceRunId && sourceQuery.isPending ? <LoadingState label="Loading source run evidence" /> : sourceQuery.isError ? <ErrorState title="Source run unavailable" error={sourceQuery.error} retry={() => { void sourceQuery.refetch(); }} /> : null}
-      {!sourceRun ? <p className="context-rail-note">Choose a source run to inspect its evidence.</p> : null}
+      {!sourceRun ? <p className="context-rail-note">{runsQuery.data.runs.length || sourceRunId ? "Choose a source run to inspect its evidence." : "You have no experiment runs yet. A run of yours can be chosen here once it exists."}</p> : null}
     </section>
     {!sourceRun ? <p className="context-rail-note">Available evidence does not mean this detector has been evaluated on the run.</p> : null}
   </Panel>;
@@ -594,12 +597,14 @@ function DetectionRegistryPage() {
         <div className="lifecycle-strip" aria-label="Detection lifecycle counts">{lifecycle.map((state, index) => <div key={state} className={state === "rejected" ? "rejected" : ""}><span>{index + 1}</span><strong>{lifecycleLabel(state)}</strong><em>{counts[state]}</em></div>)}</div>
       </details>
     </div>
-    <div className="detection-layout">
+    <div className={`detection-layout${opening ? " is-opening" : ""}`}>
       <Panel className="candidate-list">
         <div className="candidate-list-heading"><strong>Detection candidates</strong><span>{filtered.length}</span></div>
         <div className="history-search"><Search aria-hidden="true" /><input aria-label="Search detection candidates" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search candidates…" /></div>
         <div className="candidate-list-items">{filtered.map((item) => <button key={item.resolvedId} aria-label={`${item.title ? displayTitle(item.title) : item.resolvedId} · ${revisionLabel(item)} · ${languageLabel(item.target_language ?? item.language ?? "unknown")} · ${lifecycleLabel(item.state)} · ${candidateOriginLabel(item)}`} aria-pressed={selected?.resolvedId === item.resolvedId} className={selected?.resolvedId === item.resolvedId ? "selected" : ""} onClick={() => { setSearchParams(old => { const next = new URLSearchParams(old); next.delete("view"); next.set("candidate", item.candidate_id ?? item.id ?? item.resolvedId); if (item.resourceId) next.set("candidate_scope", "registry"); else { next.delete("candidate_scope"); if (item.runId) next.set("run", item.runId); } return next; }); comparisonMutation.reset(); }}><span className="candidate-icon"><FileText aria-hidden="true" /></span><span className="candidate-list-copy"><strong>{item.title ? displayTitle(item.title) : item.resolvedId}</strong></span><span className="candidate-list-state"><span className="candidate-list-origin"><span>{candidateOriginLabel(item)}</span><small>{candidateVersionLabel(item)}</small></span><Badge tone={item.state === "rejected" ? "danger" : item.state === "hypothesis" ? "neutral" : item.state === "benign_evaluated" ? "info" : "success"}>{lifecycleLabel(item.state)}</Badge></span></button>)}</div>
-        {!filtered.length ? <EmptyState title="No candidates" description="Create a hypothesis or complete a run that generates detection research records." /> : null}
+        {!filtered.length ? candidates.length
+          ? <EmptyState title="No match" description="No rule's name, behavior or language matches this search." />
+          : <EmptyState title="No rules yet" description="A rule you save is listed here, and so are the rules of a source run you choose." /> : null}
       </Panel>
       <div className="detection-workspace">
       {handoffRequested && !handoffIdentityMatches ? <div className="candidate-workspace"><Panel>{candidatesQuery.isFetching ? <LoadingState label="Checking requested saved revision" /> : <Callout tone="warning" title="Requested saved revision unavailable">The comparison link must identify one available saved revision. It may be missing, ambiguous or unsupported; no other candidate has been substituted.</Callout>}<Button onClick={cancelEvaluationHandoff}>Leave comparison setup</Button></Panel></div> : selected ? <CandidateWorkspace
@@ -627,7 +632,10 @@ function DetectionRegistryPage() {
         onRevision={(kind, body) => selected.resourceId && revisionMutation.mutate({ id: selected.resourceId, kind, body, navigation: manualNavigationRef.current })}
         onSourceRevision={(body) => selected.resourceId && sourceRevisionMutation.mutate({ id: selected.resourceId, selection: activeSelection.current, body })}
         onCompare={(candidateId) => selected.resourceId && comparisonMutation.mutate({ baselineId: selected.resourceId, candidateId, sources: structuredClone(lineage.filter(item => item.resourceId === selected.resourceId || item.resourceId === candidateId)), navigation: manualNavigation })}
-      /> : <div className="candidate-workspace"><Panel>{recoverableAIWork ? <DetectionAIRevision sourceRun={sourceRun} providers={catalogQuery.data.ai.providers ?? emptyAIProviders} defaultProvider={catalogQuery.data.ai.active_provider} manualEdits={false} /> : null}<EmptyState icon={<FlaskConical />} title={selectedId ? "Detector unavailable" : "Select a candidate"} description={selectedId ? "The requested detector is not available in this registry or source run. Select an available detector from the list." : "Choose a saved candidate, start a new detection, or create a rule from run evidence."} /></Panel></div>}
+      /> : <div className="candidate-workspace"><Panel>{recoverableAIWork ? <DetectionAIRevision sourceRun={sourceRun} providers={catalogQuery.data.ai.providers ?? emptyAIProviders} defaultProvider={catalogQuery.data.ai.active_provider} manualEdits={false} /> : null}{opening
+        // No rule exists to select: the words say what this page works on, and the recorded runs' unseen steps follow.
+        ? <><EmptyState icon={<FlaskConical />} title="No detection rules yet" description="A rule is written here, validated, and then measured against the evidence of your own experiment runs. New detection starts one from a behavior, and Create from run evidence from a finished run of yours." /><RecordedGaps /></>
+        : <EmptyState icon={<FlaskConical />} title={selectedId ? "Detector unavailable" : "Select a candidate"} description={selectedId ? "The requested detector is not available in this registry or source run. Select an available detector from the list." : "Choose a saved candidate, start a new detection, or create a rule from run evidence."} />}</Panel></div>}
       <aside className="detection-context-rail" aria-label="Selected detector context">
         {sourceContext}
         {sourceRun ? <SourceRecordsPanel key={sourceRun.run_id} run={sourceRun} catalog={catalogQuery.data} /> : null}

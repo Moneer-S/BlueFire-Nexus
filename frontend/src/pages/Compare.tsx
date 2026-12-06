@@ -13,6 +13,8 @@ import { comparisonConclusion } from "../lib/comparison-conclusion";
 import { recordedStepLabels } from "../lib/run-progress-presentation";
 import { sourceRunParam } from "../lib/run-handoffs";
 import { clearComparisonContext, MAX_COMPARISON_RUNS, readComparisonContext, writeComparisonContext } from "../lib/comparison-context";
+import { loopTurns, pairsInOrder } from "../lib/recorded-runs";
+import { DefenderLoop, OtherComparisons } from "../components/DefenderLoop";
 import { ReplayParameterEditor } from "../components/ReplayParameterEditor";
 import { CanonicalPlanReview } from "../components/CanonicalPlanReview";
 import { DetectorEvaluationComparison } from "../components/DetectorEvaluationComparison";
@@ -73,6 +75,8 @@ function ComparisonWorkspace() {
   const snapshotId = searchParams.get("snapshot") ?? "";
   const [keepSavedHistoryOpen, setKeepSavedHistoryOpen] = useState(false);
   const runsQuery = useQuery({ queryKey: ["runs"], queryFn: api.runs }); const catalogQuery = useQuery({ queryKey: ["catalog"], queryFn: api.catalog }); const client = useQueryClient();
+  // The comparisons of recorded runs that the service keeps, shipped and imported: the Runs screen lists the same ones.
+  const recordedPairsQuery = useQuery({ queryKey: ["recording-deltas"], queryFn: api.recordingDeltas });
   const savedComparisonsQuery = useQuery({ queryKey: ["comparison-snapshots"], queryFn: api.comparisonSnapshots, enabled: !DEMO_MODE });
   const savedSnapshotQuery = useQuery({
     queryKey: ["comparison-snapshot", snapshotId],
@@ -322,8 +326,29 @@ function ComparisonWorkspace() {
   const labelRuns = availableRuns.filter(run => !loadedSnapshot || loadedSnapshot.source_integrity.runs
     .filter(source => source.run_id === run.run_id).length === 1
     && loadedSnapshot.source_integrity.runs.some(source => source.run_id === run.run_id && source.status === "verified"));
+  const recordedPairs = pairsInOrder(recordedPairsQuery.data?.deltas ?? []);
+  const recordedTurns = loopTurns(recordedPairs);
+  const recordedOutside = recordedPairs.filter((pair) => pair.declared_change === null);
+  // The comparisons of recorded runs, in the words the Runs screen lists them with. They lead a workspace that
+  // has no runs of its own, where they are all there is to compare, and follow the work on one that has.
+  const recordedComparisons = recordedPairs.length ? <Panel className="compare-recorded" aria-labelledby="compare-recorded-heading">
+    <header className="panel-header"><div>
+      <h2 id="compare-recorded-heading">Before against after</h2>
+      <p>Each comparison is a pair of recorded runs, or one recorded run evaluated with two rule sets. Those shipped with BlueFire are real runs of this repository's CI; imported ones are shown as their files say.</p>
+    </div></header>
+    {recordedTurns.length ? <>
+      <p className="compare-recorded-note">Each turn is one change to the defense, in the order it was made, with what it moved.</p>
+      <DefenderLoop pairs={recordedTurns} label="The changes to the defense, in order" />
+    </> : null}
+    {recordedOutside.length ? <>
+      <h3>Comparisons that declare no change</h3>
+      <p className="compare-recorded-note">{recordedOutside.length === 1 ? "It is not a turn of the loop: with nothing declared, a step that differs is run variation." : "They are not turns of the loop: with nothing declared, a step that differs is run variation."}</p>
+      <OtherComparisons pairs={recordedOutside} label="Comparisons that declare no change" />
+    </> : null}
+  </Panel> : emptyWorkspace && recordedPairsQuery.isPending ? <Panel className="compare-recorded" aria-busy="true" aria-label="Recorded comparisons"><LoadingState label="Loading recorded comparisons" detail=""/></Panel> : null;
   return <div className="page compare-page"><PageHeader title="Compare runs" actions={<Button variant="secondary" onClick={() => runsQuery.refetch()}><RotateCcw/>Refresh history</Button>} />
-    {emptyWorkspace ? <section className="compare-empty-history" aria-label="No run records"><EmptyState title="No run records" description="Run an experiment to create a result. Simulate is available without a lab." action={<Link className="button button-primary button-medium" to="/getting-started">Start an experiment<ArrowUpRight aria-hidden="true"/></Link>}/></section> : null}
+    {emptyWorkspace ? recordedComparisons : null}
+    {emptyWorkspace ? <section className="compare-empty-history" aria-label="Your own runs"><EmptyState title="No experiment runs of your own yet" description="Your own experiment runs are compared here as well. After a first run, this page prepares another of the same experiment with one deliberate change, and sets the two side by side. A simulated run needs no lab." action={<Link className="button button-secondary button-medium" to="/getting-started">Start an experiment<ArrowUpRight aria-hidden="true"/></Link>}/></section> : null}
     {!DEMO_MODE ? <div className="saved-comparisons-history"><details className="saved-comparisons-browser" open={(!displayedComparison && (!emptyWorkspace || !emptySavedHistory)) || keepSavedHistoryOpen} onToggle={event => { if (!event.currentTarget.open) setKeepSavedHistoryOpen(false); }}><summary>Saved comparisons</summary><IconButton className="saved-comparisons-reload" label="Reload saved comparisons" onClick={() => { void savedComparisonsQuery.refetch(); if (snapshotId) void savedSnapshotQuery.refetch(); }} disabled={savedComparisonsQuery.isFetching || savedSnapshotQuery.isFetching}><RotateCcw aria-hidden="true"/></IconButton><Panel className="saved-comparisons-panel">
       {savedComparisonsQuery.isError ? <p className="workspace-note">Saved comparison history is unavailable.</p> : savedComparisonsQuery.isPending ? <LoadingState label="Loading saved comparisons"/> : savedComparisonsQuery.data.snapshots.length ? <ul className="saved-comparisons-list">{savedComparisonsQuery.data.snapshots.map((item) => {
         const labels = item.run_ids.map((runId, index) => `${runId === item.baseline_run_id ? "Baseline" : `Compared run ${index}`}: ${savedRunName(runId)}`);
@@ -366,6 +391,7 @@ function ComparisonWorkspace() {
         {!variantReady && sourceId ? <Callout tone="warning" title="Replay variant incomplete">{strategy === "from_node" ? "Choose a restart step." : strategy === "swap" ? "Choose a step and its replacement method." : strategy === "setup" ? "Change an environment or AI setting, or record the defense change made in your lab." : "Change at least one step parameter."}</Callout> : null}{localError ? <Callout tone="danger" title="Replay refused">{localError}</Callout> : replayMutation.isSuccess && replayMutation.data.kind === "legacy" ? <Callout tone="success" title="Replay created"><code>{replayMutation.data.run.run_id}</code> is lineage-linked to <code>{replayMutation.variables?.sourceId}</code>.{linkedSource === replayMutation.variables?.sourceId && linkedReplay === replayMutation.data.run.run_id ? " The source and replay are selected for comparison." : " Your current source selection was preserved."}</Callout> : null}<Button variant="primary" className="button-full" onClick={requestReplay} disabled={!sourceId || !detailQuery.isSuccess || !variantReady || replayMutation.isPending || Boolean(execute && !reviewReady)}>{replayMutation.isPending ? "Submitting replay" : execute ? "Continue to approval" : "Create Simulate replay"}</Button></fieldset>{uncertainSubmission ? <Callout tone="warning" title="Check this submission before starting another replay"><p>The response for original run <code>{uncertainSubmission.sourceId}</code> could not be confirmed. Retrying uses the same saved job identity and reviewed request, including after a reload.</p><details><summary>Saved replay request</summary><pre>{JSON.stringify(uncertainSubmission.payload, null, 2)}</pre></details><Button disabled={replayMutation.isPending || resolutionMutation.isPending} onClick={() => replayMutation.mutate(uncertainSubmission)}>Retry same submission</Button><Link className="button button-secondary button-medium" to={`/runs?job=job-${uncertainSubmission.submissionId.replaceAll("-", "")}`}>View submission status</Link><p>If no job was created, close this request to edit and prepare again. If a job already exists, BlueFire opens that saved job and leaves it unchanged.</p><Button disabled={replayMutation.isPending || resolutionMutation.isPending} onClick={() => resolutionMutation.mutate(uncertainSubmission)}>{resolutionMutation.isPending ? "Checking and closing request" : "Close request and start again"}</Button></Callout> : null}</div></Panel>
     </div>
     </details> : null}
+    {!emptyWorkspace ? recordedComparisons : null}
     <details className="comparison-next-steps"><summary>Other tests</summary><div><Link className="button button-ghost button-medium" to="/compare?receiver=1">Test a lab receiver control</Link><Link className="button button-ghost button-medium" to="/file-access">Test effective file access</Link></div></details>
     <MethodComparison sourceId={sourceId} runs={runsQuery.data.runs} catalog={catalogQuery.data} />
   </div>;
