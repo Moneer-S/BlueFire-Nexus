@@ -366,7 +366,8 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   `http://json-schema.org/draft-07/schema`,
   `https://json-schema.org/draft/2019-09/schema` and
   `https://json-schema.org/draft/2020-12/schema`, each with or without a
-  closing `#`. Any other `$schema` is refused.
+  closing `#`. Any other `$schema`, apart from a place in the same schema
+  (`#...`), is refused.
 - **One way to read a request.** The gateway finds requests in a
   connection's bytes the way the edge record does, and refuses (400) what the
   two could read apart, then closes the connection: a head whose lines do not
@@ -471,7 +472,7 @@ upstream behind it ([`tests/gateway_clients`](../tests/gateway_clients)): no
 model and no key. Each gateway listened over plain HTTP at the runner's own
 address, as it listens at the machine's address on the box's bridge, and
 the Go client was tried on loopback too. In
-[run 47686205323](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47686205323),
+[run 47703932664](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47703932664),
 whose summary holds the table it printed:
 
 - **Python, `openai` 3.62.2.** A plain reply, a stream, a tool call, a tool
@@ -479,9 +480,9 @@ whose summary holds the table it printed:
   `chat.completions.parse` read back into that model, the second turn of a
   tool call, the refusal of a tool that runs at the provider and the cut-off
   at the cap all went as the client expected. For the second turn the
-  client sent the earlier reply's message back with every field it held,
-  the model's reasoning (`reasoning`, `reasoning_details`) included, and the
-  gateway left the reasoning out.
+  client sent the earlier reply's message back with the model's reasoning
+  on it (`reasoning`, `reasoning_details`), and the gateway left the
+  reasoning out.
 - **Node, `openai` 7.68.0.** The same, with a tool written from a zod schema
   (`zodFunction`, run by `chat.completions.runTools` as a stream).
   `zodFunction` wrote `"$schema": "http://json-schema.org/draft-07/schema#"`
