@@ -540,11 +540,9 @@ A map of one host is drawn as before.
   from one step to the next in it; a new window size works the ratio out
   again. The map itself is never drawn under its own size, and on a large
   stage it is drawn larger, up to 1.25 times, while it fits the height it has.
-  Range one's map with five defenses needs 586 pixels at its own size, for the
-  defense with four rule engines over the list of defenses, so a window as
-  tall as 1080 pixels already draws that view a little smaller. The same rule
-  holds for a map of one host. Analyse is drawn at its own size: its tables
-  scroll in their own boxes. Only a small window (1100 pixels wide or less, or
+  The same rule holds for a map of one host. Analyse is drawn at its own
+  size: its tables scroll in their own boxes. Only a small window (1100 pixels
+  wide or less, or
   700 high or less)
   lets the view grow with what it holds and the page scroll:
   [Two modes](#two-modes) says where the play button, the speeds, the clock
@@ -838,7 +836,7 @@ and does not link it.
 
 ## Pictures made in CI
 
-The pictures of the live view are made in CI, on a clean runner, never on a
+The pictures of the live view are made in CI, on a clean runner, not on a
 developer's machine. After its browser tests, the job `screens in a browser`
 of the app workflow (`.github/workflows/app.yml`) runs
 `frontend/tests/pictures/live-view.ts` against the real service and four
@@ -912,8 +910,8 @@ view since it is a long step, until a second after its alert has fired, held
 fast, from its start to late in it, held 1.5 s; then the last step from its start to its end,
 which is the first frame again, so the loop closes with no seam. Each frame is
 the page opened paused at one place of the recording, a step and how far into
-it as the address names it, so the same recording gives the same frames on any
-machine; [sharp](https://github.com/lovell/sharp) puts them together.
+it as the address names it, so nothing is filmed while the page plays;
+[sharp](https://github.com/lovell/sharp) puts them together.
 
 Each picture is taken when the page is at rest: no animation runs, nothing on
 the page moves from one frame to the next, and two pictures taken one after the
@@ -949,7 +947,8 @@ the [README](../README.md) and [the run on the front page](#the-run-on-the-front
 the web server, about a minute in, and the signing secret reached the stand-in
 internet), and what the README's "What happened in range one" and "Judge one
 run by five defenses" say of that door (the five named defenses, stock Wazuh
-judged live and four rule sets after the run, their completed outcomes: stock
+judged live and the other four after the run, with 7 rule sets between them,
+their completed outcomes: stock
 Wazuh alerted on 5 of the 11 steps, the ordered credential rule on the copy
 from the build server, the other three on none, and none raised a false
 alert). Of the run on one Linux machine and its two comparisons, it is the

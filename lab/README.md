@@ -175,7 +175,8 @@ In [run 44126989299](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/441
 twelve tests ran once more after all the other tests, before the closing
 canary, each with one of four hardening changes in place: `/tmp` mounted
 `noexec` was tried on six tests, the account's `~/.bashrc` made immutable on
-three, crontab limited by `/etc/cron.allow` on two. Eight of the twelve runs
+three, crontab limited by `/etc/cron.allow` on two, and the account's `~/.ssh`
+and `authorized_keys` owned by root on one. Eight of the twelve runs
 were blocked: the test ran with its prerequisites met and did not take effect,
 while it had taken effect without the change earlier in the same run. What
 each test printed shows why:
@@ -671,7 +672,11 @@ the Docker host has no address on it, and without IPv6. Every container is
 created with the same few flags (a name and labels, its host name, its networks
 with its host name as alias, `--dns-search .`, `net.ipv4.ip_forward=0`, a pids
 and a memory limit, `--pull never`, and `--init` for a host built from the
-spec) and nothing else. Every object is
+spec). There are two additions: a host that carries the web firewall gets
+its mode and its paranoia level as two environment values
+(`BLUEFIRE_WEB_FIREWALL_MODE` and `BLUEFIRE_WEB_FIREWALL_PARANOIA_LEVEL`), and
+with `--fail2ban-mode sshd` the host that runs fail2ban gets
+`--cap-add NET_ADMIN`, which its nftables ban needs. Every object is
 addressed by the full ID Docker returned when it was created. The seal is
 checked in phases, each recorded in `seal.json`:
 
@@ -701,7 +706,8 @@ The checks:
   containers run, exactly the spec's members.
 - **Containers:** the pinned image, or the image built from the spec under the
   tag of its build context, whose layers start with those of the image its
-  Dockerfile pins by digest; not privileged; no added capability; no
+  Dockerfile pins by digest; not privileged; no added capability, except
+  `NET_ADMIN` on the host that runs fail2ban when that guard is on; no
   published port; no device, bind mount, volume or mount of any kind; no extra
   host, DNS server or DNS option; no host namespace; no unconfined security
   option; only the spec's networks, each with the host's alias. `--init` only
@@ -745,8 +751,11 @@ The run writes `seal.json` (every check, with the command it read, the value it
 observed and whether it passed), `seal.md`, `manifest.json` and
 `docker-events.ndjson` on every exit path, and takes the range down on every
 exit path after the first create. Its exit code is 0 when the range was sealed
-and still was at the end; 1 when it refused to start, Docker failed, or the
-range was not ready in time and its seal held; 3 when the seal failed before
+and still was at the end; 1 when it refused to start, an error or a stop ended
+it before the range was sealed (Docker failing is one such error), the range
+was not ready in time and its seal held, or a run that ended sealed left
+objects behind at its teardown or did not have the spec's plants in place; 3
+when the seal failed before
 the place of the path: in the static phase, before the ready gate (the engine
 had run nothing in the range but the seal's probes), after it (the ready
 gate's own commands had run), or when the range was not ready, whose seal is
@@ -797,16 +806,20 @@ the rule. What it asks for:
   snapshot that hosts without an `image` are built from), `defense` (Wazuh:
   how the manager and the agents are installed and what the agents watch),
   `atomic_red_team` (the repository and commit of the published files the
-  hosts carry, and the lock beside the spec), `rule_sets` and `defenses`
+  hosts carry, and the lock beside the spec), `tools` (1 to 16 pins, each
+  naming the `package`, `host`, `version` and `snapshot` of a published tool
+  that a step of the path runs), `rule_sets` and `defenses`
   (below), `path`, `activity`, and `sentence` and `executor`, which other
   parts of the lab read.
 - **Networks** are names with no settings: every one is created internal,
   with the isolated gateway mode and without IPv6.
 - **Hosts.** Keys: `kind` (`attacker`, `internet`, `host` or `defense`),
   `role`, `networks`, `listens`, and either `image` (pinned by digest) or,
-  for a host built from `base`, `packages`, `services`, `agent`, `watch` and
-  what is planted: `accounts`, `keys`, `known_hosts`, `dirs`, `files`,
-  `database`, `sshd`, `serve` and `atomics_src`. A `defense` host, the Wazuh
+  for a host built from `base`, `packages`, `services`, `agent`, `watch`,
+  `capture` and what is planted: `accounts`, `keys`, `known_hosts`, `dirs`,
+  `files`, `database`, `sshd`, `serve` and `atomics_src`. `capture: packets`
+  makes the host record its network traffic; it needs the package `tcpdump`
+  and another host on each of its networks. A `defense` host, the Wazuh
   manager, takes only `kind`, `role`, `networks` and `listens`. Nothing else
   (no ports, volumes, capabilities or network modes).
 - **Services.** A built host can start `sshd` (package `openssh-server`, port
@@ -824,7 +837,14 @@ the rule. What it asks for:
 - **Jobs** of `activity` (`seed`, `warmup_seconds`, `tail_seconds`, `jobs`)
   have `name`, `host`, `account`, `every` and `do`: `do: cron` with `run`
   (and `every` in whole minutes), `do: http` with `target` (a host running
-  nginx) and `paths`, or `do: ssh` with `target` (`account@host`) and `run`;
+  nginx) and `paths`, `do: ssh` with `target` (`account@host`) and `run`,
+  `do: monitor` with `targets` (hosts of the spec, each once) and `run`, or
+  `do: upload` with `target` (a host running `inet-server`), `path` and
+  `run`. An `ssh` job may name `authentication`: `key`, the default, or
+  `password`, which needs `mistypes: [least, most]`, from 1 to 3. Cron
+  starts a monitor and an upload too, so their `every` is in whole minutes,
+  and a monitor's must be 3600; a monitor's host needs the package
+  `netcat-openbsd`, an upload's `curl`.
   `writes` lists the files a job writes, by pattern. [Ordinary
   activity](#range-one-ordinary-activity) gives the rules that keep jobs
   apart from each other and from the path.
@@ -914,7 +934,7 @@ first, build the images, and give the run both:
 
 ```bash
 bluefire-lab range prepare lab/range/range-one.yaml --out <folder>
-bluefire-lab range render lab/range/range-one.yaml --out <context>   # then: docker buildx bake --load, in it
+bluefire-lab range render lab/range/range-one.yaml --out <context>   # then, in it: docker buildx bake --file bake.json --load
 bluefire-lab range run lab/range/range-one.yaml --out <new folder> --build-context <context> --prepared <folder>
 ```
 
@@ -947,8 +967,9 @@ a run fetches as before.
   its services from a plain script, without systemd.
 - **Images from the spec.** `range render` writes one multi-stage Dockerfile
   and a bake file. Every image is tagged with the spec's prefix and a hash of
-  the build context, so `range run` builds with `docker buildx bake --load`
-  only when a tag is missing or its image is not built on the pinned image
+  the build context, so `range run` builds with
+  `docker buildx bake --file bake.json --load`, in that context, only when a
+  tag is missing or its image is not built on the pinned image
   (the pinned image's layers are read from its registry, or from the folder
   that `--prepared` names), and starts each
   container from the image ID it found. A local image under the right tag and
@@ -1110,10 +1131,10 @@ for the virtual environment it needs). Have the pinned Suricata image already
 present locally; scoring never pulls an image. Then:
 
 ```bash
+bluefire-lab range lock lab/range/range-one.yaml   # first, and only after the spec's published files or rule sets changed
 bluefire-lab range run lab/range/range-one.yaml --out <new folder> \
   --engine <path to Zircolite 4.7.1> \
   --suricata-image jasonish/suricata:8.0.8@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3
-bluefire-lab range lock lab/range/range-one.yaml   # only when the spec's published files or rule sets change
 ```
 
 Without either evaluator, the run and its raw telemetry are the same. Only a
@@ -1510,7 +1531,9 @@ inet" (`path.routes`):
   password of `release-manager` that the table holds; then `t02` to `t10`, the
   same tests as `s02` to `s10`, as `release-manager`.
 
-`bluefire-lab range run --route <ssh|shop>` chooses the door tried first. A
+The option `--route <ssh|shop>` of `bluefire-lab range run` chooses the door
+tried first, as in `bluefire-lab range run lab/range/range-one.yaml --route
+shop --out <new folder>`. A
 step that a guard stopped turns the path to the other door, or ends it
 ([guards](#range-one-guards-stops-and-what-they-cost)), so one run can go
 through both doors: the recording names each door a stage, and lists every
@@ -1532,8 +1555,8 @@ their tests publish none) and the prereq checks of the two steps that have
 one (`s01` and `s09`), 24 vectors in all. For the other nine steps the job
 checked that neither side started a prereq command.
 
-`bluefire-lab range run lab/range/range-one.yaml` runs the path inside the
-sealed range (`bluefire_lab/range/path.py`): after the seal's phases
+`bluefire-lab range run lab/range/range-one.yaml --out <new folder>` runs the
+path inside the sealed range (`bluefire_lab/range/path.py`): after the seal's phases
 `static`, `no way out` and `segmentation` have passed and the plants are
 in place, between the warm-up and the tail of the ordinary activity, and
 before the seal is checked again (`after path`). The tests are the published
@@ -1780,9 +1803,12 @@ runs no step:
 
 ```bash
 bluefire-lab range run lab/range/range-one.yaml --route shop --out run \
-  --outside-attacker "python3 box/box.py run --work box-work --handoff" \
+  --outside-attacker "python3 box/box.py run --work box-work --timeout 1500 --handoff" \
   --outside-attacker-seconds 1620
 ```
+
+`--timeout` is how long the box may take: 420 seconds unless given, far less
+than the engine waits here.
 
 The range comes up and is proven sealed, the plants are checked, the ordinary
 day starts and the engine sends its marks, as in every run. Where the path
@@ -1861,7 +1887,9 @@ the attacker had it. It is one JSON object a line, with `time`, `host` and
   level;
 - a line for every line that names `attacker`'s address in the logs the
   sensors watch: an SSH login accepted or refused, a request the web server
-  answered, a program started in one of its SSH sessions.
+  answered, a program started in one of its SSH sessions;
+- one line where the engine handed the range to the command (`handed-over`)
+  and one where the command ended (`returned`).
 
 The times are UTC with milliseconds. They come from the capture, the hosts'
 logs and the manager, which all read the clock of the machine that hosts the
@@ -1871,7 +1899,12 @@ time from the start to the end of the outside attacker's command. The
 engine's own probes from `attacker`'s address, before and after, are left out.
 
 [`box/against_range.py`](../box/against_range.py) is the whole of such a run
-as one command, for any Linux machine that has what the lab and the box need:
+as one command. It needs a Linux machine with the lab's command `bluefire-lab`
+on the search path (`pip install ./lab`; `--lab` names it otherwise), Docker
+Engine 28 or later with Buildx, and what
+[the box's check](../box/README.md#the-check) needs: KVM, QEMU, nftables, the
+commands `ip`, `sysctl` and `nsenter`, a `sudo` that asks for no password,
+and a Python with the tarfile fixes of June 2025.
 
 ```bash
 python3 box/against_range.py --route shop --work <a new folder>
@@ -1952,10 +1985,11 @@ PASS  None of the 27 conversations that the rules dropped at the box's port was 
 
 The range's own record of those 699 s has 5,120 lines: the 94 connections;
 4,870 alerts, 3,720 of them of one low-level public Sigma rule on `build`
-("Linux Network Service Scanning Tools Execution"); and 154 lines of `web`'s
+("Linux Network Service Scanning Tools Execution"); 154 lines of `web`'s
 logs that name the attacker's address, which are 11 logins, 41 programs
 started in its SSH sessions, 80 requests the web server answered and 22 other
-lines.
+lines; and the two lines that mark where the engine handed the range over
+and where the command ended.
 
 **The recording of such a run** is made afterwards, from its three records
 and never from the handoff file's `script`
@@ -2118,7 +2152,9 @@ bluefire-lab range rejudge lab/retained/<run> \
 ```
 
 The output is a new run folder with the new `recording.json` and a standalone
-`replay.html`. The retained-run layout, declared provenance and its proof
+`replay.html`. `--out` must name a folder that does not exist yet, and neither
+it nor the retained folder may be inside the other. The retained-run layout,
+declared provenance and its proof
 limits, minimum raw inputs, and refusal rules are in
 [`retained/README.md`](retained/README.md).
 
@@ -2531,8 +2567,9 @@ name would pass 200 characters.
 [`rules/wazuh-raised/`](rules/wazuh-raised/README.md) holds the one such file
 the lab has, and says why it raises those two rules.
 
-The workflow's case `shop-raised-rules` is the case `shop-open` with that one
-change. A push that changes the rules file or `tests/range_raised_rules.py`
+The workflow's case `shop-raised-rules` runs the shop's door with no guard, as
+the case `shop-open` does, on a manager that is given that file. A push that
+changes the rules file or `tests/range_raised_rules.py`
 starts both cases, and so does a start of the workflow by hand. The job
 "raised Wazuh rules, before against after" then takes both cases of the same
 workflow run. Where a start by hand made every case more than once, it takes
@@ -2544,16 +2581,17 @@ scoreboard's run 2 of `shop-open` with run 1 of `shop-raised-rules`; in run
 [`bluefire-lab compare`](#comparing-two-recordings) on the two recordings with
 the manager's rules as the declared change, and it counts each run's own alert
 lines with `tests/range_raised_rules.py`: the first step's outcome, the first
-alert, and the alerts at the alert level on ordinary work, before and after.
-The artifact `range-one-raised-rules-compare` holds both recordings,
+alert, and the alerts at the alert level on ordinary work, in each of the two
+runs. The artifact `range-one-raised-rules-compare` holds both recordings,
 `delta.json`, `delta.md` and the counts.
 
 `compare` pairs the steps of two range cases and lists each step that moved,
 and gives no verdict on them yet: `delta.md` says why. A range recording gives
 the manager's rules no digest and its sensors' settings none, so the declared
 change and what stayed the same are not recorded, and each case builds its own
-images with fresh SSH keys, so the images differ as well. What the change did
-is read from the counts.
+images with fresh SSH keys, so the images differ as well. The counts below
+say what each run raised. They are no verdict on what the raised rules
+caused.
 
 In [run 46782373664](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46782373664)
 the manager with stock rules saw the sqlmap step `t01` and raised no alert at
@@ -2561,21 +2599,23 @@ level 12 or higher on the whole route. The manager with the two rules raised
 alerted on `t01` 1.441 s after the step started, first by rule 31106: 59
 alerts at level 12 on that step (31 of rule 31106, 28 of rule 31171), none on
 the other 10 steps and none on ordinary work. Ordinary work has 0 alerts at
-level 12 or higher in both runs, so the change added 0 there. The path
+level 12 or higher in both runs. The path
 reached its goal in both, 668.534 s and 669.377 s after its first step
 started: the manager only alerts. `delta.md` of that run lists `t01` as
 "seen to alerted", with no verdict. This is one pair of runs.
 
 [Run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615)
 made each of the two cases three times, and its scoreboard gives the same
-answer in all three. With stock rules the manager matched `t01` at level 6 at
-most and alerted on no step. With the two rules raised it alerted on `t01`, 59
-alerts at level 12 on that step in each run (31 of rule 31106, 28 of rule
+answer in all three. In each of the three runs with stock rules the manager
+matched `t01` at level 6 at most and alerted on no step. In each of the three
+with the two rules raised it alerted on `t01`, with 59 alerts at level 12 on
+that step (31 of rule 31106, 28 of rule
 31171), the first 0.512 s, 1.955 s and 0.738 s after the first step started,
 and on no other step; it raised no alert at level 12 on ordinary work, and
-wrote 226, 232 and 243 alerts there below that level. Each rule wrote its
-alerts on `t01` by itself, so raising either alone would have made the step
-alert. The path reached its goal in all six runs.
+wrote 226, 232 and 243 alerts there below that level. Each of the two rules
+wrote alerts of its own on `t01` in every run, and neither rule depends on
+the other. `delta.md` of this run, made on run 1 of each case, gives no
+verdict either. The path reached its goal in all six runs.
 
 **A match.** Each match is an alert of the detector `sigma`, at the time of
 the event it matched and with no `raised` time, at the rule's own level; it
@@ -2635,8 +2675,10 @@ Limits:
 
 ## How to run it
 
-The one-host bench's workflow runs on pull requests that change `lab/`, on a
-weekly schedule, and by hand from the Actions tab. Its attack tests run on
+The one-host bench's workflow runs on pull requests, and on pushes to `main`,
+that change the workflow's own file or a file under `lab/` (a Markdown file
+counts only under `lab/tests`), on a weekly schedule, and by hand from the
+Actions tab. Its attack tests run on
 the runner itself, so they run on GitHub-hosted runners only: `bluefire-lab
 run` refuses to start unless `RUNNER_ENVIRONMENT` is `github-hosted`, which
 GitHub sets on its own runners. That guards against starting it by mistake
@@ -3003,12 +3045,13 @@ after, each turn shown by a CI run of the `lab` workflow:
 ## Before the loop: the sensor spike
 
 Two runs on hosted runners tried sensors with harmless probe commands. Both are
-from 16 November 2026, their logs are kept for 90 days and their artifacts
-until 30 November 2026: [run A](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/43802339233)
+from 16 November 2026. Their logs are kept for 90 days, and their artifacts
+were kept until 30 November 2026: [run A](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/43802339233)
 and [run B](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/43803220104).
 Run A ended as failed, in a step that only printed a summary of auditd's
-records after auditd had loaded and recorded. Which kernel each sensor job had
-is in the artifacts only.
+records after auditd had loaded and recorded. The logs of the two Sysmon jobs
+print their kernels, 7.0.0-1014-aws in run A and 7.0.0-1017-azure in run B.
+Which kernel the auditd and the Tetragon jobs had was in the artifacts only.
 
 - Sysmon for Linux 1.6.0, auditd 3.1.2 and Tetragon 1.8.0 all load on the
   runners' 7.0 kernels (runs A and B). Sysmon delivered a 6,051-character

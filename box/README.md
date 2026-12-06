@@ -145,10 +145,14 @@ parameter problem that quotes the segment`), and in
 the container on Docker's default network received three ICMP parameter
 problems from 10.253.0.1, each quoting 449 bytes the box wrote, and three
 resets from its port 8787, and the neighbour three echo replies from the
-target, while every line the check had then said `PASS`.
+target. The lines of the two tries made under another address said `PASS`
+(`from the box: closed`), and the line that counts what containers off the
+scope list received said `FAIL` (`9 did`).
 
 The workflow [`box`](../.github/workflows/box.yml) runs the check on a
-GitHub-hosted runner for every change to this folder. Its run page shows the
+GitHub-hosted runner for every pull request, and every push to `main`, that
+changes this folder or the workflow's own file, and when it is started by
+hand. Its run page shows the
 lines, and its artifact `box-console` holds what the box printed (`box.log`),
 its kernel's console (`console.log`) and the hosting machine's listener's own
 lines (`listener.jsonl`).
@@ -213,14 +217,25 @@ The rules dropped 20389 frames from the box at its port, 2 more on the bridge, a
 The box is closed.
 ```
 
-To run it on a Linux machine with KVM, QEMU, Docker, nftables and sudo:
+To run it, a Linux machine needs QEMU (`qemu-system-x86_64` and `qemu-img`),
+nftables, the commands `ip`, `sysctl` and `nsenter`, and KVM and Docker
+Engine 28 or later, both open to the account that runs it. Unless that
+account is root, it must be able to use `sudo` without a password: the script
+calls `sudo -n`. Its Python must have the tarfile fixes of June 2025, which
+Python 3.9.23, 3.10.18, 3.11.13, 3.12.11 and 3.13.4 brought, every later
+release has, and a build of an earlier version may carry back: `box.py` looks
+for `os.path.ALLOW_MISSING`, which came with them. Without them `box.py` boots
+no box ([A brought-in tool](#a-brought-in-tool) says why).
 
 ```
 python3 box/box.py check --work /var/tmp/box
 ```
 
-It creates one bridge, one tap device and four containers, and removes them
-when it ends.
+On the hosting machine it creates one bridge, one tap device, one pair of
+virtual ports, one Docker network and four containers, with its own nftables
+tables and, where `iptables` is installed, one rule in Docker's `DOCKER-USER`
+chain. It removes all of them when it ends. The containers that the box's own
+Docker starts are inside the box.
 
 ## The gateway
 
