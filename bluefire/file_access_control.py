@@ -76,7 +76,10 @@ class FileAccessControl:
         try:
             enrollment = self._enrollment()
             document = enrollment["document"]
-        except (FileAccessContractError, OSError, ProductStoreError):
+        # The reader's check of the session raises a plain ValueError where the session is not
+        # the isolated lab session, for example the app's own container under the lab account's
+        # UID. The contract error is a ValueError too: either way no setup is available here.
+        except (ValueError, OSError, ProductStoreError):
             return {
                 "schema_version": "bluefire.file-access-status.v1",
                 "available": False,
