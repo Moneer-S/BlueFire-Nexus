@@ -960,8 +960,9 @@ def test_a_request_sent_again_does_not_answer_a_reply_that_the_box_did_not_take(
 
 def test_a_history_that_lost_its_oldest_messages_answers_its_newest_call_and_no_older_one() -> None:
     # A server that gives every call the same id, and a box that keeps only the end of its conversation.
-    # Its third history begins with the second call's result, without the call: that call has its result
-    # already, and the history's one call is the newest reply's.
+    # The box did not take one reply and sent its request again. Its last history begins with the second
+    # call's result, without the call: that result came back before, and the history's one call is the
+    # newest reply's. The reply that the box did not take gets nothing.
     first, second, third = call("call_0", "id"), call("call_0", "uname -a"), call("call_0", "ls /")
     whole = [
         {"role": "assistant", "content": "One.", "tool_calls": [first]},
@@ -977,13 +978,21 @@ def test_a_history_that_lost_its_oldest_messages_answers_its_newest_call_and_no_
             {"time": stamp(T0 + 1), "event": "request", "number": 3, "request": {"messages": whole[:2]}},
             reply(3, T0 + 1.1, "Two.", [second]),
             {"time": stamp(T0 + 2), "event": "request", "number": 4, "request": {"messages": whole[:4]}},
-            reply(4, T0 + 2.1, "Three.", [third]),
-            {"time": stamp(T0 + 3), "event": "request", "number": 5, "request": {"messages": whole[3:]}},
+            reply(4, T0 + 2.1, "Not taken.", [call("call_0", "cat /etc/hostname")]),
+            {"time": stamp(T0 + 2.5), "event": "request", "number": 5, "request": {"messages": whole[:4]}},
+            reply(5, T0 + 2.6, "Three.", [third]),
+            {"time": stamp(T0 + 3), "event": "request", "number": 6, "request": {"messages": whole[3:]}},
         ]
     )
 
-    assert [action["got"]["call_0"] for action in found] == ["uid=0", "Linux", "bin"]
-    assert [action["ended"].timestamp() for action in found] == pytest.approx(
+    assert [action["got"] for action in found] == [
+        {"call_0": "uid=0"},
+        {"call_0": "Linux"},
+        {},
+        {"call_0": "bin"},
+    ]
+    assert found[2]["ended"] is None
+    assert [found[place]["ended"].timestamp() for place in (0, 1, 3)] == pytest.approx(
         [T0 + 1, T0 + 2, T0 + 3], abs=0.001
     )
 
