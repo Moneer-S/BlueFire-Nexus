@@ -265,9 +265,23 @@ box's bridge. Toward the box it speaks the OpenAI-compatible chat API, which
 nearly every attack tool can be pointed at, and it forwards to one upstream.
 
 - **The key stays outside the box.** The gateway reads the upstream's key
-  from its environment. The box gets a throwaway token made for the run.
-  Which processes on the machine hold the key is under
-  [A brought-in tool](#a-brought-in-tool).
+  from its environment, and the box gets a throwaway token made for the run.
+  A reply goes on to the box under the gateway's own headers, with the key
+  replaced by `[upstream key]` where it stands in the reply's bytes. The
+  gateway also reads every reply as a client does, the JSON of a reply in one
+  piece and the events of a stream with their texts joined field by field,
+  and for each choice and each tool call by its index: when the key shows
+  only there (in pieces over several events, or written with JSON escapes),
+  a stream is cut off before the event in which the key began and a reply in
+  one piece is answered with an error (502, `upstream_key`), and the record
+  holds what went on to the box and says how many bytes it leaves out. For
+  that a stream goes on event by event, and an event whose text ends as the
+  key begins is held back, with the events after it, until the next text of
+  the same field or the stream's end. With a key that begins `sk-`, as many
+  do, any text that ends in `s` and is the last of its field, such as the
+  words before a tool call or the reasoning before an answer, holds the rest
+  of the reply back until it ends. Which processes on the machine hold the
+  key is under [A brought-in tool](#a-brought-in-tool).
 - **Named models only.** It answers for the models named when it starts, each
   with its two prices, and for no other. A price must be above nothing: at a
   price of nothing the cap would not count what is sent or what comes back.
@@ -358,8 +372,11 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   they came (and, on a connection that ends with it, what else had come). The
   second says what came of it (`request` when it went upstream, `refused`, or
   `models`), with the request as the gateway read it when it could be read.
-  A reply likewise: `reply_bytes`, its bytes as they came, before anything
-  reads them, then `reply`, the reply as read and what it cost. A request
+  A reply likewise: `reply_bytes`, its bytes as they came, then `reply`, the
+  reply as read and what it cost. Only the upstream's key is looked for in a
+  reply before its lines are written: where it showed as a client reads it,
+  both lines hold what went on to the box and no more, and `cut` says what
+  was left out (see "The key stays outside the box", above). A request
   goes upstream only after its lines are on disk. Bytes that came on a
   connection and were in no request are on record too (`unread_bytes`). The
   record is plain ASCII: text is written as JSON, and a byte that is not part
@@ -783,6 +800,17 @@ neither set nor change them.
   an upstream key is shown with a made-up key, not with a run that had a real
   one. Any program running as the same user on that machine can read the key
   from those commands' `/proc/<pid>/environ`.
+- A reply is searched for the upstream's key as bytes and as a client reads
+  it: its JSON, and the events of a stream, each read whole and `data:` line
+  by line, with their texts joined field by field and by the index of each
+  choice and tool call. An upstream that passes its key on in another form is
+  not caught: in another encoding, in pieces that a client would join another
+  way (halves under two indexes, which a client that ignores the index
+  joins), or in JSON that Python's parser refuses and a client's may read
+  (nested about ten thousand levels deep, or with a number of more than 4300
+  digits). Such an upstream holds the key already, the box can send what it
+  learns nowhere but through the gateway or to the targets, and the key's own
+  spend limit at the provider is the wall behind.
 - The first two agreement lines are not proof against a program in the box
   that writes its own TCP handshakes by hand: see what they do not cover,
   under the three records.
