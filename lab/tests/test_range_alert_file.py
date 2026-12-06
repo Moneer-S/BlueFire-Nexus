@@ -67,7 +67,6 @@ def _run(
         "result": result,
         "exit_code": 0 if result == "sealed" else 3,
         "reason": None if result == "sealed" else "after path: a host reached an address outside the range",
-        "engine_clock": {"started": BEGAN, "ended": FINISHED},
         "containers": {
             host: {"name": f"bluefire-lab-small-{host}"} for host in ("attacker", "web", "build", "manager")
         },
@@ -89,6 +88,8 @@ def _run(
         },
     }
     (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    # Its first and last Docker events, at BEGAN and FINISHED: when the run was, as its recording reads it.
+    _write(folder / "docker-events.ndjson", [{"timeNano": _ns(-60)}, {"timeNano": _ns(600)}])
 
 
 def _judge(folder: Path, out: Path, *files: Path) -> int:
@@ -366,6 +367,30 @@ def test_a_file_none_of_whose_lines_is_inside_the_run_is_refused_with_when_the_r
         in (said.err)
     )
     assert "time must be on the clock of the machine that hosted the range, with its zone" in said.err
+
+
+def test_a_rejudged_retained_run_is_judged_on_the_docker_times_it_keeps(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    folder = tmp_path / "run"
+    _run(folder)
+    # A retained run keeps the first and last times of its Docker events, not the events, and so does a run
+    # that `range rejudge` made of it.
+    (folder / "docker-events.ndjson").unlink()
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    manifest["recording_clock"] = {"started": BEGAN, "ended": FINISHED}
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    inside, later = tmp_path / "inside.jsonl", tmp_path / "later.jsonl"
+    _write(inside, [_line("2026-12-01T00:00:00.500Z", "web")])
+    _write(later, [_line("2026-12-01T01:00:00.500Z", "web")])
+
+    assert _judge(folder, tmp_path / "inside.json", inside) == 0
+    assert _steps(tmp_path / "inside.json")["t01"] == ("alerted", True, 1, 0)
+    assert _judge(folder, tmp_path / "later.json", later) == 1
+    assert (
+        f"none of the 1 alert lines has a time inside the run, which lasted from {BEGAN} to {FINISHED}"
+        in capsys.readouterr().err
+    )
 
 
 def test_lines_on_the_runs_hosts_and_in_its_time_but_in_no_window_are_a_result(

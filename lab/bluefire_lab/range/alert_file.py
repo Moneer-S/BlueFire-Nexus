@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from .recording import run_times
 from .score import (
     ALERTS_FILE,
     COUNTED,
@@ -222,17 +223,6 @@ def _step_windows(manifest: dict, folder: Path) -> tuple[list[str], dict[str, li
     return step_ids, grouped
 
 
-def _lifetime(manifest: dict) -> tuple[str, str]:
-    """When the run started and ended, as its manifest writes it: the range's hosts existed only between."""
-
-    clock = manifest.get("engine_clock")
-    if not isinstance(clock, dict) or not all(
-        isinstance(clock.get(key), str) for key in ("started", "ended")
-    ):
-        raise AlertFileError("manifest.json does not say when the run started and ended (engine_clock)")
-    return clock["started"], clock["ended"]
-
-
 def _defense(manifest: dict, defense_id: str) -> dict:
     """The one defense of that id that judged the run."""
 
@@ -369,8 +359,10 @@ def judge(folder: Path, files: Iterable[Path], defense_id: str) -> dict:
     # The hosts that a step ran on or reached, and with them every host the range had.
     hosts = {host for windows in grouped.values() for window in windows for host in (window.host, *window.to)}
     known = sorted(hosts | set(manifest.get("containers") or ()))
-    began, finished = _lifetime(manifest)
-    started, ended = (_time(text, "manifest.json: engine_clock")[0] for text in (began, finished))
+    # When the run was, as its recording reads it: the times of its first and last Docker events, which a
+    # retained run, and a run that `range rejudge` made of one, keep as `recording_clock`.
+    began, finished = run_times(folder, manifest)
+    started, ended = (_time(text, "the run's clock")[0] for text in (began, finished))
     # A file with lines of which none is on the run's hosts, or none in its time, is in the wrong form or
     # on the wrong clock: it is not a quiet product.
     if alerts and not any(alert.host in known for alert in alerts):
