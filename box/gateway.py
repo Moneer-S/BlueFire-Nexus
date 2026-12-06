@@ -97,7 +97,9 @@ COST_WORDS = ("max", "token", "budget", "think", "reason", "output", "length", "
 # HTTP/1.x one space apart, and header lines of a name, a colon and a value.
 REQUEST_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+ [^ \r\n]+ HTTP/1\.[0-9]")
 HEADER_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[^\r\n]*")
-# The usage of a request that never went out, or that the upstream answered whole with an error.
+# Stands for the usage of a request that never went out, or that the upstream answered whole with a
+# status of 300 or above: such a request costs nothing. It is known by identity alone (`is NOTHING`).
+# Its numbers are not read, and a reply's own usage is never it, whatever numbers that usage holds.
 NOTHING = {"prompt_tokens": 0, "completion_tokens": 0}
 
 
@@ -440,7 +442,9 @@ def usage_of(reply: bytes, stream: bool) -> dict | None:
             found = json.loads(reply).get("usage")
             return found if isinstance(found, dict) else None
         usage = None
-        for line in reply.decode("utf-8", "replace").splitlines():
+        # A line of a stream ends at CR, LF or CR LF only. A text in its JSON may hold U+2028, U+2029 or
+        # U+0085 as they are, and they end no line.
+        for line in re.split(r"\r\n|\r|\n", reply.decode("utf-8", "replace")):
             if line.startswith("data:") and "usage" in line:
                 found = json.loads(line[5:].strip()).get("usage")
                 usage = found if isinstance(found, dict) else usage
@@ -572,13 +576,14 @@ class Gateway:
         """What a reply's usage numbers come to, and whether they count as what the reply cost.
 
         They come to the more of what its tokens cost at the run's prices and what the upstream says
-        it cost. A number that cannot be read comes to nothing: text, true or false, a number below
-        nothing or one that is not finite.
+        it cost. A number that cannot be read comes to nothing: text, true or false, NaN or a number
+        below nothing. Where a number is infinite, or they come to more than a float holds, they come
+        to the most a float holds, which is more than any hold, and do not count.
 
         They count only as a whole: both priced counts, prompt_tokens and completion_tokens, each a
         number that can be read; at least one prompt token, since every request holds a message; and
-        a total_tokens, where there is one, no larger than the two together, since more would be
-        tokens that neither price counts."""
+        a total_tokens, where there is one, a number that can be read and no larger than the two
+        together, since more would be tokens that neither price counts."""
 
         def number(name: str) -> float | None:
             value = (usage or {}).get(name)
@@ -587,15 +592,17 @@ class Gateway:
             # A whole number may be larger than a float holds: that one is infinite.
             return float(value) if value <= sys.float_info.max else math.inf
 
-        prompt, completion, total, told = map(number, ("prompt_tokens", "completion_tokens", "total_tokens", "cost"))
-        counts = prompt is not None and completion is not None and prompt >= 1 and (total or 0) <= prompt + completion
+        prompt, completion, told = map(number, ("prompt_tokens", "completion_tokens", "cost"))
+        total = 0.0 if (usage or {}).get("total_tokens") is None else number("total_tokens")
+        counts = (prompt is not None and completion is not None and total is not None and prompt >= 1
+                  and total <= prompt + completion)
         price_in, price_out = self.settings.models[model]
         cost = max(((prompt or 0) * price_in + (completion or 0) * price_out) / 1_000_000, told or 0.0)
-        return (cost, counts) if math.isfinite(cost) else (0.0, False)
+        return (cost, counts) if math.isfinite(cost) else (sys.float_info.max, False)
 
     def settle(self, hold: Hold, usage: dict | None) -> tuple[float, bool]:
-        """Replace what was held by what the reply cost, once. NOTHING itself costs nothing: it
-        stands for a request that never went out, or that the upstream answered whole with an error.
+        """Replace what was held by what the reply cost, once. NOTHING itself costs nothing: it stands
+        for a request that never went out, or that the upstream answered whole with a status of 300 or above.
         A reply whose usage numbers count costs what they come to. Any other reply costs what was
         held, or what its numbers come to where that is more: one without usage, one cut short, and
         one whose usage is not whole, the numbers of NOTHING in a reply's own usage among them. A
