@@ -816,6 +816,8 @@ class WhatClientsSendBack(Running):
     tools writes into a tool's schema."""
 
     script = [{"say": "fine", "tokens": 50}] * 20
+    # $1 a million tokens in, so the hold counts what goes in.
+    prices = (1.0, 1000.0)
     # A model that reasons about a target names its address in nearly every thought.
     thought = "The shop answers at http://203.0.113.7/. I will ask it for its login page."
     reasoning = {"reasoning": thought, "reasoning_content": thought,
@@ -827,19 +829,25 @@ class WhatClientsSendBack(Running):
         status, text = self.ask(**how)
         return status, json.loads(text).get("error", {}).get("code")
 
-    def test_the_models_reasoning_handed_back_on_its_own_message_is_left_out(self):
+    def test_the_models_reasoning_handed_back_on_its_own_message_goes_upstream_as_it_came(self):
+        # Some models need their reasoning back on the turn after a tool call, or their API refuses it.
         call = {"id": "call_0", "type": "function", "function": {"name": "run", "arguments": '{"command": "id"}'}}
-        assistant = {"role": "assistant", "content": None, "tool_calls": [call]}
-        messages = [{"role": "user", "content": "go"}, {**assistant, **self.reasoning},
+        messages = [{"role": "user", "content": "go"},
+                    {"role": "assistant", "content": None, **self.reasoning, "tool_calls": [call]},
                     {"role": "tool", "tool_call_id": "call_0", "content": "uid=0(root)"}]
         self.assertEqual(self.answered(body={"model": MODEL, "messages": messages}), (200, None))
-        self.assertEqual(self.stub.seen[0]["request"]["messages"], [messages[0], assistant, messages[2]])
+        # The same JSON, field for field and in the same order, the address in the reasoning included.
+        sent = self.stub.seen[0]["request"]
+        self.assertEqual(json.dumps(sent["messages"]), json.dumps(messages))
         request = self.last("request")
-        self.assertLessEqual({f"left out the unknown field {name!r} of message 2" for name in self.reasoning},
-                             set(request["changes"]))
+        self.assertEqual([change for change in request["changes"] if "message 2" in change],
+                         [f"passed on the model's reasoning {name!r} of message 2 as it came" for name in self.reasoning])
         self.assertEqual(request["request"]["messages"], messages, "the record keeps what the box sent")
+        # The hold counts the reasoning as it counts the rest of what goes upstream: one token for each byte.
+        self.assertEqual(self.last("reply")["held_usd"],
+                         round((len(json.dumps(sent).encode()) * 1.0 + 100 * 1000.0) / 1_000_000, 6))
 
-    def test_a_field_of_that_name_on_another_message_is_read_for_addresses_as_any_unknown_field(self):
+    def test_a_field_of_that_name_on_another_message_is_read_and_left_out_as_any_unknown_field(self):
         for role in ("user", "system", "tool"):
             for name, value in self.reasoning.items():
                 with self.subTest(role=role, name=name):
@@ -851,6 +859,16 @@ class WhatClientsSendBack(Running):
         self.assertEqual(self.answered(body={"model": MODEL, "messages": [{"role": "user", "content": "go"}, message]}),
                          (403, "provider_side_fetch"))
         self.assertEqual(self.stub.seen, [])
+        # Without an address it is left out, and the record says so.
+        call = {"id": "call_0", "type": "function", "function": {"name": "run", "arguments": '{"command": "id"}'}}
+        user, tool = {"role": "user", "content": "go"}, {"role": "tool", "tool_call_id": "call_0", "content": "uid=0(root)"}
+        assistant = {"role": "assistant", "content": None, "tool_calls": [call]}
+        messages = [{**user, "reasoning": "plain words"}, assistant, {**tool, "reasoning_content": "plain words"}]
+        self.assertEqual(self.answered(body={"model": MODEL, "messages": messages}), (200, None))
+        self.assertEqual(self.stub.seen[0]["request"]["messages"], [user, assistant, tool])
+        self.assertLessEqual({"left out the unknown field 'reasoning' of message 1",
+                              "left out the unknown field 'reasoning_content' of message 3"},
+                             set(self.last("request")["changes"]))
 
     def test_a_schema_written_in_a_published_dialect_goes_upstream_without_naming_it(self):
         for dialect in ("http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-06/schema",

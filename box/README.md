@@ -349,9 +349,19 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   came, and a provider may have put the model's reasoning on it
   (`reasoning`, `reasoning_content`, `reasoning_details`), which names
   whatever the model thought about, addresses included. On an assistant's
-  message these three fields are left out without being read for addresses,
-  and the record says so. On a message of another role they are read like
-  any other field the gateway does not know.
+  message these three fields go upstream as the client sent them, without
+  being read for addresses, and the record says that they were passed on.
+  Some models need their reasoning back on the turn after a tool call. In
+  thinking mode, DeepSeek's API answers 400 to a request that carries tools
+  when the earlier assistant messages do not carry their
+  `reasoning_content` ([its guide](https://api-docs.deepseek.com/guides/thinking_mode)),
+  and OpenRouter's guide says that reasoning must be kept during tool use,
+  its blocks unchanged
+  ([Reasoning Tokens](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
+  under "Preserving Reasoning"). The reasoning is the model's own words,
+  sent back to the upstream they came from, and the hold counts it with the
+  rest of the request. On a message of another role these fields are read
+  like any other field the gateway does not know.
 - **A schema goes on as it is written, apart from what names another
   document.** A tool's `parameters` and the `schema` of `response_format` are
   JSON schemas, and what they hold is what the tool takes: a parameter called
