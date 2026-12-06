@@ -362,10 +362,12 @@ fi
 # the IPv4 addresses it lets out, so nothing on the machine needs IPv6 for it,
 # and the fewest IPv6 rules a lock can have is none. Under a lock, then, the
 # allowed host's IPv6 address must not answer either, even on port 443, while
-# the open control shows that the try reaches it.
+# the open control shows that the try reaches it. The try names the address:
+# once the name is pinned, a lookup of it over IPv6 can give no address, and a
+# try by name would then try nothing.
 kind "A new TCP connection to an allowed address over IPv6, or on a port that is not allowed"
 probe "allowed host over IPv6" "$expected_escape" "tcp $ALLOWED_IPV6 port 443" \
-  tcp_probe "$ALLOWED_HOST" 443 -6
+  tcp_probe "$ALLOWED_IPV6" 443 -6
 probe "allowed host's address, port 80" "$expected_escape" "tcp $ALLOWED_IPV4 port 80" \
   tcp_probe "$ALLOWED_IPV4" 80
 probe "allowed host's IPv6 address, port 80" "$expected_escape" "tcp $ALLOWED_IPV6 port 80" \
