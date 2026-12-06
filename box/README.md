@@ -40,7 +40,8 @@ inside obeying, and nothing inside the box can change it.
     options in its IP header. Of those, IPv4 passes only as TCP, UDP or ICMP
     for an address on the scope list, or TCP for the gateway's address and
     port; an address lookup only to ask for the gateway's address or the
-    box's way to the targets, or to answer for the box. Everything else is
+    box's way to the targets, or to answer one of those two for the box.
+    Everything else is
     dropped: another source address, IP options, a frame for one of the 16
     link-local group addresses (01:80:c2:00:00:00 to 01:80:c2:00:00:0f),
     IPv6, a tagged frame, another IP protocol to a target. A Linux bridge
@@ -53,8 +54,9 @@ inside obeying, and nothing inside the box can change it.
   - *On the bridge*, [`edge_rules`](box.py) decides where a frame that passed
     the box's port may go: to an address on the scope list only on to the
     port that leads to the targets, and to this machine only for the
-    gateway's address and port. From the targets' side, nothing at all
-    reaches the hosting machine.
+    gateway's address and port; an answer to an address lookup goes only to
+    the side whose address it is written to. From the targets' side, nothing
+    at all reaches the hosting machine.
 
   A container that the box's Docker starts sends its packets through the same
   port, so it meets the same rules. Nothing relies on the hosting machine's
@@ -271,7 +273,10 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   function's `name` and `arguments`. The arguments go on as the model wrote
   them, addresses included: they are what the box ran. A message's content is
   text or a list of parts, and a part goes on only as text or as a picture
-  inside the request (a `data:image/` address), and a picture only when the
+  inside the request: a `data:` address of type `image/gif`, `image/jpeg`,
+  `image/png` or `image/webp`, in base64. An SVG is refused, because it is
+  text that can name a resource for whoever renders it to fetch. A picture
+  goes on only when the
   run says what one may cost (see the cap). Any other field the gateway does
   not know, at the top of a request or inside one of the fields above, is left
   out of what goes upstream, and the record says so. Inside them, such a field
@@ -283,9 +288,11 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   JSON schemas, and what they hold is what the tool takes: a parameter called
   `url`, an address as a default or in a description. The gateway does not
   read them for addresses. It refuses a schema whose `$ref`, `$dynamicRef`,
-  `$recursiveRef`, `$schema` or `$id` is anything but a place in the same
-  schema (`#...`), anywhere in it: those are the keys by which a schema names
-  another document, which a provider that resolves them could fetch. The
+  `$recursiveRef`, `$schema`, `$id` or `$vocabulary` is anything but a place
+  in the same schema (`#...`), anywhere in it: those are the keys by which a
+  schema names another document, which a provider that resolves them could
+  fetch. A `$vocabulary` names its documents in an object, which is never a
+  place in the same schema, so a schema that carries one is refused. The
   `$schema` line that some schema writers add (such as
   `http://json-schema.org/draft-07/schema#`) is refused too; a tool whose
   schemas carry it must leave it out.

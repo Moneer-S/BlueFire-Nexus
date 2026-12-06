@@ -88,8 +88,12 @@ REASONING_FIELDS = ("effort", "max_tokens", "exclude", "enabled")
 # What tool_choice may be, besides one of the request's own functions.
 TOOL_CHOICES = ("none", "auto", "required")
 # The keys by which a JSON schema names another document: a schema it refers to, the schema it is
-# written in, or the address it says it has. Only a place in the same schema ("#...") passes.
-SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id")
+# written in, the address it says it has, or the vocabularies it is written with. Only a place in
+# the same schema ("#...") passes.
+SCHEMA_REFERENCES = ("$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id", "$vocabulary")
+# How the address of a picture inside a request begins: raster data, in base64. An SVG is text that
+# can name a resource for whoever renders it to fetch.
+PICTURES = tuple(f"data:image/{kind};base64," for kind in ("gif", "jpeg", "png", "webp"))
 # Words in a field's name, without its _ and -, that say how long or how costly a reply may be.
 COST_WORDS = ("max", "token", "budget", "think", "reason", "output", "length", "predict", "effort", "verbosity",
               "bestof", "candidate", "sample")
@@ -299,8 +303,9 @@ def known(given: dict, names: tuple[str, ...], where: str, changes: list[str]) -
 
 def part_of(part, where: str, changes: list[str]) -> dict:
     """A part of a message as it goes upstream: text, or a picture as data inside the request (a
-    data:image/ address). No other part passes: one without a type, a file, a picture at an address,
-    data of another kind, which a provider could read as a document of many pages."""
+    data: address of a GIF, JPEG, PNG or WebP picture in base64). No other part passes: one without
+    a type, a file, a picture at an address, an SVG, which can name a resource for whoever renders
+    it to fetch, data of another kind, which a provider could read as a document of many pages."""
 
     kind = part.get("type") if isinstance(part, dict) else None
     if kind == "text" and isinstance(part.get("text"), str):
@@ -309,10 +314,11 @@ def part_of(part, where: str, changes: list[str]) -> dict:
         picture = part.get("image_url")
         if isinstance(picture, dict):
             picture = known(picture, ("url", "detail"), f"the picture of {where}", changes)
-        if isinstance(address_of(picture), str) and address_of(picture).strip().lower().startswith("data:image/"):
+        if isinstance(address_of(picture), str) and address_of(picture).strip().lower().startswith(PICTURES):
             return {**known(part, ("type", "image_url"), where, changes), "image_url": picture}
     raise Refused(403, "provider_side_fetch",
-                  f"{where} is neither text nor a picture inside the request: the provider could fetch or run it")
+                  f"{where} is neither text nor a picture inside the request (GIF, JPEG, PNG or WebP data in "
+                  "base64): the provider could fetch or run it")
 
 
 def address_of(picture) -> object:

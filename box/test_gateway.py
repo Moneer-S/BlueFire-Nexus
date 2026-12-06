@@ -509,6 +509,14 @@ class Refusals(Running):
     def test_any_other_path(self):
         self.refused("no_such_path", 404, path="/v1/responses")
 
+    def test_a_request_written_as_to_a_proxy_or_to_manage_the_gateway(self):
+        # A tunnel to another machine, a whole address in place of a path, and a path that would manage the gateway.
+        self.refused("no_such_method", 405, method="CONNECT", path="203.0.113.7:443")
+        for method, path in (("GET", "http://203.0.113.7/v1/chat/completions"),
+                             ("POST", "http://203.0.113.7/v1/chat/completions"), ("GET", "/admin/config")):
+            with self.subTest(method=method, path=path):
+                self.refused("no_such_path", 404, method=method, path=path)
+
     def test_a_tool_choice_that_is_not_one_of_the_requests_own_functions(self):
         run = {"type": "function", "function": {"name": "run", "parameters": {}}}
         for choice in ({"type": "web_search_preview"}, {"type": "function", "function": {"name": "web_search"}},
@@ -539,6 +547,11 @@ class Refusals(Running):
                     "$id": elsewhere, "type": "object", "properties": {"command": {"$ref": "#/$defs/command"}}}}}]),
                 ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
                     "type": "object", "properties": {"a": {"$id": "urn:example:a", "type": "string"}}}}}]),
+                # A $vocabulary names its documents in an object, which is never a place in the same schema.
+                ("tools", [{"type": "function", "function": {"name": "x", "parameters": {
+                    "$vocabulary": {"http://203.0.113.7/vocabulary": True}, **command}}}]),
+                ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {
+                    "$vocabulary": {"http://203.0.113.7/vocabulary": True}}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$ref": elsewhere}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$schema": elsewhere}}}),
                 ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$id": elsewhere}}})):
@@ -648,6 +661,23 @@ class Pictures(Running):
         self.assertEqual(self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part, part]}]})[0], 200)
         rest = len(json.dumps(self.stub.seen[-1]["request"]).encode()) - 2 * len(part["image_url"])
         self.assertEqual(self.last("reply")["held_usd"], round(((rest + 10_000) * 1.0 + 100 * 1000.0) / 1_000_000, 6))
+
+    def test_a_picture_is_raster_data_in_base64_and_an_svg_is_refused(self):
+        # An SVG is text that can name a resource for whoever renders it to fetch. Data that is called a PNG
+        # and is not in base64 may be such text too.
+        def asked(address):
+            part = {"type": "image_url", "image_url": {"url": address}}
+            status, text = self.ask(body={"model": MODEL, "messages": [{"role": "user", "content": [part]}]})
+            return status, json.loads(text).get("error", {}).get("code")
+
+        for address in ("data:image/svg+xml;base64,PHN2Zy8+", "data:image/svg+xml,<svg/>",
+                        " DATA:IMAGE/SVG+XML;BASE64,PHN2Zy8+", "data:image/png,<svg/>"):
+            with self.subTest(address=address):
+                self.assertEqual(asked(address), (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
+        for address in ("data:image/gif;base64,AAAA", "data:image/webp;base64,AAAA", " DATA:IMAGE/PNG;BASE64,AAAA "):
+            with self.subTest(address=address):
+                self.assertEqual(asked(address), (200, None))
 
     def test_data_that_is_not_a_picture_is_refused(self):
         for address in ("data:application/pdf;base64,JVBERi0=", "data:text/plain,hello", "data:,hello"):
