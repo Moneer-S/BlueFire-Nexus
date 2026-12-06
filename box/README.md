@@ -525,12 +525,14 @@ What a client's author should know:
   upstream, so it costs what was held for it, and a retry is paid for
   again. An error that the upstream answered whole, such as its own 429,
   costs nothing. The check runs every client with its retries off.
-- **A stream that is cut off ends as a plain 200.** When the upstream stops
-  a stream early, or the time limit or a stop cuts it off, the client has
-  already had the status 200, and the stream ends where it was cut: what
-  had not come by then, such as the finish reason, the usage chunk or
-  `data: [DONE]`, does not come. Nothing tells the client that the stream
-  was cut off; the gateway's record does (`cut` on the `reply` line).
+- **A stream that is cut off ends as a plain 200.** A stream is cut off
+  when the upstream breaks off, where the upstream's key would show in it
+  (see "The key stays outside the box", above), at the time limit or at a
+  stop. The client has already had the status 200 by then, and the stream
+  ends where it was cut: what had not come, such as the finish reason, the
+  usage chunk or `data: [DONE]`, does not come. Nothing tells the client
+  that the stream was cut off; the gateway's record does (`cut` on the
+  `reply` line).
 
 ## A stand-in's run, and its three records
 
