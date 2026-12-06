@@ -1,4 +1,4 @@
-"""Plain alert-file parsing and step-window judging."""
+"""Plain alert-file parsing and step-window judging, and a run's own alerts written as plain files."""
 
 import json
 from datetime import datetime, timezone
@@ -10,6 +10,8 @@ from bluefire_lab import __main__ as cli
 from bluefire_lab.range import alert_file
 
 START = datetime(2026, 12, 1, tzinfo=timezone.utc)
+# The fixture's run, on its machine's clock: its steps are within it.
+BEGAN, FINISHED = "2026-11-30T23:59:00.000000Z", "2026-12-01T00:10:00.000000Z"
 
 
 def _ns(seconds: float) -> int:
@@ -36,42 +38,78 @@ def _write(path: Path, lines: list[dict]) -> None:
     path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
 
 
-def _run(folder: Path) -> None:
+# t01's window runs to 6 s and t02's from 5 s to 11 s, so they overlap; t03 never started.
+STEPS = [
+    {"id": "t01", "host": "attacker", "to": "web", "started_ns": _ns(0), "ended_ns": _ns(1)},
+    {"id": "t02", "host": "web", "started_ns": _ns(5), "ended_ns": _ns(6)},
+    {"id": "t03", "host": "web"},
+]
+# Steps that start and end inside a second: t02 starts in the second that t01's window ends in, and t03
+# is alone on its host.
+INSIDE_SECONDS = [
+    {"id": "t01", "host": "web", "started_ns": _ns(0.2), "ended_ns": _ns(1.3)},
+    {"id": "t02", "host": "web", "started_ns": _ns(6.6), "ended_ns": _ns(7.0)},
+    {"id": "t03", "host": "build", "started_ns": _ns(20.6), "ended_ns": _ns(21.0)},
+]
+
+
+def _run(
+    folder: Path,
+    steps: list[dict] = STEPS,
+    visibility: tuple[str, ...] = ("alert", "no telemetry", "not applicable"),
+    result: str = "sealed",
+) -> None:
     folder.mkdir()
     manifest = {
-        "path": {
-            "steps": [
-                {
-                    "id": "t01",
-                    "host": "attacker",
-                    "to": "web",
-                    "started_ns": _ns(0),
-                    "ended_ns": _ns(1),
-                },
-                {
-                    "id": "t02",
-                    "host": "web",
-                    "started_ns": _ns(5),
-                    "ended_ns": _ns(6),
-                },
-                {"id": "t03", "host": "web"},
-            ]
+        "case": "small",
+        "run_id": "20261201T000000Z-abc123",
+        "run_url": "https://github.com/example/lab/actions/runs/1",
+        "result": result,
+        "exit_code": 0 if result == "sealed" else 3,
+        "reason": None if result == "sealed" else "after path: a host reached an address outside the range",
+        "engine_clock": {"started": BEGAN, "ended": FINISHED},
+        "containers": {
+            host: {"name": f"bluefire-lab-small-{host}"} for host in ("attacker", "web", "build", "manager")
         },
+        "path": {"steps": steps},
         "score": {
+            "alert_level": 12,
             "defenses": [
                 {
                     "id": "chosen",
+                    "name": "The stock rules and a rule set",
                     "judged": True,
+                    "rules": ["wazuh", "sigma"],
                     "steps": [
-                        {"id": "t01", "visibility": "alert", "outcome": "stopped"},
-                        {"id": "t02", "visibility": "no telemetry", "outcome": "unseen"},
-                        {"id": "t03", "visibility": "not applicable", "outcome": "not run"},
+                        {"id": step["id"], "visibility": seen}
+                        for step, seen in zip(steps, visibility, strict=True)
                     ],
                 }
-            ]
+            ],
         },
     }
     (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _judge(folder: Path, out: Path, *files: Path) -> int:
+    return cli.main(
+        ["range", "alert-file", str(folder), *map(str, files), "--defense", "chosen", "--out", str(out)]
+    )
+
+
+def _steps(out: Path) -> dict[str, tuple]:
+    """What a report says of each step: the file's word, whether that is the native answer, and its lines."""
+
+    report = json.loads(out.read_text(encoding="utf-8"))
+    return {
+        step["step"]: (
+            step["alert_file"],
+            step["same"],
+            step["lines_placed_by_host_and_time"],
+            step["lines_ambiguous"],
+        )
+        for step in report["steps"]
+    }
 
 
 def test_reader_accepts_exact_five_string_fields_and_zoned_times(tmp_path: Path) -> None:
@@ -146,7 +184,8 @@ def test_cli_compares_each_step_by_exact_host_and_the_existing_window(
     _write(
         suricata,
         [
-            # t02's exact high boundary. Severity remains descriptive.
+            # t02's window ends at 11 s, and a second later for a time to the second. Severity remains
+            # descriptive.
             _line(
                 "2026-12-01T00:00:11Z",
                 "web",
@@ -154,6 +193,7 @@ def test_cli_compares_each_step_by_exact_host_and_the_existing_window(
                 severity="informational",
                 product="Suricata",
             ),
+            # With a fraction of a second, the window ends at 11 s.
             _line(
                 "2026-12-01T00:00:11.001Z",
                 "web",
@@ -172,43 +212,403 @@ def test_cli_compares_each_step_by_exact_host_and_the_existing_window(
     )
     out = tmp_path / "comparison.json"
 
-    code = cli.main(
-        [
-            "range",
-            "alert-file",
-            str(folder),
-            str(sigma),
-            str(suricata),
-            "--defense",
-            "chosen",
-            "--out",
-            str(out),
-        ]
-    )
+    code = _judge(folder, out, sigma, suricata)
 
     report = json.loads(out.read_text(encoding="utf-8"))
     assert code == 0
     assert report["products"] == ["Sigma", "Suricata"]
     assert report["alert_lines"] == 4
-    assert report["unmatched_alert_lines"] == 2
+    assert report["lines_placed_on_a_step"] == 1
+    assert report["lines_outside_every_window"] == 1
+    assert report["lines_on_no_step_host"] == 1
     assert report["ambiguous_alert_lines"] == [{"input": 1, "line": 1, "steps": ["t01", "t02"]}]
     assert [
         (
             step["step"],
             step["has_window"],
-            step["alert_file_alerted"],
+            step["alert_file"],
             step["native_alerted"],
             step["native_visibility"],
             step["same"],
-            step["matching_alerts"],
+            step["lines_placed_by_host_and_time"],
+            step["lines_ambiguous"],
         )
         for step in report["steps"]
     ] == [
-        ("t01", True, False, True, "alert", False, 0),
-        ("t02", True, True, False, "no telemetry", False, 1),
-        ("t03", False, False, False, "not applicable", None, 0),
+        # Its only matching line is ambiguous: the file says neither that it alerted nor that it did not.
+        ("t01", True, "undecided", True, "alert", None, 0, 1),
+        ("t02", True, "alerted", False, "no telemetry", False, 1, 1),
+        ("t03", False, "not alerted", False, "not applicable", None, 0, 0),
     ]
     said = capsys.readouterr().out
-    assert "2 different from native judging" in said
+    assert (
+        "4 alert lines for chosen: 1 placed on a step by host and time, 1 outside every step's window, "
+        "1 on a host no step has"
+    ) in said
+    assert "3 steps: 1 alerted, 1 not alerted, 1 undecided; 1 different from native judging" in said
     assert "ambiguous alert lines: 1; assigned to no overlapping step" in said
     assert alert_file.LIMITATION in said
+
+
+@pytest.mark.parametrize("time", ["2026-12-01T00:00:06Z", "2026-12-01T00:00:06.000000Z"])
+def test_a_time_to_the_second_near_a_boundary_is_ambiguous_and_leaves_its_steps_undecided(
+    tmp_path: Path, capsys: pytest.CaptureFixture, time: str
+) -> None:
+    folder = tmp_path / "run"
+    _run(folder, INSIDE_SECONDS, ("no telemetry", "alert", "no telemetry"))
+    # The second in which t02 started, at 6.6 s: t01's window ends in it, at 6.3 s. A line that t02
+    # caused, written to the second, reads 6 s.
+    alerts, out = tmp_path / "alerts.jsonl", tmp_path / "comparison.json"
+    _write(alerts, [_line(time, "web")])
+
+    code = _judge(folder, out, alerts)
+
+    assert code == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["ambiguous_alert_lines"] == [
+        {"input": 1, "line": 1, "steps": ["t01", "t02"]}
+    ]
+    assert _steps(out) == {
+        "t01": ("undecided", None, 0, 1),
+        "t02": ("undecided", None, 0, 1),
+        "t03": ("not alerted", True, 0, 0),
+    }
+    assert "3 steps: 0 alerted, 1 not alerted, 2 undecided; 0 different" in capsys.readouterr().out
+
+
+def test_a_time_to_the_second_is_anywhere_in_its_second_and_one_with_a_fraction_is_not(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "run"
+    _run(folder, INSIDE_SECONDS, ("no telemetry", "alert", "alert"))
+    # t03 started at 20.6 s, alone on its host.
+    whole, exact, out = tmp_path / "whole.jsonl", tmp_path / "exact.jsonl", tmp_path / "comparison.json"
+    _write(whole, [_line("2026-12-01T00:00:20Z", "build")])
+    _write(exact, [_line("2026-12-01T00:00:20.300Z", "build")])
+
+    assert _judge(folder, out, whole) == 0
+    assert _steps(out)["t03"] == ("alerted", True, 1, 0)
+    assert _judge(folder, out, exact) == 0
+    assert _steps(out)["t03"] == ("not alerted", False, 0, 0)
+    assert json.loads(out.read_text(encoding="utf-8"))["lines_outside_every_window"] == 1
+
+
+@pytest.mark.parametrize("host", ["WEB", "web.lab.example", "bluefire-lab-web", "172.18.0.4", "web "])
+def test_a_file_none_of_whose_lines_names_a_host_of_the_run_is_refused_with_those_hosts(
+    tmp_path: Path, capsys: pytest.CaptureFixture, host: str
+) -> None:
+    folder = tmp_path / "run"
+    _run(folder)
+    alerts, out = tmp_path / "alerts.jsonl", tmp_path / "comparison.json"
+    _write(alerts, [_line("2026-12-01T00:00:00.500Z", host), _line("2026-12-01T00:00:07.500Z", host)])
+
+    code = _judge(folder, out, alerts)
+
+    said = capsys.readouterr()
+    assert code == 1
+    assert not out.exists()
+    assert (
+        "none of the 2 alert lines names a host of the run (attacker, build, manager, web): host must be the "
+        "range's short host name"
+    ) in said.err
+    assert "different from native judging" not in said.out
+
+
+def test_lines_on_a_host_of_the_run_that_no_step_has_are_counted_and_are_a_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    folder = tmp_path / "run"
+    _run(folder)
+    # The range has a manager and a build host, and no step of this path ran on either or reached it.
+    alerts, out = tmp_path / "alerts.jsonl", tmp_path / "comparison.json"
+    _write(alerts, [_line("2026-12-01T00:00:00.500Z", "manager"), _line("2026-12-01T00:00:07.500Z", "build")])
+
+    code = _judge(folder, out, alerts)
+
+    assert code == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["lines_on_no_step_host"] == 2
+    assert {said for said, *_ in _steps(out).values()} == {"not alerted"}
+    assert "0 placed on a step by host and time, 0 outside every step's window, 2 on a host no step has" in (
+        capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize("hour", ["01", "23"])
+def test_a_file_none_of_whose_lines_is_inside_the_run_is_refused_with_when_the_run_was(
+    tmp_path: Path, capsys: pytest.CaptureFixture, hour: str
+) -> None:
+    folder = tmp_path / "run"
+    _run(folder)
+    # The run's alerts on a clock an hour ahead of the range machine's, or written an hour behind it.
+    day = "2026-12-01" if hour == "01" else "2026-11-30"
+    alerts, out = tmp_path / "alerts.jsonl", tmp_path / "comparison.json"
+    _write(alerts, [_line(f"{day}T{hour}:00:00.500Z", "web"), _line(f"{day}T{hour}:00:07.500Z", "web")])
+
+    code = _judge(folder, out, alerts)
+
+    said = capsys.readouterr()
+    assert code == 1
+    assert not out.exists()
+    assert (
+        f"none of the 2 alert lines has a time inside the run, which lasted from {BEGAN} to {FINISHED}"
+        in (said.err)
+    )
+    assert "time must be on the clock of the machine that hosted the range, with its zone" in said.err
+
+
+def test_lines_on_the_runs_hosts_and_in_its_time_but_in_no_window_are_a_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    folder = tmp_path / "run"
+    _run(folder)
+    alerts, out = tmp_path / "alerts.jsonl", tmp_path / "comparison.json"
+    _write(alerts, [_line("2026-12-01T00:00:30.500Z", "web"), _line("2026-12-01T00:05:00.500Z", "attacker")])
+
+    code = _judge(folder, out, alerts)
+
+    assert code == 0
+    assert _steps(out) == {
+        "t01": ("not alerted", False, 0, 0),
+        "t02": ("not alerted", True, 0, 0),
+        "t03": ("not alerted", None, 0, 0),
+    }
+    said = capsys.readouterr().out
+    assert (
+        "2 alert lines for chosen: 0 placed on a step by host and time, 2 outside every step's window" in said
+    )
+    assert "3 steps: 0 alerted, 3 not alerted, 0 undecided; 1 different from native judging" in said
+
+
+def test_a_file_with_no_lines_is_a_quiet_product_and_a_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    folder = tmp_path / "run"
+    _run(folder)
+    alerts, out = tmp_path / "alerts.jsonl", tmp_path / "comparison.json"
+    alerts.write_text("", encoding="utf-8")
+
+    code = _judge(folder, out, alerts)
+
+    assert code == 0
+    assert {said for said, *_ in _steps(out).values()} == {"not alerted"}
+    assert "0 alert lines for chosen: 0 placed on a step by host and time" in capsys.readouterr().out
+
+
+def test_a_run_that_did_not_end_sealed_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    folder = tmp_path / "run"
+    _run(folder, result="invalid")
+    alerts, out, plain = tmp_path / "alerts.jsonl", tmp_path / "comparison.json", tmp_path / "own.jsonl"
+    _write(alerts, [_line("2026-12-01T00:00:00.500Z", "web")])
+
+    judged = _judge(folder, out, alerts)
+    written = cli.main(["range", "alerts", str(folder), "--defense", "chosen", "--out", str(plain)])
+
+    said = capsys.readouterr()
+    assert (judged, written) == (1, 1)
+    assert not out.exists() and not plain.exists()
+    assert said.err.count("the run did not end sealed (result invalid, exit code 3, reason after path") == 2
+    assert "it is not a result, and none of it is judged" in said.err
+    assert said.out == ""
+
+
+def _alert(time: str, host: str, kind: str, level: object, rule: str, **labels: str) -> dict:
+    """One alert as a run's own files hold it, with the fields the plain form is made of."""
+
+    event = {"kind": "alert", "module": kind}
+    if kind == "wazuh":
+        # The manager's alert carries its rule's level as a number and its description as the rule's name.
+        return {
+            "@timestamp": time,
+            "host": {"name": host},
+            "event": {**event, "severity": level},
+            "rule": {"id": "5712", "description": rule},
+            "labels": labels,
+        }
+    return {
+        "@timestamp": time,
+        "host": {"name": host},
+        "event": event,
+        "rule": {"id": "a-rule", "name": rule},
+        "labels": {**labels, "level": level},
+    }
+
+
+def own_run(folder: Path) -> None:
+    """A run whose one defense has seven alerts of its own: four placed on a step it was tied to or not,
+    one of ordinary activity, one on the manager and one after the last step."""
+
+    _run(folder, visibility=("alert", "alert", "not applicable"))
+    manager = [
+        _alert(
+            "2026-12-01T00:00:00.500000Z",
+            "web",
+            "wazuh",
+            12,
+            "brute force",
+            origin="step",
+            step_id="t01",
+            tied_by="session",
+        ),
+        _alert("2026-12-01T00:00:02.500000Z", "web", "wazuh", 5, "cron job", origin="ordinary"),
+        _alert("2026-12-01T00:00:08.250000Z", "manager", "wazuh", 3, "agent started", origin="unattributed"),
+    ]
+    matches = [
+        _alert(
+            "2026-12-01T00:00:09.100000Z",
+            "web",
+            "sigma",
+            "high",
+            "Shell From Web Server",
+            origin="step",
+            step_id="t02",
+            tied_by="content",
+        ),
+        # In t02's window and tied to it by nothing more: that never counts for the step.
+        _alert(
+            "2026-12-01T00:00:09.200000Z",
+            "web",
+            "sigma",
+            "low",
+            "Curl Usage",
+            origin="step",
+            step_id="t02",
+            tied_by="window",
+        ),
+        # Tied on evidence to another step than the one its time is in.
+        _alert(
+            "2026-12-01T00:00:09.300000Z",
+            "web",
+            "sigma",
+            "medium",
+            "Later Line",
+            origin="step",
+            step_id="t01",
+            tied_by="account",
+        ),
+        _alert("2026-12-01T00:00:30.000000Z", "web", "sigma", "informational", "Idle", origin="ordinary"),
+    ]
+    _write(folder / "alerts.ecs.ndjson", manager)
+    _write(folder / "alerts.sigma.ecs.ndjson", matches)
+
+
+def test_a_runs_own_alerts_are_written_as_a_plain_file_with_nothing_added_or_left_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    folder, plain = tmp_path / "run", tmp_path / "every.jsonl"
+    own_run(folder)
+
+    code = cli.main(["range", "alerts", str(folder), "--defense", "chosen", "--out", str(plain)])
+
+    assert code == 0
+    assert [json.loads(line) for line in plain.read_text(encoding="utf-8").splitlines()] == [
+        _line("2026-12-01T00:00:00.500000Z", "web", "brute force", "12", "Wazuh"),
+        _line("2026-12-01T00:00:02.500000Z", "web", "cron job", "5", "Wazuh"),
+        _line("2026-12-01T00:00:08.250000Z", "manager", "agent started", "3", "Wazuh"),
+        _line("2026-12-01T00:00:09.100000Z", "web", "Shell From Web Server", "high", "Sigma"),
+        _line("2026-12-01T00:00:09.200000Z", "web", "Curl Usage", "low", "Sigma"),
+        _line("2026-12-01T00:00:09.300000Z", "web", "Later Line", "medium", "Sigma"),
+        _line("2026-12-01T00:00:30.000000Z", "web", "Idle", "informational", "Sigma"),
+    ]
+    assert len(alert_file.read([plain])) == 7
+    assert f"{plain}: every alert of chosen, 7 lines" in capsys.readouterr().out
+
+
+def test_counting_keeps_only_the_alerts_at_a_level_the_runs_judging_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    folder, plain = tmp_path / "run", tmp_path / "counting.jsonl"
+    own_run(folder)
+    # The range's alert level is in the manifest: an alert of the manager at 11 is below it, and one at
+    # 12 is not. A rule set's alert counts at high or critical.
+    below = _alert("2026-12-01T00:00:03.500000Z", "web", "wazuh", 11, "almost", origin="ordinary")
+    with (folder / "alerts.ecs.ndjson").open("a", encoding="utf-8") as alerts:
+        alerts.write(json.dumps(below) + "\n")
+
+    code = cli.main(
+        ["range", "alerts", str(folder), "--defense", "chosen", "--counting", "--out", str(plain)]
+    )
+
+    assert code == 0
+    assert [json.loads(line) for line in plain.read_text(encoding="utf-8").splitlines()] == [
+        _line("2026-12-01T00:00:00.500000Z", "web", "brute force", "12", "Wazuh"),
+        _line("2026-12-01T00:00:09.100000Z", "web", "Shell From Web Server", "high", "Sigma"),
+    ]
+    said = capsys.readouterr().out
+    assert f"{plain}: the alerts of chosen at a level that counts as an alert, 2 of 8 lines" in said
+
+
+def test_the_runs_own_file_is_judged_with_how_many_placed_lines_the_run_tied_to_that_step(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    folder, plain, out = tmp_path / "run", tmp_path / "every.jsonl", tmp_path / "comparison.json"
+    own_run(folder)
+    assert cli.main(["range", "alerts", str(folder), "--defense", "chosen", "--out", str(plain)]) == 0
+
+    code = _judge(folder, out, plain)
+
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert code == 0
+    counted = ("lines_placed_on_a_step", "lines_outside_every_window", "lines_on_no_step_host")
+    assert [report[name] for name in counted] == [5, 1, 1]
+    # Two lines are on t01 and three on t02 by host and time; the run tied one of each to that step.
+    assert [
+        (step["step"], step["lines_placed_by_host_and_time"], step["lines_placed_native_same_step"])
+        for step in report["steps"]
+    ] == [
+        ("t01", 2, 1),
+        ("t02", 3, 1),
+        ("t03", 0, 0),
+    ]
+    assert report["lines_placed_by_native_tie"] == {
+        "same step": 2,
+        "another step": 1,
+        "ordinary activity": 1,
+        "neither": 1,
+    }
+    assert (
+        "the run's own alerts: of the lines placed on a step, native judging tied 2 to that same step, "
+        "1 to another step, 1 to ordinary activity and 1 to neither"
+    ) in capsys.readouterr().out
+
+
+def test_a_file_that_is_not_the_runs_own_says_nothing_of_the_runs_ties(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    folder, plain, out = tmp_path / "run", tmp_path / "every.jsonl", tmp_path / "comparison.json"
+    own_run(folder)
+    assert cli.main(["range", "alerts", str(folder), "--defense", "chosen", "--out", str(plain)]) == 0
+    # The same alerts as another product would export them: one rule under another name.
+    lines = [json.loads(line) for line in plain.read_text(encoding="utf-8").splitlines()]
+    _write(plain, [{**lines[0], "rule": "sshd brute force"}, *lines[1:]])
+
+    code = _judge(folder, out, plain)
+
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert code == 0
+    assert report["lines_placed_on_a_step"] == 5
+    assert "lines_placed_by_native_tie" not in report
+    assert not any("lines_placed_native_same_step" in step for step in report["steps"])
+    assert "the run's own alerts" not in capsys.readouterr().out
+
+
+def test_the_converter_refuses_to_write_over_a_file_of_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    folder = tmp_path / "run"
+    own_run(folder)
+    before = (folder / "alerts.sigma.ecs.ndjson").read_text(encoding="utf-8")
+
+    code = cli.main(
+        [
+            "range",
+            "alerts",
+            str(folder),
+            "--defense",
+            "chosen",
+            "--out",
+            str(folder / "alerts.sigma.ecs.ndjson"),
+        ]
+    )
+
+    assert code == 1
+    assert (folder / "alerts.sigma.ecs.ndjson").read_text(encoding="utf-8") == before
+    assert "--out must not overwrite a file of the run" in capsys.readouterr().err

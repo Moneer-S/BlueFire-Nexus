@@ -1701,6 +1701,20 @@ def path_score(
     }
 
 
+def counts_as_alert(kind: str, level: object, alert_level: int | None = None) -> bool:
+    """Whether a rule's match at `level` counts as an alert, by the kind of its rules.
+
+    A Wazuh rule's level is a number, and counts from the range's alert level
+    up. A rule set's is a word, Sigma's own or the word of Suricata's priority,
+    and counts when it is high or critical. A run's own alerts written as a
+    plain file (`alert_file`) are picked by this same decision.
+    """
+
+    if kind == WAZUH_KIND:
+        return isinstance(level, int) and not isinstance(level, bool) and level >= alert_level
+    return level in sigma.ALERT_LEVELS
+
+
 def live_matches(alerts: list[dict], picked: list[tuple], places: list, alert_level: int) -> list[dict]:
     """The manager's alerts as the judging of a defense reads them: each a match of a rule that ran live,
     which counts from the moment it was raised, at the alert level or higher."""
@@ -1715,7 +1729,7 @@ def live_matches(alerts: list[dict], picked: list[tuple], places: list, alert_le
                 "rule": str(rule.get("id")),
                 "title": rule.get("description"),
                 "level": level,
-                "counts": isinstance(level, int) and not isinstance(level, bool) and level >= alert_level,
+                "counts": counts_as_alert(WAZUH_KIND, level, alert_level),
                 "moment": ecs.iso(raised_at(alert)),
                 "host": (alert.get("agent") or {}).get("name"),
                 "sensor": sensor_id(WAZUH_AGENT, str((alert.get("agent") or {}).get("name"))),
@@ -1830,7 +1844,7 @@ def after_the_run(
                 "rule": rule["id"],
                 "title": rule["title"],
                 "level": rule["level"],
-                "counts": rule["level"] in sigma.ALERT_LEVELS,
+                "counts": counts_as_alert(rule_set.kind, rule["level"]),
                 "author": rule["author"],
                 # The rules ran after the run: a match counts from the time of its event.
                 "moment": ecs.iso(_when(events[index])),
@@ -2089,7 +2103,7 @@ def after_suricata(
                     "level": level,
                     # Suricata's own number for the rule, of which `level` is the recording's word.
                     "priority": (alert.get("alert") or {}).get("severity"),
-                    "counts": level in sigma.ALERT_LEVELS,
+                    "counts": counts_as_alert(rule_set.kind, level),
                     "moment": document["@timestamp"],
                     "host": _observation_host(parent),
                     "sensor": _observation_sensor(parent),

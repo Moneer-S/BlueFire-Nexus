@@ -1,29 +1,72 @@
-"""Judge plain product alert files against a finished range run's step windows.
+"""A finished range run judged from plain files of alerts, and a run's own alerts written as such files.
 
-Every input line is one alert. Severity and product are opaque descriptions;
-this reader adds no product threshold or native attribution rule.
+A plain alert file is what any product can export: one JSON object a line with
+exactly `time`, `host`, `rule`, `severity` and `product`, each a string. `time`
+is an ISO 8601 time with its zone, on the clock of the machine that hosted the
+range, and `host` is the range's short host name, such as `web`. Severity and
+product are opaque descriptions; this reader adds no product threshold and no
+native attribution rule.
+
+    bluefire-lab range alert-file <run folder> <file>... --defense <id> --out <report>
+    bluefire-lab range alerts <run folder> --defense <id> [--counting] --out <file>
+
+The first places each line on a step by its host and time alone and lays the
+answer beside what the named defense of the run made of that step. A line
+placed so is on a host of the step inside the step's window, and nothing shows
+that it is about the step. A run that did not end sealed is refused, and so is
+a file none of whose lines names a host of the run or has a time inside the
+run: that is a file in another form or on another clock, not a quiet product.
+
+The second writes that defense's own alerts of the run in the plain form,
+every alert or only the alerts at a level that its judging counts, so that
+both ways of judging can be read on one run.
 """
 
 from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .score import GRACE, Stretch, stretches
+from .score import (
+    ALERTS_FILE,
+    COUNTED,
+    GRACE,
+    MATCHES_FILE,
+    ORDINARY,
+    WAZUH_KIND,
+    Stretch,
+    counts_as_alert,
+    stretches,
+)
+from .spec import WAZUH_RULES
 
 FIELDS = ("time", "host", "rule", "severity", "product")
 FIELD_SET = frozenset(FIELDS)
-LIMITATION = "Alert files alone cannot determine whether a step was seen or unseen."
+# What an alert file says of a step.
+ALERTED, NOT_ALERTED, UNDECIDED = "alerted", "not alerted", "undecided"
+# The product of each kind of rules, as a line of a run's own alerts names it.
+PRODUCTS = {WAZUH_KIND: "Wazuh", "sigma": "Sigma", "suricata": "Suricata"}
+# What the run's own judging tied a line to, beside the step that its host and time placed it on:
+# neither is the engine's own work, a cleanup, or nothing.
+TIES = ("same step", "another step", "ordinary activity", "neither")
+LIMITATION = (
+    "Alert files alone cannot determine whether a step was seen without an alert, or whether a line placed "
+    "on a step was about it."
+)
 METHOD = (
-    "Each input line is already an alert. A step is alerted when a supplied line has an exact host on "
-    f"that step (its host or a declared target) and a time in the existing step window, including its "
-    f"{GRACE}-second grace and any recorded cap. A line that matches distinct overlapping steps is "
-    "reported ambiguous and assigned to neither; no precedence is invented. Rule, severity, and product "
-    "add no thresholds or tie rules."
+    "Each input line is already an alert. A line is placed on a step when it has an exact host on that step "
+    "(its host or a declared target) and a time in the existing step window, including its "
+    f"{GRACE}-second grace and any recorded cap. A time written to the second, with no fraction or a zero "
+    "one, is anywhere in that second: its window starts at the start of the step's second and ends a second "
+    "later. A line that matches distinct overlapping steps is reported ambiguous and assigned to neither; no "
+    "precedence is invented. A step is alerted when a line is placed on it, undecided when its only matching "
+    "lines are ambiguous, and not alerted otherwise. A line placed on a step by host and time is not shown "
+    "to be about that step. Rule, severity, and product add no thresholds or tie rules."
 )
 
 
@@ -33,15 +76,30 @@ class AlertFileError(ValueError):
 
 @dataclass(frozen=True)
 class Alert:
-    """One validated line, with its zoned time reduced to an absolute second."""
+    """One validated line: its five fields as written, and where it is."""
 
-    when: float
+    time: str
     host: str
     rule: str
     severity: str
     product: str
+    # The zoned time as an absolute second, and whether it was written to the second.
+    when: float
+    whole: bool
     input: int
     line: int
+
+
+@dataclass(frozen=True)
+class Own:
+    """One alert of a run's own files in the plain form, with what the run's judging made of it."""
+
+    plain: dict[str, str]
+    # An alert at its level counts as an alert for the defense.
+    counts: bool
+    origin: str | None
+    # The step the run tied it to on evidence, never by time alone.
+    step: str | None
 
 
 def _object(where: str):
@@ -70,7 +128,9 @@ def _text(document: dict, field: str, where: str) -> str:
     return value
 
 
-def _time(text: str, where: str) -> float:
+def _time(text: str, where: str) -> tuple[float, bool]:
+    """A zoned time as an absolute second, and whether it has no fraction of a second or a zero one."""
+
     value = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
         found = datetime.fromisoformat(value)
@@ -78,7 +138,7 @@ def _time(text: str, where: str) -> float:
         raise AlertFileError(f"{where}: time must be an ISO 8601 time with a zone") from error
     if found.tzinfo is None or found.utcoffset() is None:
         raise AlertFileError(f"{where}: time must include a zone")
-    return found.timestamp()
+    return found.timestamp(), found.microsecond == 0
 
 
 def read(files: Iterable[Path]) -> list[Alert]:
@@ -113,16 +173,32 @@ def read(files: Iterable[Path]) -> list[Alert]:
                 time = _text(document, "time", where)
                 alerts.append(
                     Alert(
-                        _time(time, where),
+                        time,
                         _text(document, "host", where),
                         _text(document, "rule", where),
                         _text(document, "severity", where),
                         _text(document, "product", where),
+                        *_time(time, where),
                         input_number,
                         number,
                     )
                 )
     return alerts
+
+
+def _manifest(folder: Path) -> dict:
+    """The manifest of a finished run that is a result: one that ended sealed."""
+
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise AlertFileError("manifest.json must hold one JSON object")
+    if manifest.get("result") != "sealed":
+        raise AlertFileError(
+            f"the run did not end sealed (result {manifest.get('result')}, exit code "
+            f"{manifest.get('exit_code')}, reason {manifest.get('reason')}): it is not a result, and none of "
+            "it is judged"
+        )
+    return manifest
 
 
 def _step_windows(manifest: dict, folder: Path) -> tuple[list[str], dict[str, list[Stretch]]]:
@@ -145,7 +221,20 @@ def _step_windows(manifest: dict, folder: Path) -> tuple[list[str], dict[str, li
     return step_ids, grouped
 
 
-def _native(manifest: dict, defense_id: str, step_ids: Sequence[str]) -> dict[str, tuple[bool, str]]:
+def _lifetime(manifest: dict) -> tuple[str, str]:
+    """When the run started and ended, as its manifest writes it: the range's hosts existed only between."""
+
+    clock = manifest.get("engine_clock")
+    if not isinstance(clock, dict) or not all(
+        isinstance(clock.get(key), str) for key in ("started", "ended")
+    ):
+        raise AlertFileError("manifest.json does not say when the run started and ended (engine_clock)")
+    return clock["started"], clock["ended"]
+
+
+def _defense(manifest: dict, defense_id: str) -> dict:
+    """The one defense of that id that judged the run."""
+
     defenses = (manifest.get("score") or {}).get("defenses") or []
     found = [defense for defense in defenses if defense.get("id") == defense_id]
     if len(found) != 1:
@@ -156,10 +245,13 @@ def _native(manifest: dict, defense_id: str, step_ids: Sequence[str]) -> dict[st
             f'manifest.json has no one native defense "{defense_id}"'
             + (f" (available: {available})" if available else "")
         )
-    defense = found[0]
-    if defense.get("judged") is not True:
+    if found[0].get("judged") is not True:
         raise AlertFileError(f'native defense "{defense_id}" was not judged')
-    records = defense.get("steps") or []
+    return found[0]
+
+
+def _native(manifest: dict, defense_id: str, step_ids: Sequence[str]) -> dict[str, tuple[bool, str]]:
+    records = _defense(manifest, defense_id).get("steps") or []
     if not isinstance(records, list):
         raise AlertFileError(f'native defense "{defense_id}" has no step results')
     native: dict[str, tuple[bool, str]] = {}
@@ -180,62 +272,180 @@ def _native(manifest: dict, defense_id: str, step_ids: Sequence[str]) -> dict[st
     return native
 
 
+def _sources(folder: Path, defense: dict) -> list[Path]:
+    """The run's own alert files of a defense: the manager's alerts, and each of its rule sets' matches."""
+
+    return [
+        folder / (ALERTS_FILE if rules == WAZUH_RULES else MATCHES_FILE.format(rules))
+        for rules in defense.get("rules") or []
+    ]
+
+
+def own(folder: Path, manifest: dict, defense_id: str) -> list[Own]:
+    """Every alert of one defense of a run in the plain form, from the run's own files and in their order.
+
+    Nothing is added and nothing left out: an alert on the engine's own work or
+    on a host with no sensor of the defense is a line too, as in a product's
+    whole export. `counts` is the run's own judging's decision for the alert's
+    level (`score.counts_as_alert`), with the alert level the run was scored at.
+    """
+
+    alert_level = (manifest.get("score") or {}).get("alert_level")
+    if not isinstance(alert_level, int):
+        raise AlertFileError(
+            "manifest.json does not say at which level a Wazuh alert counts (score.alert_level)"
+        )
+    found = []
+    for path in _sources(folder, _defense(manifest, defense_id)):
+        with path.open(encoding="utf-8") as documents:
+            for number, text in enumerate(documents, 1):
+                if not text.strip():
+                    continue
+                document = json.loads(text)
+                labels, event, rule = (document.get(key) or {} for key in ("labels", "event", "rule"))
+                kind = event.get("module")
+                level = event.get("severity") if kind == WAZUH_KIND else labels.get("level")
+                plain = {
+                    "time": document.get("@timestamp"),
+                    "host": (document.get("host") or {}).get("name"),
+                    "rule": rule.get("name") or rule.get("description") or document.get("message"),
+                    "severity": None if level is None else str(level),
+                    "product": PRODUCTS.get(kind),
+                }
+                lacking = [
+                    name for name, value in plain.items() if not isinstance(value, str) or not value.strip()
+                ]
+                if lacking:
+                    raise AlertFileError(f"{path}:{number}: the alert has no {', '.join(lacking)}")
+                found.append(
+                    Own(
+                        plain,
+                        counts_as_alert(kind, level, alert_level),
+                        labels.get("origin"),
+                        labels.get("step_id") if labels.get("tied_by") in COUNTED else None,
+                    )
+                )
+    return found
+
+
+def _own(folder: Path, manifest: dict, defense_id: str, alerts: list[Alert]) -> list[Own] | None:
+    """The run's own alert of each line, when the lines are exactly a file that `write` makes of this run.
+
+    A file with no lines is nobody's: it has no line to look up.
+    """
+
+    if not alerts:
+        return None
+    try:
+        every = own(folder, manifest, defense_id)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    given = [{field: getattr(alert, field) for field in FIELDS} for alert in alerts]
+    for lines in (every, [line for line in every if line.counts]):
+        if given == [line.plain for line in lines]:
+            return lines
+    return None
+
+
+def _tie(line: Own, step: str) -> str:
+    """What the run's judging tied one of its own alerts to, as seen from the step the line was placed on."""
+
+    if line.step == step:
+        return "same step"
+    if line.step:
+        return "another step"
+    return "ordinary activity" if line.origin == ORDINARY else "neither"
+
+
 def judge(folder: Path, files: Iterable[Path], defense_id: str) -> dict:
     """Compare coarse alert-file presence with one already judged native defense."""
 
     folder = Path(folder)
-    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict):
-        raise AlertFileError("manifest.json must hold one JSON object")
+    manifest = _manifest(folder)
     alerts = read(files)
     step_ids, grouped = _step_windows(manifest, folder)
     native = _native(manifest, defense_id, step_ids)
+    # The hosts that a step ran on or reached, and with them every host the range had.
+    hosts = {host for windows in grouped.values() for window in windows for host in (window.host, *window.to)}
+    known = sorted(hosts | set(manifest.get("containers") or ()))
+    began, finished = _lifetime(manifest)
+    started, ended = (_time(text, "manifest.json: engine_clock")[0] for text in (began, finished))
+    # A file with lines of which none is on the run's hosts, or none in its time, is in the wrong form or
+    # on the wrong clock: it is not a quiet product.
+    if alerts and not any(alert.host in known for alert in alerts):
+        raise AlertFileError(
+            f"none of the {len(alerts)} alert lines names a host of the run ({', '.join(known)}): host must "
+            "be the range's short host name"
+        )
+    if alerts and not any(started <= alert.when <= ended for alert in alerts):
+        raise AlertFileError(
+            f"none of the {len(alerts)} alert lines has a time inside the run, which lasted from {began} to "
+            f"{finished}: time must be on the clock of the machine that hosted the range, with its zone"
+        )
 
-    matches: dict[str, list[Alert]] = {step: [] for step in step_ids}
-    unmatched = 0
+    placed: dict[str, list[int]] = {step: [] for step in step_ids}
+    doubtful: Counter[str] = Counter()
     ambiguous = []
-    for alert in alerts:
+    outside = unknown = 0
+    for index, alert in enumerate(alerts):
+        if alert.host not in hosts:
+            unknown += 1
+            continue
         candidates = [
             step
             for step in step_ids
             if any(
-                window.on(alert.host) and window.holds(alert.when, False) for window in grouped.get(step, ())
+                window.on(alert.host) and window.holds(alert.when, alert.whole)
+                for window in grouped.get(step, ())
             )
         ]
         if len(candidates) == 1:
-            matches[candidates[0]].append(alert)
+            placed[candidates[0]].append(index)
         elif candidates:
             ambiguous.append({"input": alert.input, "line": alert.line, "steps": candidates})
+            doubtful.update(candidates)
         else:
-            unmatched += 1
+            outside += 1
 
+    # For the run's own alerts, what the run's judging tied each placed line to.
+    tied = _own(folder, manifest, defense_id, alerts)
+    ties: Counter[str] = Counter()
     results = []
     for step in step_ids:
-        matched = matches[step]
-        alert_file = bool(matched)
+        lines = placed[step]
+        said = ALERTED if lines else UNDECIDED if doubtful[step] else NOT_ALERTED
         native_alerted, visibility = native[step]
         has_window = step in grouped
-        results.append(
-            {
-                "step": step,
-                "has_window": has_window,
-                "alert_file_alerted": alert_file,
-                "native_alerted": native_alerted,
-                "native_visibility": visibility,
-                "same": alert_file == native_alerted if has_window else None,
-                "matching_alerts": len(matched),
-            }
-        )
-    return {
+        result = {
+            "step": step,
+            "has_window": has_window,
+            "alert_file": said,
+            "native_alerted": native_alerted,
+            "native_visibility": visibility,
+            "same": (said == ALERTED) == native_alerted if has_window and said != UNDECIDED else None,
+            "lines_placed_by_host_and_time": len(lines),
+            "lines_ambiguous": doubtful[step],
+        }
+        if tied is not None:
+            here = Counter(_tie(tied[index], step) for index in lines)
+            ties.update(here)
+            result["lines_placed_native_same_step"] = here["same step"]
+        results.append(result)
+    report = {
         "defense": defense_id,
         "products": list(dict.fromkeys(alert.product for alert in alerts)),
         "alert_lines": len(alerts),
-        "unmatched_alert_lines": unmatched,
+        "lines_placed_on_a_step": sum(len(lines) for lines in placed.values()),
+        "lines_outside_every_window": outside,
+        "lines_on_no_step_host": unknown,
         "ambiguous_alert_lines": ambiguous,
         "method": METHOD,
         "limitation": LIMITATION,
         "steps": results,
     }
+    if tied is not None:
+        report["lines_placed_by_native_tie"] = {name: ties[name] for name in TIES}
+    return report
 
 
 def main(
@@ -257,12 +467,53 @@ def main(
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"{folder}: alert files could not be judged: {error}", file=sys.stderr)
         return 1
-    differences = sum(step["same"] is False for step in report["steps"])
+    steps = report["steps"]
+    said = Counter(step["alert_file"] for step in steps)
+    differences = sum(step["same"] is False for step in steps)
     print(
-        f"{out}: {len(report['steps'])} steps for {defense_id}, {differences} different from native judging"
+        f"{out}: {report['alert_lines']} alert lines for {defense_id}: {report['lines_placed_on_a_step']} "
+        f"placed on a step by host and time, {report['lines_outside_every_window']} outside every step's "
+        f"window, {report['lines_on_no_step_host']} on a host no step has"
+    )
+    print(
+        f"{len(steps)} steps: {said[ALERTED]} alerted, {said[NOT_ALERTED]} not alerted, {said[UNDECIDED]} "
+        f"undecided; {differences} different from native judging"
     )
     ambiguous = len(report["ambiguous_alert_lines"])
     if ambiguous:
         print(f"ambiguous alert lines: {ambiguous}; assigned to no overlapping step")
+    ties = report.get("lines_placed_by_native_tie")
+    if ties is not None:
+        print(
+            f"the run's own alerts: of the lines placed on a step, native judging tied {ties['same step']} to "
+            f"that same step, {ties['another step']} to another step, {ties['ordinary activity']} to "
+            f"ordinary activity and {ties['neither']} to neither"
+        )
     print(LIMITATION)
+    return 0
+
+
+def write(folder: Path, defense_id: str, out: Path, counting: bool = False) -> int:
+    """Write one defense's own alerts of a finished run as a plain alert file: every one, or with
+    `counting` only those at a level that the run's own judging counts as an alert."""
+
+    folder, out = Path(folder), Path(out)
+    try:
+        manifest = _manifest(folder)
+        protected = [folder / "manifest.json", *_sources(folder, _defense(manifest, defense_id))]
+        if any(out.resolve() == path.resolve() for path in protected):
+            raise AlertFileError("--out must not overwrite a file of the run")
+        every = own(folder, manifest, defense_id)
+        lines = [line for line in every if line.counts] if counting else every
+        out.write_text("".join(json.dumps(line.plain) + "\n" for line in lines), encoding="utf-8")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"{folder}: the alerts could not be written: {error}", file=sys.stderr)
+        return 1
+    if counting:
+        print(
+            f"{out}: the alerts of {defense_id} at a level that counts as an alert, {len(lines)} of "
+            f"{len(every)} lines"
+        )
+    else:
+        print(f"{out}: every alert of {defense_id}, {len(lines)} lines")
     return 0
