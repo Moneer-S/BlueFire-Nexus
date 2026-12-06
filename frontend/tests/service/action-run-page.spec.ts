@@ -10,6 +10,9 @@ import type { Locator, Page } from "@playwright/test";
 // the committed template: of the scripted stand-in's run shipped with the app,
 // of a copy lengthened to 314 actions, and of a copy whose times are unverified.
 // The copies are test input made here, never results: their titles say so.
+// What a unit test cannot see is checked here, in a browser: that the counts
+// stay on screen beside a long run's marks, and what the page does in a window
+// too narrow for its columns, a tablet's and a phone's.
 
 interface RawScore {
   steps: number;
@@ -91,10 +94,12 @@ function unverified(): RawRecording {
   return recording;
 }
 
+const long = lengthened(LONG);
+
 test.beforeAll(() => {
   workspace = mkdtempSync(join(tmpdir(), "bluefire-action-run-"));
   pages.shipped = pageOf(shipped, "shipped");
-  pages.long = pageOf(lengthened(LONG), "long");
+  pages.long = pageOf(long, "long");
   pages.unverified = pageOf(unverified(), "unverified");
 });
 
@@ -148,8 +153,17 @@ test("Analyse keeps every defense's name and counts on screen beside its marks, 
         }
         // A name keeps room to be read; a long one is cut at its end and whole in the row's title.
         expect((await place(name)).width, `${said}: the name of ${defense.name}`).toBeGreaterThanOrEqual(140);
-        // Every action has its slice in the strip, which ends before the counts begin.
-        await expect(row.locator(".lv-sstrip .lv-smark"), said).toHaveCount(actions);
+        // The strip holds every action and ends before the counts begin. In the shipped run each action has a slice
+        // of its own. In the long one each stage's part says how many of its actions got each verdict: together they
+        // are every action, and each block is wide enough to be seen.
+        const marks = row.locator(".lv-sstrip .lv-smark");
+        if (actions === shipped.steps.length) await expect(marks, said).toHaveCount(actions);
+        else {
+          const counted = await marks.evaluateAll((blocks) => blocks.map((block) => Number(/: ([\d,]+) of /.exec(block.getAttribute("aria-label") ?? "")?.[1]?.replace(/,/g, ""))));
+          expect(counted.reduce((sum, value) => sum + value, 0), `${said}: the actions counted in the strip of ${defense.name}`).toBe(actions);
+          const widths = await marks.evaluateAll((blocks) => blocks.map((block) => block.getBoundingClientRect().width));
+          expect(Math.min(...widths), `${said}: the narrowest block in the strip of ${defense.name}`).toBeGreaterThanOrEqual(2);
+        }
         const strip = await place(row.locator(".lv-sstrip"));
         const alerted = await place(row.locator(".lv-dtab-n.is-alerted"));
         expect(strip.x + strip.width, `${said}: the strip of ${defense.name}`).toBeLessThanOrEqual(alerted.x);
@@ -160,6 +174,134 @@ test("Analyse keeps every defense's name and counts on screen beside its marks, 
       expect(await page.locator(".lv-analyse").evaluate((element) => element.scrollWidth <= element.clientWidth), said).toBe(true);
       expect(problems).toEqual([]);
     }
+  }
+});
+
+/** Whether the page scrolls sideways: the single page scrolls inside its own box. */
+function scrollsSideways(page: Page): Promise<boolean> {
+  return page.locator("#root").evaluate((box) => box.scrollWidth > box.clientWidth + 1);
+}
+
+/** The action in the middle of a run, where a visitor watching it would be. */
+function middleOf(recording: RawRecording): RawStep {
+  const step = recording.steps[Math.floor(recording.steps.length / 2)];
+  if (!step) throw new Error("The run has no action.");
+  return step;
+}
+
+const NARROW = [
+  { width: 390, height: 844 },
+  { width: 820, height: 1180 },
+];
+
+test("in a window too narrow for the rail beside the map, the outcome leads, the map and then the run's stages stand under it, and nothing passes the window's edge", async ({ page }) => {
+  for (const size of NARROW) {
+    await page.setViewportSize(size);
+    for (const [file, recording] of [
+      [pages.shipped, shipped],
+      [pages.long, long],
+    ] as const) {
+      const said = `${size.width} by ${size.height}, ${recording.steps.length} actions`;
+      const problems = await open(page, file, `?step=${middleOf(recording).id}&at=0.5&paused=1`);
+      const race = page.getByRole("region", { name: "The race" });
+      const outcome = race.locator(".lv-winning");
+      const detail = race.locator(".lv-path-detail");
+      const rail = page.getByRole("complementary", { name: "The run in stages" });
+      await expect(outcome, said).toHaveText(/^A scripted stand-in (has not reached|reached) its goal/);
+      // The outcome, where the attacker was stopped and who alerted are said whole, on as many lines as they need, and so
+      // is the line of the box and the gateway over them: a touch screen shows no tooltip.
+      for (const line of [outcome, race.locator(".lv-path-where"), detail, page.locator(".lv-said-line")]) expect(await cut(line), `${said}: ${await line.textContent()}`).toBe(false);
+      // Top to bottom: the outcome, the map, the run in its stages.
+      const outcomeBox = await place(outcome);
+      const mapBox = await place(page.locator(".lv-main"));
+      const railBox = await place(rail);
+      expect(outcomeBox.y + outcomeBox.height, `${said}: the outcome stands over the map`).toBeLessThanOrEqual(mapBox.y);
+      expect(mapBox.y + mapBox.height, `${said}: the map stands over the run's stages`).toBeLessThanOrEqual(railBox.y);
+      // The counter, every stage's row and the open action stand inside the window.
+      await expect(rail.locator(".lv-ar-open"), said).toHaveCount(1);
+      for (const part of [race.locator(".lv-race-value"), ...(await rail.locator(".lv-ar-row").all()), rail.locator(".lv-ar-open")]) {
+        const box = await place(part);
+        expect(box.x, said).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, said).toBeLessThanOrEqual(size.width);
+      }
+      // No stage is folded away: the rail has the page's own height.
+      await expect(rail.locator(".lv-ar-stage"), said).toHaveCount(recording.stages.length);
+      expect(await scrollsSideways(page), `${said}: the page scrolls sideways`).toBe(false);
+      expect(problems).toEqual([]);
+    }
+  }
+});
+
+test("in a narrow window Analyse keeps every defense's counts inside the window: under their heads on a tablet, each with its own word on a phone", async ({ page }) => {
+  for (const size of NARROW) {
+    await page.setViewportSize(size);
+    for (const [file, recording] of [
+      [pages.shipped, shipped],
+      [pages.long, long],
+    ] as const) {
+      const said = `${size.width} by ${size.height}, ${recording.steps.length} actions`;
+      const problems = await open(page, file, "?mode=analyse");
+      const table = page.getByRole("group", { name: "The defenses side by side" });
+      await expect(table.getByRole("button")).toHaveCount(shipped.defenses.length);
+      const phone = size.width <= 640;
+      for (const [index, defense] of shipped.defenses.entries()) {
+        const row = table.getByRole("button").nth(index);
+        const name = row.locator(".lv-dtab-name");
+        await expect(name, said).toHaveText(defense.name);
+        for (const part of [".lv-dtab-name", ".lv-sstrip", ".lv-dtab-n.is-alerted", ".lv-dtab-n.is-seen", ".lv-dtab-n.is-unseen", ".lv-dtab-first", ".lv-dtab-n.is-false"]) {
+          const box = await place(row.locator(part));
+          expect(box.x, `${said}: ${part} of ${defense.name}`).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width, `${said}: ${part} of ${defense.name}`).toBeLessThanOrEqual(size.width);
+        }
+        // On a phone the head of the table is gone: a name takes the lines it needs, and each count says what it counts.
+        // The strip stands on a line of its own and the three counts together under it, in the short run as in the long.
+        if (phone) {
+          expect(await cut(name), `${said}: the name of ${defense.name}`).toBe(false);
+          const strip = await place(row.locator(".lv-sstrip"));
+          const tops = [];
+          for (const part of [".lv-dtab-n.is-alerted", ".lv-dtab-n.is-seen", ".lv-dtab-n.is-unseen"]) tops.push((await place(row.locator(part))).y);
+          expect(Math.max(...tops) - Math.min(...tops), `${said}: the three counts of ${defense.name} on one line`).toBeLessThan(2);
+          expect(Math.min(...tops), `${said}: the counts of ${defense.name} under its strip`).toBeGreaterThanOrEqual(strip.y + strip.height);
+          for (const [part, word] of [
+            [".lv-dtab-n.is-alerted", "alerted"],
+            [".lv-dtab-n.is-seen", "seen, no alert"],
+            [".lv-dtab-n.is-unseen", "unseen"],
+          ] as const) {
+            expect(await row.locator(part).evaluate((cell) => getComputedStyle(cell, "::after").content), `${said}: the word beside ${part} of ${defense.name}`).toContain(word);
+          }
+        }
+      }
+      // The list of every action keeps its own scroll where the chosen action stands under it, so a long run's page stays short.
+      const list = await place(page.getByRole("region", { name: "The run in stages" }).locator(".lv-ar-stages"));
+      expect(list.height, `${said}: the list of actions`).toBeLessThanOrEqual(size.height);
+      expect(await scrollsSideways(page), `${said}: the page scrolls sideways`).toBe(false);
+      expect(problems).toEqual([]);
+    }
+  }
+});
+
+test("the transport at the window's foot covers the run's stages and the map as they scroll under it", async ({ page }) => {
+  for (const size of [{ width: 1024, height: 600 }, NARROW[0] as (typeof NARROW)[number]]) {
+    await page.setViewportSize(size);
+    const said = `${size.width} by ${size.height}`;
+    const problems = await open(page, pages.shipped, `?step=${middleOf(shipped).id}&at=0.5&paused=1`);
+    const rail = page.getByRole("complementary", { name: "The run in stages" });
+    const transport = page.locator(".lv-transport");
+    // The foot of the open action stands at the window's foot, where the transport is stuck.
+    await rail.locator(".lv-ar-open").evaluate((card) => card.scrollIntoView({ block: "end" }));
+    await expect(transport, said).toHaveClass(/is-stuck/);
+    const card = await place(rail.locator(".lv-ar-open"));
+    const bar = await place(transport);
+    expect(card.y + card.height, `${said}: the open action reaches under the transport`).toBeGreaterThan(bar.y);
+    for (const part of [".lv-play", ".lv-clock b"]) {
+      const onTop = await transport.locator(part).first().evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return top !== null && top.closest(".lv-transport") !== null;
+      });
+      expect(onTop, `${said}: ${part} of the transport is not covered`).toBe(true);
+    }
+    expect(problems).toEqual([]);
   }
 });
 

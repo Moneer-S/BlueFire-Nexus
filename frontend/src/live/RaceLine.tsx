@@ -7,7 +7,7 @@ import type { ReactNode, RefObject } from "react";
 import type { Recording } from "./recording";
 import { rulesRanAfterTheRun } from "./recording";
 import type { FirstAlert, Frame, ScoreSoFar, Timeline } from "./playback";
-import { capital, clockTime, elapsed, ordinaryAlertEvents, plainMarks, plural, span, stepLabel, unitWord } from "./format";
+import { capital, clockTime, count, elapsed, ordinaryAlertEvents, plainMarks, plural, span, stepLabel, unitWord } from "./format";
 import { firstAlertClock, firstAlertOnScreen } from "./moment";
 import type { RunFacts } from "./moment";
 import { runOutcome } from "./DefenseParts";
@@ -354,7 +354,7 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
             {who ?? "Attacker"}
           </span>
           <span className="lv-race-value">
-            {segmentsBegun}
+            {count(segmentsBegun)}
             <small>of {plural(timeline.segments.length, unitName)}</small>
           </span>
         </div>
@@ -381,7 +381,7 @@ export function RaceLine({ recording, timeline, frame, facts, score, revealed, e
           {who ?? "Attacker"}
         </span>
         <span className="lv-race-value">
-          {testList ? frame.race.testsRun : segmentsBegun}
+          {count(testList ? frame.race.testsRun : segmentsBegun)}
           <small>of {testList ? plural(frame.race.testsTotal, "test") : plural(timeline.segments.length, unitName)}</small>
         </span>
         <span className="lv-race-more" title={`Steps that are not tests (${otherRoles}), which are not in the score of tests`}>

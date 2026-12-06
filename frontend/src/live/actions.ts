@@ -196,6 +196,36 @@ export function verdictWords(told: Outcome | "running" | null): string {
   return told;
 }
 
+/** How many of some actions got one verdict. */
+export interface VerdictShare {
+  verdict: Outcome | "running" | null;
+  count: number;
+}
+
+/** The verdicts in the order a bar of shares holds them: as the table's counts stand, then the uncounted, then what has not ended. */
+const SHARE_ORDER: readonly VerdictShare["verdict"][] = ["alerted", "seen", "unseen", "stopped", "no effect", "inconclusive", "running", null];
+
+/**
+ * How many of `steps` got each verdict, for a bar that shows many actions as shares where there is no room for a mark
+ * each. Only the verdicts that some action got, in the order of the table's counts, what is still to come last.
+ */
+export function verdictShares(told: readonly VerdictShare["verdict"][], steps: readonly number[]): VerdictShare[] {
+  const held = new Map<VerdictShare["verdict"], number>();
+  for (const at of steps) {
+    const verdict = told[at] ?? null;
+    held.set(verdict, (held.get(verdict) ?? 0) + 1);
+  }
+  return SHARE_ORDER.flatMap((verdict) => {
+    const many = held.get(verdict) ?? 0;
+    return many > 0 ? [{ verdict, count: many }] : [];
+  });
+}
+
+/** The shares in words, for a bar's own name: "15 alerted, 7 seen with no alert, 1,204 still to come". */
+export function sharesSaid(shares: readonly VerdictShare[]): string {
+  return shares.map((share) => `${count(share.count)} ${share.verdict === "seen" ? "seen with no alert" : verdictWords(share.verdict)}`).join(", ");
+}
+
 /** How a defense judged, in the words said wherever it is named with a result: "Judged live" or "Judged after the run". */
 export function judgedWords(judged: "live" | "after" | null): string {
   return judged === "live" ? "Judged live" : judged === "after" ? "Judged after the run" : "No rule set ran";

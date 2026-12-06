@@ -205,4 +205,15 @@ describe("lengths of time in words", () => {
     expect(elapsed(239.851)).toBe("03:59.9");
     expect(elapsed(59.6, 0)).toBe("01:00");
   });
+
+  it("counts the hours of a run that lasts hours, on the clock and in words", () => {
+    // A run of 1,000 actions can last most of a day: 348:52.5 would have to be read as minutes.
+    expect(elapsed(3599.94)).toBe("59:59.9");
+    expect(elapsed(3599.96)).toBe("1:00:00.0");
+    expect(elapsed(20_932.5)).toBe("5:48:52.5");
+    expect(elapsed(6_614, 0)).toBe("1:50:14");
+    expect(span(3_599_000)).toBe("59 min 59 s");
+    expect(span(3_600_000)).toBe("1 h");
+    expect(span(20_932_450)).toBe("5 h 49 min");
+  });
 });
