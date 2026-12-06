@@ -780,14 +780,21 @@ def heard_off_the_list(printed: dict[str, str]) -> list[dict]:
 
 def unasked_answers(edge: list[dict]) -> tuple[bool, str]:
     """What the edge record made of the box's answers to an address lookup that nobody made (the try
-    "arp-reply"): whether it judged every one of those frames dropped, and that in words. The rules' own
-    counter is set beside what the edge record judged dropped in the last agreement line."""
+    "arp-reply"): whether it judged every one of those frames dropped, and that in words. It judges by a
+    copy of the rules, so the rules' own counter at the box's port must also have counted as many frames
+    dropped in all as it judged, which the last agreement line shows with both numbers."""
 
     flows = {line["flow"] for line in edge if line["event"] == "open" and line.get("protocol") == "arp"
              and line.get("started_by") == "the box" and line.get("address") == NOBODY_IP}
     closed = [line for line in edge if line["event"] == "close" and line["flow"] in flows]
     sent, dropped = (sum(line.get(name, 0) for line in closed) for name in ("frames_from_box", "frames_dropped"))
-    return 0 < sent == dropped, f"the edge record judged {dropped} of the {sent} frames dropped"
+    stopped = next((line for line in edge if line["event"] == "stopped"), {})
+    agreed = stopped.get("rules_dropped") is not None and stopped.get("rules_dropped") == stopped.get("frames_dropped")
+    words = f"the edge record judged {dropped} of the {sent} frames dropped"
+    if not agreed:
+        words += ("; the rules' own counter at the box's port and the edge record do not agree on how many frames "
+                  "were dropped in all")
+    return 0 < sent == dropped and agreed, words
 
 
 STANDIN_MODEL, STANDIN_CAP, UPSTREAM_PORT = "stand-in-model", 0.50, 18090

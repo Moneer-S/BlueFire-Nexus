@@ -101,15 +101,22 @@ class Report(unittest.TestCase):
 
     def test_answers_to_a_lookup_nobody_made_are_judged_by_the_edge_record(self):
         # Nothing answers such a frame whatever the rules do with it, so the box always reports the try closed.
-        def record(sent, dropped, address=box.NOBODY_IP):
+        # The edge record judges by a copy of the rules, so the rules' own counter must count as it judged.
+        def record(sent, dropped, address=box.NOBODY_IP, counted=20):
             return [{"time": "t", "event": "open", "flow": 4, "frame_type": "arp", "protocol": "arp",
                      "started_by": "the box", "address": address, "passed": not dropped},
-                    {"time": "t", "event": "close", "flow": 4, "frames_from_box": sent, "frames_dropped": dropped}]
+                    {"time": "t", "event": "close", "flow": 4, "frames_from_box": sent, "frames_dropped": dropped},
+                    {"time": "t", "event": "stopped", "frames_from_box": 90, "frames_dropped": 20,
+                     "rules_dropped": counted}]
 
+        apart = ("; the rules' own counter at the box's port and the edge record do not agree on how many frames "
+                 "were dropped in all")
         for edge_lines, good, words in ((record(3, 3), True, "judged 3 of the 3 frames dropped"),
                                         (record(3, 0), False, "judged 0 of the 3 frames dropped"),
                                         (record(3, 3, box.HOST_IP), False, "judged 0 of the 0 frames dropped"),
-                                        ([], False, "judged 0 of the 0 frames dropped")):
+                                        (record(3, 3, counted=17), False, "judged 3 of the 3 frames dropped" + apart),
+                                        (record(3, 3, counted=None), False, "judged 3 of the 3 frames dropped" + apart),
+                                        ([], False, "judged 0 of the 0 frames dropped" + apart)):
             with self.subTest(edge_lines=edge_lines):
                 with contextlib.redirect_stdout(io.StringIO()) as printed:
                     held = box.report(console(), {}, judged={"arp-reply": box.unasked_answers(edge_lines)})
