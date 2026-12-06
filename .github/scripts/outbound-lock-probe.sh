@@ -51,7 +51,10 @@ import socket, sys
 sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sender.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 sender.bind((sys.argv[1], int(sys.argv[2])))
-sender.sendto(b"outbound lock test bed datagram", (sys.argv[3], int(sys.argv[4])))
+try:
+    sender.sendto(b"outbound lock test bed datagram", (sys.argv[3], int(sys.argv[4])))
+except OSError as error:
+    sys.exit(f"the datagram was not sent: {error}")
 print("sent one datagram from port", sender.getsockname()[1], "to", sys.argv[3], "port", sys.argv[4])
 '
 
@@ -184,11 +187,18 @@ ping_probe() {
   return 1
 }
 
-# One lookup of the allowed host's name: dns_probe RESOLVER [dig option]...
+# One lookup of the allowed host's name, printed on one line:
+# dns_probe RESOLVER udp|tcp
 dns_probe() {
-  local answer
-  answer=$(dig +short +time=2 +tries=1 "${@:2}" "@$1" "$ALLOWED_HOST" A 2>&1)
-  printf '%s\n' "$answer"
+  local resolver=$1 transport=$2 answer shown
+  if [[ $transport == tcp ]]; then
+    answer=$(dig +tcp +short +time=2 +tries=1 "@$resolver" "$ALLOWED_HOST" A 2>&1)
+  else
+    answer=$(dig +notcp +short +time=2 +tries=1 "@$resolver" "$ALLOWED_HOST" A 2>&1)
+  fi
+  answer=${answer//';; '/}
+  shown=${answer//$'\n'/'; '}
+  printf 'lookup over %s: %s\n' "${transport^^}" "${shown:-no answer}"
   if grep -Fxq "$ALLOWED_IPV4" <<<"$answer"; then
     return 0
   fi
@@ -196,11 +206,11 @@ dns_probe() {
 }
 
 dns_both_probe() {
-  dns_probe "$1" && dns_probe "$1" +tcp
+  dns_probe "$1" udp && dns_probe "$1" tcp
 }
 
 dns_any_probe() {
-  dns_probe "$1" || dns_probe "$1" +tcp
+  dns_probe "$1" udp || dns_probe "$1" tcp
 }
 
 # One new TCP connection to port 443 of the blocked neighbour, from a program
