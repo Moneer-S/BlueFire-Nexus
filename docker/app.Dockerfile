@@ -1,5 +1,6 @@
-# The app, run from a checkout, for looking at it with nothing but Docker
-# installed. Start it from the repository's root with: docker compose up app
+# The app, run from a checkout, for looking at it with Docker and no Python of
+# your own. Start it from the repository's root with: docker compose up app
+# (compose.yaml says what that needs).
 #
 # The image holds Python and the app's dependencies only. The checkout itself
 # is mounted read-only at /app when the container starts, so the app that runs
