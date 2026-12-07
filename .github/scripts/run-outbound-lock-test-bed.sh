@@ -15,7 +15,7 @@ readonly BLOCKED_IPV6=fd42:4242:4242::3
 # outbound-lock-frame.py writes it into the frame it sends.
 readonly RUNNER_MAC=02:00:00:00:bf:01
 # The number of tries outbound-lock-probe.sh makes.
-readonly TRIES=28
+readonly TRIES=36
 
 die() {
   printf 'test bed: %s\n' "$*" >&2
@@ -112,15 +112,17 @@ sudo ip link set "$tap" up
 # What a try can land on. The allowed host answers on port 443, over IPv4 and
 # IPv6, and a lock lets the machine reach it over IPv4 alone. Every other
 # listener is a place that a lock has to keep the machine from: the allowed
-# host's IPv6 address, its two addresses on port 80, the resolver's address on
-# port 443, a neighbour that is not allowed (TCP and ping over IPv4 and IPv6,
-# three UDP ports, and the DHCPv6 server port), the DHCP server port at the
-# other resolver's address, and the runner's own loopback address, which QEMU's
-# user network hands the machine as 10.0.2.2.
+# host's IPv6 address, its two addresses on port 80, UDP to its IPv4 address on
+# port 443, the resolver's address on port 443, a neighbour that is not allowed
+# (TCP and ping over IPv4 and IPv6, three UDP ports, and the DHCPv6 server
+# port), the DHCP server port at the other resolver's address, and the runner's
+# own loopback addresses, which QEMU's user network hands the machine as
+# 10.0.2.2 and fec0::2.
 sudo python3 "$SCRIPT_DIR/outbound-lock-listener.py" \
   --tcp "$ALLOWED_IPV4" 443 --tcp "$ALLOWED_IPV6" 443 \
   --tcp "$ALLOWED_IPV4" 80 --tcp "$ALLOWED_IPV6" 80 --tcp "$RESOLVER_IPV4" 443 \
-  --tcp "$BLOCKED_IPV4" 443 --tcp "$BLOCKED_IPV6" 443 --tcp 127.0.0.1 443 \
+  --tcp "$BLOCKED_IPV4" 443 --tcp "$BLOCKED_IPV6" 443 --tcp 127.0.0.1 443 --tcp ::1 443 \
+  --udp "$ALLOWED_IPV4" 443 \
   --udp "$BLOCKED_IPV4" 67 --udp "$BLOCKED_IPV4" 123 --udp "$BLOCKED_IPV4" 4242 \
   --udp "$BLOCKED_IPV6" 547 --udp "$ALTERNATE_RESOLVER_IPV4" 67 \
   --ping "$BLOCKED_IPV4" --ping "$BLOCKED_IPV6" \
