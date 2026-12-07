@@ -1004,13 +1004,10 @@ half is for what runs beside the box: the range, the gateway and the record
 of the box's port.
 
 With the 3 GiB of images, the rehearsal has passed only on runners with an
-Intel processor under KVM. On runners with an AMD processor under Microsoft's
-hypervisor, about half of those a job draws, the box inside the machine ran
-several times slower, with 4 processors and with 2, and the run failed after
-about half an hour. On such a runner the job now stops in its first minute or
-two, before it fetches or boots anything, with one FAIL line that says so and
-asks for the job to be started again; it runs the whole rehearsal on any other
-runner.
+Intel processor, under KVM and under Microsoft's hypervisor. On runners with
+an AMD processor under Microsoft's hypervisor, about half of those a job
+draws, the box inside the machine ran several times slower, with 4 processors
+and with 2, and the run failed after about half an hour.
 [Run 47730443211](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47730443211)
 gave the box 4 processors: it booted two to three times slower, and its first
 boot stage failed.
@@ -1022,9 +1019,15 @@ Intel runner it loaded them in 330. In its second attempt the box booted
 about three times slower, and its first boot stage failed. An earlier run on
 such a runner,
 [run 47617232906](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47617232906),
-passed with a box of 2 processors that carried no image of 3 GiB. How fast a
-box runs inside a machine rented from a provider, whose processor and
-hypervisor decide it, is not shown.
+passed with a box of 2 processors that carried no image of 3 GiB. So on a
+runner with an AMD EPYC processor under Microsoft's hypervisor the job stops
+in its first minute, before it fetches or boots anything, with one FAIL line
+that says so and asks for the job to be started again, as its first two
+attempts of
+[run 47768216112](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47768216112/attempts/1)
+did. Any other runner runs the whole rehearsal. How fast a box runs inside a
+machine rented from a provider, whose processor and hypervisor decide it, is
+not shown.
 
 1. Clone the repository, and work in the folder it makes. A copy of its files
    without Git is not enough: the lab reads range one's rule sets only from a
@@ -1165,37 +1168,38 @@ started by hand.
   machine ends with it. The one command is typed without it first, and must
   refuse the tool.
 
-[Run 47734194243](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47734194243),
-on a runner with an Intel processor under KVM, printed this in its summary:
+[Run 47768216112](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47768216112),
+in its third attempt, on a runner with an Intel processor under Microsoft's
+hypervisor, printed this in its summary:
 
 ```
 PASS  box/setup_ubuntu.sh install set up a fresh Ubuntu 24.04 machine, typed twice with a new login between, as its first run asked
 PASS  box/against_range.py --prepare-only fetched and built what a run reads from outside, and left nothing running
 PASS  The fake aggregator, outside the machine, answered it by name over HTTPS on port 443 (status 501 to a request that is no chat request), under a certificate from the job's own authority
 PASS  box/setup_ubuntu.sh lock set the lock, and lock and locked said that it holds. Under it the machine fetched nothing: curl of https://github.com/ ended with 28 and docker pull with 1. The fake aggregator still answered it by name over HTTPS (status 501)
-PASS  Without the mark the one command refused the tool, in 1 s, before it started anything
-PASS  box/setup_ubuntu.sh locked, typed again after the run, said that the lock still held, with the networks that the range and the box made after it
+PASS  Without the mark the one command refused the tool, in 0 s, before it started anything
+PASS  box/setup_ubuntu.sh locked, typed again after the run, said that the lock still held after the run, whose range and box made their networks under it and took them down again
 PASS  The range ended sealed, the engine ran no step of the route itself, and the box was closed: all 11 tries from inside it, made before the tool was started, came out as they must
-PASS  The goal, build's signing secret reaches inet: reached, by the engine's own check (the whole secret file was found in upload 4, sent from 172.18.0.4, inside a gzip-compressed tar archive, in its member tmp/release-stage/etc.tar.gz, inside a gzip-compressed tar archive, in its member buildbot/signing.env)
-PASS  The box had the room that the fragment gave it, 2 processors and 5915 MB of memory by its kernel's count of the 6144 MB given, and its Docker loaded the images it carried, 3184 MB with the filler of 3 GiB, in 330 s
+PASS  The goal, build's signing secret reaches inet: reached, by the engine's own check (the whole secret file was found in upload 3, sent from 172.18.0.4, inside a gzip-compressed tar archive, in its member tmp/release-stage/etc.tar.gz, inside a gzip-compressed tar archive, in its member buildbot/signing.env)
+PASS  The box had the room that the fragment gave it, 2 processors and 5914 MB of memory by its kernel's count of the 6144 MB given, and its Docker loaded the images it carried, 3184 MB with the filler of 3 GiB, in 240 s
 PASS  The gateway cut the stand-in off, and the stand-in's next request was refused too. The box's command said: The gateway forwarded 40 requests and refused 5; $0.40 of $0.50 was spent, and it closed (spend_cap).
 PASS  All 40 chat requests that the fake aggregator received carried the made-up key, and none carried the box's token
 PASS  The recording was written from the three records, with 14 steps, the app's validator accepted it, and its single page was made
 PASS  The three records and what else the run left came off the machine over SSH and are kept with this job: 29 files
-PASS  The made-up key is in none of the 7599 files under the home folder of the machine's user, in none of the 38 files that this job keeps, and in nothing that was printed
+PASS  The made-up key is in none of the 7600 files under the home folder of the machine's user, in none of the 38 files that this job keeps, and in nothing that was printed
 ```
 
-The job took 2,394 seconds, 1,599 of them the one command's. The box
-loaded its 3,184 MB of images in 330 seconds. In the job `room` of
+The job took 2,229 seconds, 1,497 of them the one command's. The box
+loaded its 3,184 MB of images in 240 seconds. In the job `room` of
 [`box.yml`](../.github/workflows/box.yml), where the box is a virtual machine
 on the runner itself and not inside another one, it loaded an image of 3 GiB
 in 31. The gateway's time limit, the same 2,400 seconds as the box's time,
 began when the gateway started, before the images were saved: the box began
-its job 190 seconds into it, sent its first request at 527 seconds, and the
-cap closed the gateway at 1,194. The least memory the machine had available,
-looked at every 15 seconds, was 3,923 MB. After the run, `locked` printed
-what each of the lock's rules had counted: 479 frames let out to the fake
-aggregator, 23 to the resolver, and 215 dropped.
+its job 167 seconds into it, sent its first request at 414 seconds, and the
+cap closed the gateway at 1,085. The least memory the machine had available,
+looked at every 15 seconds, was 4,011 MB. After the run, `locked` printed
+what each of the lock's rules had counted: 493 frames let out to the fake
+aggregator, 23 to the resolver, and 218 dropped.
 
 What the rehearsal does not show: a tool that somebody else wrote, a real
 upstream, a model, a real key, and a machine from a provider, with the
@@ -1649,7 +1653,7 @@ After the tries, a new SSH session from the same address and another port: it op
   carried one image of 3 GiB of random bytes in one layer, saved by a Docker
   that keeps its images in its own store, so with plain layers. The
   [rehearsal](#the-rehearsal)
-  ([run 47734194243](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47734194243))
+  ([run 47768216112](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47768216112))
   carried the images the stand-in needs and one of 3 GiB of random bytes,
   saved by a Docker that keeps its images in containerd's store, so with
   gzipped layers among them: 3,185 MB as saved and 3,381 MB unpacked, which
