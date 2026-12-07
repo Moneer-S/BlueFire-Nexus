@@ -894,10 +894,10 @@ and does not link it.
 
 ## Pictures made in CI
 
-The pictures of the live view are made in CI, on a clean runner, not on a
-developer's machine. After its browser tests, the job `screens in a browser`
-of the app workflow (`.github/workflows/app.yml`) runs
-`frontend/tests/pictures/live-view.ts` against the real service and four
+The pictures of the live view are made in CI, on a clean runner: only pictures
+and pages made on a hosted runner are committed. After its browser tests, the
+job `screens in a browser` of the app workflow (`.github/workflows/app.yml`)
+runs `frontend/tests/pictures/live-view.ts` against the real service and four
 recordings shipped with the app. It makes the single replay page of each with
 `bluefire recordings page`: `replay.html` of the run on one Linux machine,
 `attack-path.html` of the attack path through range one's SSH door with no
@@ -1073,7 +1073,7 @@ Overview that [the tour](WORKSPACE.md) shows in
 [`docs/live-view/replay.html`](live-view/replay.html) are files of that
 artifact, copied in unchanged; `docs/assets/front/SOURCE.txt` names the run
 and the artifact each picture in its folder comes from, with the picture's
-SHA-256, `docs/assets/screenshots/live-view-source.txt` names the run that
+SHA-256, `docs/assets/screenshots/live-view-source.txt` names the runs that
 made the others and the artifact file each one is, and the artifact's own
 `SOURCE.txt` names the recordings they show. To renew them, take the artifact
 `live-view-pictures` of a run of the app workflow, copy the files over the

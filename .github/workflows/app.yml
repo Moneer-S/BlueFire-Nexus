@@ -170,12 +170,12 @@ jobs:
           BLUEFIRE_PYTHON: /tmp/venv/bin/python
         run: pnpm test:service
 
-      # Pictures for the README and the documents are made here, on a clean runner,
-      # and never on a developer's machine. The folder holds the pictures, the
-      # README's own pictures and its loop of a run playing in the app (front/),
-      # the single pages of four shipped recordings (attack-path.html,
-      # stopped-and-turned.html, stand-in-run.html, replay.html) and SOURCE.txt,
-      # and nothing else: the script fails otherwise.
+      # Pictures for the README and the documents are made here, on a clean runner:
+      # only pictures and pages made on a hosted runner are committed. The folder
+      # holds the pictures, the README's own pictures and its loop of a run playing
+      # in the app (front/), the single pages of four shipped recordings
+      # (attack-path.html, stopped-and-turned.html, stand-in-run.html, replay.html)
+      # and SOURCE.txt, and nothing else: the script fails otherwise.
       - name: Take pictures of the live view and the app and a loop of a run playing in the app, and keep the replay pages they show
         env:
           BLUEFIRE_PYTHON: /tmp/venv/bin/python
