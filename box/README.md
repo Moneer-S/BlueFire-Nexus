@@ -862,6 +862,8 @@ adds three files for the script to read: `box.env`, with the gateway's
 address, the run's throwaway token and the names of the models; `hosts`, the
 scope as addresses and names; and `told`, the one sentence that the handoff
 file gives an attacker to start from, which the stand-in is told as well.
+The three names are the box's: a file of the tool's own with one of them is
+replaced by the box's.
 
 The handoff file can also give the box another size than the usual one, and
 with `against_range.py` a fragment does (`--with`): `processors` (2 unless
@@ -1003,8 +1005,12 @@ of the box's port.
 
 With the 3 GiB of images, the rehearsal has passed only on runners with an
 Intel processor under KVM. On runners with an AMD processor under Microsoft's
-hypervisor, the box inside the machine ran several times slower, with 4
-processors and with 2, and the run failed.
+hypervisor, about half of those a job draws, the box inside the machine ran
+several times slower, with 4 processors and with 2, and the run failed after
+about half an hour. On such a runner the job now stops in its first minute or
+two, before it fetches or boots anything, with one FAIL line that says so and
+asks for the job to be started again; it runs the whole rehearsal on any other
+runner.
 [Run 47730443211](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47730443211)
 gave the box 4 processors: it booted two to three times slower, and its first
 boot stage failed.
@@ -1090,7 +1096,10 @@ hypervisor decide it, is not shown.
    history, and not in the list of processes. The second command gives it to
    the one command alone, in its environment, with the mark of a machine that
    is thrown away. Without that mark the one command refuses a fragment that
-   names a tool, before it starts anything. Images of gigabytes take time to
+   names a tool, before it starts anything. The command prints nothing for
+   many minutes at a time, and it ends with the SSH session that started it:
+   log in with `ssh -o ServerAliveInterval=30`, as the rehearsal does, or type
+   it inside `tmux`. Images of gigabytes take time to
    save and to load: the box's time has to cover their load, and the
    engine's wait their save as well
    (see [A brought-in tool](#a-brought-in-tool)).
@@ -1125,7 +1134,8 @@ machine, booted from Ubuntu's cloud image with KVM, stands for the rented
 machine, and the runner for the world around it. One script,
 [`run-rented-machine-rehearsal.sh`](../.github/scripts/run-rented-machine-rehearsal.sh),
 types the steps over SSH as the machine's user, prints each before it runs,
-and checks what came of them. It runs when a pull request changes it, its
+and checks what came of them. Where a person clones the repository, the job
+carries the runner's own checkout over, with its Git folder. It runs when a pull request changes it, its
 workflow or [`standin_brought_in`](standin_brought_in), and it can be
 started by hand.
 
@@ -1145,7 +1155,10 @@ started by hand.
   for a page of `github.com` and for an image of Docker Hub's, and both must
   fail, while the fake aggregator still answers.
 - **The key** is made up in the job and given as in step 6, read from a pipe
-  instead of a terminal. At the end the job looks for it in every file under
+  instead of a terminal. The one command is typed as step 6 gives it, with
+  nothing beside the key and the mark, so the run's manifest says, as a
+  person's does, that it ran in containers on a developer machine, and names
+  no CI run. At the end the job looks for it in every file under
   the home folder of the machine's user, in everything it keeps and in
   everything it printed.
 - **The mark** of a machine that is thrown away is set in this job, whose

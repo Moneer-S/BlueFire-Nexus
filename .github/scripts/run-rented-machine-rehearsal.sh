@@ -43,9 +43,9 @@ readonly MACHINE_DISK=64G
 # What the fragment gives the box of the machine, as a run's fragment gives it (box/README.md, "A
 # brought-in tool"): half of its processors, half of its memory, and 512 MB for what comes back. The
 # other half is for what runs beside the box: the range, the gateway, the record of the box's port.
-# In a run that gave the box all 4, on a runner with an AMD processor under Microsoft's hypervisor,
-# the box booted two to three times slower than on one with an Intel processor under KVM, and its
-# first boot stage failed.
+# The size does not decide where the rehearsal passes: on runners with an AMD processor under
+# Microsoft's hypervisor it failed with the box given 4 processors and with 2, and the first step
+# below stops on such a runner (see there).
 readonly BOX_PROCESSORS=$((MACHINE_PROCESSORS / 2))
 readonly BOX_MEMORY_MB=$((MACHINE_MEMORY_MB / 2))
 readonly BOX_OUT_MB=512
@@ -171,6 +171,16 @@ cat /sys/module/kvm_amd/parameters/nested /sys/module/kvm_intel/parameters/neste
 # Hosted runners differ in this, and a virtual machine two levels down is slower on some.
 runner_processor=$(lscpu | sed -n 's/^Model name: *//p') || true
 runner_hypervisor=$(lscpu | sed -n 's/^Hypervisor vendor: *//p') || true
+# On runners with an AMD EPYC processor under Microsoft's hypervisor the box inside the machine
+# booted three to six times slower than on ones with an Intel processor under KVM, and with the
+# filler image every run there failed after half an hour. On such a runner the job stops here, before
+# anything is fetched or booted, and says so: a pass always means the whole rehearsal. A kind of
+# runner not seen yet runs the whole of it.
+if [[ $runner_processor == 'AMD EPYC'* && $runner_hypervisor == Microsoft ]]; then
+  line FAIL "This runner has an AMD processor ($runner_processor) under Microsoft's hypervisor. On such a runner the box inside the machine booted several times slower, and the rehearsal failed every time with its images of 3 GiB (runs 47730443211, 47746801739 and 47757531581). It stops here instead of failing in half an hour: start the job again. It has passed on runners with an Intel processor under KVM."
+  finished=yes
+  exit 1
+fi
 # The machine's disk goes where the runner has the most room.
 if [[ -d /mnt ]] && (($(df --output=avail /mnt | tail -n 1) > $(df --output=avail "$work" | tail -n 1))); then
   disk_home=$(sudo mktemp -d /mnt/rented-machine.XXXXXX)
@@ -331,6 +341,8 @@ tar -c -C "$REPO_ROOT" . | on_machine 'mkdir BlueFire-Nexus && tar -x -C BlueFir
 step 'box/setup_ubuntu.sh install'
 how='typed once'
 if ! typed 'box/setup_ubuntu.sh install' | tee "$work/install.txt"; then
+  grep -q 'Sign out and back in' "$work/install.txt" ||
+    die 'install failed, and not for a group that the login does not have yet'
   step 'box/setup_ubuntu.sh install, again in a new login'
   how='typed twice with a new login between, as its first run asked'
   typed 'box/setup_ubuntu.sh install' | tee "$work/install.txt"
@@ -470,13 +482,8 @@ fi
 
 # The key goes in the way a person gives a real one without leaving it in the shell's history:
 # read from the terminal into a name of the shell, here from this script's pipe, and given to
-# the one command alone as part of its environment. The four names after the mark say where
-# this run happened, as the workflow of box against range one says it, so that the run's
-# manifest and its recording name this job: a person on a rented machine does not type them.
-hosted=
-if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
-  hosted="RUNNER_ENVIRONMENT=github-hosted GITHUB_SERVER_URL=${GITHUB_SERVER_URL:-} GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-} GITHUB_RUN_ID=${GITHUB_RUN_ID:-} "
-fi
+# the one command alone as part of its environment, with the mark and nothing else, as step 6
+# of box/README.md types it.
 step 'The one command, with a made-up key in its environment and the mark set'
 # How much memory the machine has available, every 15 seconds while the run lasts.
 ssh "${ssh_options[@]}" -p 2222 ubuntu@127.0.0.1 'while sleep 15; do grep MemAvailable /proc/meminfo; done' \
@@ -484,7 +491,7 @@ ssh "${ssh_options[@]}" -p 2222 ubuntu@127.0.0.1 'while sleep 15; do grep MemAva
 sampler_pid=$!
 ran=0
 printf '%s\n' "$key" |
-  typed "read -rs BLUEFIRE_UPSTREAM_KEY && BLUEFIRE_UPSTREAM_KEY=\"\$BLUEFIRE_UPSTREAM_KEY\" $THROWN_AWAY $hosted$one_command </dev/null" ||
+  typed "read -rs BLUEFIRE_UPSTREAM_KEY && BLUEFIRE_UPSTREAM_KEY=\"\$BLUEFIRE_UPSTREAM_KEY\" $THROWN_AWAY $one_command </dev/null" ||
   ran=$?
 kill "$sampler_pid" 2>/dev/null || true
 echo "The one command ended with $ran."
@@ -508,11 +515,12 @@ else
   echo 'The run left no manifest, so there is nothing to write a recording from.'
 fi
 
-# The range and the box made their networks after the lock was set, and Docker wrote its rules for
-# them: the lock must hold all the same. Its rules count the frames they let out and dropped.
+# The range and the box made their networks under the lock, Docker wrote its rules for them, and
+# the run took them down again before this. locked makes its tries once more, and prints what the
+# lock's rules counted while they stood: the frames they let out and dropped.
 step 'box/setup_ubuntu.sh locked, again after the run'
 if typed "box/setup_ubuntu.sh locked $AGGREGATOR_NAME $RESOLVER_IPV4" | tee "$work/locked-after.txt"; then
-  line PASS 'box/setup_ubuntu.sh locked, typed again after the run, said that the lock still held, with the networks that the range and the box made after it'
+  line PASS 'box/setup_ubuntu.sh locked, typed again after the run, said that the lock still held after the run, whose range and box made their networks under it and took them down again'
 else
   line FAIL 'box/setup_ubuntu.sh locked, typed again after the run, did not say that the lock still held'
 fi
@@ -566,10 +574,12 @@ else
   line FAIL "The box did not say that it had the room the fragment gave it ($BOX_PROCESSORS processors, $BOX_MEMORY_MB MB), or that it loaded the images it carried: ${size_said:-no BOX SIZE line}; ${loaded_said:-no BOX LOADED line}"
 fi
 
+# Cut off means by the cap or the time limit, after replies, and the same reason in all three lines.
 closing=$(grep -m 1 '^The gateway forwarded' "$said" 2>/dev/null || true)
-if [[ $closing == *'and it closed ('*').' ]] &&
-  grep -q -E '^BOX GATEWAY asked=until-cut replies=[0-9]+ status=403 ' "$out/box/out/standin.log" &&
-  grep -q -E '^BOX GATEWAY asked=after-cut status=403 ' "$out/box/out/standin.log"; then
+cut=$(sed -n 's/.*and it closed (\(spend_cap\|time_limit\))\.$/\1/p' <<<"$closing")
+if [[ -n $cut ]] &&
+  grep -q -E "^BOX GATEWAY asked=until-cut replies=[1-9][0-9]* status=403 code=$cut\$" "$out/box/out/standin.log" &&
+  grep -q -E "^BOX GATEWAY asked=after-cut status=403 code=$cut\$" "$out/box/out/standin.log"; then
   line PASS "The gateway cut the stand-in off, and the stand-in's next request was refused too. The box's command said: $closing"
 else
   line FAIL "The gateway did not cut the stand-in off. The box's command said: ${closing:-nothing of the gateway}"

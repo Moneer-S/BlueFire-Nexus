@@ -20,6 +20,13 @@ name: rehearsal of a run on a rented machine
 # lines of PASS and FAIL what the run showed, and the run's records are kept as
 # an artifact.
 #
+# On a runner with an AMD processor under Microsoft's hypervisor, about half of
+# those a job draws, the box inside the machine is several times slower, and
+# the rehearsal failed there every time after about half an hour. On such a
+# runner the job stops in its first minute or two, before it fetches or boots
+# anything, with one FAIL line that says so: start the job again. A pass always
+# means the whole rehearsal.
+#
 # Nothing here is an attack tool that somebody else wrote, and nothing is a
 # model. The job holds no secrets and a read-only token.
 

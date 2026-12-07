@@ -319,12 +319,15 @@ class Refusals(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.work = Path(self.folder.name)
-        self.real = (against_range.shutil.which, against_range.subprocess.run, sys.argv)
+        self.real = (against_range.shutil.which, against_range.subprocess.run, against_range.urllib.request.urlopen,
+                     sys.argv)
         against_range.subprocess.run = lambda *a, **k: self.fail("nothing is started")
+        against_range.urllib.request.urlopen = lambda *a, **k: self.fail("nothing is fetched")
         against_range.shutil.which = lambda name: f"/usr/bin/{Path(name).name}"
 
     def tearDown(self):
-        against_range.shutil.which, against_range.subprocess.run, sys.argv = self.real
+        (against_range.shutil.which, against_range.subprocess.run, against_range.urllib.request.urlopen,
+         sys.argv) = self.real
         self.folder.cleanup()
 
     def refused(self, *arguments):
