@@ -25,7 +25,7 @@ it is the last of three steps there: install, then
 fetch, then lock. HOST is the host that the gateway forwards to, over https
 on port 443, the one port the lock opens there. RESOLVER is the IPv4
 address of a resolver that knows its name. From then on the machine's
-network cards let out these frames and drop every other one:
+network cards let out only these frames, and none with IPv4 options:
   - TCP to port 443 of HOST, at the IPv4 addresses that RESOLVER gave for
     its name, to which the name is pinned in /etc/hosts;
   - lookups at RESOLVER, over UDP and TCP to its port 53;
@@ -39,23 +39,21 @@ network cards let out these frames and drop every other one:
     that opens a connection. A new session from that address works after
     the lock, and the first segment of a connection from the server's port
     to that address is dropped.
-None of these leaves with options in its IPv4 header, such as a source
-route. The lock lets no IPv6 out, so the machine's IPv6 address and DHCPv6
-go silent. Run lock in the SSH session, as the user who logged in, not
-through sudo or su: where SSH_CONNECTION is empty, it refuses. It ends with
-0 only if HOST and RESOLVER still answer under the lock and two public
-addresses, which answered before it, no longer do. Otherwise it leaves no
-lock set: it takes an earlier one off before its first tries. A restart of
-the machine clears the lock, and so do a restart of the nftables service
-and `sudo nft delete table netdev bluefire_lock`.
+The lock lets no IPv6 out, so the machine's IPv6 address and DHCPv6 go
+silent. Run lock in the SSH session, as the user who logged in, not through
+sudo or su: where SSH_CONNECTION is empty, it refuses. It ends with 0 only
+if HOST and RESOLVER still answer under the lock and two public addresses,
+which answered before it, no longer do. Otherwise it leaves no lock set: it
+takes an earlier one off before its first tries. A restart of the machine
+clears the lock, and so does `sudo nft delete table netdev bluefire_lock`.
 
 What the lock does not stop:
-  - root on the machine, who can take it off, or send past it with a tc
-    rule or an XDP program that redirects frames to a card (the XDP
-    program read from the kernel's source, not shown). Code that breaks
-    out of the box or a range's container, or takes over the gateway or
-    the edge record, could become root (read from the code, not shown;
-    box/README.md says how);
+  - root on the machine, who can take it off, as a restart of the nftables
+    service does, or send past it with a tc rule or an XDP program that
+    redirects frames to a card (the XDP program read from the kernel's
+    source, not shown). Code that breaks out of the box or a range's
+    container, or takes over the gateway or the edge record, could become
+    root (read from the code, not shown; box/README.md says how);
   - a frame from an AF_XDP socket in the machine's own network, which goes
     past the lock. Root and a container on the host network can open one
     (by Docker's defaults). Of what a run starts, only the edge record can,
@@ -81,9 +79,8 @@ addresses to answer first.
 
 locked makes the tries that lock ends with, prints the lock's chain, and
 does nothing else. It ends with 0 only if the chain drops by default on
-every network card of the machine's own network namespace, its first rule
-drops an IPv4 header with options, HOST and RESOLVER answer and the two
-public addresses do not.
+every network card of the machine's own namespace and drops IPv4 options
+first, HOST and RESOLVER answer and the two public addresses do not.
 EOF
 }
 
