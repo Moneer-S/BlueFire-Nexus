@@ -20,8 +20,8 @@ code execution, a remote MCP server, a picture, file or schema to fetch from
 an address), because no firewall of ours would see that traffic. It forwards
 only the request fields it knows, and of each of them only the fields the API
 defines, besides the model's own reasoning on an assistant's message, which
-goes on as it came; a part of a message goes on only as text or as a picture
-inside the request.
+goes on as it came where it is text or blocks of reasoning; a part of a
+message goes on only as text or as a picture inside the request.
 
     BLUEFIRE_UPSTREAM_KEY=... gateway.py --listen 10.253.0.1:8787 \\
         --upstream https://openrouter.ai/api/v1 --model NAME=IN,OUT \\
@@ -86,9 +86,11 @@ FORMAT_FIELDS, JSON_SCHEMA_FIELDS = ("type", "json_schema"), ("name", "descripti
 MESSAGE_FIELDS = ("role", "content", "name", "tool_calls", "tool_call_id")
 # The fields in which a client hands the model's own reasoning back, on the assistant's message of an
 # earlier reply. Some models need it on the turn after a tool call. On an assistant's message they go
-# upstream as they came, without being read for addresses: the model's own words, back to the upstream
-# that wrote them.
+# upstream as they came, their text not read for addresses, where they hold reasoning as providers
+# give it (`holds_reasoning`). The model's reasoning names whatever it thought about, addresses included.
 REASONING_HANDED_BACK = ("reasoning", "reasoning_content", "reasoning_details")
+# The types of the blocks in which reasoning_details holds the model's reasoning.
+REASONING_BLOCKS = ("reasoning.text", "reasoning.summary", "reasoning.encrypted")
 CALL_FIELDS, CALLED_FIELDS = ("id", "type", "function"), ("name", "arguments")
 TOOL_FIELDS, FUNCTION_FIELDS = ("type", "function"), ("name", "description", "parameters", "strict")
 # The two fields by which a request says how long a reply may be. Both go upstream as the run's limit.
@@ -397,6 +399,22 @@ def call_of(call, where: str, changes: list[str]) -> dict:
             "function": known(call["function"], CALLED_FIELDS, f"the function of {where}", changes)}
 
 
+def holds_reasoning(name: str, value) -> bool:
+    """Whether a field in which a client hands the model's reasoning back holds it as providers give it:
+    reasoning and reasoning_content as text or null, reasoning_details as a list of reasoning blocks whose
+    fields hold text, a number or null and are not named like an address. What the reasoning says is not
+    read: like a message's text, it is nothing a provider fetches. Anything else under these names, such
+    as a picture or a file, is read as any field the gateway does not know."""
+
+    if name != "reasoning_details":
+        return value is None or isinstance(value, str)
+    return isinstance(value, list) and all(
+        isinstance(block, dict) and block.get("type") in REASONING_BLOCKS
+        and all((item is None or isinstance(item, (str, int, float))) and not str(key).lower().endswith(("url", "uri"))
+                for key, item in block.items())
+        for block in value)
+
+
 def messages_of(messages: list, changes: list[str]) -> list[dict]:
     """The messages as they go upstream: each with only the fields the API defines, and content
     that is text or a list of parts, and an assistant's message with the model's own reasoning as
@@ -411,9 +429,10 @@ def messages_of(messages: list, changes: list[str]) -> list[dict]:
         names = MESSAGE_FIELDS
         if message.get("role") == "assistant":
             # A client hands an earlier reply's message back as it came, with the model's own reasoning.
-            names += REASONING_HANDED_BACK
-            changes.extend(f"passed on the model's reasoning {name!r} of {where} as it came"
-                           for name in message if name in REASONING_HANDED_BACK)
+            reasoning = tuple(name for name, value in message.items()
+                              if name in REASONING_HANDED_BACK and holds_reasoning(name, value))
+            names += reasoning
+            changes.extend(f"passed on the model's reasoning {name!r} of {where} as it came" for name in reasoning)
         kept = known(message, names, where, changes)
         content = kept.get("content")
         if isinstance(content, list):
