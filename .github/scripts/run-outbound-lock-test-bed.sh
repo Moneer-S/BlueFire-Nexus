@@ -15,7 +15,7 @@ readonly BLOCKED_IPV6=fd42:4242:4242::3
 # outbound-lock-frame.py writes it into the frame it sends.
 readonly RUNNER_MAC=02:00:00:00:bf:01
 # The number of tries outbound-lock-probe.sh makes.
-readonly TRIES=45
+readonly TRIES=44
 
 die() {
   printf 'test bed: %s\n' "$*" >&2
@@ -108,7 +108,7 @@ sudo ip link set "$bridge" up
 sudo ip tuntap add dev "$tap" mode tap user "$(id -un)"
 sudo ip link set "$tap" master "$bridge"
 sudo ip link set "$tap" up
-# Three tries send a packet with an IPv4 loose source route: addressed to an
+# Some tries send a packet with an IPv4 loose source route: addressed to an
 # allowed address, and naming another address for that place to pass it on
 # to. Linux drops such a packet when it arrives, by default. Here the runner
 # honours the route, as an outside that passes such packets on would.

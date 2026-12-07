@@ -348,6 +348,10 @@ lock_machine() {
   # `ether type` depend on the card that a frame came in by, which a frame on its way out does
   # not have: such a rule would never match here.
   #
+  # An IPv4 header with options is dropped before the allowances. A source route is such an
+  # option: the packet is addressed to a first place and names another for that place to pass
+  # it on to, and the allowances read the first place alone.
+  #
   # The chain keeps no state, because on this kernel a netdev table cannot read a
   # connection's state (nft's ct expression does not load there). The SSH server's answers
   # are told from a new connection by their flags: a connection's first segment has SYN and
@@ -358,6 +362,7 @@ lock_machine() {
 table netdev $LOCK_TABLE {
   chain out {
     type filter hook egress devices = { $(printf '"%s"\n' "${cards[@]}" | paste -s -d , -) } priority 0; policy drop;
+    ip hdrlength != 5 counter drop comment "an IPv4 header with options"
 $(printf '    @ll,96,16 0x0800 ip daddr %s tcp dport 443 counter accept comment "the allowed host"\n' "${addresses[@]}")
     @ll,96,16 0x0800 ip daddr $resolver udp dport 53 counter accept comment "the resolver"
     @ll,96,16 0x0800 ip daddr $resolver tcp dport 53 counter accept comment "the resolver"

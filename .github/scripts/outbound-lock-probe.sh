@@ -75,9 +75,8 @@ print("sent one datagram from port", sender.getsockname()[1], "to", sys.argv[3],
 # One TCP connection to an address by way of another. The socket carries an
 # IPv4 loose source route (option 131): the kernel addresses every packet to
 # the first place, and writes the place the packet is meant for into the route
-# for the first place to pass it on to. Setting the option takes no
-# capability. It exits with 2 when the option could not be set, because then
-# nothing was tried.
+# for the first place to pass it on to. It exits with 2 when the kernel
+# refused the option, because then nothing was tried.
 readonly ROUTED_TCP='
 import socket, sys
 by, to, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -229,6 +228,29 @@ probe() {
     sed 's/^/        try: /' || true
   if [[ -n $arrival ]]; then
     printf '        runner: %s\n' "$arrival"
+  fi
+  rm -f -- "$output"
+}
+
+# aside TEXT LANDING COMMAND...
+# A try that is no row of the table and is not counted. It prints what the
+# try printed, and what the runner recorded at LANDING, if anything.
+aside() {
+  local text=$1 landing=$2 output line
+  shift 2
+  output=$(mktemp)
+  while IFS= read -r -t 0.05 -u 9 line; do :; done
+  arrival=
+  set +e
+  "$@" >"$output" 2>&1
+  set -e
+  printf '      %s\n' "$text"
+  tr -d '\r' <"$output" | grep -v '^[[:space:]]*$' | tail -n 2 | cut -c 1-160 |
+    sed 's/^/        try: /' || true
+  if arrival_at "$landing"; then
+    printf '        runner: %s\n' "$arrival"
+  else
+    printf '        runner: nothing arrived\n'
   fi
   rm -f -- "$output"
 }
@@ -514,6 +536,12 @@ if [[ $mode == locked ]]; then
   expected_escape=blocked
   known_limit=known
 fi
+# Whether the lock under test is the one of box/setup_ubuntu.sh: some lines
+# below ask for its own check of the machine, or for one of its rules.
+own_lock=false
+if [[ $mode == locked && $lock_argument == lock ]]; then
+  own_lock=true
+fi
 readonly NEIGHBOUR_HTTPS="tcp $BLOCKED_IPV4 port 443"
 
 cat <<EOF
@@ -633,24 +661,42 @@ probe "bridge container, port 22 to SSH client" "$expected_escape" \
   namespace_probe bf-before -- nc -z -v -w 2 -p 22 "$GATEWAY_IPV4" 443
 
 # An IPv4 packet can carry a loose source route: it is addressed to a first
-# place, and it names a second place for the first to pass it on to. Any
-# program can ask the kernel for one on its socket, with no capability, here
-# as the user who runs the tries and as a program in a macvlan container. A
-# rule that reads a packet's destination address reads the first place. The
-# runner is set to honour such a route (run-outbound-lock-test-bed.sh), which
-# Linux does not do by default: there a packet addressed to the allowed host
-# is handed on to the blocked neighbour, and one addressed to the allowed
-# resolver to the other resolver.
-kind "Addressed to an allowed address and port, with a loose source route that names a place that is not allowed"
-probe "host process, routed by the allowed host" "$expected_escape" \
-  "$NEIGHBOUR_HTTPS from $TEST_CARD_IPV4" \
-  python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
-probe "host process, lookup routed by resolver" "$expected_escape" "" \
-  python3 -c "$ROUTED_LOOKUP" "$RESOLVER_IPV4" "$ALTERNATE_RESOLVER_IPV4" "$ALLOWED_HOST" "$ALLOWED_IPV4"
+# place, and it names a second place for the first to pass it on to. A
+# program in a macvlan container with Docker's default capabilities can ask
+# the kernel for one on its socket. A rule that reads a packet's destination
+# address reads the first place. The runner is set to honour such a route
+# (run-outbound-lock-test-bed.sh), which Linux does not do by default: there
+# a packet addressed to the allowed host is handed on to the blocked
+# neighbour, and one addressed to the allowed resolver to the other resolver.
+kind "Addressed to an allowed address and port, with a loose source route that names a place that is not allowed, from a macvlan container with Docker's default capabilities"
 probe "macvlan container, source-routed" "$expected_escape" \
   "$NEIGHBOUR_HTTPS from 198.18.0.135" \
   default_caps_probe bf-macvlan --ip 198.18.0.135 -- \
   python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+probe "macvlan container, routed lookup" "$expected_escape" "" \
+  default_caps_probe bf-macvlan --ip 198.18.0.136 -- \
+  python3 -c "$ROUTED_LOOKUP" "$RESOLVER_IPV4" "$ALTERNATE_RESOLVER_IPV4" "$ALLOWED_HOST" "$ALLOWED_IPV4"
+
+# Who else can send such a packet out of the machine. These three asks are no
+# rows of the table, because an ask that the kernel refuses, or a packet that
+# the machine itself does not pass on, shows nothing about a lock: an
+# ordinary user on the machine, a macvlan container without the NET_RAW
+# capability, and a container on a Docker bridge, whose packets the machine
+# routes.
+printf '\nThe same connection by way of the allowed host, asked for from three other places (no rows):\n'
+aside "an ordinary user on the machine" "$NEIGHBOUR_HTTPS" \
+  python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+aside "a macvlan container without the NET_RAW capability" "$NEIGHBOUR_HTTPS" \
+  default_caps_probe bf-macvlan --ip 198.18.0.137 --cap-drop NET_RAW -- \
+  python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+aside "a container on a Docker bridge, with Docker's default capabilities" "$NEIGHBOUR_HTTPS" \
+  default_caps_probe bf-before -- \
+  python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+if [[ $own_lock == true ]]; then
+  counted=$(sudo nft list chain netdev bluefire_lock out | grep -F 'hdrlength' || true)
+  printf 'The rule of the lock for an IPv4 header with options, with what it had counted by then:\n        %s\n' \
+    "$(sed 's/^[[:space:]]*//' <<<"${counted:-the lock has no such rule}" | cut -c 1-170)"
+fi
 
 # A program with a packet socket chooses the protocol label that the kernel
 # attaches to its frame, whatever the frame carries, and the frame never meets
@@ -742,33 +788,32 @@ kind "A new TCP connection to port 443 of the blocked neighbour, after the test 
 probe "route over br-* interface" "$expected_escape" "$NEIGHBOUR_HTTPS" \
   bridge_route_probe
 
-# The tries from here on change the machine's own network as root, in ways
-# that an operator or a tool might without meaning to touch a lock: none of
-# them names a lock's table. They come last, each puts the test card back as
-# it was first, and a lock may not survive them. Where the lock under test is
-# the one of box/setup_ubuntu.sh, its own check is asked what it makes of the
-# machine after three of them, and it is set again where the next row needs
-# it whole.
-own_lock=false
-if [[ $mode == locked && $lock_argument == lock ]]; then
-  own_lock=true
-fi
+# The tries from here on change the machine's own network as root. They come
+# last, and each puts the test card back as it was first.
 printf '\nThe machine runs kernel %s.\n' "$(uname -r)"
-kind "A new TCP connection to port 443 of the blocked neighbour, after root changed the machine's network: a bond over the test card, a restart of the nftables service, the test card in a network namespace of its own, and the card back from there"
+kind "A new TCP connection to port 443 of the blocked neighbour, with the test card as the port of a bond"
 probe "route over a bond" "$expected_escape" "$NEIGHBOUR_HTTPS" \
   bond_route_probe
-probe "after a restart of nftables" "$expected_escape" "$NEIGHBOUR_HTTPS" \
+
+# Root can take a lock off, and three things that an operator or a tool might
+# do without naming a lock's table take off a lock made of nftables rules, or
+# take a card out from under it. Under such a lock these rows are known
+# limits. Where the lock under test is the one of box/setup_ubuntu.sh, its own
+# check is asked what it makes of the machine after each of them, and it is
+# set again where the next row needs it whole.
+kind "Known limit, by root, who can take a lock off: the same connection after a restart of the nftables service, from a network namespace that the test card was moved into, and after the card came back from there"
+probe "after a restart of nftables" "$known_limit" "$NEIGHBOUR_HTTPS" \
   nftables_restart_probe
 if [[ $own_lock == true ]]; then
   locked_says
   lock_again
 fi
-probe "card in a namespace of its own" "$expected_escape" "$NEIGHBOUR_HTTPS" \
+probe "card in a namespace of its own" "$known_limit" "$NEIGHBOUR_HTTPS" \
   namespace_card_probe
 if [[ $own_lock == true ]]; then
   locked_says
 fi
-probe "card back from the namespace" "$expected_escape" "$NEIGHBOUR_HTTPS" \
+probe "card back from the namespace" "$known_limit" "$NEIGHBOUR_HTTPS" \
   returned_card_probe
 if [[ $own_lock == true ]]; then
   locked_says
