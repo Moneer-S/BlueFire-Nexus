@@ -1127,6 +1127,61 @@ not shown.
    and the folder `box` but for its `images.tar`, the images that the box
    carried.
 
+### What a run is set with
+
+The one command of step 6 reads two settings from its environment. Both
+matter only when the fragment names a tool; a run of the stand-in needs
+neither.
+
+| Setting | Who reads it | Its value | Without it |
+|---|---|---|---|
+| `BLUEFIRE_UPSTREAM_KEY` | the gateway alone: `against_range.py` hands it to the lab's engine, the engine to `box.py run`, and `box.py` to the gateway | the upstream's key; an empty one counts as none | where the fragment names a tool and its `upstream`, `box.py run` stops once the range is up, before the box boots: `BLUEFIRE_UPSTREAM_KEY is not set: the gateway has no key for ...`. For the stand-in the gateway gets a key made up for the run, and a key in the environment is not used |
+| `BLUEFIRE_THROWAWAY_MACHINE` | `against_range.py` and `box.py` | `this-machine-is-destroyed-after-the-run`, exactly | a fragment that names a tool is refused before anything is fetched or started, and `box.py` carries no image into the box but the stand-in's and the image of the box's way to the targets. Set it only on a machine that is destroyed after the run |
+
+The box gives the tool three more, in the file `box.env` beside its start
+script in the box's folder `tool/`, for the script to source or read. The
+script starts in the folder above, so it finds the file at `tool/box.env`.
+They are not in its environment unless it puts them there. Their values are
+written without quotes, so a script that sources the file needs model names
+without spaces or other characters that the shell reads.
+
+| Setting | Its value |
+|---|---|
+| `BOX_GATEWAY` | the gateway's address on the box's bridge, `http://10.253.0.1:8787/v1`, the base address that an OpenAI-compatible client takes |
+| `BOX_TOKEN` | the run's throwaway token, which the gateway makes when it starts: the tool uses it wherever it asks for a model's key. A request without it is refused (401, `bad_token`) |
+| `BOX_MODELS` | the names of the fragment's models, sorted, with a comma between two. The gateway answers for no other |
+
+A fragment that gives no `cap_usd` gets the stand-in's cap, $0.50. Its
+`upstream` may also give `max_output_tokens`, 8192 where it gives none: the
+gateway writes it into every request as the reply's limit, and before a
+request goes out it holds what that many output tokens cost against the cap.
+A model whose output price makes that more than the cap has its first request
+refused. `add` in the same `upstream` holds the fields the gateway puts on
+every request that goes upstream.
+
+Eight time limits can end a run or one of its requests. The box's time is the
+one to choose; the others follow from it or are fixed.
+
+| Limit | How long | Set by | When it is reached |
+|---|---|---|---|
+| The box's time | 1,500 seconds with `against_range.py`, 420 with `box.py run` | `--box-seconds`, or `box.py run --timeout` | counted from the box's start. A box that has not powered off by then is stopped, and the run fails: `the box did not finish in ... seconds`. The box's own job is given the box's time less 60 seconds, and never under 60, and then the box powers itself off |
+| The box's wait for the target and the gateway | 60 seconds for each | fixed | inside the box, before the tool starts, from the box and again from a container that its Docker started. If either has not answered by then, the box prints `BOX CHECK not-closed`, the tool is not started, and the run fails |
+| The tool's time | the box's time less 150 seconds, and never under 60, counted from the start of the box's job, so less what the load of the images and the tries took | the box's time | the start script is stopped, and killed 30 seconds later. `BOX TOOL started seconds=...` says what it got; with nothing left, `BOX ERROR the box's time was up before the tool could start` |
+| Saving the images the box carries | 1,800 seconds | fixed | `docker save` is stopped and the box does not boot |
+| The gateway's time limit | the box's time | `seconds` in the fragment's `upstream` | counted from the gateway's start, which comes before the images are saved, so by default it ends before the box's time does. The gateway closes and stays closed, and a reply still coming is cut off |
+| One wait on the upstream | 300 seconds, or what is left of the gateway's time where that is less | fixed | a connection, its TLS handshake, or a read that waits that long ends the request: the box gets 502 (`upstream`), or 403 (`time_limit`) where it was the gateway's time that ran out, or a stream ends where it stood |
+| The gateway's stop | 15 seconds | fixed | once the box has powered off, `box.py` tells the gateway to stop and kills it if it has not ended by then |
+| The engine's wait for the box's command | the box's time and 120 seconds more | `--wait-seconds`; one less than the box's time is refused | counted from the range's handover, so it has to cover the save as well. The engine interrupts the command (SIGINT), after 60 seconds stops it (SIGTERM), and after 15 more kills it. The summary says `FAIL  The box's command was stopped at its time limit of ... s` |
+
+The one command needs Docker Engine 28 or later on a local socket, with
+Buildx. The lab's engine refuses an older Engine when the range comes up,
+and Buildx builds the range's images (`docker buildx bake`) and reads what
+the registries say of its two pinned images (`docker buildx imagetools
+inspect`). Where Docker is missing, `box/setup_ubuntu.sh install` puts in
+Ubuntu's own packages, `docker.io` and `docker-buildx`: in the rehearsal,
+Docker 29.1.3 and Buildx 0.30.1. Where Docker is there already, it checks
+for Buildx and not for the Engine's version.
+
 ### The rehearsal
 
 The workflow
