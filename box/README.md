@@ -1253,7 +1253,10 @@ and a lookup at the other resolver by way of the allowed one, did not arrive
 before these rows, and 5, 6 and 11 after them. Once root had taken that rule
 out of the chain, the third of them was made again, and the neighbour
 recorded the connection (the lines under
-`The lock without its rule for an IPv4 header with options`).
+`The lock without its rule for an IPv4 header with options`). In a whole run
+of the rehearsal under this lock
+([run 47783316254](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47783316254/attempts/3)),
+the rule counted no frame while 497 went out to the fake aggregator.
 
 Every other frame is dropped and counted: another port of the host's address
 (*allowed host's address, port 80*) or of the resolver's
