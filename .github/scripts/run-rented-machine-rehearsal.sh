@@ -340,7 +340,7 @@ tar -c -C "$REPO_ROOT" . | on_machine 'mkdir BlueFire-Nexus && tar -x -C BlueFir
 # in a new login goes through. Its last lines name the lab's command and a work folder.
 step 'box/setup_ubuntu.sh install'
 how='typed once'
-if ! typed 'box/setup_ubuntu.sh install' | tee "$work/install.txt"; then
+if ! typed 'box/setup_ubuntu.sh install' 2>&1 | tee "$work/install.txt"; then
   grep -q 'Sign out and back in' "$work/install.txt" ||
     die 'install failed, and not for a group that the login does not have yet'
   step 'box/setup_ubuntu.sh install, again in a new login'
