@@ -511,9 +511,9 @@ It is one file and needs only Python's standard library.
 requests to a running gateway in front of the stub upstream below, apart
 from the sentences that say they are read from the code. The workflow `box`
 runs it before it boots the box: in
-[run 47767703882](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47767703882)
-the 262 checks that this folder then had passed, 110 of them the
-gateway's, and then every line of the box's check said PASS.
+[run 47780016284](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47780016284)
+264 checks of this folder ran and passed, 112 of them the gateway's, and
+then every line of the box's check said PASS.
 
 In the check the upstream is [`stub_upstream.py`](stub_upstream.py): canned
 replies and no model anywhere. After the tries to get out,
@@ -524,7 +524,7 @@ token and for a model the run does not name, and then keeps asking until the
 cap cuts it off. The check reads what the stand-in met from what the box
 printed and from the gateway's own record, and it looks for the upstream key
 in everything the box printed and in the record.
-[Run 47767703882](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47767703882)
+[Run 47780016284](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47780016284)
 printed, after the lines above:
 
 ```
@@ -549,7 +549,7 @@ upstream behind it ([`tests/gateway_clients`](../tests/gateway_clients)): no
 model and no key. Each gateway listened over plain HTTP at the runner's own
 address, as it listens at the machine's address on the box's bridge, and
 the Go client was tried on loopback too. In
-[run 47767704067](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47767704067),
+[run 47780016255](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47780016255),
 whose summary holds the table it printed:
 
 - **Python, `openai` 3.62.2.** A plain reply, a stream, a tool call, a tool
