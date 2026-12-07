@@ -19,9 +19,11 @@ if it has one, which the pieces may fall short of. A number among the pieces
 is a pause of that many seconds. With "patience", it gives up on the stream,
 and closes, once a write of it is not taken within that many seconds, as a
 server with a send time-out does. An entry with "body" answers with exactly
-that body, whatever bytes it holds. An entry with "pieces" or "body" may give
-"status", the status it is answered with (200 if absent), and "content_type"
-(if absent, text/event-stream for pieces and application/json for a body).
+that body, whatever bytes it holds, and with a "length" under that
+Content-Length, which the body may fall short of, and closes. An entry with
+"pieces" or "body" may give "status", the status it is answered with (200 if
+absent), and "content_type" (if absent, text/event-stream for pieces and
+application/json for a body).
 An entry with "wait" answers after that many seconds, and one with "cut"
 sends half of its reply and closes the connection. An entry with "hints"
 sends a 103 response, with a header of hints, before its reply.
@@ -131,9 +133,10 @@ def handler_for(stub: Stub):
                 payload = entry["body"] if isinstance(entry["body"], bytes) else entry["body"].encode()
                 self.send_response(int(entry.get("status", 200)))
                 self.send_header("Content-Type", entry.get("content_type", "application/json"))
-                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Content-Length", str(entry.get("length", len(payload))))
                 self.end_headers()
                 self.wfile.write(payload)
+                self.close_connection = self.close_connection or "length" in entry
                 return
             if body.get("stream"):
                 chunks = [{**common, "object": "chat.completion.chunk",

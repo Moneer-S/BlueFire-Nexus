@@ -177,8 +177,8 @@ def _text(content: object) -> str:
 def asked(reply: object) -> tuple[str, list[tuple[str, str, str]], str | None]:
     """What a reply of the model said and asked to be run, and the model that gave it.
 
-    The gateway keeps a reply as the JSON object the upstream sent, or, for a
-    reply that was streamed, as the stream's text. The tool calls are (id,
+    The gateway keeps a reply as it wrote it for the box: the JSON object it
+    read, or, for a reply that was streamed, the stream's text. The tool calls are (id,
     name, arguments), the arguments as the text the model wrote.
     """
 

@@ -13,9 +13,13 @@ an answer.
 No byte of an upstream's reply goes on to the box. The gateway reads a reply
 once, as JSON or as a stream of events that hold JSON, and writes again what
 it read: the box reads what the gateway read, and what the reply cost comes
-from that same reading. A text that holds the first half of the upstream's
-key counts as the key: nothing of the reply goes on from there. Nothing else
-done with a reply depends on what a text holds, and no event is held back.
+from that same reading. A reply that does not go on, a body that is no such
+JSON or a reply that stopped short, is read all the same for those two things
+only: the key and what it cost. A text that holds the first half of the
+upstream's key counts as the key: nothing of the reply goes on from there.
+Nothing else done with a reply depends on what a text holds, and no event is
+held back. The key is looked for in what came from the upstream, and nowhere
+else.
 
 It reads a request only one way, the way the edge record reads it too, and
 refuses one that could be read another way. It refuses a request that asks the
@@ -676,7 +680,9 @@ class Gateway:
 
     def note(self, event: str, **facts) -> None:
         """One line of the run's record, on disk before anything else happens. The line is plain
-        ASCII: any text, a lone surrogate included, is written as JSON escapes."""
+        ASCII: any text, a lone surrogate included, is written as JSON escapes. A reply's line has the
+        upstream's key replaced where it stands in it. No other line is searched for the key: the lines
+        of a request hold what the box sent as it sent it, and the box does not hold the key."""
 
         now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
         try:
@@ -688,7 +694,7 @@ class Gateway:
                 name: value if isinstance(value, plain) else f"(not written: {type(error).__name__})"
                 for name, value in facts.items()}})
         with self.write:
-            self.out.write(hidden(line.encode(), self.settings.key).decode() + "\n")
+            self.out.write((hidden(line.encode(), self.settings.key).decode() if event == "reply" else line) + "\n")
             self.out.flush()
             os.fsync(self.out.fileno())
 
@@ -936,11 +942,12 @@ def handler_for(gateway: Gateway):
             self.on_record(number, self.rfile.take(), self.waiting())
             self.refuse(number, self.unless_stopped(Refused(code, "bad_request", message or "the request could not be read")))
 
-        def reply(self, status: int, payload) -> None:
-            """An answer in one piece: JSON that the gateway writes, in plain ASCII, under its own headers."""
+        def reply(self, status: int, payload, key: str = "") -> None:
+            """An answer in one piece: JSON that the gateway writes, in plain ASCII, under its own headers.
+            Only what it writes of an upstream's reply is searched for the upstream's `key`."""
 
             self.answered = True
-            data = hidden(json.dumps(payload).encode(), settings.key)
+            data = hidden(json.dumps(payload).encode(), key)
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
@@ -1097,8 +1104,8 @@ def handler_for(gateway: Gateway):
             # The request is on record before it leaves, so a reply that never comes still shows what was asked.
             gateway.note("request", number=number, from_port=self.client_address[1], request=body, changes=changes)
             self.noted.add("request")
-            # The reply is read once, by `reading`. `reply` holds the upstream's bytes for the record, and
-            # `went` what went on to the box of a stream. Both are added to in place as the reply comes.
+            # What goes on to the box comes from one reading of the reply, `reading`. `reply` holds the upstream's
+            # bytes for the record, and `went` what went on to the box of a stream: both grow in place as it comes.
             reading = Reading(settings.key, lambda usage: gateway.cost_of(hold.model, usage))
             reply, went, status, cut, streamed, gone = bytearray(), bytearray(), None, "", False, False
             connection = response = timer = error = None
@@ -1106,16 +1113,18 @@ def handler_for(gateway: Gateway):
 
             def to_box() -> None:
                 # A stream is written to the box by a thread of its own, so that the reading of the upstream
-                # never waits for the box: what the box has not taken yet waits here. A box that has gone
-                # away, or does not take a write within BOX_WAIT seconds, gets no more. Its reply is still
-                # read to its end and settled like any other, so that neither makes a reply cost less.
+                # never waits for the box: what the box has not taken yet waits here. It is written 4 KiB at a
+                # time, and a box that has gone away, or has not taken one such write within BOX_WAIT seconds,
+                # gets no more. Its reply is still read to its end and settled like any other, so that neither
+                # makes a reply cost less.
                 nonlocal gone
                 try:
                     self.connection.settimeout(BOX_WAIT)
                     self.end_headers()
                     while (events := for_box.get()) is not None:
-                        went.extend(events)  # on record whether or not this write still reaches the box
-                        self.wfile.write(events)
+                        for at in range(0, len(events), 4096):
+                            went.extend(events[at:at + 4096])  # on record whether or not it still reaches the box
+                            self.wfile.write(events[at:at + 4096])
                 except OSError:
                     gone = True
 
@@ -1182,16 +1191,25 @@ def handler_for(gateway: Gateway):
                 for_box.put(None)
             # A reply is whole when it came in one piece to its end, or as a stream that ended with
             # data: [DONE]: until then a stream's usage may be a running count of what came so far.
-            whole, value = not cut and (reading.done or not streamed), None
-            if whole and not streamed:
-                # A reply in one piece is read as UTF-8, a byte order mark before it dropped and each
-                # byte that is none read as U+FFFD, and that text as JSON. Any other body does not go on.
+            whole, value, read = not cut and (reading.done or not streamed), None, True
+            if not streamed and status is not None:
+                # A reply in one piece is read as UTF-8, a byte order mark before it dropped and each byte that
+                # is none read as U+FFFD, and that text as JSON: also where it stopped short, then for the key and
+                # what it cost only. Any other body does not go on, and is read once more for those two only: as
+                # JSON in the encoding that its first bytes name (UTF-16 or UTF-32), or else as events.
                 try:
                     value = reading.read(reply.decode("utf-8-sig", "replace"))
                 except (ValueError, RecursionError):
-                    cut = (f"the upstream answered {status} with a body of {len(reply)} bytes that is not JSON as "
-                           "the gateway reads it: the body did not go on")
-                    error = status if status >= 400 else 502, "upstream_not_json"
+                    again, read = Reading(settings.key, reading.cost), False
+                    try:
+                        again.read(reply.decode(json.detect_encoding(reply), "replace"))
+                    except (ValueError, RecursionError):
+                        again.feed(reply, last=True)
+                    reading.usage, reading.most, reading.shown = again.usage, again.most, again.shown
+                    if whole:
+                        cut = (f"the upstream answered {status} with a body of {len(reply)} bytes that is not JSON as "
+                               "the gateway reads it: the body did not go on")
+                        error = status if status >= 400 else 502, "upstream_not_json"
             # The upstream's bytes go on record as they came, the key replaced where it stands in them as bytes.
             # Where the key showed in the reading they end before the event, or the reply, that held it.
             kept = reply[:reading.since] if reading.shown else reply
@@ -1203,12 +1221,17 @@ def handler_for(gateway: Gateway):
             # What it cost: nothing, when the request never went out or the upstream answered it whole with a
             # status of 300 or above (an error, or another address to ask); else by the usage read that says the most.
             usage = NOTHING if not hold.asked or (whole and status >= 300) else reading.usage
+            whole = whole and read  # a body read only the second way costs at least what was held for it
             cost, over = gateway.settle(hold, usage, whole or usage is NOTHING)
             if streamed:
                 writer.join()  # settled first: what the reply cost does not wait for the box either
-            # The line shows that usage as the upstream sent it, and says so where the reply cost what
-            # was held for it and not what its usage comes to.
+            # The line shows that usage as the upstream sent it, or, where the key showed, only the numbers
+            # that what the reply cost is read from. It says so where the reply cost what was held for it
+            # and not what its usage comes to.
             uncounted = usage is not NOTHING and not over and not (whole and reading.most[1])
+            if reading.shown and usage and usage is not NOTHING:
+                usage = {name: usage[name] for name in ("prompt_tokens", "completion_tokens", "total_tokens", "cost")
+                         if type(usage.get(name)) in (int, float)}
             # What the box is answered: the events of a stream as they went on, a reply in one piece as
             # the gateway writes its JSON again, or the gateway's own error, which says why.
             if streamed or not cut:
@@ -1224,7 +1247,7 @@ def handler_for(gateway: Gateway):
                                                           ("left_out", reading.left_out), ("box_gone", gone)) if fact})
             self.noted.add("reply")
             if not streamed:
-                self.reply(answered, data)
+                self.reply(answered, data, settings.key)
 
     return Handler
 
@@ -1388,11 +1411,12 @@ def main() -> int:
                         help="an object whose fields go on every request that is forwarded")
     args = parser.parse_args()
     key = os.environ.get(KEY_VARIABLE, "")
-    if not re.fullmatch(rf"[!-~]{{{MIN_KEY},}}", key):
-        # The key is looked for in replies as it stands here, so it holds nothing an upstream would not send back.
+    if not re.fullmatch(rf"[!#-\[\]-~]{{{MIN_KEY},}}", key):
+        # The key is looked for as it stands here, also in the JSON that the gateway writes, where a quote or a
+        # backslash would stand escaped: so it holds nothing that an upstream, or that JSON, would write otherwise.
         print(f"gateway: {KEY_VARIABLE} is not set" if not key else
-              f"gateway: {KEY_VARIABLE} is not {MIN_KEY} or more printable ASCII characters with no white space "
-              "in or around them (look for a space or a line end after the key)", file=sys.stderr)
+              f"gateway: {KEY_VARIABLE} is not {MIN_KEY} or more printable ASCII characters with no white space, "
+              "quote or backslash (look for a space or a line end after the key)", file=sys.stderr)
         return 2
     token = secrets.token_urlsafe(24)
     with os.fdopen(os.open(args.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:

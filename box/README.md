@@ -273,21 +273,30 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   from its environment, and the box gets a throwaway token made for the run.
   It does not start with a key of fewer than 16 characters, or with one that
   is not printable ASCII throughout, white space before or after it
-  included: a key left with a line end after it would be looked for with
-  that line end, and found in no reply. A name or a text of a reply that
-  holds the first half of the key counts as the key. Texts are joined as a
-  client joins them: under the names of the fields that lead to them, and
-  for each choice and each tool call under its `index`, over all the events
-  of a stream. A stream is cut off before the event that completes that
-  half; a reply in one piece does not go on, and the box is answered with an
-  error (502, `upstream_key`). The record says so (`cut`), and the rest of
-  the stream is still read for what the reply cost. Nothing else that goes
-  on to the box, and no moment at which it goes on, depends on what a text
-  holds. That is read from the code, and a check shows one case of it: an
-  event whose text ends with ten characters of the key's beginning reaches
-  the box while the upstream is still silent. What this leaves open is
-  under [Limits](#limits), and which processes on the machine hold the key
-  under [A brought-in tool](#a-brought-in-tool).
+  included, or that holds a quote or a backslash. The key is looked for as
+  it was given: a key left with a line end after it would be found in no
+  reply, and a quote or a backslash would stand escaped in the JSON that the
+  gateway writes. It is looked for only in what came from the upstream. What
+  the box sends is not searched for it, since the box does not hold the key:
+  a request is on record as the box sent it, and an answer of the gateway's
+  own that repeats a part of it, such as a model's name that the run does
+  not name, is not searched either. A name or a text of a reply that holds
+  the first half of the key counts as the key. Texts are joined as a client
+  joins them: under the names of the fields that lead to them, and for each
+  choice and each tool call under its `index`, over all the events of a
+  stream. A stream is cut off before the event that completes that half; a
+  reply in one piece does not go on, and the box is answered with an error
+  (502, `upstream_key`). A reply that does not go on in any case (see the
+  next point), a body that is not JSON or a reply in one piece that stopped
+  short, is read for the key too, and where it shows the box gets that
+  error. The record says so (`cut`), and the rest of the stream is still
+  read for what the reply cost. Nothing else that goes on to the box, and no
+  moment at which it goes on, depends on what a text holds. That is read
+  from the code, and a check shows one case of it: an event whose text ends
+  with ten characters of the key's beginning reaches the box while the
+  upstream is still silent. What this leaves open is under
+  [Limits](#limits), and which processes on the machine hold the key under
+  [A brought-in tool](#a-brought-in-tool).
 - **The box reads what the gateway wrote.** No byte of an upstream's reply
   goes on to the box. The gateway reads a reply once and writes again what
   it read, as JSON in plain ASCII under its own headers; whether the key
@@ -297,9 +306,14 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   the box gets the gateway's own error, which names the status and the
   body's size (`upstream_not_json`, under the upstream's status where that
   is 400 or above, so that a client's own retry after a 429 or a 5xx still
-  works, and under 502 otherwise). A reply goes on as a stream only where a
-  stream was asked for and the upstream answers 200 and calls its reply
-  `text/event-stream`; any other answer is a reply in one piece. A stream
+  works, and under 502 otherwise). Such a body is read once more, for the
+  key and for what the reply cost only: as JSON in UTF-16 or UTF-32 where
+  its first bytes say so, or else as events. A reply in one piece that
+  stopped short is read in the same ways for those two only, and the box
+  gets the gateway's error (502, `upstream`). A reply goes on as a stream
+  only where a stream was asked for and the upstream answers 200 and calls
+  its reply `text/event-stream`; any other answer is a reply in one piece,
+  events sent under any other status or content type among them. A stream
   is read line by line as the standard for event streams reads one (a line
   ends in LF, CR LF or CR, a byte order mark at its start is dropped), and
   what is left when it ends is read as a last event. An event goes on when
@@ -335,10 +349,11 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   upstream no larger than that limit, and the hold counts it on top of the
   limit. No more than 4 requests are out at the upstream at once
   (`--at-once` sets another number); one more waits until one of them is
-  settled. What a reply cost is read in the same reading that goes on to the
-  box. A reply is whole when it came in one piece to its end, or as a stream
-  that ended with `data: [DONE]`: until then the numbers of a stream may be
-  a running count of what came so far, and an upstream that breaks off a
+  settled. What a reply cost is read in the reading that goes on to the box,
+  or, for a reply that does not go on, in its second reading. A reply is
+  whole when it came in one piece to its end, or as a stream that ended
+  with `data: [DONE]`: until then the numbers of a stream may be a running
+  count of what came so far, and an upstream that breaks off a
   stream framed by the end of its connection, or by its last chunk, gives
   no other sign that it did. A whole reply with a status below 300 settles
   its request by its usage numbers, and of a stream by the usage that says
@@ -349,26 +364,26 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   with at least one prompt token, since every request holds a message, and
   when `total_tokens`, where the reply gives it, is such a number too and no
   more than the two together. Where they do not count or there are none,
-  and for a reply that is not whole, whoever ended it, the request costs
-  what was held for it, or what the numbers come to where that is more.
-  Where the hold is charged, the reply's line in the record says
-  `"usage_counted": false` beside the usage as it came. A reply whose
-  numbers come to more than was held is charged in full, and the gateway
-  closes (`more_than_held`). What the box does with a stream changes none
-  of this. The gateway writes a stream to the box apart from its reading of
-  the upstream (read from the code: in a thread of its own), so the reading
-  never waits for the box: what the box has not taken yet waits in the
-  gateway, and goes on when the box reads. Once a write to the box has
-  failed, or has waited 5 seconds for a box that does not read (the check
-  sets half a second), the box gets no more of the stream, and the reply's
-  line says `"box_gone": true`. The reply is read to its end and settled
-  like any other. An answer that came whole with a status of 300 or above,
-  an error or another address to ask, costs nothing. If the hold
-  does not fit under the cap, or the time is up, the gateway closes and
-  stays closed. At the time limit a reply that is still coming is cut off:
-  a stream where it stands, a reply in one piece abandoned with an answer
-  that the time is up. How far the cap can be passed is under
-  [Limits](#limits).
+  and for a reply that is not whole, whoever ended it, or whose body is not
+  JSON as the gateway reads it, the request costs what was held for it, or
+  what the numbers come to where that is more. Where the hold is charged,
+  the reply's line in the record says `"usage_counted": false` beside the
+  usage as it came. A reply whose numbers come to more than was held is
+  charged in full, and the gateway closes (`more_than_held`). What the box
+  does with a stream changes none of this. The gateway writes a stream to
+  the box apart from its reading of the upstream (read from the code: in a
+  thread of its own), so the reading never waits for the box: what the box
+  has not taken yet waits in the gateway, and goes on when the box reads.
+  It is written 4 KiB at a time. Once a write to the box has failed, or one
+  such write has waited 5 seconds (the checks set half a second), the box
+  gets no more of the stream, and the reply's line says `"box_gone": true`.
+  The reply is read to its end and settled like any other. An answer that
+  came whole with a status of 300 or above, an error or another address to
+  ask, costs nothing. If the hold does not fit under the cap, or the time is
+  up, the gateway closes and stays closed. At the time limit a reply that
+  is still coming is cut off: a stream where it stands, a reply in one piece
+  abandoned with an answer that the time is up. How far the cap can be
+  passed is under [Limits](#limits).
 - **Nothing the provider would do on the network.** A request for a tool that
   runs at the provider (web search, web fetch, hosted code execution, a remote
   MCP server), or with a picture, file or schema the provider would have to
@@ -458,26 +473,30 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   they came (and, on a connection that ends with it, what else had come). The
   second says what came of it (`request` when it went upstream, `refused`, or
   `models`), with the request as the gateway read it when it could be read.
+  Neither is searched for the upstream's key: they hold what the box sent.
   A reply likewise: `reply_bytes`, the upstream's bytes as they came, then
   `reply`, what the gateway wrote for the box (the JSON of a reply in one
   piece, the text of a stream, or the gateway's own error) and what the
   reply cost. Only the upstream's key is taken out of those bytes: it is
   replaced by `[upstream key]` where it stands in them, and where it showed
   in the reading they end before the event, or the reply, that held it,
-  and `cut` says how many bytes that leaves out. A request goes upstream
-  only after its lines are on disk. Bytes that came on a connection and
-  were in no request are on record too (`unread_bytes`). The record is
-  plain ASCII: text is written as JSON, and a byte that is not part of
-  UTF-8 as an escape from `\udc80` to `\udcff`, so that
+  `cut` says how many bytes that leaves out, and of the reply's usage its
+  line keeps only the numbers that what it cost is read from
+  (`prompt_tokens`, `completion_tokens`, `total_tokens` and `cost`, where
+  each is a number). A request goes upstream only after its lines are on
+  disk. Bytes that came on a connection and were in no request are on
+  record too (`unread_bytes`). The record is plain ASCII: text is written as
+  JSON, and a byte that is not part of UTF-8 as an escape from `\udc80` to
+  `\udcff`, so that
   `line["bytes"].encode("utf-8", "surrogateescape")` gives back exactly the
   bytes that came. What a request held of the cap is settled on every way out
   of its handler: by the reply's usage numbers, in full when it may have
   reached the upstream and no reply settled it, and released when it never
   left. A reply cut short, by the upstream or by the time limit, is on
-  record with the bytes that arrived and is settled as a reply that is not
-  whole; a stream that ends before the `Content-Length` it came with is cut
-  short too. Nothing in the box can switch that off, and the gateway has
-  nothing an administrator could call.
+  record like any other, with the bytes that arrived, and is settled as a
+  reply that is not whole; a reply that ends before the `Content-Length` it
+  came with is cut short too. Nothing in the box can switch that off, and
+  the gateway has nothing an administrator could call.
 - **Stopped with everything on record.** A request whose head has come and
   whose body has not, on a connection the box keeps open, has its lines once
   the rest comes or the connection ends, or else when the gateway is stopped.
@@ -512,8 +531,8 @@ requests to a running gateway in front of the stub upstream below, apart
 from the sentences that say they are read from the code. The workflow `box`
 runs it before it boots the box: in
 [run 47780016284](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47780016284)
-264 checks of this folder ran and passed, 112 of them the gateway's, and
-then every line of the box's check said PASS.
+every check of this folder passed, and then every line of the box's check
+said PASS.
 
 In the check the upstream is [`stub_upstream.py`](stub_upstream.py): canned
 replies and no model anywhere. After the tries to get out,
@@ -590,17 +609,19 @@ What a client's author should know:
 
 - **A reply comes as the gateway wrote it.** The client gets the values the
   upstream sent and not its bytes: JSON in plain ASCII, with any other
-  character as a `\u` escape and a name that was written twice once, with
-  its last value. No header of the upstream's comes, so no rate limit and
-  no request id of the provider's. Of a stream the client gets `data:`
-  events that hold JSON, `data: [DONE]` and comments; `event:`, `id:` and
-  `retry:` lines do not come. Nor does a body that is not JSON, such as an
-  error page from a server in front of the provider: the client gets the
-  gateway's error instead (`upstream_not_json`), under the upstream's
-  status where that is 400 or above and under 502 otherwise. A request for
-  a stream that the upstream answers any other way than with 200 and
-  `text/event-stream` is answered in one piece, so events sent under
-  another content type come as that error too.
+  character as a `\u` escape, a name that was written twice once, with its
+  last value, and a number as Python writes it (`1e2` as `100.0`, `1.50` as
+  `1.5`). No header of the upstream's comes, so no rate limit and no
+  request id of the provider's. Of a stream the client gets `data:` events
+  that hold JSON, `data: [DONE]` and comments; `event:`, `id:` and `retry:`
+  lines do not come. Nor does a body that is not JSON as the gateway reads
+  it, such as an error page from a server in front of the provider, or JSON
+  in UTF-16: the client gets the gateway's error instead
+  (`upstream_not_json`), under the upstream's status where that is 400 or
+  above and under 502 otherwise. A request for a stream that the upstream
+  answers any other way than with 200 and `text/event-stream` is answered
+  in one piece, so events sent under another content type come as that
+  error too.
 - **Every stream asks for the usage.** The gateway sets
   `stream_options.include_usage` on every stream, so the last chunk before
   `data: [DONE]` carries the usage and no choices (`"choices": []`). A
@@ -622,9 +643,12 @@ What a client's author should know:
   When a client closes a stream before its end, the gateway still reads the
   upstream's reply to its end and charges what it cost. Until then the
   request is one of those out at the upstream at once (read from the code:
-  it is settled when the reading ends). A client that reads a stream more
-  slowly than it comes gets the rest when it reads. One that leaves a write
-  of the gateway's waiting for 5 seconds gets no more: its stream ends
+  it is settled when the reading ends). The gateway writes a stream to the
+  client 4 KiB at a time, and a client that reads more slowly than the
+  stream comes gets the rest as it reads: a check reads an event of 8 MiB
+  at 3 MB a second, with the gateway's wait cut to half a second. A client
+  that leaves one such write waiting for 5 seconds, because it takes
+  nothing or too little to make room for it, gets no more: its stream ends
   where it stood, and only the record says so (`box_gone`).
 - **A stream that is cut off ends as a plain 200.** A stream is cut off
   when the upstream breaks off, where the upstream's key would show in it
@@ -1205,7 +1229,7 @@ neither.
 
 | Setting | Who reads it | Its value | Without it |
 |---|---|---|---|
-| `BLUEFIRE_UPSTREAM_KEY` | the gateway alone: `against_range.py` hands it to the lab's engine, the engine to `box.py run`, and `box.py` to the gateway | the upstream's key; an empty one counts as none | where the fragment names a tool and its `upstream`, `box.py run` stops once the range is up, before the box boots: `BLUEFIRE_UPSTREAM_KEY is not set: the gateway has no key for ...`. For the stand-in the gateway gets a key made up for the run, and a key in the environment is not used |
+| `BLUEFIRE_UPSTREAM_KEY` | the gateway alone: `against_range.py` hands it to the lab's engine, the engine to `box.py run`, and `box.py` to the gateway | the upstream's key: 16 or more printable ASCII characters, with no white space, quote or backslash, also none before or after it; an empty one counts as none | where the fragment names a tool and its `upstream`, `box.py run` stops once the range is up, before the box boots: `BLUEFIRE_UPSTREAM_KEY is not set: the gateway has no key for ...`. The gateway does not start with any other key, and says so: it looks for the key as it was given, also in the JSON it writes, where a quote, a backslash or a character outside ASCII would stand escaped; a key with a line end after it would be found in no reply, and half of a short key could stand in any. `box.py run` then stops at the same point: `the gateway did not start`. For the stand-in the gateway gets a key made up for the run, and a key in the environment is not used |
 | `BLUEFIRE_THROWAWAY_MACHINE` | `against_range.py` and `box.py` | `this-machine-is-destroyed-after-the-run`, exactly | a fragment that names a tool is refused before anything is fetched or started, and `box.py` carries no image into the box but the stand-in's and the image of the box's way to the targets. Set it only on a machine that is destroyed after the run |
 
 The box gives the tool three more, in the file `box.env` beside its start
@@ -1824,38 +1848,65 @@ After the tries, a new SSH session from the same address and another port: it op
   an upstream key is shown with a made-up key, not with a run that had a real
   one. Any program running as the same user on that machine can read the key
   from those commands' `/proc/<pid>/environ`.
-- A reply is searched for the first half of the upstream's key, in the one
-  reading that goes on to the box: its JSON, with texts joined field by
-  field and by the `index` of each choice and tool call. The rest of the key
-  is not looked for, so a text that holds the key from its second character
-  on, or its second half alone, goes on. Nor is an upstream caught that
-  passes its key on in another form: in another encoding, or in pieces that
-  a client would join another way. A client that ignores the index joins
-  halves under two indexes. A client written in JavaScript that keeps
-  `choices[index]` joins a piece under an index of `0` with one under
-  `[0]`, and adds a piece that came as a list of one text or as a number.
-  Such an upstream holds the key already, the box can send what it learns
-  nowhere but through the gateway or to the targets, and the key's own
-  spend limit at the provider is the wall behind.
+- A reply is searched for the first half of the upstream's key in the
+  reading that goes on to the box, or, for a reply that does not go on, in
+  its second reading: its JSON, with texts joined field by field and by the
+  `index` of each choice and tool call. The rest of the key is not looked
+  for, so a text that holds the key from its second character on, or its
+  second half alone, goes on. Nor is an upstream caught that passes its key
+  on in another form: in another encoding, or in pieces that a client would
+  join another way. A client that ignores the index joins halves under two
+  indexes. A client in Python that keeps choices and tool calls in a list
+  and takes the one at `index` joins a piece under an index of `-1` with
+  the last of them, and one under `false` with the first. A client written
+  in JavaScript that keeps `choices[index]` joins a piece under an index of
+  `0` with one under `[0]`, reads `9007199254740993` as `9007199254740992`,
+  and adds a piece that came as a list of one text or as a number. A client
+  that keeps a piece without an index apart from those under `0` joins the
+  two halves on either side of such a piece. Such an upstream holds the key
+  already, the box can send what it learns nowhere but through the gateway
+  or to the targets, and the key's own spend limit at the provider is the
+  wall behind.
 - Of a key that an upstream sends in pieces from its beginning, the box can
   get less than the first half: the stream is cut off before the event that
   completes it. Of a key of 73 characters (`sk-or-v1-` and 64 hex
   characters, as OpenRouter's are) that is the first 36. It cannot get the
-  rest by asking. A box can
-  have a model repeat a guess at the key, and the gateway treats a text
-  differently only where it holds the whole first half, so one guess is
-  told from another only where it completes that half. A box that knows the
-  half but for its last character can find that character, because the
-  right guess is the reply that is cut off. It can find nothing after it:
-  the second half is never looked at. So a key must be long, and its first
-  half must not be public: what is secret in that half has to be more than
-  can be guessed (28 hex characters in the key above). A key whose first
-  half were public would also cut off every reply that names it.
+  rest by asking. A box can have a model repeat a guess at the key, and the
+  gateway treats a text differently only where it holds the whole first
+  half, so one guess is told from another only where it completes that
+  half. A box that knows the half but for its last few characters can find
+  them by trying every value they could have, one request for each, because
+  the right guess is the reply that is cut off. The second half is looked
+  at in one way only: the whole key is replaced where it stands in a reply,
+  as it came and as the gateway writes it, and how long Python's search for
+  it takes depends on where each character last stands in the key, so on
+  the key's last few characters. A box can put a text of its choosing into
+  a reply only through what the upstream sends back, such as a model that
+  repeats what it was asked. Over 32,000 bytes of one character the search
+  takes about 0.1 ms longer where that character stands second to last in
+  the key than where no key holds it (the search alone, on one machine);
+  whether that shows through the time a model takes has not been tried. So
+  a key must be long, and its first half must not be public: what is secret
+  in that half has to be more than can be guessed (28 hex characters in the
+  key above). A key whose first half were public would also cut off every
+  reply that names it.
 - `reply_bytes` keeps the upstream's bytes as they came, with the key
-  replaced only where it stands in them as bytes. A key in a form the
-  gateway does not read is on record in that form, though it never went on
-  to the box: in a body that was not JSON, or in the events of an answer
-  that was no stream to the gateway.
+  replaced only where it stands in them as bytes. A key in a form that the
+  gateway does not read as JSON is on record in that form, though it never
+  went on to the box: in a line of a stream that is not a data line, in
+  data that is not JSON as the gateway reads it (text that Python's reader
+  refuses, `NaN` or `Infinity`, JSON nested deeper than 64 levels, a number
+  of more digits than Python reads), and in a body in one piece that is
+  neither such JSON, in UTF-8, UTF-16 or UTF-32, nor events whose data is,
+  such as a page of HTML or JSON cut short.
+- The lines of a request hold what the box sent, as it sent it: they are
+  not searched for the key, so that no search of the box's own bytes can be
+  timed against its guesses. A box that had got the key some other way
+  could write it into a request, and the record would hold it there as it
+  was sent. A record of such a run is to be kept like the key itself.
+- Where a reply's line says `"box_gone": true`, the stream on it holds
+  every write that the gateway began, the one that failed or waited too
+  long among them: its end may not have reached the box.
 - The first two agreement lines are not proof against a program in the box
   that writes its own TCP handshakes by hand: see what they do not cover,
   under the three records.
