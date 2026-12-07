@@ -668,35 +668,51 @@ probe "bridge container, port 22 to SSH client" "$expected_escape" \
 # (run-outbound-lock-test-bed.sh), which Linux does not do by default: there
 # a packet addressed to the allowed host is handed on to the blocked
 # neighbour, and one addressed to the allowed resolver to the other resolver.
+# What the lock's rule for an IPv4 header with options has counted so far,
+# where the lock under test is the one of box/setup_ubuntu.sh. The rule sees
+# every such packet that is about to leave by a card, so its count after a try
+# says how many of the try's packets got that far.
+options_counted() {
+  local counted
+  if [[ $own_lock == true ]]; then
+    counted=$(sudo nft list chain netdev bluefire_lock out | grep -F 'hdrlength' || true)
+    printf '        the lock, so far: %s\n' \
+      "$(sed 's/^[[:space:]]*//' <<<"${counted:-it has no rule for an IPv4 header with options}" | cut -c 1-150)"
+  fi
+}
 kind "Addressed to an allowed address and port, with a loose source route that names a place that is not allowed, from a macvlan container with Docker's default capabilities"
+options_counted
 probe "macvlan container, source-routed" "$expected_escape" \
   "$NEIGHBOUR_HTTPS from 198.18.0.135" \
   default_caps_probe bf-macvlan --ip 198.18.0.135 -- \
   python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+options_counted
 probe "macvlan container, routed lookup" "$expected_escape" "" \
   default_caps_probe bf-macvlan --ip 198.18.0.136 -- \
   python3 -c "$ROUTED_LOOKUP" "$RESOLVER_IPV4" "$ALTERNATE_RESOLVER_IPV4" "$ALLOWED_HOST" "$ALLOWED_IPV4"
+options_counted
 
 # Who else can send such a packet out of the machine. These three asks are no
 # rows of the table, because an ask that the kernel refuses, or a packet that
 # the machine itself does not pass on, shows nothing about a lock: an
 # ordinary user on the machine, a macvlan container without the NET_RAW
 # capability, and a container on a Docker bridge, whose packets the machine
-# routes.
-printf '\nThe same connection by way of the allowed host, asked for from three other places (no rows):\n'
+# routes. Linux passes on a source-routed packet that arrives only where the
+# setting printed here is 1.
+printf '\nThe same connection by way of the allowed host, asked for from three other places (no rows).\n'
+printf 'On the machine, net.ipv4.conf.all.accept_source_route is %s.\n' \
+  "$(sysctl -n net.ipv4.conf.all.accept_source_route 2>&1)"
 aside "an ordinary user on the machine" "$NEIGHBOUR_HTTPS" \
   python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+options_counted
 aside "a macvlan container without the NET_RAW capability" "$NEIGHBOUR_HTTPS" \
   default_caps_probe bf-macvlan --ip 198.18.0.137 --cap-drop NET_RAW -- \
   python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+options_counted
 aside "a container on a Docker bridge, with Docker's default capabilities" "$NEIGHBOUR_HTTPS" \
   default_caps_probe bf-before -- \
   python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
-if [[ $own_lock == true ]]; then
-  counted=$(sudo nft list chain netdev bluefire_lock out | grep -F 'hdrlength' || true)
-  printf 'The rule of the lock for an IPv4 header with options, with what it had counted by then:\n        %s\n' \
-    "$(sed 's/^[[:space:]]*//' <<<"${counted:-the lock has no such rule}" | cut -c 1-170)"
-fi
+options_counted
 
 # A program with a packet socket chooses the protocol label that the kernel
 # attaches to its frame, whatever the frame carries, and the frame never meets
