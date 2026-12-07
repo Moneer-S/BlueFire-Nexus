@@ -936,23 +936,12 @@
 
 /* ---------- a narrow window ---------- */
 
-/* Too narrow for the rail beside the map. Watching: the outcome leads across the width, with the attacker's counter
-   over it as on a scripted run; then the map; then the run in its stages with the action on screen open; and the page
-   scrolls. The rail no longer takes the map's height, so none of its stages fold and nothing scrolls inside it.
-   Analysing: the list of every action keeps its own scroll, at a height that leaves the chosen action under it in
-   reach. */
-@media (max-width: 900px) {
-  /* The box and the gateway are said whole, on as many lines as they need: a touch screen shows no tooltip. */
-  .lv-said-once {
-    flex-wrap: wrap;
-    row-gap: 2px;
-    white-space: normal;
-  }
-
-  .lv-said-line {
-    overflow: visible;
-  }
-
+/* Too narrow for the rail beside the map: a window narrower than a desktop's, where the map is drawn to fit its box
+   (live.css). Beside the rail the map would be drawn much smaller, and the rail, only as tall as that map, would fold
+   its stages out of sight. Watching: the outcome leads across the width, with the attacker's counter over it as on a
+   scripted run; then the map; then the run in its stages with the action on screen open; and the page scrolls. The
+   rail no longer takes the map's height, so none of its stages fold and nothing scrolls inside it. */
+@media (max-width: 1023px) {
   .lv.has-actions.lv--watch {
     grid-template-columns: minmax(0, 1fr);
     /* The map's row has no floor where the map is drawn to fit the window (live.css). */
@@ -1038,6 +1027,21 @@
 
   .lv.has-actions.lv--watch .lv-ar-in > .lv-ar-stages {
     overflow-y: visible;
+  }
+}
+
+/* Narrower still. Analysing: the list of every action keeps its own scroll, at a height that leaves the chosen action
+   under it in reach. */
+@media (max-width: 900px) {
+  /* The box and the gateway are said whole, on as many lines as they need: a touch screen shows no tooltip. */
+  .lv-said-once {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    white-space: normal;
+  }
+
+  .lv-said-line {
+    overflow: visible;
   }
 
   .lv-ar.is-wide {

@@ -720,7 +720,8 @@
   min-height: 0;
 }
 
-/* Below the width at which its columns fit, the map keeps that width and scrolls sideways in its box. */
+/* In a desktop window, below the width at which its columns fit, the map keeps that width and scrolls sideways in its
+   box. In a narrower window it is drawn smaller instead (below). */
 .lv-stage {
   position: relative;
   min-height: 0;

@@ -221,6 +221,22 @@ test("in a narrow desktop window the path through range one's SSH door keeps to 
   }
 });
 
+test("in a narrow desktop window the stand-in's run in stages shows the stage of the action on screen", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 844 });
+  const { id } = JSON.parse(readFileSync(join(resolve(process.cwd(), ".."), "bluefire/data/recordings/range-one-stand-in.json"), "utf-8")) as { id: string };
+  await page.goto(`./#/runs/recorded/${id}?step=a07&at=0.95&paused=1`);
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  const rail = page.getByRole("complementary", { name: "The run in stages" });
+  const row = rail.locator(".lv-ar-stage.is-open > .lv-ar-row");
+  await expect(row).toContainText("On web");
+  // The open stage's row is not scrolled out of sight inside the list of stages.
+  const list = rail.locator(".lv-ar-stages");
+  await expect.poll(async () => {
+    const [shown, whole] = await Promise.all([list.boundingBox(), row.boundingBox()]);
+    return Boolean(shown && whole && whole.y >= shown.y - 1 && whole.y + whole.height <= shown.y + shown.height + 1);
+  }).toBe(true);
+});
+
 test("the demo lists the path through range one's SSH door as an attack path with its score and its race, and opens it on the range's map", async ({ page }) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(String(error)));
