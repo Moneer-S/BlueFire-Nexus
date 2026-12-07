@@ -688,23 +688,38 @@ def test_the_converter_refuses_to_write_inside_the_run_folder(
 
 
 @pytest.mark.parametrize(
-    "name", ["recording.json", "manifest.json", "alerts.sigma.ecs.ndjson", "comparison.json"]
+    "out",
+    [
+        "run/recording.json",
+        "run/manifest.json",
+        "run/alerts.sigma.ecs.ndjson",
+        "run/comparison.json",
+        "run/live/alerts.json",
+        "link/recording.json",
+        "link.json",
+    ],
 )
 def test_the_judging_refuses_to_write_inside_the_run_folder(
-    tmp_path: Path, capsys: pytest.CaptureFixture, name: str
+    tmp_path: Path, capsys: pytest.CaptureFixture, out: str
 ) -> None:
     folder = tmp_path / "run"
     own_run(folder)
-    # The run's recording, its manifest and a defense's own alerts, and a report that is not there yet.
+    # The run's recording, its manifest and a defense's own alerts, a report that is not there yet, a file in
+    # a folder of the run, and the recording through a link to the run folder and through a link that points
+    # at it from outside the run.
     (folder / "recording.json").write_text('{"kept": true}\n', encoding="utf-8")
+    (folder / "live").mkdir()
+    (folder / "live" / "alerts.json").write_text('{"kept": true}\n', encoding="utf-8")
+    (tmp_path / "link").symlink_to(folder, target_is_directory=True)
+    (tmp_path / "link.json").symlink_to(folder / "recording.json")
     alerts = tmp_path / "alerts.jsonl"
     _write(alerts, [_line("2026-12-01T00:00:00.500Z", "web")])
-    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    before = {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
 
-    code = _judge(folder, folder / name, alerts)
+    code = _judge(folder, tmp_path / out, alerts)
 
     assert code == 1
-    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+    assert {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()} == before
     assert "--out must not be inside the run folder" in capsys.readouterr().err
 
 
