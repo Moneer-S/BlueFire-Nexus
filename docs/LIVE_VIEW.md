@@ -932,8 +932,9 @@ Of the scripted stand-in's run it takes one picture of its page at 1440 by
 says in the stand-in's own name that it reached its goal, and the rail beside
 the map names "A scripted stand-in" (`stand-in-run.png`).
 
-Inside the app it takes the Overview, which leads with the newest run shipped
-with the app and the turns of the loop (`app-overview.png`), the Runs screen
+Inside the app it takes the Overview, which leads with the attack path through
+range one's SSH door with no guard (a shipped run whose attacker reached its
+goal) and the turns of the loop (`app-overview.png`), the Runs screen
 with the recorded runs (`app-runs.png`), the Scoreboard page from its top
 (`scoreboard-top.png`) and the five defenses on its first way in with no guard,
 each with its price list, whole in a window 1600 pixels high

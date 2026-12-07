@@ -770,7 +770,7 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   await expectWholeRaceLine(page, "stand-in-run.png");
   await picture(page, folder, "stand-in-run.png");
 
-  // Inside the app: the Overview, which leads with the newest run shipped with it and the turns of the loop.
+  // Inside the app: the Overview, which leads with a shipped run whose attacker reached its goal and the turns of the loop.
   await page.setViewportSize({ width: 1440, height: 900 });
   reachable = service;
   await page.goto(address);
