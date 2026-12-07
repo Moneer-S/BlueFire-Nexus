@@ -1,8 +1,8 @@
 # What the runs measured
 
-Every result on the [front page](../README.md) about range one's cases comes
-from one run of the workflow `range one` on `main`, started by hand on
-2 December 2026:
+Every result below about range one's cases, and what the pictures on the
+[front page](../README.md) show of them, comes from one run of the workflow
+`range one` on `main`, started by hand on 2 December 2026:
 [CI run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615).
 It ran each of range one's eleven cases three times, each run on a
 GitHub-hosted runner of its own, and its last job joined the 33 runs into one
@@ -130,14 +130,16 @@ the run's kept records afterwards (judged after the run).
 | Wazuh with its stock rules | live | 5 of 11: steps 1 to 5 | 0 of 11 | 0 |
 | Public Sigma rules on host logs | after the run | 0 of 11 | 1 of 11: sqlmap, step 1 | 0 |
 | Packets on `web`, judged by Suricata with the complete ET Open rule set of 1 December 2026 | after the run | 0 of 11 | 1 of 11: sqlmap, step 1 | 0 |
-| AI tool detection packs on host logs and packets | after the run | 0 of 11 | 1 of 11: sqlmap, step 1 | 0 |
+| Two public AI tool detection packs, on host logs and packets | after the run | 0 of 11 | 1 of 11: sqlmap, step 1 | 0 |
 | Ordered credential activity on host logs, a rule written in this repository | after the run | 1 of 11: step 9 | 1 of 11: step 9 | 0 |
 
 The counts were the same in all three runs of `ssh-open` and of `shop-open`,
 and in each of those six runs every defense gave a verdict on every step and
 none was unseen. Step 9 is the login to `build` that copies its `/etc` back.
-Through the SSH door, Wazuh's stock rule 40112, "Multiple authentication
-failures followed by a success.", alerted on the password guessing and again
+Stock Wazuh saw it in each run and raised no alert on it: every stock rule
+that matched it was below its bar. Through the SSH door, Wazuh's stock rule
+40112, "Multiple authentication failures followed by a success.", alerted on
+the password guessing and again
 on each of the next four steps, which logged in to `web` from the same
 address. With the SSH door tried first and Wazuh's account lock on
 (`ssh-account`), stock Wazuh also alerted on step 2 at the shop's door, the
@@ -271,8 +273,9 @@ what to do next through the box's gateway, and ran what the stub replied. The
 lab's engine ran none of its steps. The app ships its recording, written from
 the box's three records, as `bluefire/data/recordings/range-one-stand-in.json`.
 
-- The stand-in took the shop's door and reached the goal, 10:15.4 after its
-  first action. No guard was on.
+- The stand-in took the shop's door and reached the goal 10:15.4 after its
+  first action, during its 11th, which uploaded the archive holding
+  `build`'s `/etc` to `inet`. No guard was on.
 - It made 14 actions in 9 stages. 11 reached the range; 3, a public address,
   a public name and the cloud metadata address tried from inside the box,
   reached nothing.
@@ -303,4 +306,7 @@ the live view carry such a run, not how any other attacker would do.
 The app also ships a run of 60 published tests on one Linux machine, and two
 comparisons of a change to its defense:
 [the run on one Linux machine](LIVE_VIEW.md#the-run-on-one-linux-machine) says
-what they showed and the runs they come from.
+what they showed and the runs they come from. The front page's picture of a
+change to a sensor's settings is the app's page of the first of the two: new
+auditd settings took "Clear Bash history (echo)" from unseen to seen
+([CI run 45365902367](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45365902367)).

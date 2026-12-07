@@ -206,8 +206,8 @@ selected defense recorded and the race between its first alert and the attacker'
 (see [The map of a network](LIVE_VIEW.md#the-map-of-a-network)). The run
 through the SSH door with no guard plays without the app in the single page
 [`docs/live-view/attack-path.html`](live-view/attack-path.html), and the loop
-at the top of the [front page](../README.md) is made from it; the run that
-Wazuh's account lock stopped and turned plays in
+at the top of the [front page](../README.md) is one take of it playing in the
+app; the run that Wazuh's account lock stopped and turned plays in
 [`docs/live-view/stopped-and-turned.html`](live-view/stopped-and-turned.html).
 An attack path counts steps where a test list counts tests: the SSH door's card
 on **Runs** reads "Wazuh with its stock rules, judged live: 5 of 11 steps
