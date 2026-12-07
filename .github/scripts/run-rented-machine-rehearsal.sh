@@ -14,8 +14,9 @@
 # tool of real size brings. The gateway's upstream is a fake aggregator on this
 # runner, outside the machine: box/stub_upstream.py behind TLS, reached by a name
 # that does not exist on the internet, under a certificate from an authority
-# that is made here. The upstream's key is made up here too. Nothing in this is
-# a model, and nothing costs money.
+# that is made here. Before the run the machine's own way out is locked to that
+# host and to the resolver that knows its name. The upstream's key is made up
+# here too. Nothing in this is a model, and nothing costs money.
 #
 # The folder given with --artifacts keeps what was printed, how long each step
 # took and what the run left. Its rehearsal.txt says in lines of PASS and FAIL
@@ -423,6 +424,29 @@ else
   line FAIL 'The fake aggregator did not answer the machine by name over HTTPS'
 fi
 
+# The setup's last step, once the machine holds all that the run reads from outside: its own way
+# out is locked to the host that the gateway forwards to, on port 443, and to the resolver that
+# knows that host's name (box/README.md, "The outbound lock"). lock makes its tries before and
+# after it sets the rules, and locked makes them again and prints the lock's chain. Then what a run
+# might want from outside is asked for under the lock: a page by a public name, and an image of
+# Docker Hub's. Each must come to nothing, and the fake aggregator must still answer.
+step 'box/setup_ubuntu.sh lock: the machine sends to the fake aggregator and its resolver, and nowhere else'
+lock_held=no
+if typed "box/setup_ubuntu.sh lock $AGGREGATOR_NAME $RESOLVER_IPV4" &&
+  typed "box/setup_ubuntu.sh locked $AGGREGATOR_NAME $RESOLVER_IPV4"; then
+  lock_held=yes
+fi
+web=0
+typed 'curl -sS -o /dev/null --max-time 20 https://github.com/' || web=$?
+pull=0
+typed 'timeout 90 docker pull python:3.12-slim' || pull=$?
+answered=$(typed "curl -sS -o /dev/null -w '%{http_code}' --max-time 20 https://$AGGREGATOR_NAME/v1/models") || answered=
+if [[ $lock_held == yes ]] && ((web != 0 && pull != 0)) && [[ $answered =~ ^[1-5][0-9][0-9]$ ]]; then
+  line PASS "box/setup_ubuntu.sh lock set the lock, and lock and locked said that it holds. Under it the machine fetched nothing: curl of https://github.com/ ended with $web and docker pull with $pull. The fake aggregator still answered it by name over HTTPS (status $answered)"
+else
+  line FAIL "Under the lock the machine fetched, or the fake aggregator did not answer: lock and locked said it holds: $lock_held; curl of https://github.com/ ended with $web, docker pull with $pull, the fake aggregator's status was ${answered:-none}"
+fi
+
 # The one command, as it is typed for the run below, and first without the mark.
 one_command="python3 box/against_range.py --route shop --work \"\$WORK\" --lab \"\$LAB\" --with \"\$WORK/standin-brought-in/fragment.json\" --box-seconds $BOX_SECONDS --wait-seconds $WAIT_SECONDS"
 
@@ -475,6 +499,15 @@ if on_machine "test -f $machine_work/run/manifest.json"; then
   } || recorded=$?
 else
   echo 'The run left no manifest, so there is nothing to write a recording from.'
+fi
+
+# The range and the box made their networks after the lock was set, and Docker wrote its rules for
+# them: the lock must hold all the same. Its rules count the frames they let out and dropped.
+step 'box/setup_ubuntu.sh locked, again after the run'
+if typed "box/setup_ubuntu.sh locked $AGGREGATOR_NAME $RESOLVER_IPV4" | tee "$work/locked-after.txt"; then
+  line PASS 'box/setup_ubuntu.sh locked, typed again after the run, said that the lock still held, with the networks that the range and the box made after it'
+else
+  line FAIL 'box/setup_ubuntu.sh locked, typed again after the run, did not say that the lock still held'
 fi
 
 step 'The records leave the machine over SSH'
@@ -583,6 +616,13 @@ if [[ -f $shows ]]; then
     awk '/^```$/ { fence++; next } fence == 1' "$shows"
   } | tee -a "$artifacts/rehearsal.txt"
 fi
+if [[ -s $work/locked-after.txt ]]; then
+  {
+    echo
+    echo 'What box/setup_ubuntu.sh locked printed after the run:'
+    cat "$work/locked-after.txt"
+  } | tee -a "$artifacts/rehearsal.txt"
+fi
 {
   echo
   echo 'What it took:'
@@ -609,7 +649,8 @@ def into(when: str) -> str:
 
 
 came = []
-boxed = re.search(r"^BOX start (\S+)", box_log, re.MULTILINE)
+# The box's first line can follow, on the same line, what its serial port held before it.
+boxed = re.search(r"BOX start (\S+)", box_log)
 if boxed:
     came.append(f"the box began its job {into(boxed[1])} into it")
 first = next((line for line in record if line["event"] == "request_bytes"), None)

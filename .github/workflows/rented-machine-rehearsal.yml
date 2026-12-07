@@ -6,8 +6,9 @@ name: rehearsal of a run on a rented machine
 # and money. A fresh Ubuntu 24.04 virtual machine on the runner stands for the
 # rented machine, and the runner for the world around it. The machine is driven
 # over SSH with the commands a person types on a rented one, in their order:
-# box/setup_ubuntu.sh install, box/against_range.py --prepare-only, and the one
-# command, box/against_range.py with a fragment that names a tool.
+# box/setup_ubuntu.sh install, box/against_range.py --prepare-only,
+# box/setup_ubuntu.sh lock, and the one command, box/against_range.py with a
+# fragment that names a tool.
 #
 # The tool is this project's scripted stand-in, brought in the way somebody
 # else's tool is (box/standin_brought_in): its fragment gives the box's size,
