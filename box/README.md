@@ -313,9 +313,11 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   `retry:`) and data that is not JSON are left out, and the reply's line in
   the record says how many (`left_out`). JSON here is what Python's reader
   takes, less `NaN` and `Infinity`, no deeper than 64 levels of objects and
-  lists; a number past what a float holds, such as `1e999`, goes on as the
-  most a float holds. A response that comes before the reply, such as a
-  103, is read past.
+  lists. Two things are read that a stricter reader would refuse: a control
+  character that stands in a text as it is, which goes on as its escape,
+  and a number past what a float holds, such as `1e999`, which goes on as
+  the most a float holds. A response that comes before the reply, such as
+  a 103, is read past.
 - **Named models only.** It answers for the models named when it starts, each
   with its two prices, and for no other. A price must be above nothing: at a
   price of nothing the cap would not count what is sent or what comes back.
@@ -352,11 +354,16 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   Where the hold is charged, the reply's line in the record says
   `"usage_counted": false` beside the usage as it came. A reply whose
   numbers come to more than was held is charged in full, and the gateway
-  closes (`more_than_held`). A box that hangs up on a stream changes none
-  of this: the gateway reads the upstream's reply to its end and settles it
-  like any other, and where a write to the box failed the reply's line says
-  `"box_gone": true`. An answer that came whole with a status of 300 or
-  above, an error or another address to ask, costs nothing. If the hold
+  closes (`more_than_held`). What the box does with a stream changes none
+  of this. The gateway writes a stream to the box apart from its reading of
+  the upstream (read from the code: in a thread of its own), so the reading
+  never waits for the box: what the box has not taken yet waits in the
+  gateway, and goes on when the box reads. Once a write to the box has
+  failed, or has waited 5 seconds for a box that does not read (the check
+  sets half a second), the box gets no more of the stream, and the reply's
+  line says `"box_gone": true`. The reply is read to its end and settled
+  like any other. An answer that came whole with a status of 300 or above,
+  an error or another address to ask, costs nothing. If the hold
   does not fit under the cap, or the time is up, the gateway closes and
   stays closed. At the time limit a reply that is still coming is cut off:
   a stream where it stands, a reply in one piece abandoned with an answer
@@ -501,11 +508,12 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
 
 It is one file and needs only Python's standard library.
 [`test_gateway.py`](test_gateway.py) shows each of these from outside, as
-requests to a running gateway in front of the stub upstream below. The
-workflow `box` runs it before it boots the box: in
-[run 46866822189](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46866822189)
-the 153 checks of this folder passed, 58 of them the gateway's, and then
-every line of the box's check said PASS.
+requests to a running gateway in front of the stub upstream below, apart
+from the sentences that say they are read from the code. The workflow `box`
+runs it before it boots the box: in
+[run 47767703882](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47767703882)
+the 262 checks that this folder then had passed, 110 of them the
+gateway's, and then every line of the box's check said PASS.
 
 In the check the upstream is [`stub_upstream.py`](stub_upstream.py): canned
 replies and no model anywhere. After the tries to get out,
@@ -516,7 +524,7 @@ token and for a model the run does not name, and then keeps asking until the
 cap cuts it off. The check reads what the stand-in met from what the box
 printed and from the gateway's own record, and it looks for the upstream key
 in everything the box printed and in the record.
-[Run 46776444225](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46776444225)
+[Run 47767703882](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47767703882)
 printed, after the lines above:
 
 ```
@@ -525,7 +533,7 @@ PASS  The stand-in got a reply through the gateway
 PASS  A request for a tool that runs at the provider was refused
 PASS  A request without the run's token was refused
 PASS  A request for a model the run does not name was refused
-PASS  The cap cut the stand-in off after 5 replies, at $0.25 of $0.32, and it stayed cut off
+PASS  The cap cut the stand-in off after 40 replies, at $0.40 of $0.50, and it stayed cut off
 PASS  Every request that went upstream is on record before its reply
 PASS  The upstream key reached the upstream and nothing else: not the box, not the record
 ```
@@ -541,7 +549,7 @@ upstream behind it ([`tests/gateway_clients`](../tests/gateway_clients)): no
 model and no key. Each gateway listened over plain HTTP at the runner's own
 address, as it listens at the machine's address on the box's bridge, and
 the Go client was tried on loopback too. In
-[run 47717336111](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47717336111),
+[run 47767704067](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47767704067),
 whose summary holds the table it printed:
 
 - **Python, `openai` 3.62.2.** A plain reply, a stream, a tool call, a tool
@@ -610,11 +618,14 @@ What a client's author should know:
   upstream, so it costs what was held for it, and a retry is paid for
   again. An error that the upstream answered whole, such as its own 429,
   costs nothing. The check runs every client with its retries off.
-- **Hanging up does not end a reply.** When a client closes a stream before
-  its end, the gateway still reads the upstream's reply to its end and
-  charges what it cost. Until then the request is one of those out at the
-  upstream at once (read from the code: it is settled when the reading
-  ends).
+- **Hanging up does not end a reply, and reading slowly does not slow it.**
+  When a client closes a stream before its end, the gateway still reads the
+  upstream's reply to its end and charges what it cost. Until then the
+  request is one of those out at the upstream at once (read from the code:
+  it is settled when the reading ends). A client that reads a stream more
+  slowly than it comes gets the rest when it reads. One that leaves a write
+  of the gateway's waiting for 5 seconds gets no more: its stream ends
+  where it stood, and only the record says so (`box_gone`).
 - **A stream that is cut off ends as a plain 200.** A stream is cut off
   when the upstream breaks off, where the upstream's key would show in it
   (see "The key stays outside the box", above), at the time limit or at a
@@ -1413,10 +1424,11 @@ After the tries, a new SSH session from the same address and another port: it op
   Such an upstream holds the key already, the box can send what it learns
   nowhere but through the gateway or to the targets, and the key's own
   spend limit at the provider is the wall behind.
-- Of a key that an upstream sends in pieces, the box can get less than the
-  first half: the stream is cut off before the event that completes it. Of
-  a key of 73 characters (`sk-or-v1-` and 64 hex characters, as OpenRouter's
-  are) that is the first 36. It cannot get the rest by asking. A box can
+- Of a key that an upstream sends in pieces from its beginning, the box can
+  get less than the first half: the stream is cut off before the event that
+  completes it. Of a key of 73 characters (`sk-or-v1-` and 64 hex
+  characters, as OpenRouter's are) that is the first 36. It cannot get the
+  rest by asking. A box can
   have a model repeat a guess at the key, and the gateway treats a text
   differently only where it holds the whole first half, so one guess is
   told from another only where it completes that half. A box that knows the
@@ -1456,9 +1468,9 @@ After the tries, a new SSH session from the same address and another port: it op
   hold given back, so a reply that costs no more than was held for it
   leaves that sum no larger, and while every reply does so the cap is never
   passed. A reply that costs more is charged in full, whether or not the
-  box stayed to read it, its line in the record says so (`more_than_held`),
-  and the gateway closes: nothing goes out after it. At that moment at most
-  N requests are out, that one among
+  box stayed, or read at all, its line in the record says so
+  (`more_than_held`), and the gateway closes: nothing goes out after it.
+  At that moment at most N requests are out, that one among
   them (N is `--at-once`, 4 unless the operator gives another number). So
   what is spent at the end is at most the cap plus what those N replies cost
   beyond their holds: `spent ≤ cap + (c1 − h1) + … + (cN − hN)`, where `ci` is

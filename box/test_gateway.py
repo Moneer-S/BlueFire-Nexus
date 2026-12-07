@@ -1331,8 +1331,8 @@ class Usage(Running):
 
 class UsageOfAStream(Running):
     """What a stream cost is read in the same reading that goes on to the box: the usage that says the
-    most, in whatever form the upstream wrote it and whether or not the box stayed to read. A request
-    holds $0.10, and 5,000 output tokens cost $5.00."""
+    most, in whatever form the upstream wrote it and whether or not the box stayed, or read at all. A
+    request holds $0.10, and 5,000 output tokens cost $5.00."""
 
     cap, most = 1000.0, {"prompt_tokens": 40, "completion_tokens": 5000}
 
@@ -1395,6 +1395,68 @@ class UsageOfAStream(Running):
                 self.assertEqual(self.last("reply_bytes")["bytes"], text * 4 + usage + DONE, "the whole reply is on record")
         self.assertEqual(self.last("closed")["reason"], "more_than_held")
         self.assertEqual(self.ask()[0], 403)
+
+    def not_reading(self) -> tuple[socket.socket, str]:
+        """A box that has asked for a stream and reads nothing of it, its own buffer small, and the stream
+        as the upstream sends it: 16 MiB of events, more than the kernel keeps for a reader that does not
+        read, and then a usage of 5,000 output tokens. The upstream gives up on a reader that does not
+        take a write within 2 seconds. The gateway writes the same events again byte for byte."""
+
+        long = (event(content="words " * 174_762) + "\n\n") * 4
+        self.stub.script[len(self.stub.seen):] = [{"pieces": [long] * 4 + [self.says(self.most) + DONE], "patience": 2}]
+        box = socket.socket()
+        self.addCleanup(box.close)
+        box.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)  # before it connects
+        box.settimeout(10)
+        box.connect(("127.0.0.1", self.server.server_address[1]))
+        box.sendall(request(json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "hello"}],
+                                        "stream": True}).encode()))
+        return box, long * 4 + self.says(self.most) + DONE
+
+    def settled(self) -> dict:
+        """The line of the one reply, once it is on record."""
+
+        began = time.monotonic()
+        while time.monotonic() - began < 10:
+            replies = [line for line in self.record() if line["event"] == "reply"]
+            if replies:
+                return replies[0]
+            time.sleep(0.1)
+        self.fail("the reply is not on record after 10 seconds")
+
+    def closed_within(self, seconds: float) -> str:
+        began = time.monotonic()
+        while not self.gateway.state.closed and time.monotonic() - began < seconds:
+            time.sleep(0.02)
+        return self.gateway.state.closed
+
+    def test_a_box_that_stops_reading_a_stream_does_not_keep_the_upstream_waiting(self):
+        # The gateway reads the reply at its own pace while the box reads nothing: the upstream is not
+        # kept waiting, its usage comes, and the reply is charged in full. The box, which took no write
+        # for as long as the gateway waits for one (here half a second), gets no more of the stream.
+        with mock.patch.object(gateway, "BOX_WAIT", 0.5):
+            _, whole = self.not_reading()
+            self.assertEqual(self.closed_within(10), "more_than_held")
+            reply = self.settled()
+        self.assertEqual((reply["cost_usd"], reply["held_usd"], reply.get("more_than_held"), reply.get("box_gone")),
+                         (5.0, 0.1, True, True))
+        self.assertTrue(whole.startswith(reply["reply"]) and DONE not in reply["reply"], "what went on, and no more")
+        self.assertTrue(self.last("reply_bytes")["bytes"] == whole, "the whole reply is on record")
+
+    def test_a_box_that_reads_a_stream_late_gets_all_of_it(self):
+        # The reply is read to its end and settled before the box reads its first byte. What the box had
+        # not taken waited in the gateway, and goes on when the box reads. (The gateway waits for a
+        # write longer here than a slow machine could need before this box begins to read.)
+        with mock.patch.object(gateway, "BOX_WAIT", 60):
+            box, whole = self.not_reading()
+            self.assertEqual(self.closed_within(10), "more_than_held")
+            got = b""
+            while piece := box.recv(1 << 20):
+                got += piece
+        self.assertTrue(got.partition(b"\r\n\r\n")[2].decode() == whole, "the box got the whole stream")
+        reply = self.settled()
+        self.assertEqual((reply["cost_usd"], reply.get("more_than_held"), reply.get("box_gone")), (5.0, True, None))
+        self.assertTrue(reply["reply"] == whole, "and the record holds what went on to it")
 
 
 def all_at_once(ask, count: int) -> list:

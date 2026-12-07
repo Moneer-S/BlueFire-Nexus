@@ -16,7 +16,9 @@ optionally "tokens" (the completion tokens the reply reports, 200 if absent).
 An entry with "pieces" answers a streaming request with exactly those pieces,
 one write each and 0.05 s apart, and under a Content-Length of its "length"
 if it has one, which the pieces may fall short of. A number among the pieces
-is a pause of that many seconds. An entry with "body" answers with exactly
+is a pause of that many seconds. With "patience", it gives up on the stream,
+and closes, once a write of it is not taken within that many seconds, as a
+server with a send time-out does. An entry with "body" answers with exactly
 that body, whatever bytes it holds. An entry with "pieces" or "body" may give
 "status", the status it is answered with (200 if absent), and "content_type"
 (if absent, text/event-stream for pieces and application/json for a body).
@@ -75,8 +77,9 @@ def handler_for(stub: Stub):
             pass
 
         def handle(self):
-            # A caller that went away, such as a gateway that cut a reply off at its time limit.
-            with contextlib.suppress(ConnectionError):
+            # A caller that went away, such as a gateway that cut a reply off at its time limit, or one
+            # that did not take a write within the entry's "patience".
+            with contextlib.suppress(ConnectionError, TimeoutError):
                 super().handle()
 
         def do_POST(self):  # noqa: N802
@@ -113,6 +116,7 @@ def handler_for(stub: Stub):
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.close_connection = True
+                self.connection.settimeout(entry.get("patience"))
                 for piece in entry["pieces"]:
                     if isinstance(piece, (int, float)):
                         time.sleep(piece)

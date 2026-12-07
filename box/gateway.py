@@ -52,6 +52,7 @@ import http.client
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import signal
@@ -528,6 +529,8 @@ MIN_KEY = 16
 LINE_END = re.compile(rb"\r\n|\n|\r(?!\Z)")
 # What goes on to the box for a comment in a stream: a provider sends comments to keep a connection open.
 COMMENT = b": a comment from the upstream\n\n"
+# The longest, in seconds, that the box may take over one write of a stream: after that it gets no more of it.
+BOX_WAIT = 5.0
 # How the JSON of a reply is read. A control character may stand in a text as it is, and is written again as an
 # escape. A number past what a float holds, such as 1e999, is read as the most a float holds: written again it is
 # JSON, and as a count of tokens more than any hold. NaN and Infinity, which JSON does not have, make int raise.
@@ -1099,20 +1102,28 @@ def handler_for(gateway: Gateway):
             reading = Reading(settings.key, lambda usage: gateway.cost_of(hold.model, usage))
             reply, went, status, cut, streamed, gone = bytearray(), bytearray(), None, "", False, False
             connection = response = timer = error = None
-            expired = threading.Event()
+            expired, for_box = threading.Event(), queue.SimpleQueue()
+
+            def to_box() -> None:
+                # A stream is written to the box by a thread of its own, so that the reading of the upstream
+                # never waits for the box: what the box has not taken yet waits here. A box that has gone
+                # away, or does not take a write within BOX_WAIT seconds, gets no more. Its reply is still
+                # read to its end and settled like any other, so that neither makes a reply cost less.
+                nonlocal gone
+                try:
+                    self.connection.settimeout(BOX_WAIT)
+                    self.end_headers()
+                    while (events := for_box.get()) is not None:
+                        went.extend(events)  # on record whether or not this write still reaches the box
+                        self.wfile.write(events)
+                except OSError:
+                    gone = True
 
             def on(events: bytes) -> None:
-                # Events of a stream go on to the box until it has gone away. Its reply is then still read
-                # to its end and settled like any other, so that hanging up makes no reply cost less.
-                nonlocal gone
-                events = hidden(events, settings.key)
                 if events and not gone:
-                    went.extend(events)  # on record whether or not this write still reaches the box
-                    try:
-                        self.wfile.write(events)
-                    except OSError:
-                        gone = True
+                    for_box.put(hidden(events, settings.key))
 
+            writer = threading.Thread(target=to_box, daemon=True)
             try:
                 connection = gateway.connected(self)
                 timer = threading.Timer(gateway.left(), gateway.cut_at_time_limit, (connection.sock, expired))
@@ -1134,8 +1145,7 @@ def handler_for(gateway: Gateway):
                     # The gateway's own headers: no header of the upstream goes on to the box.
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Connection", "close")
-                    with contextlib.suppress(OSError):  # a box that has gone away: the next write says so
-                        self.end_headers()
+                    writer.start()
                     while piece := response.read1(65536):
                         reply += piece
                         on(reading.feed(piece))
@@ -1167,8 +1177,9 @@ def handler_for(gateway: Gateway):
                 cut = ("the gateway was stopped: the reply was cut off" if hold.asked
                        else "the gateway was stopped before the request went upstream")
             if streamed:
-                # What is left of a stream after its last empty line is read as one more event.
+                # What is left of a stream after its last empty line is read as one more event, the box's last.
                 on(reading.feed(b"", last=True))
+                for_box.put(None)
             # A reply is whole when it came in one piece to its end, or as a stream that ended with
             # data: [DONE]: until then a stream's usage may be a running count of what came so far.
             whole, value = not cut and (reading.done or not streamed), None
@@ -1193,6 +1204,8 @@ def handler_for(gateway: Gateway):
             # status of 300 or above (an error, or another address to ask); else by the usage read that says the most.
             usage = NOTHING if not hold.asked or (whole and status >= 300) else reading.usage
             cost, over = gateway.settle(hold, usage, whole or usage is NOTHING)
+            if streamed:
+                writer.join()  # settled first: what the reply cost does not wait for the box either
             # The line shows that usage as the upstream sent it, and says so where the reply cost what
             # was held for it and not what its usage comes to.
             uncounted = usage is not NOTHING and not over and not (whole and reading.most[1])
