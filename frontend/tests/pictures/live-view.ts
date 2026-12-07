@@ -154,7 +154,7 @@ const FILES = [
 /** The README's pictures, in the folder front/. */
 const FRONT = ["before-after.png", "guard-stop.png", "loop.webp", "scoreboard.png", "stand-in.png"];
 /**
- * The window of the README's pictures and its loop, but the Scoreboard's, which is as tall as its page down to the
+ * The window of the README's pictures and its loop, except the Scoreboard's (see below), which is as tall as its page down to the
  * foot of its second guard's band: 1440 wide like the app's other pictures, and tall enough for the page of the first
  * pair of runs to show its answer and what made the difference whole between the window's edges, which takes at least
  * 1051.
@@ -859,7 +859,9 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   const secondGuard = page.locator(".sb-band").nth(1);
   const foot = await secondGuard.evaluate((band) => band.getBoundingClientRect().bottom + window.scrollY);
   const scoreboardWindow = { width: FRONT_WINDOW.width, height: Math.round(foot) };
-  console.log(`front/scoreboard.png: the window ends at the foot of the second guard's band, ${await secondGuard.locator("h3").textContent()}`);
+  // The README's alt text and docs/LIVE_VIEW.md name these two guards.
+  await expect(page.locator(".sb-band h3").first()).toHaveText("No guard");
+  await expect(secondGuard.locator("h3")).toContainText("Wazuh's account lock");
   await page.setViewportSize(scoreboardWindow);
   await frontPicture(page, folder, "scoreboard.png", { parts: ".sb-head, .sb-section-head, .sb-band, .sb-door", whole: ".sb-head" }, scoreboardWindow);
   await page.setViewportSize({ width: 1440, height: 900 });
