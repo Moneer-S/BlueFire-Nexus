@@ -197,6 +197,26 @@ test("at phone width the recorded run's page stacks the live view's bands and sc
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
+test("at phone width the path through range one's SSH door keeps to the window's width, its map showing every host whole", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { id, network } = rangePath;
+  await page.goto(`./#/runs/recorded/${id}?step=s05a&at=0.95&paused=1`);
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  const map = page.getByRole("region", { name: "Network map" });
+  const bodies = map.locator(".lv-host-body");
+  await expect(bodies).toHaveCount(network.hosts.length);
+
+  // The page does not scroll sideways.
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  // Every host of the network stands whole in the window, and so does its name.
+  const hosts = await bodies.evaluateAll((circles) => circles.map((circle) => circle.getBoundingClientRect()).map(({ left, right }) => ({ left, right })));
+  for (const host of hosts) expect(host.left >= 0 && host.right <= 390, `a host from ${host.left} to ${host.right}`).toBe(true);
+  for (const host of network.hosts) {
+    const box = await map.getByText(host.name, { exact: true }).first().boundingBox();
+    expect(box !== null && box.x >= 0 && box.x + box.width <= 390, host.name).toBe(true);
+  }
+});
+
 test("the demo lists the path through range one's SSH door as an attack path with its score and its race, and opens it on the range's map", async ({ page }) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(String(error)));

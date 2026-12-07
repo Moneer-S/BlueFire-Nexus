@@ -26,11 +26,12 @@ function markClass(outcome: Tally["steps"][number]): string {
   return outcome === null ? "is-future" : `is-${outcome.replace(/\s+/g, "")}`;
 }
 
-export function DefenseSideHead({ judges, left, width }: { judges: MapJudges; left: number; width: number }) {
+/** The head of the defense's side: where it stands on the map, or, with no `place`, above a map drawn smaller. */
+export function DefenseSideHead({ judges, place }: { judges: MapJudges; place?: { left: number; width: number } }) {
   const tally = judges.tallies.find((item) => item.id === judges.chosen);
   if (!tally) return null;
   return (
-    <div className="lv-head is-left is-line lv-ds-head" style={{ left, width }} title={`${tally.name}. ${tally.when}. ${tally.made}`}>
+    <div className="lv-head is-left is-line lv-ds-head" style={place} title={`${tally.name}. ${tally.when}. ${tally.made}`}>
       <b>Judged by</b>
       <span className="lv-ds-name">{tally.name}</span>
       <small>{tally.when}</small>
