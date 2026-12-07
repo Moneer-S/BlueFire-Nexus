@@ -398,9 +398,11 @@ interface MapViewProps extends NetworkMapProps {
   scale: number;
   /** Pixels between the box's top and the map's, where the heads stand above a map drawn smaller to fit a narrow window. */
   headsAbove?: number;
+  /** A small window, as live.css says (--lv-map-fit): a stop's card keeps off every host where any place spares it (`stopPlaces`). */
+  small: boolean;
 }
 
-function MapView({ recording, layout, moment, speed, seek, colours, labDetectors, arrival, box, scale, goalHost = null, raised = [], firstAlert = null, goalTime = null, runStart, stage, judges, runOver = false, oneHop = false, headsAbove }: MapViewProps) {
+function MapView({ recording, layout, moment, speed, seek, colours, labDetectors, arrival, box, scale, goalHost = null, raised = [], firstAlert = null, goalTime = null, runStart, stage, judges, runOver = false, oneHop = false, headsAbove, small }: MapViewProps) {
   const step = moment?.step ?? null;
   // Of a run judged by several defenses, the sensors the chosen one records with: any other on the map is drawn unlit.
   const lit = useMemo(() => (stage ? new Set(recording.network.sensors.map((sensor) => sensor.id)) : null), [stage, recording]);
@@ -498,7 +500,7 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
   // The doors: each stage's hops between a pair of hosts as a line of its own, and on each the steps a guard stopped at its end.
   const stepIndex = moment ? moment.segment.index : -1;
   // Their lines and words, each guard's arc and tag and each stop's card are placed by the layout, once for the whole run.
-  const places = useMemo(() => stopPlaces(layout), [layout]);
+  const places = useMemo(() => stopPlaces(layout, small), [layout, small]);
   const doors = useMemo(() => (places ? doorsOf(recording, places, stepIndex) : []), [recording, places, stepIndex]);
   const cardBox = stopOnScreen && places ? (places.stopCards.get(cardKey(stopOnScreen, runOver)) ?? places.stopCards.get(cardKey(stopOnScreen, false)) ?? places.cards.get(stopOnScreen.at) ?? null) : null;
   const doorOnScreen = doors.find((door) => door.age === 0 && door.steps.some((item) => item.index === stepIndex)) ?? null;
@@ -1558,7 +1560,7 @@ export function NetworkMap(props: NetworkMapProps & { arrival: (id: string) => n
           <MapHeads recording={recording} layout={fitted.layout} judges={props.judges} above />
         </div>
       ) : null}
-      {fitted ? <MapView {...props} layout={fitted.layout} box={box} scale={scale} goalHost={props.goalHost ?? null} headsAbove={above ? headsTall : undefined} /> : null}
+      {fitted ? <MapView {...props} layout={fitted.layout} box={box} scale={scale} goalHost={props.goalHost ?? null} headsAbove={above ? headsTall : undefined} small={narrow} /> : null}
     </section>
   );
 }

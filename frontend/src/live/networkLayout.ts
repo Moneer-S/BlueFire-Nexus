@@ -2781,20 +2781,27 @@ export function wordsOnMap(layout: NetworkLayout): Box[] {
 }
 
 const PLACED = new WeakMap<NetworkLayout, StopPlaces>();
+const PLACED_SMALL = new WeakMap<NetworkLayout, StopPlaces>();
 
 /**
  * Where the layout puts what the run's stops ask for (`hintStops`): null for a
- * map of one host, or when nothing was asked. Worked out once for a layout.
+ * map of one host, or when nothing was asked. Worked out once for a layout, and
+ * once more for it in a small window (`small`, live.css's --lv-map-fit), where a
+ * stop's card is kept off the hosts at a cost a window the view fills never pays.
  */
-export function stopPlaces(layout: NetworkLayout): StopPlaces | null {
+export function stopPlaces(layout: NetworkLayout, small = false): StopPlaces | null {
   if (layout.single || !layout.stops) return null;
-  let placed = PLACED.get(layout);
+  const kept = small ? PLACED_SMALL : PLACED;
+  let placed = kept.get(layout);
   if (!placed) {
-    placed = placeStops(layout, layout.stops);
-    PLACED.set(layout, placed);
+    placed = placeStops(layout, layout.stops, small);
+    kept.set(layout, placed);
   }
   return placed;
 }
+
+/** In a small window, the least left edge of a stop's card on the map: clear of the edge of the app's side bar, which the view's first pixels stand under. */
+const CARD_LEFT = 18;
 
 /**
  * Places what a run's stops add to a network's map, each where it covers
@@ -2804,7 +2811,7 @@ export function stopPlaces(layout: NetworkLayout): StopPlaces | null {
  * the card of a stop at each host a step was stopped at. The places rest on
  * the layout and the whole run alone, so they are the same at every step.
  */
-function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
+function placeStops(layout: NetworkLayout, ask: StopAsk, small: boolean): StopPlaces {
   const W = layout.width;
   const H = layout.height;
   const nodes = new Map(layout.hosts.map((node) => [node.host.id, node]));
@@ -2851,10 +2858,11 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
   }
   const doorPoints = [...lanes.values()].flatMap((curve) => samples(curve, 60));
 
-  // The card of a stop: over its host, where the badge stands, or the nearest place that covers nothing. A host, its
-  // mark, name and role, is never covered where any place spares it: where a map drawn small has no such place for the
-  // card at its own width, it stands narrower, its words on more lines, and before it covers a host it covers a door's
-  // line or other words.
+  // The card of a stop: over its host, where the badge stands, or the nearest place that covers nothing. In a window the
+  // view fills, that is all. In a small window (`small`), where the map is drawn at its own size or smaller, a host, its
+  // mark, name and role, is never covered where any place spares it: where the map has no such place for the card at
+  // its own width, it stands narrower, its words on more lines, and before it covers a host it covers a door's line or
+  // other words.
   const cards = new Map<string, Box>();
   const stopCards = new Map<string, Box>();
   // The cards the map shows, which the guards' tags and the doors' words keep clear of.
@@ -2877,25 +2885,26 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
       ];
       const all = near.map((box, index) => ({ box, cost: index * 0.5 + narrower * 1.5 }));
       for (let y = HEADS_MANY + 2; y <= H - 2 - h; y += 12) {
-        for (let x = 6; x <= W - 6 - w; x += 16) all.push({ box: [x, y, x + w, y + h], cost: 4 + Math.hypot(x + w / 2 - node.x, y + h / 2 - node.y) / 20 + narrower * 1.5 });
+        for (let x = small ? CARD_LEFT : 6; x <= W - 6 - w; x += 16) all.push({ box: [x, y, x + w, y + h], cost: 4 + Math.hypot(x + w / 2 - node.x, y + h / 2 - node.y) / 20 + narrower * 1.5 });
       }
       return all;
     };
-    // What the card never covers where any place spares it: every other host's mark, every host's name, role and what
-    // stands under them, the host's own arcs, and the defense's side, unless the host stands in it.
-    const side = layout.defenseSide && !inSide(card.host) ? layout.defenseSide.box : null;
-    const kept = [...things.hosts.filter((_, index) => layout.hosts[index] !== node), ...layout.hosts.map(wordsBox), label, own, ...(side ? [side] : [])];
     // The host's own badge makes way for the card, which says the badge's word; every other host's keeps its place.
     const ownBadge = badgeBoxOf(node);
-    const rest = [
-      ...things.words.slice(layout.hosts.length).filter((box) => !(layout.defenseSide && box === layout.defenseSide.box)),
-      ...things.badges.filter((box) => !box.every((value, index) => value === ownBadge[index])),
-    ];
+    const badges = things.badges.filter((box) => !box.every((value, index) => value === ownBadge[index]));
+    // In a small window, what the card never covers where any place spares it: every other host's mark, every host's
+    // name, role and what stands under them, the host's own arcs, and the defense's side, unless the host stands in it.
+    // In a window the view fills, all of it weighs alike with every other word on the map.
+    const side = layout.defenseSide && !inSide(card.host) ? layout.defenseSide.box : null;
+    const kept = small ? [...things.hosts.filter((_, index) => layout.hosts[index] !== node), ...layout.hosts.map(wordsBox), label, own, ...(side ? [side] : [])] : [];
+    const rest = small
+      ? [...things.words.slice(layout.hosts.length).filter((box) => !(layout.defenseSide && box === layout.defenseSide.box)), ...badges]
+      : [...things.words.filter((box) => !(inSide(card.host) && layout.defenseSide && box === layout.defenseSide.box)), ...things.hosts.filter((_, index) => layout.hosts[index] !== node), ...badges, label, own];
     const bestOf = (candidates: { box: Box; cost: number }[]): { score: number; box: Box; clean: boolean } | null => {
       let best: { score: number; box: Box; clean: boolean } | null = null;
       for (const { box, cost } of candidates) {
         // A place inside the map always comes before one that leaves it: in a room too short for the card to stand free, it covers what it must and stays whole.
-        let score = cost + (off(box) ? 1e9 : 0);
+        let score = cost + (off(box) || (small && box[0] < CARD_LEFT) ? 1e9 : 0);
         let clean = true;
         for (const other of kept) {
           const covered = overlap(box, other);
@@ -2923,11 +2932,11 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
     // The largest card of the host's stops, at its own width, where that covers no host and no door; else the best of
     // every width, and each stop's own card, no taller than its words, in the best place for it.
     let best = bestOf(candidatesAt(card, 0));
-    if (best && !best.clean) best = atEveryWidth(card);
+    if (small && best && !best.clean) best = atEveryWidth(card);
     if (!best) continue;
     const box = best.box.map(Math.round) as Box;
     cards.set(card.host, box);
-    if (best.clean) {
+    if (!small || best.clean) {
       shownCards.push(box);
       continue;
     }
