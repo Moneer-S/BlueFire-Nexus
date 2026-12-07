@@ -1,14 +1,25 @@
 The live view's pictures live-view-path-goal.png and live-view-first-alert.png
-in this folder, the picture of the Overview (app-overview.png) and the pages
-docs/live-view/attack-path.html, docs/live-view/stopped-and-turned.html,
-docs/live-view/stand-in-run.html and docs/live-view/replay.html are copied
-unchanged from the artifact live-view-pictures of the CI run
+in this folder and the pages docs/live-view/attack-path.html,
+docs/live-view/stopped-and-turned.html, docs/live-view/stand-in-run.html and
+docs/live-view/replay.html are copied unchanged from the artifact
+live-view-pictures of the CI run
 https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46967342825
 (artifact 15652887592; ZIP SHA-256
 db0b0294269efcce600a1e28ec1b1279c266a95a9178897c2f1d0460acda7cac).
 The workflow checked out the GitHub merge commit
 e96d3df9c5eae8d04137bc3d4ae5560b89b061fd, whose second parent is the
 pull-request head c525f85b662fbfa13580c726b7da6bc61980032e.
+
+The picture of the Overview (app-overview.png) is copied unchanged from the
+artifact live-view-pictures of the CI run
+https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47704908418
+(artifact 16010219433; ZIP SHA-256
+6e00c3ee8737ddcaa5b08bb3696c49fbea0521c70ed85834dd6d89ca71efc9ca).
+The workflow checked out the GitHub merge commit
+e7cdbc6ab18a8c94e3a20a7013951fa91dcf29c7, whose second parent is the
+pull-request head 895cb7f213e43a7364d815e78d2703fff9e80503. The Overview
+leads there with 20261202T184526Z-fcc262, the attack path through range
+one's SSH door with no guard.
 
 They show four recordings shipped with BlueFire:
 20261202T184526Z-fcc262 (bluefire/data/recordings/range-one-ssh-open.json),

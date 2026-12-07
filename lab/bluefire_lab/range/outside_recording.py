@@ -72,10 +72,10 @@ box's port holds for the same port, and an SSH login the range accepted lies
 between the opening of the conversation with its client port in that record
 and the end of its step. With at least one of each and none outside, the
 recording compares times as a scripted one does: the seconds to the first
-alert, and to the end of the step during which the upload that the goal check
-accepted was stored, when the stand-in internet's files say which that is.
-Otherwise its time comparison is `unverified`, as for a run that made no SSH
-login.
+alert, and to the end of the step during which the upload or the request that
+the goal check found the secret in reached the stand-in internet, when that
+host's files say when that was. Otherwise its time comparison is `unverified`,
+as for a run that made no SSH login.
 
 **Stages.** A step's `host` is the deepest host its records reach: the host at
 the end of its login chain, or a host a program of that login reached, or the
@@ -944,16 +944,22 @@ def clock_note(check: dict) -> str:
 
 
 def goal_step(folder: Path, goal: dict, taken: list[dict]) -> str | None:
-    """The step during which the upload that the engine's goal check accepted was stored, or None when
-    the run's files do not say.
+    """The step during which what the engine's goal check found arrived, or None when the run's files do
+    not say.
 
     The stand-in internet numbers each upload it stores in its index and
     writes a line with its time to its access log. When it holds as many of
     each from the sender the check names, the accepted upload's line is the
-    one at its place among them.
+    one at its place among them. A secret found in a request's path and query
+    was found in that request's line, and the check gives its time (`logged`).
     """
 
     observed = goal.get("observed") or {}
+    if goal.get("passed") is True and observed.get("logged") is not None:
+        try:
+            return step_at(taken, float(observed["logged"]))
+        except (TypeError, ValueError):
+            return None
     if goal.get("passed") is not True or not observed.get("upload") or not observed.get("from"):
         return None
     for copied in goal.get("copied") or {}:
@@ -971,12 +977,17 @@ def goal_step(folder: Path, goal: dict, taken: list[dict]) -> str | None:
         ]
         if str(observed["upload"]) not in numbers or len(numbers) != len(sent):
             return None
-        when = sent[numbers.index(str(observed["upload"]))]
-        return next(
-            (r["id"] for r in taken if r["started_ns"] / 1e9 <= when < r["ended_ns"] / 1e9 + MILLISECOND),
-            None,
-        )
+        return step_at(taken, sent[numbers.index(str(observed["upload"]))])
     return None
+
+
+def step_at(taken: list[dict], when: float) -> str | None:
+    """The step whose time holds `when`, to the end of the millisecond in which it ended, or None."""
+
+    return next(
+        (r["id"] for r in taken if r["started_ns"] / 1e9 <= when < r["ended_ns"] / 1e9 + MILLISECOND),
+        None,
+    )
 
 
 def tie_of(facts: dict) -> str | None:
@@ -1219,7 +1230,8 @@ def build(
     )
     checked = clock(gateway, edge_lines, edge.gateway, taken, archive, addresses, attacker)
     goal = path.get("goal") or {}
-    # The step that reached the goal is the one during which the accepted upload was stored.
+    # The step that reached the goal is the one during which what the check found reached the stand-in
+    # internet.
     goal = {**goal, "after": goal_step(folder, goal, taken)}
 
     judged_manifest = dict(manifest)
@@ -1438,8 +1450,8 @@ def notes(
         "Whether the goal was reached is score.goal_reached, the engine's own check of the range after "
         "the attacker's command had ended."
         + (
-            " The time to the goal is not given: the run's files do not say during which step the "
-            "upload that the check accepted was stored."
+            " The time to the goal is not given: the run's files do not say during which step the upload "
+            "or the request that the check found the secret in reached the stand-in internet."
             if checked["agree"] and goal.get("passed") is True and not goal.get("after")
             else ""
         ),

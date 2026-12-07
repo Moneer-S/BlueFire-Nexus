@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
-import { listedTitle, recordedScoreWords } from "../../src/lib/recorded-runs";
+import { leadingRun, listedTitle, recordedScoreWords } from "../../src/lib/recorded-runs";
 
 /** A small recording that follows the format: two steps of an attack path, one alerted and one seen. */
 function smallRecording() {
@@ -57,16 +57,21 @@ interface ShippedFile {
 }
 const shippedFolder = join(resolve(process.cwd(), ".."), "bluefire/data/recordings");
 const shippedFiles = readdirSync(shippedFolder).filter((name) => name.endsWith(".json")).map((name) => JSON.parse(readFileSync(join(shippedFolder, name), "utf-8")) as ShippedFile);
-/** What the list says of a shipped file: its case, and the first defense, whose judgement its score is. */
+/** What the list says of a shipped file: that it was shipped, its case, and the first defense, whose judgement its score is. */
 const listed = (recording: ShippedFile) => {
   const first = recording.defenses?.[0];
-  return { ...recording, running: false, ...(first ? { first_defense: { id: first.id, name: first.name, ...(first.judged ? { judged: first.judged } : {}) } } : {}) };
+  return { ...recording, running: false, origin: { kind: "shipped" as const }, ...(first ? { first_defense: { id: first.id, name: first.name, ...(first.judged ? { judged: first.judged } : {}) } } : {}) };
 };
+const shippedList = shippedFiles.map(listed);
 /** The run Runs lists first on a fresh workspace: of the recordings that ship with BlueFire, the one that started last, read from its file. */
-const leading = [...shippedFiles].sort((one, other) => Date.parse(other.source.started) - Date.parse(one.source.started))[0] as ShippedFile;
-const leadingScore = recordedScoreWords(listed(leading));
+const newest = [...shippedList].sort((one, other) => Date.parse(other.source.started) - Date.parse(one.source.started))[0] as ReturnType<typeof listed>;
+const newestScore = recordedScoreWords(newest);
 /** Its title on the list: its case's, which no shipped run of another case shares. */
-const leadingTitle = listedTitle(listed(leading), shippedFiles.map(listed));
+const newestTitle = listedTitle(newest, shippedList);
+/** The run the Overview leads with, chosen by its own rule from the same files: a shipped attack path whose attacker reached its goal. */
+const leading = leadingRun(shippedList) ?? newest;
+const leadingScore = recordedScoreWords(leading);
+const leadingTitle = listedTitle(leading, shippedList);
 /** The scoreboard that ships with BlueFire, and how many of its runs the shipped recordings are. */
 const shippedBoard = JSON.parse(readFileSync(join(resolve(process.cwd(), ".."), "bluefire/data/scoreboard.json"), "utf-8")) as { title: string; cases: { runs: { run_id: string }[] }[] };
 const boardRuns = shippedBoard.cases.flatMap((kase) => kase.runs);
@@ -149,9 +154,8 @@ test("the service serves the interface, and its main screens open on a fresh wor
   await page.goto(process.env.BLUEFIRE_SERVICE_URL ?? "");
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  // The Overview leads with the first run Runs lists on its own, shipped with BlueFire, to watch, and the
-  // turns of the loop under it, above the workspace's own blocks. On a fresh workspace that run is the
-  // newest of the shipped runs through range one, recorded after the shipped pairs' runs.
+  // The Overview leads with a run shipped with BlueFire, to watch, in which the attacker reached its goal,
+  // and the turns of the loop under it, above the workspace's own blocks.
   const real = page.getByRole("region", { name: "A run recorded in CI" });
   await expect(real.getByText(leadingTitle, { exact: true })).toBeVisible();
   await expect(real.getByText(leadingScore, { exact: true })).toBeVisible();
@@ -163,11 +167,11 @@ test("the service serves the interface, and its main screens open on a fresh wor
   const realBox = await real.boundingBox();
   const draftBox = await page.getByRole("heading", { name: /^(Working draft|Example plan)$/ }).first().boundingBox();
   expect(realBox && draftBox && realBox.y < draftBox.y).toBe(true);
-  // Recent outcomes offers the newest of what Runs lists: the same run, not a pair.
+  // Recent outcomes offers the newest of what Runs lists: the run it lists first, not a pair.
   const newestRun = page.getByRole("link", { name: /^Watch the first recorded run on Runs/ });
-  await expect(newestRun).toContainText(leadingTitle);
-  await expect(newestRun).toContainText(`Shipped with BlueFire · ${leadingScore}`);
-  await expect(newestRun).toHaveAttribute("href", `#/runs/recorded/${leading.id}`);
+  await expect(newestRun).toContainText(newestTitle);
+  await expect(newestRun).toContainText(`Shipped with BlueFire · ${newestScore}`);
+  await expect(newestRun).toHaveAttribute("href", `#/runs/recorded/${newest.id}`);
   await expect(page.getByRole("link", { name: /^See the newest change to the defense/ })).toHaveCount(0);
   await expect(page.getByText("No experiment runs yet.")).toBeVisible();
 
@@ -288,17 +292,17 @@ test("the service serves the interface, and its main screens open on a fresh wor
   expect(asked).toBe(settled);
 
   // An imported run recorded after the shipped runs is listed after what was shipped, and the
-  // Overview still offers the shipped run: an imported file never takes a shipped run's place.
+  // Overview still offers the shipped runs: an imported file never takes a shipped run's place.
   await page.getByRole("link", { name: "Runs", exact: true }).first().click();
   const later = JSON.parse(JSON.stringify({ ...smallRecording(), id: "small-later", title: "Two later steps toward a secrets file" }).replaceAll("2026-11-20", "2026-12-30"));
   await page.getByLabel("Recording file to import").setInputFiles(file("later.json", later));
   await expect(page).toHaveURL(/#\/runs\/recorded\/small-later/);
   await page.getByRole("link", { name: "Runs", exact: true }).first().click();
   const titles = recorded.getByRole("listitem").getByRole("link");
-  await expect(titles.first()).toHaveText(leadingTitle);
+  await expect(titles.first()).toHaveText(newestTitle);
   await page.getByRole("link", { name: "Overview", exact: true }).first().click();
   const stillNewest = page.getByRole("link", { name: /^Watch the first recorded run on Runs/ });
-  await expect(stillNewest).toContainText(leadingTitle);
+  await expect(stillNewest).toContainText(newestTitle);
   await expect(stillNewest).toContainText("Shipped with BlueFire");
   await expect(page.getByRole("link", { name: /^See the newest change to the defense/ })).toHaveCount(0);
   // The run that leads is still the real one shipped with BlueFire, never the later imported file.

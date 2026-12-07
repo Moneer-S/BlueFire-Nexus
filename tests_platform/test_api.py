@@ -23,6 +23,7 @@ from bluefire.api import (
     generate_browser_bootstrap_capability,
     serve,
 )
+from tests_platform.conftest import wait_scale
 
 RUN_ID = "run-20260823T120000Z-0123456789abcdef"
 JOB_ID = "job-0123456789abcdef0123456789abcdef"
@@ -841,7 +842,10 @@ def request(
     timeout: float = 3,
 ) -> tuple[int, Mapping[str, str], bytes]:
     port = server.server_address[1]
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    # The timeout only keeps a request that never answers from blocking the suite, so it
+    # stretches on a slow runner like the suite's other guards (conftest.py). The first
+    # request of a new service that touches the recordings reads every shipped one.
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout * wait_scale())
     payload = (
         None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
     )
