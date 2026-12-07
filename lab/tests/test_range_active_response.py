@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 import types
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -181,7 +181,7 @@ def test_session_response_kills_the_numeric_non_root_uid_and_records_the_result(
         log_path=log,
         lookup=lambda account: SimpleNamespace(pw_uid=1001),
         runner=run,
-        clock=lambda: datetime(2026, 11, 29, 20, 0, tzinfo=timezone.utc),
+        clock=lambda: datetime(2026, 11, 29, 20, 0, tzinfo=UTC),
     )
 
     assert code == handled

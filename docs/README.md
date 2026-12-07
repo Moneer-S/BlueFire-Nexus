@@ -4,7 +4,7 @@ These are the documents of BlueFire Nexus: how to watch a recorded attack run, h
 
 ## What the runs measured
 
-- [Results and their runs](RESULTS.md): every result with the CI run it comes from: where each guard stopped the attacker in range one and what it cost ordinary work, what each defense saw, judged live or after the run, what a lower bar costs, where three runs of a case differed, and the run of a scripted stand-in in the closed box.
+- [Results and their runs](RESULTS.md): every result with the CI run it comes from: where each guard stopped the attacker in range one and what it cost ordinary work, what each defense saw, judged live or after the run, what a lower bar costs, what plain files of each defense's alerts said beside the full judging, where three runs of a case differed, and the run of a scripted stand-in in the closed box.
 
 ## Watch a run
 

@@ -9,7 +9,7 @@ recorded on a machine, and nothing in it ran.
 import gzip
 import importlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -33,17 +33,17 @@ SCRIPTED = "a sentence that only the handoff file's script holds"
 
 
 def iso(moment: float) -> str:
-    return datetime.fromtimestamp(moment, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(moment, tz=UTC).isoformat()
 
 
 def stamp(moment: float) -> str:
-    return datetime.fromtimestamp(moment, tz=timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.fromtimestamp(moment, tz=UTC).isoformat(timespec="milliseconds")
 
 
 def line(host: str, moment: float, location: str, text: str, **parts) -> dict:
     """An archive line as Wazuh writes one, from a log rsyslog stamped at `moment`."""
 
-    received = datetime.fromtimestamp(moment + 0.4, tz=timezone.utc)
+    received = datetime.fromtimestamp(moment + 0.4, tz=UTC)
     return {
         "timestamp": received.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "+0000",
         "agent": {"id": "001", "name": host, "ip": ADDRESSES[host]["mgmt"]},

@@ -379,13 +379,32 @@ smaller. Nothing is averaged.
 
 Under the guards, each run with no guard is priced by each defense, which says
 whether it judged live or after the run. Its first line is the defense as
-shipped: how many steps alerted, and what the ordinary day raised in the same
-run, in what the defense counts, alerts or rule matches. Each row under it sets
-the bar one level lower and counts the same run again: the steps that begin to
-alert there are bright, and the count of the ordinary day is what was raised
-from that level up. No second run was made for such a row. A change to a
-defense that was run for real stands in a block of its own under that defense,
-before against after, each run by itself.
+shipped, counted from the level at which the lab counts an alert, such as
+Wazuh's level 12: a level the lab sets, not a setting of the defense. The line
+says how many steps alerted, and what the ordinary day raised in the same run,
+in what the defense counts, alerts or rule matches. Each row under it counts the
+same run again from the next lower level at which the defense raised an alert
+or a rule match, so a level with none has no row: the steps that begin to alert
+there are bright, and the count of the ordinary day is what was raised from
+that level up. No second run was made for such a row. Where the same case was
+also run with one change to a defense, those runs stand in a block of their own
+under that defense, beside the runs as shipped, each run by itself. Under them
+the page says which of those runs the lab compared and what that comparison
+found.
+
+Under the defenses, the page sets each run with no guard against plain files of
+each defense's alerts. A plain file is how the lab reads a defender's export of
+alerts: one line for each alert, with five fields, its time, host, rule,
+severity and product. For each defense, three rows: the run judged in full, from
+everything it recorded, as the rest of the page counts it; from a file of every
+alert the defense raised; and from a file of only the alerts the lab counts. A
+file places a line on a step by its host and time alone, so each file's row
+says how many of its lines it placed on a step, and how many of those the full
+judging had tied to that same step. A step whose only lines lay in the windows
+of two steps is undecided, drawn dotted. The judging is the file
+`bluefire/data/alert-file-judging.json`, which the lab's workflow `alert files`
+wrote; [the results](RESULTS.md#what-a-plain-file-of-alerts-said) say what it
+found and link its CI run.
 
 A stopped step on a map, a step that begins to alert in a price list and a
 defense's first alert open the live view of that run at that moment, and every

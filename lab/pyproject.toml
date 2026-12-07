@@ -7,7 +7,7 @@ name = "bluefire-lab"
 version = "0.1.0"
 description = "A test bench for defenders: run published attack tests on a lab target and report what its defenses saw"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = ["PyYAML>=6,<7", "jsonschema>=4.23,<5"]
 

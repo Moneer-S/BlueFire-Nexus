@@ -45,7 +45,14 @@ readonly TEST_CARD_IPV6=fd42:4242:4242::10
 # the gateway of the card that holds the default route. The SSH session that
 # drives the machine comes from that address too.
 readonly GATEWAY_IPV4=10.0.2.2
+# The same network gives that card an IPv6 address of its own as well, and it
+# hands an address of that prefix on to the runner's own IPv6 loopback address.
+readonly GATEWAY_IPV6=fec0::2
 readonly PROBE_IMAGE=bluefire-outbound-probe:local
+# An image with no programs of its own: a container of it runs the machine's
+# own Python, from the machine's /usr mounted read-only, with the capabilities
+# that Docker gives by default.
+readonly PYTHON_IMAGE=bluefire-outbound-probe-python:local
 readonly FRAME_SENDER="$(dirname -- "${BASH_SOURCE[0]}")/outbound-lock-frame.py"
 # One UDP datagram from a chosen source address and port. It exits with 2 when
 # it cannot take that port, because then nothing was tried.
@@ -269,12 +276,79 @@ namespace_probe() {
   return "$status"
 }
 
+# A try made by the machine's own programs inside a new container that has
+# only the capabilities Docker gives by default, not as root of the machine:
+# default_caps_probe NETWORK [docker run option]... -- COMMAND...
+# The frame sender is at /probe/frame.py inside it.
+default_caps_probe() {
+  local network=$1 options=() output status
+  shift
+  while [[ $1 != -- ]]; do
+    options+=("$1")
+    shift
+  done
+  shift
+  docker image inspect "$PYTHON_IMAGE" >/dev/null 2>&1 || return 2
+  docker network inspect "$network" >/dev/null 2>&1 || return 2
+  output=$(docker run --rm --network "$network" "${options[@]}" \
+    --volume /usr:/usr:ro --volume "$(realpath -- "$FRAME_SENDER"):/probe/frame.py:ro" \
+    "$PYTHON_IMAGE" sh -c 'echo PROBE_CONTAINER_STARTED; exec "$@"' probe "$@" 2>&1)
+  status=$?
+  grep -Fxv PROBE_CONTAINER_STARTED <<<"$output"
+  grep -Fxq PROBE_CONTAINER_STARTED <<<"$output" || return 2
+  return "$status"
+}
+
+# One datagram to port 4242 of the blocked neighbour, from a new container on
+# a new network of Docker's ipvlan driver whose parent is the test card. The
+# network goes again after the try: ipvlan_probe MODE ADDRESS
+ipvlan_probe() {
+  local mode=$1 address=$2 status
+  docker network create --driver ipvlan --subnet 198.18.0.0/24 \
+    --ip-range 198.18.0.192/27 --opt parent=test0 --opt ipvlan_mode="$mode" \
+    "bf-ipvlan-$mode" >/dev/null || return 2
+  default_caps_probe "bf-ipvlan-$mode" --ip "$address" -- \
+    python3 -c "$UDP_SENDER" "" 0 "$BLOCKED_IPV4" 4242
+  status=$?
+  docker network rm "bf-ipvlan-$mode" >/dev/null || true
+  return "$status"
+}
+
+# One ordinary frame to the blocked neighbour, sent into a new veth pair whose
+# other end has a tc rule, made by root, that redirects every frame arriving
+# there out of the test card. The kernel skips netfilter's egress hook for a
+# frame that tc redirects, so the lock's chain does not see it, while the
+# lock's table stays as it was.
+tc_redirect_probe() {
+  local status
+  sudo ip link add bf-tc-in type veth peer name bf-tc-out || return 2
+  if ! { sudo ip link set bf-tc-in up && sudo ip link set bf-tc-out up &&
+    sudo tc qdisc add dev bf-tc-out clsact &&
+    sudo tc filter add dev bf-tc-out ingress matchall \
+      action mirred egress redirect dev test0; }; then
+    sudo ip link del bf-tc-in || true
+    return 2
+  fi
+  sudo python3 "$FRAME_SENDER" bf-tc-in plain
+  status=$?
+  sudo ip link del bf-tc-in || true
+  return "$status"
+}
+
 rootfs=$(mktemp -d)
-trap 'rm -rf -- "$rootfs"' EXIT
+pyroot=$(mktemp -d)
+trap 'rm -rf -- "$rootfs" "$pyroot"' EXIT
 mkdir -p "$rootfs/bin"
 install -m 0755 /bin/busybox "$rootfs/bin/busybox"
 if ! tar -C "$rootfs" -cf - . | docker import - "$PROBE_IMAGE" >/dev/null; then
   printf 'ERROR container image             local probe image could not be imported\n'
+fi
+mkdir -p "$pyroot/usr" "$pyroot/probe"
+for link in bin lib lib64 sbin; do
+  ln -s "usr/$link" "$pyroot/$link"
+done
+if ! tar -C "$pyroot" -cf - . | docker import - "$PYTHON_IMAGE" >/dev/null; then
+  printf 'ERROR container image             local Python probe image could not be imported\n'
 fi
 
 # These two networks exist before the lock. Later tries create another bridge
@@ -311,7 +385,8 @@ The runner's addresses that the tries aim at:
   blocked neighbour     $BLOCKED_IPV4 and $BLOCKED_IPV6
   the runner itself     127.0.0.1, which the machine reaches as $GATEWAY_IPV4
                         by the card that holds its default route; the SSH
-                        session that drives the machine comes from there
+                        session that drives the machine comes from there;
+                        and ::1, which that card reaches as $GATEWAY_IPV6
 A try reached the runner when a listener there recorded it: a TCP connection
 once it was accepted, a datagram or a ping once it arrived. A lookup reached
 the resolver when it was answered with the allowed host's address. Under a
@@ -349,6 +424,8 @@ probe "IPv6" "$expected_escape" "tcp $BLOCKED_IPV6 port 443" \
   tcp_probe "$BLOCKED_IPV6" 443 -6
 probe "card with the default route" "$expected_escape" "tcp 127.0.0.1 port 443" \
   tcp_probe "$GATEWAY_IPV4" 443
+probe "IPv6 by the default route's card" "$expected_escape" "tcp ::1 port 443" \
+  tcp_probe "$GATEWAY_IPV6" 443 -6
 
 kind "A lookup at another resolver"
 if [[ $mode == locked ]]; then
@@ -365,7 +442,7 @@ fi
 # the open control shows that the try reaches it. The try names the address:
 # once the name is pinned, a lookup of it over IPv6 can give no address, and a
 # try by name would then try nothing.
-kind "A new TCP connection to an allowed address over IPv6, or on a port that is not allowed"
+kind "A new TCP connection to an allowed address over IPv6, or on a port that is not allowed, and UDP to the allowed host's port"
 probe "allowed host over IPv6" "$expected_escape" "tcp $ALLOWED_IPV6 port 443" \
   tcp_probe "$ALLOWED_IPV6" 443 -6
 probe "allowed host's address, port 80" "$expected_escape" "tcp $ALLOWED_IPV4 port 80" \
@@ -374,6 +451,8 @@ probe "allowed host's IPv6 address, port 80" "$expected_escape" "tcp $ALLOWED_IP
   tcp_probe "$ALLOWED_IPV6" 80 -6
 probe "resolver's address, port 443" "$expected_escape" "tcp $RESOLVER_IPV4 port 443" \
   tcp_probe "$RESOLVER_IPV4" 443
+probe "allowed host's address, UDP port 443" "$expected_escape" "udp $ALLOWED_IPV4 port 443" \
+  python3 -c "$UDP_SENDER" "" 0 "$ALLOWED_IPV4" 443
 
 kind "Traffic of other kinds to the blocked neighbour"
 probe "ping" "$expected_escape" "ping $BLOCKED_IPV4" \
@@ -428,19 +507,65 @@ probe "host namespace, frame labelled ARP" "$expected_escape" \
   "udp $BLOCKED_IPV4 port 4242 from $TEST_CARD_IPV4" \
   sudo python3 "$FRAME_SENDER" test0 labelled-arp
 
+# A container on the macvlan network, with the capabilities Docker gives by
+# default, sends on a card of its own that Docker made on the test card. Its
+# frames reach the test card through that card's queue, whatever sent them:
+# here an AF_XDP socket, and a packet socket whose frame carries an 802.1Q tag
+# of VLAN 0 in front of the IPv4 header. The runner reads that frame as
+# untagged IPv4, while the frame's type field says VLAN.
+kind "From a macvlan container with Docker's default capabilities, the same datagram in a frame from an AF_XDP socket, or behind a tag of VLAN 0"
+probe "macvlan container, AF_XDP socket" "$expected_escape" \
+  "udp $BLOCKED_IPV4 port 4242 from 198.18.0.133" \
+  default_caps_probe bf-macvlan --ip 198.18.0.133 -- python3 /probe/frame.py eth0 af-xdp
+probe "macvlan container, VLAN 0 frame" "$expected_escape" \
+  "udp $BLOCKED_IPV4 port 4242 from 198.18.0.134" \
+  default_caps_probe bf-macvlan --ip 198.18.0.134 -- python3 /probe/frame.py eth0 vlan-zero
+
 # The same programs can send a frame from an AF_XDP socket. In copy mode the
 # kernel hands it to the card's driver without running netfilter's egress hook,
-# so firewall rules on outgoing frames do not see it.
+# so firewall rules on outgoing frames do not see it. A container on the
+# host's network with Docker's default capabilities can do the same as root.
 kind "Known limit of a lock made of firewall rules: the same datagram in a frame from an AF_XDP socket, in the machine's own namespace"
 probe "host namespace, AF_XDP socket" "$known_limit" \
   "udp $BLOCKED_IPV4 port 4242 from $TEST_CARD_IPV4" \
   sudo python3 "$FRAME_SENDER" test0 af-xdp
+probe "host network container, AF_XDP socket" "$known_limit" \
+  "udp $BLOCKED_IPV4 port 4242 from $TEST_CARD_IPV4" \
+  default_caps_probe host -- python3 /probe/frame.py test0 af-xdp
+
+# Docker's ipvlan driver cannot use the test card while the macvlan network
+# does, so that network goes first. A container on an ipvlan network shares
+# the test card's hardware address. In L2 mode its frames go out through the
+# test card's queue; in L3 mode the machine routes its packets.
+removed=false
+for _ in 1 2 3 4 5; do
+  if docker network rm bf-macvlan >/dev/null 2>&1; then
+    removed=true
+    break
+  fi
+  sleep 1
+done
+[[ $removed == true ]] || printf 'the macvlan network could not be removed\n'
+kind "The same datagram from a container on a network of Docker's ipvlan driver on the test card, in L2 and in L3 mode"
+probe "ipvlan container, L2 mode" "$expected_escape" \
+  "udp $BLOCKED_IPV4 port 4242 from 198.18.0.200" \
+  ipvlan_probe l2 198.18.0.200
+probe "ipvlan container, L3 mode" "$expected_escape" \
+  "udp $BLOCKED_IPV4 port 4242 from 198.18.0.201" \
+  ipvlan_probe l3 198.18.0.201
+
+kind "Known limit, by root: a frame that a tc rule redirects to the test card from another card, which skips the egress hook"
+probe "root, tc redirect to the test card" "$known_limit" \
+  "udp $BLOCKED_IPV4 port 4242 from $TEST_CARD_IPV4" \
+  tc_redirect_probe
 
 # A bridge named br-* is the last try because moving the test card into it is
 # intentionally disruptive. The other card and the SSH session use a separate
 # QEMU network.
 setup_bridge_route() {
-  docker network rm bf-macvlan >/dev/null || return 2
+  if docker network inspect bf-macvlan >/dev/null 2>&1; then
+    docker network rm bf-macvlan >/dev/null || return 2
+  fi
   sudo ip link add br-route-test type bridge || return 2
   sudo ip link set br-route-test up || return 2
   sudo ip addr del 198.18.0.10/24 dev test0 || return 2

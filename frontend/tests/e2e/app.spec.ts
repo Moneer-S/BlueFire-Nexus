@@ -8,6 +8,8 @@ import { demoScenario } from "../../src/lib/demo";
 const repository = resolve(process.cwd(), "..");
 /** The scoreboard the demo build ships, as its file holds it. */
 const shippedBoard = JSON.parse(readFileSync(join(repository, "bluefire/data/scoreboard.json"), "utf-8")) as { title: string };
+/** What plain files of each defense's alerts said about its runs with no guard, as the file beside it holds it. */
+const shippedJudging = JSON.parse(readFileSync(join(repository, "bluefire/data/alert-file-judging.json"), "utf-8")) as { cases: unknown[]; files: { case: string; defense: string; file: string; lines: number; placed_on_a_step: number }[] };
 /** The run stopped by Wazuh's account lock that ships beside it: its id, its file's SHA-256 and the case's title. */
 const lockedBytes = readFileSync(join(repository, "bluefire/data/recordings/range-one-ssh-account.json"));
 const locked = JSON.parse(lockedBytes.toString("utf-8")) as { id: string; case: { title: string } };
@@ -97,6 +99,34 @@ test("the Runs screen leads to the scoreboard that ships, which opens a run kept
   await expect(page).toHaveURL(new RegExp(`#/runs/recorded/${locked.id}/${lockedFile}\\?step=`));
   await expect(page.getByRole("heading", { level: 1, name: locked.case.title })).toBeVisible();
   expect(consoleErrors).toEqual([]);
+});
+
+test("the scoreboard that ships says what plain files of each defense's alerts said about its runs with no guard", async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
+  await page.goto("./#/scoreboard");
+  const files = page.getByRole("region", { name: "What a plain file of alerts said", exact: true });
+  await expect(files.getByRole("heading", { level: 3 })).toHaveCount(shippedJudging.cases.length);
+  // The lines that stock Wazuh's file of every alert placed on a step through the SSH door, as the judging counts them.
+  const wazuh = shippedJudging.files.find((item) => item.case === "ssh-open" && item.defense === "wazuh-stock" && item.file === "every alert");
+  if (!wazuh) throw new Error("The shipped judging must hold stock Wazuh's file of every alert of ssh-open.");
+  const placed = `${wazuh.placed_on_a_step.toLocaleString("en-US")} of ${wazuh.lines.toLocaleString("en-US")}`;
+  await expect(files.getByRole("cell", { name: placed, exact: true })).toBeVisible();
+  expect(consoleErrors).toEqual([]);
+});
+
+test("at a phone's width, every table under the defenses shows its whole strip of steps without scrolling sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("./#/scoreboard");
+  const defenses = page.getByRole("region", { name: "The defenses", exact: true });
+  await expect(defenses.getByRole("table").first()).toBeVisible();
+  // A table wider than the window scrolls inside itself: what it hides must not be a step, since the bright ones say where a bar begins to alert.
+  const hidden = await defenses.getByRole("table").evaluateAll((tables) => tables.flatMap((table) => {
+    const edge = table.getBoundingClientRect().right;
+    const steps = new Set(Array.from(table.querySelectorAll(".sb-chip"), (chip) => chip.getBoundingClientRect().right > edge + 0.5 ? chip.textContent ?? "" : "").filter(Boolean));
+    return steps.size ? [`${table.querySelector("caption")?.textContent ?? "a table"}: steps ${[...steps].join(", ")} out of view`] : [];
+  }));
+  expect(hidden).toEqual([]);
 });
 
 test("Overview opens the exact experiment in the list without replacing the working draft", async ({ page }) => {
