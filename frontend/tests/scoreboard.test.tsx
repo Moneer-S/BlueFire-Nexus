@@ -198,6 +198,7 @@ function judging(): AlertFiles {
 }
 
 const FILE_IS = "A plain file of alerts, as the lab reads a defender's export, keeps five fields of each alert: its time, host, rule, severity and product, so on its own it can say only which steps had an alert on their host while they ran.";
+const FILES_SAID = "A file of every alert a defense raised said more steps alerted than the lab's full judging of everything the run recorded, each extra one from alerts below the level at which the lab counts an alert; a file of only the alerts the lab counts said the same steps alerted as the full judging.";
 const FILE_CANNOT = "No such file can say whether a step was seen without an alert, or whether an alert placed on a step was about that step.";
 
 function caseOf(board: Scoreboard, id: string): BoardCase {
@@ -406,11 +407,7 @@ describe("what the scoreboard's words say", () => {
     expect(live?.every.lines).toEqual({ all: 20, placed: 15, tied: 9, ambiguous: 0 });
     expect(live?.every.onStep.get(2)).toEqual({ placed: 5, tied: 1 });
     expect(later?.every).toMatchObject({ alerted: [1], undecided: [2, 3] });
-    expect(view?.words).toBe([
-      FILE_IS,
-      "A file of every alert a defense raised said more steps alerted than the lab's full judging of everything the run recorded, each extra one from alerts below the level at which the lab counts an alert; a file of only the alerts the lab counts said the same steps alerted as the full judging.",
-      FILE_CANNOT,
-    ].join(" "));
+    expect(view?.words).toEqual({ file: FILE_IS, said: FILES_SAID, cannot: FILE_CANNOT });
     expect(run ? filesNotes(run) : []).toEqual([
       "Of the 45 lines that the files of every alert placed on a step, the full judging had tied 10 to that same step, none to another step, 34 to the ordinary work and 1 to neither.",
       "The file of every alert of Rules read afterwards left steps 2 and 3 undecided: each line it had there lay in the windows of two steps, and such a line is placed on neither. The file holds 4 such lines. The full judging alerted on none of those steps.",
@@ -418,11 +415,11 @@ describe("what the scoreboard's words say", () => {
     // A file of the alerts that count that says otherwise than the full judging is said to, never the same.
     const otherwise = judging();
     otherwise.steps[1] = fileStep("live", "d2", "seen without an alert", ["alerted", 5, 1], ["alerted", 1, 0]);
-    expect(alertFilesView(board, otherwise)?.words).toContain("said more steps alerted than the lab's full judging of everything the run recorded; a file of only the alerts the lab counts differed from the full judging on 1 step.");
+    expect(alertFilesView(board, otherwise)?.words.said).toContain("said more steps alerted than the lab's full judging of everything the run recorded; a file of only the alerts the lab counts differed from the full judging on 1 step.");
     // A file of every alert that missed a step the full judging alerted on is not said to have said more.
     const missed = judging();
     missed.steps[0] = fileStep("live", "d1", "alerted", NONE, ["alerted", 2, 2]);
-    expect(alertFilesView(board, missed)?.words).toContain("A file of every alert a defense raised said steps alerted that the lab's full judging of everything the run recorded had not, each such step from alerts below");
+    expect(alertFilesView(board, missed)?.words.said).toContain("A file of every alert a defense raised said steps alerted that the lab's full judging of everything the run recorded had not, each such step from alerts below");
     // A judging of another run of the case, or read from another CI run, is not laid out.
     expect(alertFilesView(board, { ...judging(), cases: [{ case: "door-open", run_id: "open-run-2", steps: 3 }] })).toBeNull();
     expect(alertFilesView(board, { ...judging(), source_run: "https://github.com/example/house/actions/runs/8" })).toBeNull();
@@ -442,7 +439,7 @@ describe("what the scoreboard's words say", () => {
     expect([wazuh?.full.alerted, wazuh?.every.alerted.length, wazuh?.every.lines, wazuh?.counting.alerted, wazuh?.counting.lines]).toEqual([
       [1, 2, 3, 4, 5], 11, { all: 1716, placed: 1556, tied: 1405, ambiguous: 0 }, [1, 2, 3, 4, 5], { all: 8, placed: 8, tied: 5, ambiguous: 0 },
     ]);
-    expect(view?.words).toContain("said more steps alerted than the lab's full judging of everything the run recorded, each extra one from alerts below the level at which the lab counts an alert; a file of only the alerts the lab counts said the same steps alerted as the full judging.");
+    expect(view?.words.said).toContain("said more steps alerted than the lab's full judging of everything the run recorded, each extra one from alerts below the level at which the lab counts an alert; a file of only the alerts the lab counts said the same steps alerted as the full judging.");
     expect(ssh ? filesNotes(ssh) : []).toEqual(["Of the 4,536 lines that the files of every alert placed on a step, the full judging had tied 1,477 to that same step, none to another step, 2,999 to the ordinary work and 60 to neither."]);
     expect(shop ? filesNotes(shop) : []).toEqual([
       "Of the 4,592 lines that the files of every alert placed on a step, the full judging had tied 662 to that same step, none to another step, 3,867 to the ordinary work and 63 to neither.",
@@ -707,6 +704,9 @@ describe("the scoreboard page", () => {
     expect(sections[sections.indexOf("The defenses") + 1]).toBe("What a plain file of alerts said");
     expect(within(section).getByText(new RegExp(`^${FILE_IS.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))).toBeInTheDocument();
     expect(within(section).getByRole("link", { name: "How the files were made and judged, with the CI run" })).toHaveAttribute("href", expect.stringMatching(/\/docs\/RESULTS\.md#what-a-plain-file-of-alerts-said$/));
+    // Three short paragraphs, not one block: what such a file is, what the files said of this run, and what no such file can say, then the link.
+    const opening = within(section).getByRole("heading", { name: "What a plain file of alerts said", level: 2 }).parentElement;
+    expect(Array.from(opening?.querySelectorAll("p") ?? [], (paragraph) => paragraph.textContent)).toEqual([FILE_IS, FILES_SAID, `${FILE_CANNOT} How the files were made and judged, with the CI run.`]);
     expect(within(section).getByRole("heading", { name: "The front door, with no guard", level: 3 })).toBeInTheDocument();
     const table = within(section).getByRole("table", { name: /^The front door, with no guard: the steps each defense alerted on as judged in full/ });
     const [, live, later] = within(table).getAllByRole("rowgroup");

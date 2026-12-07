@@ -742,8 +742,14 @@ export interface FilesDefense { id: string; name: string; full: FileJudged; ever
 /** Where the full judging had tied the lines that a run's files of every alert placed on a step. Null when a file's counts are missing. */
 export interface FilesPlaced { placed: number; tied: number; another: number; ordinary: number; neither: number }
 export interface FilesRun { kase: BoardCase; run: BoardRun; defenses: FilesDefense[]; placed: FilesPlaced | null }
+/**
+ * The words over the plain files' judging, three short paragraphs for someone who has just arrived: what such a file
+ * keeps and what on its own it can say; what the files said of these runs beside the full judging, and why; and what
+ * no such file can say.
+ */
+export interface FilesWords { file: string; said: string; cannot: string }
 /** What plain files of alerts said about the runs with no guard that the page draws, with what the page says of them. */
-export interface FilesView { runs: FilesRun[]; words: string }
+export interface FilesView { runs: FilesRun[]; words: FilesWords }
 
 function fileJudged(rows: readonly AlertFileStep[], numbers: ReadonlyMap<string, number>, answer: (row: AlertFileStep) => string, lines: FileLines | null, onStep?: (row: AlertFileStep) => { placed: number; tied: number }): FileJudged {
   const where = (word: string) => rows.filter((row) => answer(row) === word).map((row) => numbers.get(row.step) ?? 0).sort((a, b) => a - b);
@@ -827,12 +833,11 @@ export function filesNotes(item: FilesRun): string[] {
 }
 
 /**
- * The two or three sentences over the plain files' judging, for someone who
- * has just arrived: what such a file is and what it can say; where the files
- * said more than the full judging and why, and what the files of only the
- * alerts the lab counts said; and what no such file can say.
+ * The three paragraphs over the plain files' judging. The second, where the
+ * files said more than the full judging and why, and what the files of only
+ * the alerts the lab counts said, is counted from the steps the page shows.
  */
-function filesWords(rows: readonly AlertFileStep[]): string {
+function filesWords(rows: readonly AlertFileStep[]): FilesWords {
   const alerted = (answer: string) => answer === "alerted";
   const more = rows.filter((row) => alerted(row.every_alert) && !alerted(row.full_judging));
   const fewer = rows.some((row) => alerted(row.full_judging) && !alerted(row.every_alert));
@@ -844,11 +849,11 @@ function filesWords(rows: readonly AlertFileStep[]): string {
     : fewer ? `A file of every alert a defense raised said steps alerted that ${full} had not${why}`
     : `A file of every alert a defense raised said more steps alerted than ${full}${why}`;
   const counting = differ ? `a file of only the alerts the lab counts differed from the full judging on ${plural(differ, "step")}` : "a file of only the alerts the lab counts said the same steps alerted as the full judging";
-  return [
-    "A plain file of alerts, as the lab reads a defender's export, keeps five fields of each alert: its time, host, rule, severity and product, so on its own it can say only which steps had an alert on their host while they ran.",
-    `${every}; ${counting}.`,
-    "No such file can say whether a step was seen without an alert, or whether an alert placed on a step was about that step.",
-  ].join(" ");
+  return {
+    file: "A plain file of alerts, as the lab reads a defender's export, keeps five fields of each alert: its time, host, rule, severity and product, so on its own it can say only which steps had an alert on their host while they ran.",
+    said: `${every}; ${counting}.`,
+    cannot: "No such file can say whether a step was seen without an alert, or whether an alert placed on a step was about that step.",
+  };
 }
 
 /** "CI run 46783252476", from the address of the CI run. */

@@ -74,7 +74,11 @@ function Board({ board, alertFiles, kept }: { board: Scoreboard; alertFiles: Ale
     {files ? <section className="sb-section" aria-labelledby="sb-alert-files">
       <header className="sb-section-head">
         <h2 id="sb-alert-files">What a plain file of alerts said</h2>
-        <p>{files.words} <a className="sb-moment" href={FILES_JUDGED} target="_blank" rel="noreferrer">How the files were made and judged, with the CI run</a>.</p>
+        <div className="sb-section-words">
+          <p>{files.words.file}</p>
+          <p>{files.words.said}</p>
+          <p>{files.words.cannot} <a className="sb-moment" href={FILES_JUDGED} target="_blank" rel="noreferrer">How the files were made and judged, with the CI run</a>.</p>
+        </div>
       </header>
       <div className="sb-files-runs">{files.runs.map((item) => <FilesTable key={item.kase.id} board={board} item={item} />)}</div>
     </section> : null}
