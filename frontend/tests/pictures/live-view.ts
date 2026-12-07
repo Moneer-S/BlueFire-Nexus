@@ -224,7 +224,8 @@ const COPY_SENTENCE =
 // The README's picture under "Watch a run", of the run a guard stopped and turned, and what its words say of it.
 const GUARD_CAPTION =
   'The picture under "Watch a run" in README.md ("The app\'s live view as Wazuh\'s account lock stops a step at the SSH door: ... the alert Wazuh raised ' +
-  'on the password guessing before it, and the attacker turning to the shop\'s door")';
+  'on the password guessing before it, and the attacker turning to the shop\'s door") and the section "The run stopped and turned" of docs/LIVE_VIEW.md ' +
+  '("the attacker was stopped at step 2 at the SSH door")';
 const CHANGE_SECTION =
   'The section "Change a defense, see before and after" of docs/LIVE_VIEW.md ("new auditd settings took "Clear Bash history (echo)" from unseen to seen, ' +
   'then a rule written by hand from its event alerted on 4 steps that were seen. The score counts published rules only, so it still marks those 4 steps seen.")';
@@ -338,18 +339,14 @@ const blockGuard = (turned.guards ?? []).find((guard) => guard.id === block?.sto
 if (!block || !turnedTo || !turnedEnd || !blockGuard) throw new Error(`${TURNED_RECORDING}: no stopped step turned the run to a step it holds, by a guard it names.`);
 if (turnedEnd.outcome !== "stopped" || turnedEnd.stopped_by?.guard !== blockGuard.id || goalWasReached(turned.score))
   throw new Error(`${TURNED_RECORDING}: its last step was not stopped by ${blockGuard.name}, or the attacker reached its goal.`);
-// What the README's picture of the stop says of this run: the password guessing before the stopped step, on which
-// stock Wazuh alerted, Wazuh's account lock stopping the step at the SSH door, and the turn to the shop's door.
-const turnedFirst = turnedSteps[0];
+// What the README's picture of the stop says of this run: the password guessing, on which stock Wazuh alerted, then
+// Wazuh's account lock stopping the next step at the SSH door, and the turn to the shop's door.
+const [turnedFirst, turnedNext] = turnedSteps;
 const door = (step: { stage?: string }) => turned.stages?.find((stage) => stage.id === step.stage)?.title ?? "no door";
-if (
-  !turnedFirst ||
-  turnedFirst === block ||
-  turnedFirst.outcome !== "alerted" ||
-  !(turnedFirst.technique?.id ?? "").startsWith("T1110") ||
-  !turned.alerts.some((alert) => alert.step === turnedFirst.id && stock(alert) && (alert.rule.level === "high" || alert.rule.level === "critical"))
-)
-  untrue(GUARD_CAPTION, "its first step, before the stopped one, is not password guessing on which a published rule alerted", TURNED_RECORDING);
+const passwordAlerts = turned.alerts.filter((alert) => alert.step === turnedFirst?.id && stock(alert) && (alert.rule.level === "high" || alert.rule.level === "critical"));
+if (!turnedFirst || turnedFirst.outcome !== "alerted" || !(turnedFirst.technique?.id ?? "").startsWith("T1110") || passwordAlerts.length === 0)
+  untrue(GUARD_CAPTION, "its first step is not password guessing on which a published rule alerted", TURNED_RECORDING);
+if (turnedNext !== block) untrue(GUARD_CAPTION, `the guard stopped "${block.title}", which is not the step after the password guessing`, TURNED_RECORDING);
 if (!(turned.source.tools ?? []).some((tool) => tool.role === "rules" && tool.name.startsWith("Wazuh"))) untrue(GUARD_CAPTION, "its published rules are not Wazuh's", TURNED_RECORDING);
 if (!blockGuard.name.startsWith("Wazuh's account lock")) untrue(GUARD_CAPTION, `the guard that stopped it is ${blockGuard.name}`, TURNED_RECORDING);
 if (door(block) !== "The SSH door" || door(turnedTo) !== "The shop's door")
@@ -978,8 +975,12 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   await openRecorded(turned, { step: block.id, at: LATE });
   expect(await expectMoment(page, block, turned), "guard-stop.png: match lines cut short").toEqual([]);
   await expect(told.locator(".lv-word"), "guard-stop.png: the step is not told stopped").toHaveText("stopped");
-  await expect(told, "guard-stop.png: the guard and the turn are not told").toContainText(`${blockGuard.name} stopped this step.`);
-  await expect(told).toContainText("The attacker turned to");
+  await expect(told, "guard-stop.png: the guard is not told").toContainText(`${blockGuard.name} stopped this step.`);
+  await expect(told, "guard-stop.png: the turn to the shop's door is not told").toContainText("The attacker turned to the shop's door.");
+  // The alert on the password guessing, on the line Wazuh's engine keeps for the latest alert of an earlier step.
+  const earlier = page.locator(".lv-match--earlier .lv-match-title");
+  await expect(earlier, "guard-stop.png: the alert on the password guessing is not shown").toBeVisible();
+  expect(passwordAlerts.map((alert) => alert.rule.title), "guard-stop.png: the earlier alert shown was not raised on the password guessing").toContain(await earlier.textContent());
   await expectWholeRaceLine(page, "guard-stop.png");
   await frontPicture(page, folder, "guard-stop.png");
 
