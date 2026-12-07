@@ -1075,8 +1075,8 @@ Overview that [the tour](WORKSPACE.md) shows in
 [`docs/live-view/replay.html`](live-view/replay.html) are files of that
 artifact, copied in unchanged; `docs/assets/front/SOURCE.txt` names the run
 and the artifact each picture in its folder comes from, with the picture's
-SHA-256, `docs/assets/screenshots/live-view-source.txt` names the runs that
-made the others and the artifact file each one is, and the artifact's own
+SHA-256, `docs/assets/screenshots/live-view-source.txt` names the run that
+made the others, the artifact file each one is and its SHA-256, and the artifact's own
 `SOURCE.txt` names the recordings they show. To renew them, take the artifact
 `live-view-pictures` of a run of the app workflow, copy the files over the
 committed ones byte for byte, check those of `front/` against the SHA-256 in

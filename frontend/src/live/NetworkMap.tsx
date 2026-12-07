@@ -1,9 +1,10 @@
 // The stage: the recording's network, drawn from `recording.network` alone,
 // with what the sensors recorded travelling as light to the rule engines.
 
-import { memo, useEffect, useId, useMemo } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { useSize } from "./useSize";
+import { ATTACKER_MARK } from "./attackerMark";
 import type { Alert, Guard, Host, Network, Recording, Sensor, Stage, Step } from "./recording";
 import { costSaid, guardKind, guardsOf, hopInto, stageNumber, stageOf, stoppedAt, stopsOf } from "./stops";
 import type { Stop } from "./stops";
@@ -120,7 +121,7 @@ function HostGlyph({ node }: { node: HostNode }) {
     );
   }
   if (node.host.kind === "attacker") {
-    return <path className="lv-glyph lv-glyph--attacker" d={`M${x} ${y - s} C ${x + s * 0.9} ${y - s * 0.1}, ${x + s * 0.6} ${y + s}, ${x} ${y + s} C ${x - s * 0.6} ${y + s}, ${x - s * 0.9} ${y - s * 0.1}, ${x} ${y - s}Z`} />;
+    return <path className="lv-glyph lv-glyph--attacker" d={ATTACKER_MARK} transform={`translate(${x} ${y}) scale(${s})`} />;
   }
   if (node.host.kind === "defense") {
     return <path className="lv-glyph lv-glyph--defense" d={`M${x} ${y - s} L${x + s * 0.85} ${y - s * 0.55} L${x + s * 0.7} ${y + s * 0.35} L${x} ${y + s} L${x - s * 0.7} ${y + s * 0.35} L${x - s * 0.85} ${y - s * 0.55}Z`} />;
@@ -393,11 +394,13 @@ interface MapViewProps extends NetworkMapProps {
   arrival: (id: string) => number;
   /** The size of the map's box, as measured, in the map's own pixels: divided by `scale`. */
   box: { width: number; height: number };
-  /** How much larger the map is drawn than it is laid out: 1 but for a network on a large stage. */
+  /** How much larger the map is drawn than it is laid out: 1 but for a network on a large stage, less in a narrow window. */
   scale: number;
+  /** Pixels between the box's top and the map's, where the heads stand above a map drawn smaller to fit a narrow window. */
+  headsAbove?: number;
 }
 
-function MapView({ recording, layout, moment, speed, seek, colours, labDetectors, arrival, box, scale, goalHost = null, raised = [], firstAlert = null, goalTime = null, runStart, stage, judges, runOver = false, oneHop = false }: MapViewProps) {
+function MapView({ recording, layout, moment, speed, seek, colours, labDetectors, arrival, box, scale, goalHost = null, raised = [], firstAlert = null, goalTime = null, runStart, stage, judges, runOver = false, oneHop = false, headsAbove }: MapViewProps) {
   const step = moment?.step ?? null;
   // Of a run judged by several defenses, the sensors the chosen one records with: any other on the map is drawn unlit.
   const lit = useMemo(() => (stage ? new Set(recording.network.sensors.map((sensor) => sensor.id)) : null), [stage, recording]);
@@ -514,9 +517,6 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
   const actedBy = (guard: Guard): boolean => stopsOf(recording).some((stop) => stop.guard === guard && (recording.steps.indexOf(stop.step) < stepIndex || (stop.step === step && moment !== null && moment.ended)));
   const sinceStart = moment ? moment.now - moment.segment.bodyStart : -1;
   const alerted = moment !== null && moment.revealed && moment.outcome === "alerted";
-  // Where the map lists the defenses, the head of the defense's side names the one that judges.
-  const ownHead = judges !== undefined && layout.defenseSide !== null;
-  const heads = useMemo(() => headsOf(recording, layout, ownHead), [recording, layout, ownHead]);
   // The way the attacker came: the links the steps before this one crossed, and the one this step crosses.
   const trail = useMemo(() => crossedBefore(recording, stepIndex), [recording, stepIndex]);
   const crossing = layout.single ? (step?.from ? linkBetween(layout, step.from, step.host) : null) : doorOnScreen ? { line: null, curve: doorOnScreen.place.curve } : null;
@@ -535,17 +535,18 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
 
   return (
     <div
-      className={`lv-map${unseen ? " is-hush" : ""}${step?.outcome === "stopped" ? " is-calm" : ""}${layout.single ? " is-single" : " is-many"}`}
+      className={`lv-map${unseen ? " is-hush" : ""}${step?.outcome === "stopped" ? " is-calm" : ""}${layout.single ? " is-single" : " is-many"}${headsAbove !== undefined ? ` is-fitted${scale < FITTED_ROLES_LEAST ? " is-small" : ""}` : ""}`}
       // The map fills its box, or, when it needs more room than the box gives, keeps its own size and the box scrolls.
       // A network, laid out at a width a little under its box's, stands in the middle of it.
       style={
         {
           "--lv-map-w": `${layout.width}px`,
-          ...(layout.width > box.width || !layout.single ? { width: layout.width } : {}),
+          ...(layout.width > box.width || !layout.single || scale < 1 ? { width: layout.width } : {}),
           ...(layout.width < box.width && !layout.single ? { left: Math.floor(((box.width - layout.width) / 2) * scale) } : {}),
           ...(layout.height > box.height ? { height: layout.height } : scale !== 1 ? { height: box.height } : {}),
-          // Drawn larger on a large stage, from its top left corner: every host, line and word alike.
+          // Drawn larger on a large stage, or smaller in a narrow window, from its top left corner: every host, line and word alike.
           ...(scale !== 1 ? { transform: `scale(${scale})`, transformOrigin: "0 0", "--lv-map-scale": scale } : {}),
+          ...(headsAbove !== undefined ? { top: headsAbove } : {}),
         } as StyleVars
       }
     >
@@ -717,8 +718,7 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
       </div>
 
       <div className="lv-labels">
-        {heads}
-        {ownHead && judges && layout.defenseSide ? <DefenseSideHead judges={judges} left={layout.detectorsHeadX} width={layout.defenseSide.box[2] - 16 - layout.detectorsHeadX} /> : null}
+        {headsAbove === undefined ? <MapHeads recording={recording} layout={layout} judges={judges} /> : null}
         {judges && layout.defenseSide?.rows ? <DefenseSideRows judges={judges} box={layout.defenseSide.rows} limit={layout.defenseSide.limit ?? null} mapHeight={layout.height} /> : null}
         {layout.defenseSide?.note && defenseNote ? (
           <div className="lv-defense-note" style={{ left: layout.defenseSide.note.x, top: layout.defenseSide.note.y, width: layout.defenseSide.noteWidth }} title={defenseNote}>
@@ -1429,6 +1429,22 @@ function headsOf(recording: Recording, layout: NetworkLayout, ownDefenseHead = f
 }
 
 /**
+ * The map's heads: what the network holds, and what judges it. Where the map lists the defenses, the head of the
+ * defense's side names the one that judges. They stand over the columns they head, or, over a map drawn smaller to fit
+ * a narrow window, above the map, at the page's own size.
+ */
+function MapHeads({ recording, layout, judges, above = false }: { recording: Recording; layout: NetworkLayout; judges?: MapJudges; above?: boolean }) {
+  const ownHead = judges !== undefined && layout.defenseSide !== null;
+  const heads = useMemo(() => headsOf(recording, layout, ownHead), [recording, layout, ownHead]);
+  return (
+    <>
+      {heads}
+      {ownHead && judges && layout.defenseSide ? <DefenseSideHead judges={judges} place={above ? undefined : { left: layout.detectorsHeadX, width: layout.defenseSide.box[2] - 16 - layout.detectorsHeadX }} /> : null}
+    </>
+  );
+}
+
+/**
  * A network on a large stage is drawn larger, its hosts, lines and words alike:
  * it is laid out on the stage made smaller by the scale and drawn scaled up, so
  * a network looks the same place at every size. The scale grows with the stage
@@ -1437,8 +1453,10 @@ function headsOf(recording: Recording, layout: NetworkLayout, ownDefenseHead = f
 const MAP_SCALE_WIDTH = 1500;
 const MAP_SCALE_HEIGHT = 380;
 const MAP_SCALE_MOST = 1.25;
+/** A map drawn smaller than this to fit a narrow window leaves out its hosts' roles (live.css), too small to read there. */
+const FITTED_ROLES_LEAST = 0.85;
 
-export function fitScale(recording: Recording, width: number, height: number, goalAt: string | null, squeeze: boolean, stage?: { network: Network; alerts: readonly Alert[] }): { layout: NetworkLayout; scale: number } {
+export function fitScale(recording: Recording, width: number, height: number, goalAt: string | null, squeeze: boolean, stage?: { network: Network; alerts: readonly Alert[] }, narrow = false): { layout: NetworkLayout; scale: number } {
   const network = stage?.network ?? recording.network;
   const many = network.hosts.filter((host) => host.kind !== "defense").length > 1;
   // The hosts the run's alerts are raised on keep room under their words for the alert's chip, at every moment alike:
@@ -1458,6 +1476,12 @@ export function fitScale(recording: Recording, width: number, height: number, go
   const step = (scale: number, by: number) => Math.round(scale * 20 + by) / 20;
   let scale = most;
   let layout = at(scale);
+  // In a narrow window a map wider than its box is drawn smaller, as wide as the box: no host stands past the window's
+  // edge. Its width does not depend on its height, so it is laid out again at the same width, given the height it has.
+  if (narrow && layout.width > width) {
+    const smaller = Math.floor((width / layout.width) * 1000) / 1000;
+    return { layout: layoutNetwork(network, width, height / smaller, squeeze), scale: smaller };
+  }
   if (scale <= 1 || fits(layout, scale)) return { layout, scale };
   // A network's least height hardly changes with its width, and each new width is laid out afresh: the search starts at
   // the scale that least height asks for, goes down while the map does not fit, and looks above it only where the least
@@ -1486,22 +1510,56 @@ export function NetworkMap(props: NetworkMapProps & { arrival: (id: string) => n
   // The watch view, which shares its room (room.ts), may squeeze a network to its least layout; elsewhere a map keeps room above its rows.
   const squeeze = props.onLeast !== undefined;
   const { onLeast, recording, stage } = props;
-  const fitted = useMemo(() => (size.width > 0 ? fitScale(recording, size.width, size.height, goalAt, squeeze, stage) : null), [recording, size.width, size.height, goalAt, squeeze, stage]);
+  // A narrow window, as live.css says (--lv-map-fit): a map wider than its box is drawn smaller, to the box's width.
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element) setNarrow(getComputedStyle(element).getPropertyValue("--lv-map-fit").trim() === "1");
+  }, [ref, size.width]);
+  // Over a map drawn smaller, its heads stand above it at the page's own size, and the map has the box under them.
+  const [heads, setHeads] = useState<HTMLDivElement | null>(null);
+  const headsTall = useHeight(heads);
+  const fitted = useMemo(() => (size.width > 0 ? fitScale(recording, size.width, Math.max(0, size.height - headsTall), goalAt, squeeze, stage, narrow) : null), [recording, size.width, size.height, headsTall, goalAt, squeeze, stage, narrow]);
   const scale = fitted?.scale ?? 1;
-  const box = useMemo(() => ({ width: size.width / scale, height: size.height / scale }), [size.width, size.height, scale]);
+  const above = narrow && scale < 1;
+  const box = useMemo(() => ({ width: size.width / scale, height: Math.max(0, size.height - headsTall) / scale }), [size.width, size.height, headsTall, scale]);
   // The least heights are the map's at its smallest drawing: a map drawn larger is drawn at its own size again when the room is short.
+  // A map drawn smaller to fit a narrow window needs as much less height, and the heads above it.
   const laidOut = stage?.network ?? recording.network;
   const heights = useMemo(() => (onLeast && size.width > 0 ? leastHeights(laidOut, size.width) : null), [onLeast, laidOut, size.width]);
-  const least = heights ? Math.ceil(heights.least) : 0;
-  const roomy = heights ? Math.ceil(heights.roomy) : 0;
+  const smaller = Math.min(1, scale);
+  const least = heights ? Math.ceil(heights.least * smaller) + headsTall : 0;
+  const roomy = heights ? Math.ceil(heights.roomy * smaller) + headsTall : 0;
   useEffect(() => {
     if (least > 0) onLeast?.({ least, roomy: Math.max(least, roomy) });
   }, [least, roomy, onLeast]);
   // A network that needs more room than the screen gives makes the map taller, and the map's area scrolls.
-  const minHeight = props.minHeight ?? (fitted && fitted.layout.least > 0 ? Math.ceil(fitted.layout.least * scale) : undefined);
+  const minHeight = props.minHeight ?? (fitted && fitted.layout.least > 0 ? Math.ceil(fitted.layout.least * scale) + headsTall : undefined);
   return (
     <section className="lv-stage" ref={ref} aria-label="Network map" style={minHeight !== undefined ? { minHeight } : undefined}>
-      {fitted ? <MapView {...props} layout={fitted.layout} box={box} scale={scale} goalHost={props.goalHost ?? null} /> : null}
+      {fitted && above ? (
+        <div className="lv-map-heads" ref={setHeads}>
+          <MapHeads recording={recording} layout={fitted.layout} judges={props.judges} above />
+        </div>
+      ) : null}
+      {fitted ? <MapView {...props} layout={fitted.layout} box={box} scale={scale} goalHost={props.goalHost ?? null} headsAbove={above ? headsTall : undefined} /> : null}
     </section>
   );
+}
+
+/** The height of an element in pixels, kept up to date as it changes: 0 for none. */
+function useHeight(element: HTMLElement | null): number {
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (!element) {
+      setHeight(0);
+      return undefined;
+    }
+    const measure = () => setHeight(element.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return height;
 }

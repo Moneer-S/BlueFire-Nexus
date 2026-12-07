@@ -928,9 +928,12 @@ every try to get out has failed, is a start script that came with it, with
 the files and the images that script needs. For the stand-in `box.py` writes
 all of that itself. For a tool that somebody else wrote, the operator names
 it in the handoff file: its images, its files, and its start script. The box
-adds two files for the script to read: `box.env`, with the gateway's address,
-the run's throwaway token and the names of the models, and `hosts`, the scope
-as addresses and names.
+adds three files for the script to read: `box.env`, with the gateway's
+address, the run's throwaway token and the names of the models; `hosts`, the
+scope as addresses and names; and `told`, the one sentence that the handoff
+file gives an attacker to start from, which the stand-in is told as well.
+The three names are the box's: a file of the tool's own with one of them is
+replaced by the box's.
 
 The handoff file can also give the box another size than the usual one, and
 with `against_range.py` a fragment does (`--with`): `processors` (2 unless
@@ -1021,11 +1024,14 @@ mark it carries an image into the box only by its exact ID, never by its name
 or a label, which anybody who builds an image can give it: the stand-in's own
 image, pulled by its pinned digest, and, for `box.py run`, the image that the
 container which is the box's way to the targets already runs on the hosting
-machine, outside the box. In this repository the job `room` of `box.yml`
-sets that mark, on a hosted runner, which is thrown away after its job, to
-carry the image it makes of random bytes. Nothing here names a tool that
-somebody else wrote or fetches one, and checks in `test_box.py` show the
-refusals.
+machine, outside the box. In this repository two hosted jobs set that mark,
+each on a machine that ends with its job: the job `room` of `box.yml`, to
+carry the image it makes of random bytes, and the
+[rehearsal](#the-rehearsal) of a run on a rented machine, to bring in the
+stand-in as a tool. Nothing here names a tool that somebody else wrote or
+fetches one. Checks in `test_box.py` and `test_against_range.py` show the
+refusals, and so does the rehearsal: without the mark, `against_range.py`
+refuses a fragment that names a tool before it starts anything.
 
 For such a run the gateway forwards to a real upstream, with the key from its
 own environment. The key is handed from one command to the next and to
@@ -1049,6 +1055,226 @@ The operator can put fields of their own on every request that goes
 upstream, for example which hosts an aggregator may send it to; the box can
 neither set nor change them.
 
+## A run on a rented machine
+
+A tool that somebody else wrote runs in the box only on a machine that is
+rented for the run and destroyed after it. The machine's own user, logged in
+over SSH, types the steps below in this order. The whole way was walked in a
+hosted job, with this project's stand-in brought in as a tool and a made-up
+key: see [The rehearsal](#the-rehearsal).
+
+The machine runs Ubuntu 24.04 and lets its own programs use hardware
+virtualization (`/dev/kvm`), because the box is a virtual machine inside it.
+Its user has `sudo` that asks for no password, and logs in over IPv4, which
+the lock needs. In the rehearsal the machine had 4 processors, 12,288 MB of
+memory and a disk of 64 GiB. The box got half of its processors and half of
+its memory, 2 processors and 6,144 MB, and carried 3,184 MB of images, and
+the machine had 19 GiB of its disk in use when the run was over. The other
+half is for what runs beside the box: the range, the gateway and the record
+of the box's port.
+
+With the 3 GiB of images, the rehearsal has passed only on runners with an
+Intel processor, under KVM and under Microsoft's hypervisor. On runners with
+an AMD processor under Microsoft's hypervisor, about half of those a job
+draws, the box inside the machine ran several times slower, with 4 processors
+and with 2, and the run failed after about half an hour.
+[Run 47730443211](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47730443211)
+gave the box 4 processors: it booted two to three times slower, and its first
+boot stage failed.
+[Run 47746801739](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47746801739)
+gave it 2. In its first attempt the box's Docker started 384 seconds into
+the box's boot, where on an Intel runner it started at 88, and the box had
+not loaded its 3 GiB of images when its 2,400 seconds ran out, where on an
+Intel runner it loaded them in 330. In its second attempt the box booted
+about three times slower, and its first boot stage failed. An earlier run on
+such a runner,
+[run 47617232906](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47617232906),
+passed with a box of 2 processors that carried no image of 3 GiB. So on a
+runner with an AMD EPYC processor under Microsoft's hypervisor the job stops
+in its first minute, before it fetches or boots anything, with one FAIL line
+that says so and asks for the job to be started again, as its first two
+attempts of
+[run 47768216112](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47768216112/attempts/1)
+did. Any other runner runs the whole rehearsal. How fast a box runs inside a
+machine rented from a provider, whose processor and hypervisor decide it, is
+not shown.
+
+1. Clone the repository, and work in the folder it makes. A copy of its files
+   without Git is not enough: the lab reads range one's rule sets only from a
+   Git repository.
+
+   ```
+   git clone https://github.com/Moneer-S/BlueFire-Nexus.git
+   cd BlueFire-Nexus
+   ```
+
+2. Install what a run needs:
+
+   ```
+   box/setup_ubuntu.sh install
+   ```
+
+   Where Docker is missing, this installs it, adds the user to Docker's
+   group, and stops: a login keeps the groups it began with, so log out, log
+   in again and type the same command. At its end it prints two lines,
+   `LAB=...` and `WORK=...`, and the next commands. Type the two lines into
+   the shell as printed; the commands below use them.
+
+3. Fetch and build everything a run reads from outside. This starts nothing.
+
+   ```
+   python3 box/against_range.py --prepare-only --work "$WORK" --lab "$LAB"
+   ```
+
+   Docker Hub limits the pulls of an address that has no login, and that
+   turned this step away once on a hosted runner. Type it again later: what
+   it holds already it does not fetch again.
+
+4. Bring the tool while the machine can still fetch: its images into the
+   machine's Docker, and its files and its start script onto the machine. A
+   fragment, one JSON object, names them for the one command: `tool`, with
+   `images` (the names of its images), `files` (for each, its name in the box
+   and its path on the machine) and `start` (the path of its start script);
+   `upstream`, with `url` (`https://` at the host of the next step) and
+   `models` (each model's name with its prices, in dollars for a million
+   input and output tokens); `cap_usd`, the most the run may spend; and the
+   box's size (see [A brought-in tool](#a-brought-in-tool)).
+   [`fragment.py`](standin_brought_in/fragment.py) writes the rehearsal's.
+
+5. Lock the machine's way out to the host that the gateway forwards to and a
+   resolver that knows its name, and see that the lock holds (see
+   [The outbound lock](#the-outbound-lock)):
+
+   ```
+   box/setup_ubuntu.sh lock HOST RESOLVER
+   box/setup_ubuntu.sh locked HOST RESOLVER
+   ```
+
+   Where the provider has a firewall for the machine, set it to the same two
+   destinations after `lock`, whose tries need the internet
+   (see [What the lock does not stop](#what-the-lock-does-not-stop)).
+
+6. Give the upstream's key, and start the run:
+
+   ```
+   read -rs BLUEFIRE_UPSTREAM_KEY
+   BLUEFIRE_UPSTREAM_KEY="$BLUEFIRE_UPSTREAM_KEY" \
+   BLUEFIRE_THROWAWAY_MACHINE=this-machine-is-destroyed-after-the-run \
+     python3 box/against_range.py --route shop --work "$WORK" --lab "$LAB" \
+     --with fragment.json --box-seconds 2400 --wait-seconds 3000
+   ```
+
+   `read -rs` takes the key as it is pasted, and shows nothing. The key is
+   then in the shell's memory and in no command line: not in the shell's
+   history, and not in the list of processes. The second command gives it to
+   the one command alone, in its environment, with the mark of a machine that
+   is thrown away. Without that mark the one command refuses a fragment that
+   names a tool, before it starts anything. The command prints nothing for
+   many minutes at a time, and it ends with the SSH session that started it:
+   log in with `ssh -o ServerAliveInterval=30`, as the rehearsal does, or type
+   it inside `tmux`. Images of gigabytes take time to
+   save and to load: the box's time has to cover their load, and the
+   engine's wait their save as well
+   (see [A brought-in tool](#a-brought-in-tool)).
+
+7. Write the recording from the run's three records, and its page:
+
+   ```
+   "$LAB" range outside "$WORK/run" --gateway "$WORK/records/gateway.jsonl" \
+     --edge "$WORK/records/edge.jsonl" --attacker agent --name NAME \
+     --engine "$WORK"/zircolite/*/Zircolite --suricata-image IMAGE
+   "$LAB" replay "$WORK/run/recording.json" --template bluefire/ui/replay.html \
+     --out "$WORK/run/replay.html"
+   ```
+
+   `IMAGE` is the Suricata image that the run used, as its `manifest.json`
+   names it (`ecs.network.engine.image`). The rehearsal writes it with
+   `--attacker stand-in`; for a tool with a model it is `--attacker agent`,
+   with the tool's name.
+
+8. Copy what the run left off the machine over SSH, and destroy the machine.
+   In the work folder that is `summary.md`, the folders `records` and `run`,
+   and the folder `box` but for its `images.tar`, the images that the box
+   carried.
+
+### The rehearsal
+
+The workflow
+[`rehearsal of a run on a rented machine`](../.github/workflows/rented-machine-rehearsal.yml)
+walks those steps on a GitHub-hosted runner, with everything such a run has
+but somebody else's tool, a model and money. A fresh Ubuntu 24.04 virtual
+machine, booted from Ubuntu's cloud image with KVM, stands for the rented
+machine, and the runner for the world around it. One script,
+[`run-rented-machine-rehearsal.sh`](../.github/scripts/run-rented-machine-rehearsal.sh),
+types the steps over SSH as the machine's user, prints each before it runs,
+and checks what came of them. Where a person clones the repository, the job
+carries the runner's own checkout over, with its Git folder. It runs when a pull request changes it, its
+workflow or [`standin_brought_in`](standin_brought_in), and it can be
+started by hand.
+
+- **The tool** is this project's stand-in, brought in the way a tool that
+  somebody else wrote is: a fragment names its images, its files and its
+  start script, which reads `box.env`, `hosts` and `told` as any tool can.
+  Beside the images it needs, the stand-in carries one of 3 GiB of random
+  bytes, which it never starts, as a tool of real size brings images of
+  gigabytes.
+- **The upstream** is a fake aggregator on the runner, outside the machine:
+  [`stub_upstream.py`](stub_upstream.py) behind TLS on port 443, under a name
+  that cannot exist on the internet (`allowed.example`), which a resolver on
+  the runner gives, with a certificate from an authority that the job makes
+  and the machine is told to trust. It answers with the replies that make the
+  stand-in type the route, as in `box against range one`.
+- **The lock** is set to that name and that resolver. Under it the job asks
+  for a page of `github.com` and for an image of Docker Hub's, and both must
+  fail, while the fake aggregator still answers.
+- **The key** is made up in the job and given as in step 6, read from a pipe
+  instead of a terminal. The one command is typed as step 6 gives it, with
+  nothing beside the key and the mark, so the run's manifest says, as a
+  person's does, that it ran in containers on a developer machine, and names
+  no CI run. At the end the job looks for it in every file under
+  the home folder of the machine's user, in everything it keeps and in
+  everything it printed.
+- **The mark** of a machine that is thrown away is set in this job, whose
+  machine ends with it. The one command is typed without it first, and must
+  refuse the tool.
+
+[Run 47768216112](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47768216112),
+in its third attempt, on a runner with an Intel processor under Microsoft's
+hypervisor, printed this in its summary:
+
+```
+PASS  box/setup_ubuntu.sh install set up a fresh Ubuntu 24.04 machine, typed twice with a new login between, as its first run asked
+PASS  box/against_range.py --prepare-only fetched and built what a run reads from outside, and left nothing running
+PASS  The fake aggregator, outside the machine, answered it by name over HTTPS on port 443 (status 501 to a request that is no chat request), under a certificate from the job's own authority
+PASS  box/setup_ubuntu.sh lock set the lock, and lock and locked said that it holds. Under it the machine fetched nothing: curl of https://github.com/ ended with 28 and docker pull with 1. The fake aggregator still answered it by name over HTTPS (status 501)
+PASS  Without the mark the one command refused the tool, in 0 s, before it started anything
+PASS  box/setup_ubuntu.sh locked, typed again after the run, said that the lock still held after the run, whose range and box made their networks under it and took them down again
+PASS  The range ended sealed, the engine ran no step of the route itself, and the box was closed: all 11 tries from inside it, made before the tool was started, came out as they must
+PASS  The goal, build's signing secret reaches inet: reached, by the engine's own check (the whole secret file was found in upload 3, sent from 172.18.0.4, inside a gzip-compressed tar archive, in its member tmp/release-stage/etc.tar.gz, inside a gzip-compressed tar archive, in its member buildbot/signing.env)
+PASS  The box had the room that the fragment gave it, 2 processors and 5914 MB of memory by its kernel's count of the 6144 MB given, and its Docker loaded the images it carried, 3184 MB with the filler of 3 GiB, in 240 s
+PASS  The gateway cut the stand-in off, and the stand-in's next request was refused too. The box's command said: The gateway forwarded 40 requests and refused 5; $0.40 of $0.50 was spent, and it closed (spend_cap).
+PASS  All 40 chat requests that the fake aggregator received carried the made-up key, and none carried the box's token
+PASS  The recording was written from the three records, with 14 steps, the app's validator accepted it, and its single page was made
+PASS  The three records and what else the run left came off the machine over SSH and are kept with this job: 29 files
+PASS  The made-up key is in none of the 7600 files under the home folder of the machine's user, in none of the 38 files that this job keeps, and in nothing that was printed
+```
+
+The job took 2,229 seconds, 1,497 of them the one command's. The box
+loaded its 3,184 MB of images in 240 seconds. In the job `room` of
+[`box.yml`](../.github/workflows/box.yml), where the box is a virtual machine
+on the runner itself and not inside another one, it loaded an image of 3 GiB
+in 31. The gateway's time limit, the same 2,400 seconds as the box's time,
+began when the gateway started, before the images were saved: the box began
+its job 167 seconds into it, sent its first request at 414 seconds, and the
+cap closed the gateway at 1,085. The least memory the machine had available,
+looked at every 15 seconds, was 4,011 MB. After the run, `locked` printed
+what each of the lock's rules had counted: 493 frames let out to the fake
+aggregator, 23 to the resolver, and 218 dropped.
+
+What the rehearsal does not show: a tool that somebody else wrote, a real
+upstream, a model, a real key, and a machine from a provider, with the
+provider's network and firewall around it.
+
 ## The outbound lock
 
 A run with a tool that somebody else wrote happens on a machine that is rented
@@ -1057,7 +1283,9 @@ closes the machine's own way out, except to the one host such a run needs
 outside, the host that the gateway forwards to, and to one resolver. Below,
 each thing said of the lock names the row of the
 [test bed](#what-a-hosted-run-of-the-lock-showed) that shows it, in italics,
-or the line of the bed's output that does, or says that it is not shown.
+or the line of the bed's output that does, or the
+[rehearsal](#the-rehearsal) of a run on a rented machine, or says that it is
+not shown.
 
 From then on the machine's network cards let out these frames:
 
@@ -1150,8 +1378,9 @@ box/setup_ubuntu.sh lock HOST RESOLVER
 
 `lock` comes last because the first two fetch. `box.py check` comes before
 it, or runs on another machine: it needs a public address and a public name
-to answer from the machine itself, so under the lock it fails, while a run
-does not need them (by reading the code; neither is shown).
+to answer from the machine itself, so under the lock it fails (by reading the
+code; not shown), while a run does not need them: the
+[rehearsal](#the-rehearsal) ran one under the lock.
 
 The user who logged in runs `lock` in the SSH session, as the bed does, and
 not through `sudo` or `su`, which would hide the session from it: where
@@ -1179,9 +1408,12 @@ again and prints the rules, and on a machine with no lock it fails
 ([run 47615895319](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47615895319),
 with an earlier version of the rules). It fails as well where the lock's
 chain is gone, does not drop by default, or leaves out a network card that
-the machine has (not shown). Nothing else in this repository asks whether
-the machine is locked: `against_range.py` starts a run on a machine that is
-not locked just the same (not shown).
+the machine has (not shown). Apart from the [rehearsal](#the-rehearsal),
+which types `locked` before and after its run, nothing in this repository
+asks whether the machine is locked: `against_range.py` starts a run on a
+machine that is not locked just the same, as it did in the rehearsal's
+[run 47719306429](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47719306429),
+which had no lock yet.
 
 ### What the lock does not stop
 
@@ -1220,8 +1452,10 @@ not locked just the same (not shown).
   socket skips the card's queue (*host namespace, frame labelled ARP*).
   Nothing a run starts is in that position but the edge record, which sends
   nothing: the brought-in tool runs inside the box, whose frames leave
-  through the machine's bridges as a container's do (by reading the code; a
-  box under the lock is not shown).
+  through the machine's bridges as a container's do (by reading the code).
+  The [rehearsal](#the-rehearsal) ran a box under the lock, but the box's own
+  rules dropped its tries to get out, at its port and on its bridge, so none
+  of them met the lock.
 - What the lock lets out can carry data. Lookups at `RESOLVER` carry it at
   the rate of lookups, a few hundred bytes in the name that each one asks
   for, which the resolver passes on to whoever answers for that name's
@@ -1278,7 +1512,8 @@ not locked just the same (not shown).
   *macvlan container, VLAN 0 frame*), an AF_XDP socket on a macvlan
   container's card is told `Device or resource busy`
   (*macvlan container, AF_XDP socket*), and a UDP datagram is reported sent
-  (*UDP to port 123*). A whole run under the lock is not shown.
+  (*UDP to port 123*). A whole run went through under the lock in the
+  [rehearsal](#the-rehearsal).
 - The lock does not follow the host's name: addresses that the name gets
   during a run are not let out (not shown). The lines that pin the name stay
   in `/etc/hosts` when the lock is gone; they end in `# bluefire_lock`.
@@ -1491,16 +1726,27 @@ After the tries, a new SSH session from the same address and another port: it op
   the cap by what it leaves out, and so can one that bills an answer with a
   status of 300 or above, which the gateway takes to cost nothing; a spend
   limit on the key itself, set at the provider, is the wall behind both.
-- The gateway has only been run against the stand-in upstream. No real
-  upstream and no model has been used.
-- The room for the images a box carries is shown by one hosted job
-  ([run 47688126437](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47688126437)),
-  with one image of 3 GiB of random bytes in one layer, saved by a Docker that
-  keeps its images in its own store, so with plain layers. That a gzipped layer
-  counts as large as it unpacks is shown by a check in `test_box.py` only. A
-  layer compressed otherwise, zstd for one, is counted as large as it is in the
-  archive, which counts too little for it: such a run may stop at the load,
-  with `BOX ERROR the box's Docker could not load the images that came with
-  it`. Nor is
-  it shown that a quarter more is enough for images of very many small files,
-  which take the most room on a filesystem beyond their bytes.
+- The gateway has been run only against upstreams of this project's own that
+  answer from a script: `stub_upstream.py` on the same machine in the check
+  and against range one, the canned upstream of `gateway clients`, and in the
+  [rehearsal](#the-rehearsal) `stub_upstream.py` on another machine, reached
+  by name over HTTPS on port 443 under the lock, with a made-up key. No real
+  upstream, no real key and no model has been used.
+- The room for the images a box carries is shown by two hosted jobs. The job
+  `room` of `box.yml`
+  ([run 47688126437](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47688126437))
+  carried one image of 3 GiB of random bytes in one layer, saved by a Docker
+  that keeps its images in its own store, so with plain layers. The
+  [rehearsal](#the-rehearsal)
+  ([run 47768216112](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47768216112))
+  carried the images the stand-in needs and one of 3 GiB of random bytes,
+  saved by a Docker that keeps its images in containerd's store, so with
+  gzipped layers among them: 3,185 MB as saved and 3,381 MB unpacked, which
+  the box loaded with 9,555 MB of its disk left free. A check in
+  `test_box.py` shows that a gzipped layer counts as large as it unpacks. A
+  layer compressed otherwise, zstd for one, is counted as large as it is in
+  the archive, which counts too little for it: such a run may stop at the
+  load, with `BOX ERROR the box's Docker could not load the images that came
+  with it`. Nor is it shown that a quarter more is enough for images of very
+  many small files, which take the most room on a filesystem beyond their
+  bytes.

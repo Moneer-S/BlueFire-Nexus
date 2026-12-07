@@ -15,7 +15,10 @@ FRAGMENT is a JSON object whose keys are added to the handoff file before
 `box.py run` reads it, for whatever `box.py run` understands beyond the
 stand-in. A fragment adds keys and replaces none that the engine wrote: where
 the box stands and what it may reach is the range's to say. This script knows
-nothing about what a fragment asks for.
+one thing about what a fragment asks for: one that names a tool is refused
+before anything is fetched or started, unless the machine is marked as one
+that is thrown away after the run. `box.py run` refuses it too, once the range
+is up.
 
 Everything is left in DIR: `run/` is the range's run folder, `box/` what the
 box left, `records/` the three records with the list (`timeline.txt`) and
@@ -341,8 +344,13 @@ def main() -> int:
             raise RunError(f"not found on this machine: {', '.join(missing)}")
         if (work / "run").exists():
             raise RunError(f"{work / 'run'} holds a run already: give a new folder")
-        if fragment is not None and not isinstance(json.loads(fragment.read_text(encoding="utf-8")), dict):
+        named = json.loads(fragment.read_text(encoding="utf-8")) if fragment is not None else {}
+        if not isinstance(named, dict):
             raise RunError("the fragment must be one JSON object")
+        if "tool" in named:
+            # `box.py run` refuses a named tool on a machine that is kept. Asked here first, the
+            # refusal comes before the range is up and before any program holds the upstream's key.
+            box.thrown_away("a tool named in the fragment")
         work.mkdir(parents=True, exist_ok=True)
         # Everything that can be had ahead is there before the range is sealed.
         engine, context = ready(work, lab, args.build_context)
@@ -365,7 +373,7 @@ def main() -> int:
         finally:
             # The engine takes its own run down. This is for an engine that was killed before it could.
             remove_left_behind(work / "run")
-    except (RunError, OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (RunError, box.BoxError, OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"against_range: {error}", file=sys.stderr)
         return 1
 
