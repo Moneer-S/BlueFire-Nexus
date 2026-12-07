@@ -1929,6 +1929,49 @@
   line-height: 20px;
 }
 
+/* Over a map drawn smaller to fit a narrow window (NetworkMap.tsx), its heads stand above it at the page's own size,
+   between the page's side margins: the first on the left and the next on the right where both fit on one line, as they
+   stand over the map, one under the other where they do not. A head wraps where it does not fit on one line, and a
+   defense's long name ends in an ellipsis. */
+.lv-map-heads {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 16px;
+  padding: 8px var(--lv-gutter) 6px;
+}
+
+.lv-map-heads .lv-head {
+  position: static;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  transform: none;
+}
+
+/* On a network drawn smaller to fit a narrow window, the names of its hosts and rule engines keep a size that can be
+   read, 12 and 11 px on the screen: as much larger in the map's own pixels as the map is drawn smaller, and never
+   smaller than their own size in such a window. A name too long for its room ends in an ellipsis, as at the map's own
+   size. On a map drawn much smaller (NetworkMap.tsx), a host's role, too small to read there and in the way of the
+   larger name, gives way: it is in the host's detail. */
+/* Words drawn smaller keep their letters evenly spaced: hinted at the map's own size, they would bunch and part. */
+.lv-map.is-fitted {
+  text-rendering: geometricPrecision;
+}
+
+.lv-map.is-fitted.is-many .lv-host-name {
+  font-size: max(14px, calc(12px / var(--lv-map-scale, 1)));
+}
+
+.lv-map.is-fitted.is-many .lv-engine-name {
+  font-size: max(14px, calc(11px / var(--lv-map-scale, 1)));
+}
+
+.lv-map.is-fitted.is-small.is-many .lv-host-role {
+  display: none;
+}
+
 /* One measure at every size, wide enough that a short sentence stays on one line; a step smaller on a short window, so
    the map and its path lead and the sentence confirms them. */
 .lv:has(.lv-map.is-many) .lv-plain {
@@ -4638,7 +4681,8 @@
     /* Read by the view (LiveView.tsx): its box now grows with it, so its room is measured from the window. */
     --lv-grows: 1;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto minmax(440px, auto) auto auto;
+    /* The map's row has a floor, but in a narrow window's watch view (below). */
+    grid-template-rows: auto auto minmax(var(--lv-map-row-least, 440px), auto) auto auto;
     height: auto;
     min-height: 100%;
     overflow: visible;
@@ -4684,6 +4728,30 @@
 
   .lv-winning {
     overflow: visible;
+    white-space: normal;
+  }
+}
+
+/* A window narrower than a desktop's. A map wider than its box is drawn smaller, as wide as the box (NetworkMap.tsx
+   reads --lv-map-fit), so every host stands in the window. The map's row has no floor: the map is as tall as the room
+   plan gives it (room.ts), not stretched down the window. The map's box and the log under it are as wide as the window,
+   and the log's head wraps rather than widening the page. A desktop window keeps all of this as it was. */
+@media (max-width: 1023px) {
+  .lv {
+    --lv-map-fit: 1;
+  }
+
+  .lv--watch:not(.lv--plan) {
+    --lv-map-row-least: 0px;
+  }
+
+  .lv-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lv-log-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
     white-space: normal;
   }
 }

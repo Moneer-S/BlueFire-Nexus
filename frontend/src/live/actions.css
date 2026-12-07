@@ -955,7 +955,8 @@
 
   .lv.has-actions.lv--watch {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto minmax(440px, auto) auto auto;
+    /* The map's row has no floor where the map is drawn to fit the window (live.css). */
+    grid-template-rows: auto auto minmax(var(--lv-map-row-least, 440px), auto) auto auto;
   }
 
   .lv.has-actions.lv--watch > .lv-race {
