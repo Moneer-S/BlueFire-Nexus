@@ -203,7 +203,7 @@
 
 /* What a plain file of alerts said: a table for each run with no guard, and in it a group of rows for each defense,
    the full judging first. */
-.sb-files-runs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px 40px; }
+.sb-files-runs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
 .sb-files-run { max-width: 900px; }
 .sb-files thead th { vertical-align: bottom; white-space: normal; }
 .sb-files thead .is-number { width: 128px; white-space: normal; }
@@ -235,9 +235,12 @@
   .sb-prices .is-cost { width: 200px; }
   .sb-prices { display: block; overflow-x: auto; }
 }
-/* A phone: each row of the plain files' tables stands on its own, its way of judging and count over its strip of
+/* A phone: the column of a price list's bars may narrow to 132 px, the bars wrapping in it, so that the strip of steps
+   beside it stays in the window, all 11 steps of a shipped run at 390 px, and the table scrolls inside itself only to
+   its cost. Each row of the plain files' tables stands on its own, its way of judging and count over its strip of
    steps, and a file's lines under it, said in words. */
 @media (max-width: 760px) {
+  .sb-defense .sb-prices tbody th { min-width: 132px; white-space: normal; text-wrap: balance; }
   .sb-files, .sb-files tbody { display: block; overflow: visible; }
   .sb-files thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .sb-files tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; padding: 5px 0 6px; border-top: 1px solid rgba(93, 151, 194, 0.12); }

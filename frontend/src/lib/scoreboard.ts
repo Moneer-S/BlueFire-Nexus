@@ -404,10 +404,13 @@ export function unitNoun(unit: Unit | undefined): string {
   return unit === "rule matches" ? "rule matches" : "alerts";
 }
 
-/** What the ordinary day raised under the bar as shipped: "236 more alerts written below the bar, which the defense does not count." */
+/**
+ * What the ordinary day raised under the bar as shipped: "236 more alerts written below the bar, which the lab does
+ * not count." The bar is the level the lab counts from, not a setting of the defense, which wrote those alerts.
+ */
 export function belowWords(unit: Unit | undefined, value: number): string {
   const what = unit === "rule matches" ? plural(value, "more rule match", "more rule matches") : plural(value, "more alert written", "more alerts written");
-  return `${what} below the bar, which the defense does not count.`;
+  return `${what} below the bar, which the lab does not count.`;
 }
 
 /** A scale's level in words: "level 12" for Wazuh, "priority 2" for Suricata, "high" for Sigma. */
@@ -842,7 +845,7 @@ function filesWords(rows: readonly AlertFileStep[]): string {
     : `A file of every alert a defense raised said more steps alerted than ${full}${why}`;
   const counting = differ ? `a file of only the alerts the lab counts differed from the full judging on ${plural(differ, "step")}` : "a file of only the alerts the lab counts said the same steps alerted as the full judging";
   return [
-    "A plain file of alerts is what a defender can export from their own products: one line for each alert, with its time, host, rule, severity and product, and nothing else, so on its own it can say only which steps had an alert on their host while they ran.",
+    "A plain file of alerts, as the lab reads a defender's export, keeps five fields of each alert: its time, host, rule, severity and product, so on its own it can say only which steps had an alert on their host while they ran.",
     `${every}; ${counting}.`,
     "No such file can say whether a step was seen without an alert, or whether an alert placed on a step was about that step.",
   ].join(" ");

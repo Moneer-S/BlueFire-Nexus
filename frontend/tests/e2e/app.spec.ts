@@ -115,6 +115,20 @@ test("the scoreboard that ships says what plain files of each defense's alerts s
   expect(consoleErrors).toEqual([]);
 });
 
+test("at a phone's width, every table under the defenses shows its whole strip of steps without scrolling sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("./#/scoreboard");
+  const defenses = page.getByRole("region", { name: "The defenses", exact: true });
+  await expect(defenses.getByRole("table").first()).toBeVisible();
+  // A table wider than the window scrolls inside itself: what it hides must not be a step, since the bright ones say where a bar begins to alert.
+  const hidden = await defenses.getByRole("table").evaluateAll((tables) => tables.flatMap((table) => {
+    const edge = table.getBoundingClientRect().right;
+    const steps = new Set(Array.from(table.querySelectorAll(".sb-chip"), (chip) => chip.getBoundingClientRect().right > edge + 0.5 ? chip.textContent ?? "" : "").filter(Boolean));
+    return steps.size ? [`${table.querySelector("caption")?.textContent ?? "a table"}: steps ${[...steps].join(", ")} out of view`] : [];
+  }));
+  expect(hidden).toEqual([]);
+});
+
 test("Overview opens the exact experiment in the list without replacing the working draft", async ({ page }) => {
   await page.goto("./");
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();

@@ -197,7 +197,7 @@ function judging(): AlertFiles {
   };
 }
 
-const FILE_IS = "A plain file of alerts is what a defender can export from their own products: one line for each alert, with its time, host, rule, severity and product, and nothing else, so on its own it can say only which steps had an alert on their host while they ran.";
+const FILE_IS = "A plain file of alerts, as the lab reads a defender's export, keeps five fields of each alert: its time, host, rule, severity and product, so on its own it can say only which steps had an alert on their host while they ran.";
 const FILE_CANNOT = "No such file can say whether a step was seen without an alert, or whether an alert placed on a step was about that step.";
 
 function caseOf(board: Scoreboard, id: string): BoardCase {
@@ -640,7 +640,7 @@ describe("the scoreboard page", () => {
     expect(within(watching).getByText("Judged live")).toBeInTheDocument();
     expect(within(watching).getByText("1 of 3 steps alerted")).toBeInTheDocument();
     expect(within(watching).getByText("0 alerts on ordinary work")).toBeInTheDocument();
-    expect(within(watching).getByText("42 more alerts written below the bar, which the defense does not count.")).toBeInTheDocument();
+    expect(within(watching).getByText("42 more alerts written below the bar, which the lab does not count.")).toBeInTheDocument();
     expect(within(watching).getByRole("columnheader", { name: "alerts on ordinary work" })).toBeInTheDocument();
     const lower = within(watching).getByRole("row", { name: /^From level 7/ });
     expect(within(lower).getByRole("link", { name: "2" })).toHaveAttribute("href", `/runs/recorded/open-run-1/${"a".repeat(64)}?step=d2&at=0.97&paused=1&defense=live`);
@@ -651,7 +651,7 @@ describe("the scoreboard page", () => {
     const reading = screen.getByRole("heading", { name: "Rules read afterwards", level: 4 }).closest("article") as HTMLElement;
     expect(within(reading).getByText("Judged after the run")).toBeInTheDocument();
     expect(within(reading).getByText("0 rule matches on ordinary work")).toBeInTheDocument();
-    expect(within(reading).getByText("200 more rule matches below the bar, which the defense does not count.")).toBeInTheDocument();
+    expect(within(reading).getByText("200 more rule matches below the bar, which the lab does not count.")).toBeInTheDocument();
     expect(within(reading).getByRole("columnheader", { name: "rule matches on ordinary work" })).toBeInTheDocument();
     // The rows under the first go to the next lower level the defense raised anything at, which need not be the next level.
     expect(screen.getByText(/Each row under it counts the same run again from the next lower level at which the defense raised an alert or a rule match, so a level with none has no row\. No second run was made\.$/)).toBeInTheDocument();
@@ -702,6 +702,9 @@ describe("the scoreboard page", () => {
   it("lays out what plain files of each defense's alerts said under the defenses, each defense's full judging first", async () => {
     mount(house(), [], judging());
     const section = (await screen.findByRole("heading", { name: "What a plain file of alerts said", level: 2 })).closest("section") as HTMLElement;
+    // Right under the defenses, whose runs it judges again: its tables speak of "the defenses above".
+    const sections = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
+    expect(sections[sections.indexOf("The defenses") + 1]).toBe("What a plain file of alerts said");
     expect(within(section).getByText(new RegExp(`^${FILE_IS.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))).toBeInTheDocument();
     expect(within(section).getByRole("link", { name: "How the files were made and judged, with the CI run" })).toHaveAttribute("href", expect.stringMatching(/\/docs\/RESULTS\.md#what-a-plain-file-of-alerts-said$/));
     expect(within(section).getByRole("heading", { name: "The front door, with no guard", level: 3 })).toBeInTheDocument();

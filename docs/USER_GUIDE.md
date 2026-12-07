@@ -387,9 +387,9 @@ the page says which of those runs the lab compared and what that comparison
 found.
 
 Under the defenses, the page sets each run with no guard against plain files of
-each defense's alerts, such as a defender can export from their own products:
-one line for each alert, with its time, host, rule, severity and product, and
-nothing else. For each defense, three rows: the run judged in full, from
+each defense's alerts. A plain file is how the lab reads a defender's export of
+alerts: one line for each alert, with five fields, its time, host, rule,
+severity and product. For each defense, three rows: the run judged in full, from
 everything it recorded, as the rest of the page counts it; from a file of every
 alert the defense raised; and from a file of only the alerts the lab counts. A
 file places a line on a step by its host and time alone, so each file's row
