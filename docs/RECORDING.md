@@ -381,9 +381,10 @@ for such a run the tie is a port, and the check has two parts:
 The times are compared when each part checked at least one and none lay
 outside, and one of the `notes` gives the counts. The scores then hold
 `first_alert_seconds`, counted from the first step's `started`, and
-`goal_seconds`, to the end of the step during which the upload that the goal
-check accepted was stored, when the files of the host that stored it say
-which upload that is; a note says so when they do not. Otherwise
+`goal_seconds`, to the end of the step during which the upload or the request
+that the goal check found the secret in reached the stand-in internet, when
+that host's files say which upload that is, or its access log gives the
+request's time; a note says so when they do not. Otherwise
 `source.setup.time_comparison` is `unverified`, the note gives the counts that
 fell short, and no score holds either: a run in which the attacker made no SSH
 login from the box has nothing to tie its clocks by.
@@ -1067,11 +1068,14 @@ result: how many paired steps read the same, or, for a limited or refused
 comparison, the delta's counts in words. It opens one at
 `#/runs/compared/<id>`. A recording that is one side of a listed pair is opened
 from its pair, by its file, and not listed again on its own, so that the two
-runs of one pair do not read as unrelated runs. The Overview leads with the
-first run the Runs screen lists on its own (what was shipped with BlueFire
-before what was imported, whatever the dates) and the turns of the loop under
-it, holds their place while they load, and still offers the newest of what
-the Runs screen lists among its recent outcomes.
+runs of one pair do not read as unrelated runs. Of the runs the Runs screen
+lists on their own, the Overview leads with the shipped attack path whose
+attacker reached its goal and whose first defense alerted on the most steps
+(the newest, where several alerted on as many), or, with no such run, with
+the first of them (what was shipped with BlueFire before what was imported,
+whatever the dates), and the turns of the loop under it. It holds their place
+while they load, and still offers the newest of what the Runs screen lists
+among its recent outcomes.
 
 The page of a pair draws the delta and the two recordings it names, and nothing
 is compared there: the two turns of a loop are never compared with each other.

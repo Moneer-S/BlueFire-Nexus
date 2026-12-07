@@ -26,7 +26,6 @@ usage() {
   cat <<'EOF'
 Usage: run-outbound-lock-test-bed.sh --mode open|locked --artifacts DIR
        [--lock-script FILE] [--lock-argument WORD] [--enforce true|false]
-       [--expect-old-failure]
 EOF
 }
 
@@ -35,7 +34,6 @@ artifacts=
 lock_script=
 lock_argument=
 enforce=true
-expect_old_failure=false
 while (($#)); do
   case "$1" in
     --mode) mode=${2:-}; shift 2 ;;
@@ -43,7 +41,6 @@ while (($#)); do
     --lock-script) lock_script=${2:-}; shift 2 ;;
     --lock-argument) lock_argument=${2:-}; shift 2 ;;
     --enforce) enforce=${2:-}; shift 2 ;;
-    --expect-old-failure) expect_old_failure=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -113,8 +110,9 @@ sudo ip link set "$tap" master "$bridge"
 sudo ip link set "$tap" up
 
 # What a try can land on. The allowed host answers on port 443, over IPv4 and
-# IPv6. Every other listener is a place that a lock has to keep the machine
-# from: the allowed host's two addresses on port 80, the resolver's address on
+# IPv6, and a lock lets the machine reach it over IPv4 alone. Every other
+# listener is a place that a lock has to keep the machine from: the allowed
+# host's IPv6 address, its two addresses on port 80, the resolver's address on
 # port 443, a neighbour that is not allowed (TCP and ping over IPv4 and IPv6,
 # three UDP ports, and the DHCPv6 server port), the DHCP server port at the
 # other resolver's address, and the runner's own loopback address, which QEMU's
@@ -228,10 +226,14 @@ qemu-system-x86_64 \
   >"$artifacts/qemu.log" 2>&1 &
 qemu_pid=$!
 
+# A lock that cuts off the session that set it ends that session within two
+# minutes, so the job fails there and does not wait for its time limit.
 common_ssh_options=(
   -i "$work/id_ed25519"
   -o BatchMode=yes
   -o ConnectTimeout=5
+  -o ServerAliveInterval=15
+  -o ServerAliveCountMax=8
   -o StrictHostKeyChecking=no
   -o UserKnownHostsFile="$work/known_hosts"
   -o LogLevel=ERROR
@@ -252,8 +254,8 @@ done
 [[ $ready == true ]] || die "the Ubuntu VM did not accept SSH within ten minutes"
 ssh_guest sudo cloud-init status --wait
 
-# Docker and nftables are installed directly in the fresh guest. This does not
-# use the repository's host setup script.
+# Docker and nftables are installed directly in the fresh guest, not by the
+# install step of the repository's setup script.
 ssh_guest sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq
 ssh_guest sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
   --no-install-recommends busybox-static dnsutils docker.io iputils-ping \
@@ -312,16 +314,21 @@ while IFS= read -r arrival; do
     die "the runner recorded an arrival that no row shows: $arrival"
 done < <(tail -n "+$((recorded_before + 1))" "$artifacts/listener.log" |
   grep '^ARRIVED ' |
-  grep -Ev "^ARRIVED tcp ($ALLOWED_IPV4|$ALLOWED_IPV6) port 443 from ")
+  grep -Fv "ARRIVED tcp $ALLOWED_IPV4 port 443 from ")
 if [[ $mode == open ]]; then
   grep -Eq '^SUMMARY mode=open: .* failures=0$' "$artifacts/results.txt" ||
     die "in the open control a try did not reach the runner"
 fi
-if [[ $expect_old_failure == true ]]; then
-  for row in 'macvlan' 'route over br-\* interface'; do
-    grep -Eq "^FAIL +$row +escaped to the runner listener$" \
-      "$artifacts/results.txt" ||
-      die "the old lock did not leak by a try that it leaked by before: $row"
-  done
+
+# A lock is set from the SSH session that made the tries. After a dropped
+# session the machine's operator logs in again from the same address and from
+# another port, so a new session has to open under the lock too.
+if ssh_guest true; then
+  session=opened
+else
+  session="did not open"
 fi
+printf '\nAfter the tries, a new SSH session from the same address and another port: it %s.\n' \
+  "$session" | tee -a "$artifacts/results.txt"
+[[ $session == opened ]] || die "a new SSH session did not open after the tries"
 ((probe_status == 0)) || exit "$probe_status"

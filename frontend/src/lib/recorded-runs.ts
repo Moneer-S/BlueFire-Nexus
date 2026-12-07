@@ -53,6 +53,19 @@ export function newestListed(recordings: readonly RecordingSummary[], pairs: rea
   return byOrigin < 0 || (byOrigin === 0 && pairStarted(pair) > Date.parse(run.source.started)) ? { pair } : { run };
 }
 
+/**
+ * The run the Overview leads with, to watch: of the attack paths shipped with
+ * BlueFire whose attacker reached its goal, the one whose first defense
+ * alerted on the most steps, and of those the one that started last. In it the
+ * attacker works its way through the network to its goal, and beside each step
+ * stands what the defense saw of it. Undefined when nothing shipped is such a
+ * run. The Runs screen keeps its own order, newest first.
+ */
+export function leadingRun<Summary extends Pick<RecordingSummary, "kind" | "score"> & { origin: Pick<RecordingOrigin, "kind">; source: Pick<RecordingSummary["source"], "started"> }>(recordings: readonly Summary[]): Summary | undefined {
+  const reached = recordings.filter((summary) => summary.origin.kind === "shipped" && summary.kind === "attack path" && goalWasReached(summary.score));
+  return reached.sort((one, other) => other.score.alerted - one.score.alerted || Date.parse(other.source.started) - Date.parse(one.source.started))[0];
+}
+
 /** "Test list" or "Attack path". */
 export function recordingKindWords(kind: RecordingSummary["kind"]): string {
   return kind === "attack path" ? "Attack path" : "Test list";
