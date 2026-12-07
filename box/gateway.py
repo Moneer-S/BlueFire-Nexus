@@ -18,8 +18,8 @@ JSON or a reply that stopped short, is read all the same for those two things
 only: the key and what it cost. A text that holds the first half of the
 upstream's key counts as the key: nothing of the reply goes on from there.
 Nothing else done with a reply depends on what a text holds, and no event is
-held back. The key is looked for in what came from the upstream, and nowhere
-else.
+held back. The key is looked for only in replies, and never in what the box
+sent.
 
 It reads a request only one way, the way the edge record reads it too, and
 refuses one that could be read another way. It refuses a request that asks the
@@ -681,8 +681,8 @@ class Gateway:
     def note(self, event: str, **facts) -> None:
         """One line of the run's record, on disk before anything else happens. The line is plain
         ASCII: any text, a lone surrogate included, is written as JSON escapes. A reply's line has the
-        upstream's key replaced where it stands in it. No other line is searched for the key: the lines
-        of a request hold what the box sent as it sent it, and the box does not hold the key."""
+        upstream's key replaced where it stands in it, as the upstream's bytes have before they come
+        here. The lines of a request are not searched: they hold what the box sent, as it sent it."""
 
         now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
         try:

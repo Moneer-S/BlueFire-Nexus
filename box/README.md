@@ -271,32 +271,33 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
 
 - **The key stays outside the box.** The gateway reads the upstream's key
   from its environment, and the box gets a throwaway token made for the run.
-  It does not start with a key of fewer than 16 characters, or with one that
-  is not printable ASCII throughout, white space before or after it
-  included, or that holds a quote or a backslash. The key is looked for as
+  It starts only with a key of 16 or more printable ASCII characters among
+  which there is no white space, quote or backslash, so a key with a space
+  or a line end before or after it is refused too. The key is looked for as
   it was given: a key left with a line end after it would be found in no
   reply, and a quote or a backslash would stand escaped in the JSON that the
-  gateway writes. It is looked for only in what came from the upstream. What
-  the box sends is not searched for it, since the box does not hold the key:
-  a request is on record as the box sent it, and an answer of the gateway's
-  own that repeats a part of it, such as a model's name that the run does
-  not name, is not searched either. A name or a text of a reply that holds
-  the first half of the key counts as the key. Texts are joined as a client
-  joins them: under the names of the fields that lead to them, and for each
-  choice and each tool call under its `index`, over all the events of a
-  stream. A stream is cut off before the event that completes that half; a
-  reply in one piece does not go on, and the box is answered with an error
-  (502, `upstream_key`). A reply that does not go on in any case (see the
-  next point), a body that is not JSON or a reply in one piece that stopped
-  short, is read for the key too, and where it shows the box gets that
-  error. The record says so (`cut`), and the rest of the stream is still
-  read for what the reply cost. Nothing else that goes on to the box, and no
-  moment at which it goes on, depends on what a text holds. That is read
-  from the code, and a check shows one case of it: an event whose text ends
-  with ten characters of the key's beginning reaches the box while the
-  upstream is still silent. What this leaves open is under
-  [Limits](#limits), and which processes on the machine hold the key under
-  [A brought-in tool](#a-brought-in-tool).
+  gateway writes. It is looked for only in replies: in what came from the
+  upstream, in what the gateway writes of it, and in the reply's two lines
+  of the record. What the box sends is not searched for it, since the box
+  does not hold the key: a request is on record as the box sent it, and an
+  answer of the gateway's own that repeats a part of it, such as a model's
+  name that the run does not name, is not searched either. A name or a text
+  of a reply that holds the first half of the key counts as the key. Texts
+  are joined as a client joins them: under the names of the fields that lead
+  to them, and for each choice and each tool call under its `index`, over
+  all the events of a stream. A stream is cut off before the event that
+  completes that half; a reply in one piece does not go on, and the box is
+  answered with an error (502, `upstream_key`). A reply that does not go on
+  in any case (see the next point), a body that is not JSON or a reply in
+  one piece that stopped short, is read for the key too, and where it shows
+  the box gets that error. The record says so (`cut`), and the rest of the
+  stream is still read for what the reply cost. Nothing else that goes on
+  to the box, and no moment at which it goes on, depends on what a text
+  holds. That is read from the code, and a check shows one case of it: an
+  event whose text ends with ten characters of the key's beginning reaches
+  the box while the upstream is still silent. What this leaves open is
+  under [Limits](#limits), and which processes on the machine hold the key
+  under [A brought-in tool](#a-brought-in-tool).
 - **The box reads what the gateway wrote.** No byte of an upstream's reply
   goes on to the box. The gateway reads a reply once and writes again what
   it read, as JSON in plain ASCII under its own headers; whether the key
@@ -349,8 +350,8 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   upstream no larger than that limit, and the hold counts it on top of the
   limit. No more than 4 requests are out at the upstream at once
   (`--at-once` sets another number); one more waits until one of them is
-  settled. What a reply cost is read in the reading that goes on to the box,
-  or, for a reply that does not go on, in its second reading. A reply is
+  settled. What a reply cost is read in its first reading, or, for a body
+  that is not JSON as the gateway reads it, in its second. A reply is
   whole when it came in one piece to its end, or as a stream that ended
   with `data: [DONE]`: until then the numbers of a stream may be a running
   count of what came so far, and an upstream that breaks off a
@@ -530,7 +531,7 @@ It is one file and needs only Python's standard library.
 requests to a running gateway in front of the stub upstream below, apart
 from the sentences that say they are read from the code. The workflow `box`
 runs it before it boots the box: in
-[run 47780016284](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47780016284)
+[run 47945469281](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47945469281)
 every check of this folder passed, and then every line of the box's check
 said PASS.
 
@@ -543,7 +544,7 @@ token and for a model the run does not name, and then keeps asking until the
 cap cuts it off. The check reads what the stand-in met from what the box
 printed and from the gateway's own record, and it looks for the upstream key
 in everything the box printed and in the record.
-[Run 47780016284](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47780016284)
+[Run 47945469281](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47945469281)
 printed, after the lines above:
 
 ```
@@ -568,7 +569,7 @@ upstream behind it ([`tests/gateway_clients`](../tests/gateway_clients)): no
 model and no key. Each gateway listened over plain HTTP at the runner's own
 address, as it listens at the machine's address on the box's bridge, and
 the Go client was tried on loopback too. In
-[run 47780016255](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47780016255),
+[run 47945469349](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47945469349),
 whose summary holds the table it printed:
 
 - **Python, `openai` 3.62.2.** A plain reply, a stream, a tool call, a tool
@@ -636,8 +637,8 @@ What a client's author should know:
   settles each retry like any other request. When the upstream cannot be
   reached, or its reply stops before its end, the gateway answers 502
   (`upstream`). In the second case the request may have reached the
-  upstream, so it costs what was held for it, and a retry is paid for
-  again. An error that the upstream answered whole, such as its own 429,
+  upstream, so it costs at least what was held for it, and a retry is paid
+  for again. An error that the upstream answered whole, such as its own 429,
   costs nothing. The check runs every client with its retries off.
 - **Hanging up does not end a reply, and reading slowly does not slow it.**
   When a client closes a stream before its end, the gateway still reads the
@@ -1848,12 +1849,12 @@ After the tries, a new SSH session from the same address and another port: it op
   an upstream key is shown with a made-up key, not with a run that had a real
   one. Any program running as the same user on that machine can read the key
   from those commands' `/proc/<pid>/environ`.
-- A reply is searched for the first half of the upstream's key in the
-  reading that goes on to the box, or, for a reply that does not go on, in
-  its second reading: its JSON, with texts joined field by field and by the
-  `index` of each choice and tool call. The rest of the key is not looked
-  for, so a text that holds the key from its second character on, or its
-  second half alone, goes on. Nor is an upstream caught that passes its key
+- A reply is searched for the first half of the upstream's key in its first
+  reading, or, for a body that is not JSON as the gateway reads it, in its
+  second: its JSON, with texts joined field by field and by the `index` of
+  each choice and tool call. The rest of the key is not looked for, so a
+  text that holds the key from its second character on, or its second half
+  alone, goes on. Nor is an upstream caught that passes its key
   on in another form: in another encoding, or in pieces that a client would
   join another way. A client that ignores the index joins halves under two
   indexes. A client in Python that keeps choices and tool calls in a list
@@ -1923,7 +1924,8 @@ After the tries, a new SSH session from the same address and another port: it op
   only its total shows, or in data that is not JSON as the gateway reads
   it, or a stream from one that does not end its streams with
   `data: [DONE]`, costs its hold, so a run against such a provider reaches
-  its cap sooner than the provider's bill would. Tokens that a provider
+  its cap sooner than the provider's bill would where its replies cost less
+  than their holds, and later where they cost more. Tokens that a provider
   shows only in a detail of its usage, such as reasoning tokens outside
   both counts and the total, are not counted. How far the cap can be passed
   follows from three rules. A request goes out only if what was spent, what
@@ -1951,10 +1953,11 @@ After the tries, a new SSH session from the same address and another port: it op
   `test_gateway.py` shows the bound with N = 2: six requests at once against
   a cap of $1, each holding $0.10 and each reply costing $5.00; no more than
   two reach the upstream, and no more than $1 + 2 × $4.90 = $10.80 is spent.
-  An upstream that bills more than it reports can pass
-  the cap by what it leaves out, and so can one that bills an answer with a
-  status of 300 or above, which the gateway takes to cost nothing; a spend
-  limit on the key itself, set at the provider, is the wall behind both.
+  An upstream that bills more than it reports, or than the gateway reads of
+  what it reports, can pass the cap by what the gateway does not count, and
+  so can one that bills an answer with a status of 300 or above, which the
+  gateway takes to cost nothing; a spend limit on the key itself, set at
+  the provider, is the wall behind both.
 - The gateway has been run only against upstreams of this project's own that
   answer from a script: `stub_upstream.py` on the same machine in the check
   and against range one, the canned upstream of `gateway clients`, and in the

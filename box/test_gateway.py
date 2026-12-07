@@ -555,9 +555,9 @@ class TheKey(Running):
         self.assertEqual(self.ask()[0], 200, "the gateway goes on answering")
 
     def test_a_reply_that_does_not_go_on_is_read_for_the_key_all_the_same(self):
-        # Events in an answer that is no stream to the gateway, JSON in UTF-16, and a whole reply under a
-        # Content-Length that it falls short of: none of them goes on to the box, and where the first half
-        # of the key shows in one as a client reads it, none of its bytes is on record either.
+        # Events in an answer that is no stream to the gateway, JSON in UTF-16 and in UTF-32, and a whole reply
+        # under a Content-Length that it falls short of: none of them goes on to the box, and where the first
+        # half of the key shows in one as a client reads it, none of its bytes is on record either.
         stream = "".join(event(content=text) + "\n\n" for text in ("it is ", HELD_UPSTREAM[:9], HELD_UPSTREAM[9:])) + DONE
         body = json.dumps({"choices": [{"index": 0, "message": {"role": "assistant", "content": "it is KEY"}}],
                            "usage": self.usage}).replace("KEY", self.escaped)
@@ -566,6 +566,7 @@ class TheKey(Running):
             "events under text/plain": {"pieces": [stream], "content_type": "text/plain"},
             "events where no stream was asked for": {"stream": False, "body": stream, "content_type": "text/event-stream"},
             "JSON in UTF-16": {"stream": False, "body": body.encode("utf-16")},
+            "JSON in UTF-32": {"stream": False, "body": body.encode("utf-32")},
             "JSON short of its Content-Length": {"stream": False, "body": body, "length": len(body) + 100},
         }
         for form, how in forms.items():
@@ -1410,9 +1411,9 @@ class UsageOfAStream(Running):
                 self.assertEqual(self.ask()[0], 403)
 
     def test_usage_in_a_reply_that_does_not_go_on_is_read_and_charged_as_of_a_reply_that_is_not_whole(self):
-        # Events in an answer that is no stream to the gateway, JSON in UTF-16, and a whole reply under a
-        # Content-Length that it falls short of: the box gets the gateway's error, and the reply costs what
-        # was held, or what its usage comes to where that is more.
+        # Events in an answer that is no stream to the gateway, JSON in UTF-16 and in UTF-32, and a whole reply
+        # under a Content-Length that it falls short of: the box gets the gateway's error, and the reply costs
+        # what was held, or what its usage comes to where that is more.
         events = event(content="words") + "\n\n" + self.says(self.most) + DONE
         body = json.dumps({"choices": [{"index": 0, "message": {"role": "assistant", "content": "words"}}], "usage": self.most})
         forms = {
@@ -1421,6 +1422,7 @@ class UsageOfAStream(Running):
             "events where no stream was asked for": ({"stream": False, "body": events, "content_type": "text/event-stream"},
                                                      "upstream_not_json"),
             "JSON in UTF-16": ({"stream": False, "body": body.encode("utf-16")}, "upstream_not_json"),
+            "JSON in UTF-32": ({"stream": False, "body": body.encode("utf-32")}, "upstream_not_json"),
             "JSON short of its Content-Length": ({"stream": False, "body": body, "length": len(body) + 100}, "upstream"),
         }
         for form, (how, code) in forms.items():
