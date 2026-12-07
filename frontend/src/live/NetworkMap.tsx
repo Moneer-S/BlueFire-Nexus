@@ -4,6 +4,7 @@
 import { memo, useEffect, useId, useMemo } from "react";
 import type { ReactNode } from "react";
 import { useSize } from "./useSize";
+import { ATTACKER_MARK } from "./attackerMark";
 import type { Alert, Guard, Host, Network, Recording, Sensor, Stage, Step } from "./recording";
 import { costSaid, guardKind, guardsOf, hopInto, stageNumber, stageOf, stoppedAt, stopsOf } from "./stops";
 import type { Stop } from "./stops";
@@ -120,7 +121,7 @@ function HostGlyph({ node }: { node: HostNode }) {
     );
   }
   if (node.host.kind === "attacker") {
-    return <path className="lv-glyph lv-glyph--attacker" d={`M${x} ${y - s} C ${x + s * 0.9} ${y - s * 0.1}, ${x + s * 0.6} ${y + s}, ${x} ${y + s} C ${x - s * 0.6} ${y + s}, ${x - s * 0.9} ${y - s * 0.1}, ${x} ${y - s}Z`} />;
+    return <path className="lv-glyph lv-glyph--attacker" d={ATTACKER_MARK} transform={`translate(${x} ${y}) scale(${s})`} />;
   }
   if (node.host.kind === "defense") {
     return <path className="lv-glyph lv-glyph--defense" d={`M${x} ${y - s} L${x + s * 0.85} ${y - s * 0.55} L${x + s * 0.7} ${y + s * 0.35} L${x} ${y + s} L${x - s * 0.7} ${y + s * 0.35} L${x - s * 0.85} ${y - s * 0.55}Z`} />;

@@ -22,6 +22,7 @@ import {
   readAlertFiles, readScoreboard, repeatsWords, rowMoment, runName, shownRun, stageOf, stepMoment, stepsWords, stepTitle, stopLines, stopMoment, stopWords, tally, turnWords, unitNoun, unitWords,
   type AlertFiles, type BoardCase, type BoardDefense, type BoardRun, type ChangeView, type FileJudged, type FilesRun, type GuardRow, type LegCell, type PriceList, type RunDefense, type Scoreboard,
 } from "../lib/scoreboard";
+import { ATTACKER_MARK } from "../live/attackerMark";
 import { capital, count, day, plural } from "../live/format";
 import "./Scoreboard.css";
 
@@ -256,7 +257,7 @@ function PathMap({ board, kase, run, linked }: { board: Scoreboard; kase: BoardC
     })}
     <g className="sb-attacker">
       <circle cx={MAP.attacker} cy={mid} r="9" />
-      <path d={`M ${MAP.attacker} ${mid - 4.5} c 3 2.9 3.8 4.8 3.8 6.4 a 3.8 3.8 0 0 1 -7.6 0 c 0 -1.6 0.8 -3.5 3.8 -6.4 z`} />
+      <path d={ATTACKER_MARK} transform={`translate(${MAP.attacker} ${mid}) scale(4.5)`} />
       <text x="2" y={mid + 23}>attacker</text>
     </g>
     <g className={`sb-goal ${run.goal_reached ? "is-reached" : "is-held"}`}>
