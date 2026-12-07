@@ -205,13 +205,14 @@ in the same runs:
 
 ## What a plain file of alerts said
 
-A defender's own network has none of the lab's sensors. What it has is an
-export of alerts from the products it runs. The lab reads such an export as a
-plain file of five fields for each alert: a time, a host, a rule, a severity and
-a product. The workflow `alert files` wrote such files of run 1 of `ssh-open`
-and of `shop-open` from each defense's own alerts, two for each of the five
-defenses: one of every alert the defense raised, and one of only the alerts at
-the level the lab counts. It judged each file by itself,
+The lab ties alerts to steps with the run's own record of what each step did
+and which events it caused. A network outside the lab has no such record. What
+it can hand over is an export of its products' alerts. The lab judges a range
+run's alerts in that form, as a plain file of five fields for each alert: a
+time, a host, a rule, a severity and a product. The workflow `alert files` wrote such files of run 1 of
+`ssh-open` and of `shop-open` from each defense's own alerts, two for each of
+the five defenses: one of every alert the defense raised, and one of only the
+alerts at the level the lab counts. It judged each file by itself,
 in [CI run 47701572307](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47701572307)
 on `main`
 ([the log of its job](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47701572307/job/146246585348)).

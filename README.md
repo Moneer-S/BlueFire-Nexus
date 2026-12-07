@@ -12,7 +12,7 @@ BlueFire runs published attack tests and tools against a real network, shows wha
 
 ## Watch a run
 
-Every run is recorded and plays back on a map of the network: each step in plain words, what the sensors recorded, which rule fired, and where a guard stopped the attacker. Move along the timeline, or switch to **Analyse** to see every step at once.
+A recorded run plays back on a map of where it ran, a network or one host: each step in plain words, what the sensors recorded, which rule fired, and where a guard stopped the attacker. Move along the timeline, or switch to **Analyse** to see every step at once.
 
 ![The app's live view as Wazuh's account lock stops a step at the SSH door: the step in plain words, the alert Wazuh raised on the password guessing before it, and the attacker turning to the shop's door](docs/assets/front/guard-stop.png)
 
@@ -20,11 +20,11 @@ Every run is recorded and plays back on a map of the network: each step in plain
 
 The Scoreboard lays the same attack against each guard: where the attacker was stopped, whether it reached its goal, and what the guard cost ordinary work. One run can also be judged by several rule sets, to see what each would have alerted on.
 
-![The app's Scoreboard page from its top: with no guard, with Wazuh's account lock and with fail2ban, a small map of each run with the step where the attacker was stopped, whether it reached its goal, and what the guard cost ordinary work](docs/assets/front/scoreboard.png)
+![The app's Scoreboard page from its top: with no guard and with Wazuh's account lock, a small map of each run with the step where the attacker was stopped, whether it reached its goal, and what the guard cost ordinary work](docs/assets/front/scoreboard.png)
 
 ## Change a defense and run it again
 
-Start from a step that nobody saw. Change a sensor's settings or add a rule, run the same test again, and the app sets before against after: what moved, and what the change cost on ordinary activity.
+Start from a step that nobody saw. Change a sensor's settings and run the same test again, or add a rule and judge the same run with it. The app sets before against after: what moved, and what the change cost on ordinary activity.
 
 ![The app's page of one change to a sensor's settings: a test that nobody saw before the change was seen after it, the two runs side by side, what else moved, what the change cost on ordinary activity and what made the difference](docs/assets/front/before-after.png)
 
