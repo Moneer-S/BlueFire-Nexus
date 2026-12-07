@@ -940,21 +940,23 @@ opens the recorded run's page at 1440 by 900 too, on the first alert, and on
 the test with the longest command, whose command takes two lines under the
 host.
 
-For the [README](../README.md) it takes the app's whole window at 1440 by
-1064, into the folder `front/`: the run that Wazuh's account lock stopped and
+For the [README](../README.md) it takes the app's whole window, 1440 wide,
+into the folder `front/`: the run that Wazuh's account lock stopped and
 turned, late in the step the lock stopped at the SSH door, told stopped with
 the guard named and the turn under it (`guard-stop.png`); the Scoreboard page
-from its top (`scoreboard.png`); the page of the pair of runs
-(`before-after.png`); the scripted stand-in's run late in its last action,
-which the box's port dropped (`stand-in.png`); and a loop of a run playing
-(`loop.webp`). A match raised after its step ended plays later, so a moment
-inside a step is checked only for the matches raised by the step's end. A page
-longer than the window is scrolled to where neither the window's foot nor the
-foot of the app's top bar, which the page scrolls under, cuts through one of
-its parts, with the most room between each edge and the parts inside it: the
-Scoreboard ends between fail2ban's two cases, and the pair's page shows its
-answer at the top and ends after "What made the difference". The window is as
-tall as those two pages need for that. One function,
+from its top to the foot of its second guard's band (`scoreboard.png`); the
+page of the pair of runs (`before-after.png`); the scripted stand-in's run
+late in its last action, which the box's port dropped (`stand-in.png`); and a
+loop of a run playing (`loop.webp`). A match raised after its step ended plays
+later, so a moment inside a step is checked only for the matches raised by the
+step's end. A page longer than the window is scrolled to where neither the
+window's foot nor the foot of the app's top bar, which the page scrolls under,
+cuts through one of its parts, with the most room between each edge and the
+parts inside it. A guard's band of the Scoreboard is one part, and its window
+is as tall as the page down to the foot of the second band, so the picture
+ends between two guards: after Wazuh's account lock, before fail2ban. The
+other windows are 1064 tall, enough for the pair's page to show its answer at
+the top and end after "What made the difference". One function,
 `frontend/tests/pictures/window.ts`, draws the same outline into each picture
 and each frame of the loop: rounded corners, clear outside them, a hairline
 along the edge, and an even shadow with no offset in a clear margin of 24

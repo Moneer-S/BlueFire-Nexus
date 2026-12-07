@@ -29,14 +29,15 @@ import { outlined } from "./window";
 // and its page, stand-in-run.html; the app gives its own screens, the
 // scoreboard among them.
 //
-// The README's own pictures are in the folder front/: the app's whole window at
-// 1440 by 1064, each with the same outline drawn into it (see window.ts), and a
+// The README's own pictures are in the folder front/: the app's whole window,
+// 1440 wide, each with the same outline drawn into it (see window.ts), and a
 // page longer than the window scrolled to where the window's edges cut through
 // none of its parts (see scrollToEdges). They are the loop at the top, one take
 // of the attack path playing in the app (see loop.ts), the guard stopping the
-// attacker's step at the SSH door, the Scoreboard from its top, the page of the
-// first shipped pair of runs, and the scripted stand-in's run late in its last
-// action.
+// attacker's step at the SSH door, the Scoreboard from its top to the foot of
+// its second guard's band, the page of the first shipped pair of runs, and the
+// scripted stand-in's run late in its last action. The window is 1064 tall, and
+// the Scoreboard's as tall as its page down to that foot.
 //
 // The moments are found by what the steps are in the recording (their outcomes,
 // their hosts, the first alert, the goal), so another recording of the same
@@ -153,9 +154,10 @@ const FILES = [
 /** The README's pictures, in the folder front/. */
 const FRONT = ["before-after.png", "guard-stop.png", "loop.webp", "scoreboard.png", "stand-in.png"];
 /**
- * The window of the README's pictures and its loop: 1440 wide like the app's other pictures, and as tall as lets the
- * Scoreboard, from its top, end between two of its parts, a few pixels either way, and the page of the first pair of
- * runs show its answer and what made the difference whole between the window's edges, which takes at least 1051.
+ * The window of the README's pictures and its loop, but the Scoreboard's, which is as tall as its page down to the
+ * foot of its second guard's band: 1440 wide like the app's other pictures, and tall enough for the page of the first
+ * pair of runs to show its answer and what made the difference whole between the window's edges, which takes at least
+ * 1051.
  */
 const FRONT_WINDOW = { width: 1440, height: 1064 };
 // Late in a step: its outcome is told and every rule match has reached its engine.
@@ -499,17 +501,18 @@ async function scrollToEdges(page: Page, name: string, parts: string, whole: str
 }
 
 /**
- * Writes one of the README's pictures into front/: the app's whole window at rest, with the outline drawn into it. A
- * page longer than the window is scrolled to where its edges fall between the parts `edges` names (see scrollToEdges).
+ * Writes one of the README's pictures into front/: the app's whole window at rest, the size `size` says, with the
+ * outline drawn into it. A page longer than the window is scrolled to where its edges fall between the parts `edges`
+ * names (see scrollToEdges).
  */
-async function frontPicture(page: Page, folder: string, name: string, edges?: { parts: string; whole: string }): Promise<void> {
-  expect(page.viewportSize(), `${name}: the window is not the size of the README's pictures`).toEqual(FRONT_WINDOW);
+async function frontPicture(page: Page, folder: string, name: string, edges?: { parts: string; whole: string }, size = FRONT_WINDOW): Promise<void> {
+  expect(page.viewportSize(), `${name}: the window is not ${size.width} by ${size.height}`).toEqual(size);
   await settle(page);
   let top = 0;
   if (edges) {
     const found = await scrollToEdges(page, name, edges.parts, edges.whole);
     top = found.top;
-    console.log(`front/${name}: scrolled ${found.top} px down, at least ${Math.round(found.room)} px between each edge of the window and the page's parts`);
+    console.log(`front/${name}: ${size.width} by ${size.height}, scrolled ${found.top} px down, at least ${Math.round(found.room)} px between each edge of the window and the page's parts`);
   }
   writeFileSync(join(folder, "front", name), await outlined(await atRest(page, name, undefined, top)));
 }
@@ -845,13 +848,20 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
   await expect(recorded.locator(`a[href="#/runs/recorded/${path.id}"]`)).toHaveText(heading(path));
   await picture(page, folder, "app-runs.png");
 
-  // The scoreboard the app ships, for the README: the top of its page and the guards' bands under it, the window's foot
-  // between two of the parts it lays out, a guard's words, a case of a guard or a door's defenses.
+  // The scoreboard the app ships, for the README: its page from the top to the foot of its second guard's band, in a
+  // window as tall as that, so that the picture ends between two guards with every case of both whole, each with what
+  // its guard cost ordinary work. A guard's band is one part, which no edge of the window may cut through.
   await page.getByRole("link", { name: "Scoreboard", exact: true }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: "Scoreboard", exact: true })).toBeVisible();
   await expect(page.getByText(board.title, { exact: true })).toBeVisible();
   await page.setViewportSize(FRONT_WINDOW);
-  await frontPicture(page, folder, "scoreboard.png", { parts: ".sb-head, .sb-section-head, .sb-band-guard > *, .sb-case, .sb-door", whole: ".sb-head" });
+  await settle(page);
+  const secondGuard = page.locator(".sb-band").nth(1);
+  const foot = await secondGuard.evaluate((band) => band.getBoundingClientRect().bottom + window.scrollY);
+  const scoreboardWindow = { width: FRONT_WINDOW.width, height: Math.round(foot) };
+  console.log(`front/scoreboard.png: the window ends at the foot of the second guard's band, ${await secondGuard.locator("h3").textContent()}`);
+  await page.setViewportSize(scoreboardWindow);
+  await frontPicture(page, folder, "scoreboard.png", { parts: ".sb-head, .sb-section-head, .sb-band, .sb-door", whole: ".sb-head" }, scoreboardWindow);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("link", { name: "Runs", exact: true }).first().click();
   await expect(link).toBeVisible();
@@ -1048,7 +1058,7 @@ test("pictures of the live view, in the replay pages and in the app", async ({ p
       "Of the scripted stand-in's run: stand-in-run.html, stand-in-run.png, front/stand-in.png.",
       "Of the app: app-*.png, front/scoreboard.png, front/before-after.png.",
       "",
-      `front/ holds the README's pictures: the app's whole window at ${FRONT_WINDOW.width} by ${FRONT_WINDOW.height}, each with the same outline drawn into it.`,
+      `front/ holds the README's pictures: the app's whole window at ${FRONT_WINDOW.width} by ${FRONT_WINDOW.height}, the Scoreboard's at ${scoreboardWindow.width} by ${scoreboardWindow.height}, from its page's top to the foot of its second guard's band, each with the same outline drawn into it.`,
       `front/loop.webp is one take of the attack path playing in the app at four times its pace, ${1000 / FRAME_MS} frames a second.`,
       "",
       "SHA-256 of each file of front/:",
