@@ -104,7 +104,7 @@ import json
 import re
 import sys
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .. import recording as lab
@@ -159,7 +159,7 @@ def read_record(path: Path) -> list[dict]:
 
 def moment(text: str) -> datetime:
     found = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+    return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
 def _text(content: object) -> str:

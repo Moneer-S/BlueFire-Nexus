@@ -10,7 +10,7 @@ reads both.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 # What auditd reports for a process the kernel has no audit session for.
@@ -26,7 +26,7 @@ _OWN = re.compile(r"msg='(.*)'$")
 def utc(seconds: str, fraction: str) -> str:
     """The time as Sysmon for Linux writes it, so that the two sensors' times compare."""
 
-    moment = datetime.fromtimestamp(int(seconds), timezone.utc)
+    moment = datetime.fromtimestamp(int(seconds), UTC)
     return moment.strftime("%Y-%m-%d %H:%M:%S") + "." + fraction[:3].ljust(3, "0")
 
 

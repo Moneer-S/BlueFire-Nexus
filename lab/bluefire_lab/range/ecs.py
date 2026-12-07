@@ -43,7 +43,7 @@ import ipaddress
 import json
 import re
 import shlex
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 VERSION = "8.17.0"
@@ -188,7 +188,7 @@ class ConversionError(ValueError):
 
 
 def iso(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def manager_time(raw: dict) -> datetime:
@@ -219,7 +219,7 @@ def chosen_time(raw: dict) -> tuple[datetime, str]:
         found = LINE_TIME.match(log)
         if found:
             written = f"{found.group(1).replace('/', '-')} {found.group(2)}"
-            return datetime.strptime(written, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc), "log-second"
+            return datetime.strptime(written, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC), "log-second"
     except ValueError:
         pass
     return manager_time(raw), "manager"
@@ -978,7 +978,7 @@ def nanoseconds(value: int) -> str:
     """A time in nanoseconds since the epoch, to the microsecond, as ECS writes a date."""
 
     seconds, rest = divmod(int(value), 1_000_000_000)
-    return iso(datetime.fromtimestamp(seconds, tz=timezone.utc) + timedelta(microseconds=rest // 1000))
+    return iso(datetime.fromtimestamp(seconds, tz=UTC) + timedelta(microseconds=rest // 1000))
 
 
 # A step whose record holds daemon times with the end before the start. The executor times such a step by the

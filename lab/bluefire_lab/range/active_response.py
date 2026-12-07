@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .spec import ACTIVE_RESPONSE_LOG, SSH_ACCOUNT_RESPONSE, SshResponse
 
@@ -166,7 +166,7 @@ def trigger(
 
 
 def _time(text: str) -> str:
-    parsed = datetime.strptime(text, "%Y/%m/%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    parsed = datetime.strptime(text, "%Y/%m/%d %H:%M:%S").replace(tzinfo=UTC)
     return parsed.isoformat().replace("+00:00", "Z")
 
 

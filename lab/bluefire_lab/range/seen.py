@@ -39,7 +39,7 @@ import json
 import re
 import sys
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .score import ALERTS_FILE, BASELINE, MATCHES_FILE, NETWORK_EVENTS_FILE
@@ -67,11 +67,11 @@ def moment(text: str) -> datetime:
     """A time as the run's files write it, with a zone."""
 
     found = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+    return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
 def stamp(when: datetime) -> str:
-    return when.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+    return when.astimezone(UTC).isoformat(timespec="milliseconds")
 
 
 def window(manifest: dict) -> tuple[datetime, datetime] | None:
