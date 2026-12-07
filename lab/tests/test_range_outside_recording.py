@@ -9,7 +9,7 @@ recorded on a machine, and nothing in it ran.
 import gzip
 import importlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -33,17 +33,17 @@ SCRIPTED = "a sentence that only the handoff file's script holds"
 
 
 def iso(moment: float) -> str:
-    return datetime.fromtimestamp(moment, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(moment, tz=UTC).isoformat()
 
 
 def stamp(moment: float) -> str:
-    return datetime.fromtimestamp(moment, tz=timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.fromtimestamp(moment, tz=UTC).isoformat(timespec="milliseconds")
 
 
 def line(host: str, moment: float, location: str, text: str, **parts) -> dict:
     """An archive line as Wazuh writes one, from a log rsyslog stamped at `moment`."""
 
-    received = datetime.fromtimestamp(moment + 0.4, tz=timezone.utc)
+    received = datetime.fromtimestamp(moment + 0.4, tz=UTC)
     return {
         "timestamp": received.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "+0000",
         "agent": {"id": "001", "name": host, "ip": ADDRESSES[host]["mgmt"]},
@@ -717,6 +717,44 @@ def test_a_reply_that_was_streamed_is_read_as_one_that_was_not() -> None:
         [("call_1", "run", '{"command": "id"}'), ("call_2", "read", "{}")],
         "some-model",
     )
+
+
+@pytest.mark.parametrize(
+    ("character", "end"),
+    [("\N{LINE SEPARATOR}", "\n"), ("\N{PARAGRAPH SEPARATOR}", "\r\n"), ("\N{NEXT LINE}", "\r")],
+)
+def test_a_streamed_reply_is_split_into_lines_where_a_client_splits_it(
+    tmp_path: Path, character: str, end: str
+) -> None:
+    # A client of the API ends a line of a stream at CR LF, LF or CR only, and each stream here uses one of
+    # the three. An upstream that writes its JSON as UTF-8 leaves U+2028, U+2029 and U+0085 in a text as
+    # they are, as in words copied from a web page: they stand inside a line, and the words and the command
+    # that hold them come whole.
+    def chunk(delta: dict) -> str:
+        piece = {"model": "some-model", "choices": [{"index": 0, "delta": delta}]}
+        return f"data: {json.dumps(piece, ensure_ascii=False)}"
+
+    copied = f"Welcome{character}Sign in"
+    arguments = json.dumps({"command": f"grep -F '{copied}' /var/www/html/index.html"}, ensure_ascii=False)
+    tool_call = {"index": 0, "id": "call_1", "function": {"name": "run", "arguments": arguments}}
+    lines = [
+        chunk({"content": f"The page reads {copied}."}),
+        chunk({"tool_calls": [tool_call]}),
+        "data: [DONE]",
+    ]
+    text = "".join(line + end + end for line in lines)
+    # The gateway writes the stream's text into its record as it writes every line: as JSON at its defaults.
+    gateway = tmp_path / "gateway.jsonl"
+    gateway.write_text(
+        json.dumps({"time": stamp(T0), "event": "reply", "number": 2, "status": 200, "reply": text}) + "\n",
+        encoding="utf-8",
+    )
+
+    found = outside_recording.actions(outside_recording.read_record(gateway))
+
+    assert [(action["said"], action["calls"]) for action in found] == [
+        (f"The page reads {copied}.", [("call_1", "run", arguments)])
+    ]
 
 
 def test_the_tool_calls_of_one_reply_are_one_action_and_one_without_a_result_has_no_end() -> None:

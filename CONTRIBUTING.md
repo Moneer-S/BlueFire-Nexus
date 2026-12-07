@@ -7,8 +7,11 @@ for working in this repository are in [AGENTS.md](AGENTS.md).
 
 ## Local setup
 
-Python 3.10 or newer is required. A change to the runner also needs the Rust
-toolchain that `rust-toolchain.toml` pins.
+Python 3.10 or newer is required, and 3.11 or newer for the lab in `lab/` and
+for the app's checks that run it from the checkout: two tests in
+`tests_platform/test_recordings.py` and three spec files in
+`frontend/tests/service`. A change to the runner also needs the Rust toolchain
+that `rust-toolchain.toml` pins.
 
 ~~~bash
 python -m venv .venv

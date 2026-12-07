@@ -1103,12 +1103,14 @@ export const api = {
     return canonicalRunList(await request<unknown>("/runs"));
   },
   /**
-   * The scoreboard shipped with BlueFire, as its file holds it, or null when
-   * none ships. The scoreboard page reads it (`readScoreboard`).
+   * The scoreboard shipped with BlueFire and the judging of its runs from plain
+   * alert files that ships beside it, each as its file holds it, or null when it
+   * does not ship. The scoreboard page reads them (`readScoreboard`,
+   * `readAlertFiles`).
    */
-  async scoreboard(): Promise<unknown> {
+  async scoreboard(): Promise<{ scoreboard: unknown; alertFiles: unknown }> {
     if (DEMO_MODE) {
-      // Only the demo build holds the shipped file: a chunk of its own, loaded when the page is opened.
+      // Only the demo build holds the shipped files: chunks of their own, loaded when the page is opened.
       const { shippedScoreboard } = await import("./demo-scoreboard");
       return shippedScoreboard();
     }
@@ -1116,7 +1118,7 @@ export const api = {
     if (!envelope || envelope.schema_version !== "bluefire.scoreboard-entry.v1" || !("scoreboard" in envelope)) {
       throw new ApiError("The service's answer about the scoreboard could not be read.", "invalid_scoreboard_entry");
     }
-    return envelope.scoreboard;
+    return { scoreboard: envelope.scoreboard, alertFiles: envelope.alert_files ?? null };
   },
   /** The recordings the service keeps: those shipped with BlueFire first, then the imported ones. */
   async recordings(): Promise<RecordingList> {

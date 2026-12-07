@@ -9,7 +9,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -18,7 +18,7 @@ from bluefire_lab.range.spec import PACKET_CAPTURE, WAZUH_AGENT, Defense, RuleSe
 
 
 def iso(moment: float) -> str:
-    return datetime.fromtimestamp(moment, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(moment, tz=UTC).isoformat()
 
 
 def network_event(

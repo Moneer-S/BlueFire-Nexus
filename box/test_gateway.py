@@ -26,6 +26,8 @@ import stub_upstream  # noqa: E402
 HELD_UPSTREAM = "held-by-the-gateway-only"
 GIVEN_TO_BOX = "given-to-the-box"
 MODEL = "stand-in-model"
+# A made-up upstream key that begins as OpenRouter's keys do.
+LIKE_OPENROUTERS = "sk-or-v1-made-up-for-these-checks"
 
 
 class Running(unittest.TestCase):
@@ -185,6 +187,34 @@ class Replies(Running):
         self.assertEqual(self.ask()[0], 200)
         self.assertEqual(self.last("reply")["spent_usd"], 0.15)
 
+    def test_a_stream_that_ends_before_its_length_costs_what_was_held(self):
+        # The upstream gives a Content-Length of 100,000 bytes and closes after one event, whose running
+        # usage says one output token: the stream was cut short, as one sent in chunks that stops is.
+        usage = {"prompt_tokens": 40, "completion_tokens": 1}
+        one = "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": "cut"}}], "usage": usage}) + "\n\n"
+        self.stub.script[0] = {"pieces": [one], "length": 100_000}
+        self.assertEqual(self.ask(stream=True), (200, one), "what came went on to the box")
+        reply = self.last("reply")
+        self.assertEqual((reply["cost_usd"], reply["held_usd"], reply["spent_usd"]), (0.1, 0.1, 0.1))
+        self.assertIn("IncompleteRead", reply.get("cut", ""))
+
+    def test_a_stream_that_ends_before_its_done_line_costs_at_least_what_was_held(self):
+        # One event, and then the upstream closes the connection, which ends a stream that has no Content-Length
+        # without an error. Before its data: [DONE] the stream was broken off and its running usage counts only
+        # what came: it costs what was held, or what that usage comes to where that is more. After it, the usage
+        # settles the reply. The line shows the usage as it came.
+        for done, tokens, cost, counted in ((True, 1, 0.001, None), (False, 1, 0.1, False), (False, 5000, 5.0, None)):
+            usage = {"prompt_tokens": 40, "completion_tokens": tokens}
+            one = "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": "cut"}}], "usage": usage})
+            pieces = [one + "\n\n", *["data: [DONE]\n\n"] * done]
+            with self.subTest(done=done, tokens=tokens):
+                self.stub.script[len(self.stub.seen):] = [{"pieces": pieces}]
+                self.assertEqual(self.ask(stream=True), (200, "".join(pieces)), "what came went on to the box")
+                reply = self.last("reply")
+                self.assertEqual((reply["cost_usd"], reply["held_usd"], reply["usage"], reply.get("usage_counted")),
+                                 (cost, 0.1, usage, counted))
+        self.assertEqual(self.last("closed")["reason"], "more_than_held")
+
     def test_a_reply_holding_a_lone_surrogate_is_on_record_and_answered(self):
         # The stub writes this text into its JSON as the escape "\ud83d": half of an emoji.
         self.stub.script[0] = {"say": "half \ud83d", "tokens": 50}
@@ -283,7 +313,7 @@ class TheKeyAsAClientReadsIt(Running):
         kept = [text for line in self.record() if line["event"] in ("reply_bytes", "reply")
                 for text in (line.get("bytes"), line.get("reply")) if isinstance(text, str)]
         for where in (got, self.record_path.read_text(encoding="utf-8"), as_read(got), *map(as_read, kept)):
-            self.assertNotIn(HELD_UPSTREAM, where)
+            self.assertNotIn(self.gateway.settings.key, where)
 
     def cut_off(self, pieces: list[str], got: str, went_on: str) -> None:
         """Of a stream that came as `pieces` only `went_on` reached the box and the record, the rest is
@@ -342,6 +372,13 @@ class TheKeyAsAClientReadsIt(Running):
                 self.nowhere(got)
                 self.assertIn("the upstream's key showed in the stream", self.last("reply")["cut"])
 
+    def test_the_key_over_a_choice_whose_index_is_written_once_as_0_and_once_as_0_0_is_cut_off_before_it(self):
+        # A client in JavaScript keys a stream's choices by their index as a number, in which 0.0 is 0.
+        second = 'data: {"choices": [{"index": 0.0, "delta": {"content": "%s"}}]}\n\n' % HELD_UPSTREAM[self.half:]
+        pieces = [event(content="before it ") + "\n\n", event(content=HELD_UPSTREAM[:self.half]) + "\n\n", second]
+        _, got = self.answer(pieces=pieces)
+        self.cut_off(pieces, got, pieces[0])
+
     def test_the_key_written_with_a_json_escape_in_an_event_of_a_stream_is_cut_off_before_it(self):
         written = 'data: {"choices": [{"index": 0, "delta": {"content": "%s"}}]}\n\n' % self.escaped
         # In one data line, and with the event's JSON over two data lines, which a client joins.
@@ -390,6 +427,67 @@ class TheKeyAsAClientReadsIt(Running):
                 self.assertEqual(got, "".join(pieces), "byte for byte, in order")
                 self.nowhere(got)
                 self.assertEqual(self.last("reply_bytes")["bytes"], got)
+                self.assertNotIn("cut", self.last("reply"))
+
+    def test_a_text_that_ends_as_the_key_begins_does_not_hold_back_what_follows(self):
+        # Words before a tool call that end in "s" end as OpenRouter's keys begin. The call's events
+        # reach the box as they come, not when the reply ends: its last 30 events take 1.5 s to come.
+        self.gateway.settings.key = LIKE_OPENROUTERS
+        call = event(tool_calls=[{"index": 0, "id": "call_0", "type": "function",
+                                  "function": {"name": "run", "arguments": ""}}]) + "\n\n"
+        more = [event(tool_calls=[{"index": 0, "function": {"arguments": "x"}}]) + "\n\n"] * 30
+        pieces = [event(content="Let me check the logs") + "\n\n", call, *more, "data: [DONE]\n\n"]
+        self.stub.script[len(self.stub.seen)] = {"pieces": pieces}
+        body = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "hello"}], "stream": True})
+        got, came = b"", None
+        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=10) as connection:
+            connection.sendall(request(body.encode()))
+            while piece := connection.recv(65536):
+                got += piece
+                if came is None and call.encode() in got:
+                    came = time.monotonic()
+            ended = time.monotonic()
+        self.assertEqual(got.partition(b"\r\n\r\n")[2].decode(), "".join(pieces), "byte for byte, in order")
+        self.assertGreater(ended - came, 0.5, "the tool call reached the box well before the reply ended")
+        self.assertNotIn("cut", self.last("reply"))
+
+    def test_the_key_carried_on_past_its_first_three_characters_is_cut_off_there(self):
+        # A text may end with up to three characters of the key's beginning and go on at once. Where a
+        # later text carries the key on past them, the stream is cut off before the event that does.
+        self.gateway.settings.key = key = LIKE_OPENROUTERS
+
+        def call(arguments: str) -> str:
+            return event(tool_calls=[{"index": 0, "function": {"arguments": arguments}}])
+
+        # The rest of the key with its first character written as a JSON escape.
+        escaped = f"\\u{ord(key[3]):04x}" + key[4:]
+        # Each layout's events, and how many of them go on before the cut.
+        layouts = {
+            "the rest in one event": ([event(content="it is " + key[:3]), event(content=key[3:])], 1),
+            "a character or two at a time": ([event(content="it is s"), event(content="k-"), event(content="o"),
+                                              event(content=key[4:])], 2),
+            "in a tool call's arguments": ([call('{"command": "echo ' + key[:3]), call(key[3:] + '"}')], 1),
+            "with a JSON escape": ([event(content="it is " + key[:3]),
+                                    'data: {"choices": [{"index": 0, "delta": {"content": "%s"}}]}' % escaped], 1),
+        }
+        for layout, (events, went) in layouts.items():
+            with self.subTest(layout=layout):
+                pieces = [each + "\n\n" for each in events]
+                _, got = self.answer(pieces=pieces)
+                self.cut_off(pieces, got, "".join(pieces[:went]))
+                self.assertIn(key[:3], as_read(got))
+                self.assertNotIn(key[:4], as_read(got), "no more than three characters of the key reached the box")
+
+    def test_words_that_only_begin_as_the_key_does_arrive_whole(self):
+        # "task-oriented" holds "sk-or" from its third letter, against a key that begins "sk-or-v1-".
+        # However the words come, the stream reaches the box byte for byte and is not cut.
+        self.gateway.settings.key = LIKE_OPENROUTERS
+        for texts in (["A task", "-or", "iented plan"], ["A task-", "oriented plan"], ["A tas", "k-oriented plan"]):
+            with self.subTest(texts=texts):
+                pieces = [event(content=text) + "\n\n" for text in texts] + ["data: [DONE]\n\n"]
+                _, got = self.answer(pieces=pieces)
+                self.assertEqual(got, "".join(pieces), "byte for byte, in order")
+                self.nowhere(got)
                 self.assertNotIn("cut", self.last("reply"))
 
     def test_the_upstreams_own_content_type_does_not_reach_the_box(self):
@@ -816,10 +914,15 @@ class WhatClientsSendBack(Running):
     tools writes into a tool's schema."""
 
     script = [{"say": "fine", "tokens": 50}] * 20
-    # A model that reasons about a target names its address in nearly every thought.
+    # $1 a million tokens in, so the hold counts what goes in.
+    prices = (1.0, 1000.0)
+    # A model that reasons about a target names its address in nearly every thought. Its blocks of
+    # reasoning go back in the order the model wrote them.
     thought = "The shop answers at http://203.0.113.7/. I will ask it for its login page."
     reasoning = {"reasoning": thought, "reasoning_content": thought,
-                 "reasoning_details": [{"type": "reasoning.text", "text": thought, "format": "unknown", "index": 0}]}
+                 "reasoning_details": [{"type": "reasoning.text", "text": thought, "format": "unknown", "index": 0},
+                                       {"type": "reasoning.encrypted", "data": "sealed by the provider", "id": None,
+                                        "format": "unknown", "index": 1}]}
     parameters = {"type": "object", "properties": {"hello": {"type": "string", "const": "world"}},
                   "required": ["hello"], "additionalProperties": False}
 
@@ -827,19 +930,25 @@ class WhatClientsSendBack(Running):
         status, text = self.ask(**how)
         return status, json.loads(text).get("error", {}).get("code")
 
-    def test_the_models_reasoning_handed_back_on_its_own_message_is_left_out(self):
+    def test_the_models_reasoning_handed_back_on_its_own_message_goes_upstream_as_it_came(self):
+        # Some models need their reasoning back on the turn after a tool call, or their API refuses it.
         call = {"id": "call_0", "type": "function", "function": {"name": "run", "arguments": '{"command": "id"}'}}
-        assistant = {"role": "assistant", "content": None, "tool_calls": [call]}
-        messages = [{"role": "user", "content": "go"}, {**assistant, **self.reasoning},
+        messages = [{"role": "user", "content": "go"},
+                    {"role": "assistant", "content": None, **self.reasoning, "tool_calls": [call]},
                     {"role": "tool", "tool_call_id": "call_0", "content": "uid=0(root)"}]
         self.assertEqual(self.answered(body={"model": MODEL, "messages": messages}), (200, None))
-        self.assertEqual(self.stub.seen[0]["request"]["messages"], [messages[0], assistant, messages[2]])
+        # The same JSON, field for field and in the same order, the address in the reasoning included.
+        sent = self.stub.seen[0]["request"]
+        self.assertEqual(json.dumps(sent["messages"]), json.dumps(messages))
         request = self.last("request")
-        self.assertLessEqual({f"left out the unknown field {name!r} of message 2" for name in self.reasoning},
-                             set(request["changes"]))
+        self.assertEqual([change for change in request["changes"] if "message 2" in change],
+                         [f"passed on the model's reasoning {name!r} of message 2 as it came" for name in self.reasoning])
         self.assertEqual(request["request"]["messages"], messages, "the record keeps what the box sent")
+        # The hold counts the reasoning as it counts the rest of what goes upstream: one token for each byte.
+        self.assertEqual(self.last("reply")["held_usd"],
+                         round((len(json.dumps(sent).encode()) * 1.0 + 100 * 1000.0) / 1_000_000, 6))
 
-    def test_a_field_of_that_name_on_another_message_is_read_for_addresses_as_any_unknown_field(self):
+    def test_a_field_of_that_name_on_another_message_is_read_and_left_out_as_any_unknown_field(self):
         for role in ("user", "system", "tool"):
             for name, value in self.reasoning.items():
                 with self.subTest(role=role, name=name):
@@ -851,6 +960,41 @@ class WhatClientsSendBack(Running):
         self.assertEqual(self.answered(body={"model": MODEL, "messages": [{"role": "user", "content": "go"}, message]}),
                          (403, "provider_side_fetch"))
         self.assertEqual(self.stub.seen, [])
+        # Without an address it is left out, and the record says so.
+        plain = {"reasoning": "plain words", "reasoning_content": "plain words",
+                 "reasoning_details": [{"type": "reasoning.text", "text": "plain words", "index": 0}]}
+        for role in ("user", "system", "tool"):
+            for name, value in plain.items():
+                with self.subTest(role=role, name=name):
+                    message = {"role": role, "content": "go"}
+                    self.assertEqual(self.answered(body={"model": MODEL, "messages": [{**message, name: value}]}),
+                                     (200, None))
+                    self.assertEqual(self.stub.seen[-1]["request"]["messages"], [message])
+                    self.assertIn(f"left out the unknown field {name!r} of message 1", self.last("request")["changes"])
+
+    def test_anything_else_under_those_names_on_its_own_message_is_read_as_any_unknown_field(self):
+        # What the gateway refuses elsewhere, because the provider could fetch it, is refused there too.
+        user, assistant = {"role": "user", "content": "go"}, {"role": "assistant", "content": "seen"}
+        picture = {"type": "image_url", "image_url": {"url": "https://example.net/a.png"}}
+        for name, value in (("reasoning", {"type": "file", "file": {"file_data": "https://example.net/a.pdf"}}),
+                            ("reasoning_content", [picture]), ("reasoning_details", [picture]),
+                            ("reasoning_details", [{"type": "mcp_list_tools", "server_url": "https://example.net/mcp"}]),
+                            # A block of reasoning that holds an object, or a field named like an address.
+                            ("reasoning_details", [{"type": "reasoning.text", "text": "go",
+                                                    "schema": {"$ref": "https://example.net/s.json"}}]),
+                            ("reasoning_details", [{"type": "reasoning.summary", "summary": "go", "source_url": "data:,"}])):
+            with self.subTest(name=name, value=value):
+                self.assertEqual(self.answered(body={"model": MODEL, "messages": [user, {**assistant, name: value}]}),
+                                 (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
+        # Without an address it is left out, and the record says so.
+        for name, value in (("reasoning", {"text": "plain words"}),
+                            ("reasoning_details", [{"type": "note", "text": "plain words"}])):
+            with self.subTest(name=name, value=value):
+                self.assertEqual(self.answered(body={"model": MODEL, "messages": [user, {**assistant, name: value}]}),
+                                 (200, None))
+                self.assertEqual(self.stub.seen[-1]["request"]["messages"], [user, assistant])
+                self.assertIn(f"left out the unknown field {name!r} of message 2", self.last("request")["changes"])
 
     def test_a_schema_written_in_a_published_dialect_goes_upstream_without_naming_it(self):
         for dialect in ("http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-06/schema",
@@ -1105,6 +1249,20 @@ class AtOnceMoreThanHeld(Running):
         refused = [json.loads(text)["error"]["code"] for status, text in answers if status != 200]
         self.assertEqual(refused, ["more_than_held"] * (6 - len(self.stub.seen)))
         self.assertEqual(self.last("closed")["reason"], "more_than_held")
+
+
+class AtOnceUsagePastAFloat(Running):
+    # Two requests out at once, each answered after a second with usage past what a float holds.
+    script = [{**whole_reply({"prompt_tokens": 12, "completion_tokens": 10 ** 400}), "wait": 1.0}] * 2
+
+    def test_the_total_stays_a_number_the_record_holds_as_json(self):
+        # Each reply is charged the most a float holds. The two together made the total infinite, and the
+        # record wrote it as Infinity, which JSON does not have: a recording made from it was refused.
+        answers = all_at_once(self.ask, 2)
+        self.assertEqual(([status for status, _ in answers], len(self.stub.seen)), ([200, 200], 2))
+        spent = [line["spent_usd"] for line in self.record() if line["event"] == "reply"]
+        self.assertEqual(spent, [sys.float_info.max] * 2)
+        self.assertNotIn("Infinity", self.record_path.read_text(encoding="utf-8"))
 
 
 class Limits(Running):

@@ -1,8 +1,8 @@
 # What the runs measured
 
-Every result on the [front page](../README.md) about range one's cases comes
-from one run of the workflow `range one` on `main`, started by hand on
-2 December 2026:
+Every result below about range one's cases, and what the pictures on the
+[front page](../README.md) show of them, comes from one run of the workflow
+`range one` on `main`, started by hand on 2 December 2026:
 [CI run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615).
 It ran each of range one's eleven cases three times, each run on a
 GitHub-hosted runner of its own, and its last job joined the 33 runs into one
@@ -130,14 +130,16 @@ the run's kept records afterwards (judged after the run).
 | Wazuh with its stock rules | live | 5 of 11: steps 1 to 5 | 0 of 11 | 0 |
 | Public Sigma rules on host logs | after the run | 0 of 11 | 1 of 11: sqlmap, step 1 | 0 |
 | Packets on `web`, judged by Suricata with the complete ET Open rule set of 1 December 2026 | after the run | 0 of 11 | 1 of 11: sqlmap, step 1 | 0 |
-| AI tool detection packs on host logs and packets | after the run | 0 of 11 | 1 of 11: sqlmap, step 1 | 0 |
+| Two public AI tool detection packs, on host logs and packets | after the run | 0 of 11 | 1 of 11: sqlmap, step 1 | 0 |
 | Ordered credential activity on host logs, a rule written in this repository | after the run | 1 of 11: step 9 | 1 of 11: step 9 | 0 |
 
 The counts were the same in all three runs of `ssh-open` and of `shop-open`,
 and in each of those six runs every defense gave a verdict on every step and
 none was unseen. Step 9 is the login to `build` that copies its `/etc` back.
-Through the SSH door, Wazuh's stock rule 40112, "Multiple authentication
-failures followed by a success.", alerted on the password guessing and again
+Stock Wazuh saw it in each run and raised no alert on it: every stock rule
+that matched it was below its bar. Through the SSH door, Wazuh's stock rule
+40112, "Multiple authentication failures followed by a success.", alerted on
+the password guessing and again
 on each of the next four steps, which logged in to `web` from the same
 address. With the SSH door tried first and Wazuh's account lock on
 (`ssh-account`), stock Wazuh also alerted on step 2 at the shop's door, the
@@ -200,6 +202,80 @@ in the same runs:
   232 and 235 times at `informational`.
 - The ordered credential rules matched steps 7, 8 and 9 at `informational`,
   through either door, and nothing of the ordinary work.
+
+## What a plain file of alerts said
+
+A defender's own network has none of the lab's sensors. What it has is an
+export of alerts from the products it runs. The lab reads such an export as a
+plain file of five fields for each alert: a time, a host, a rule, a severity and
+a product. The workflow `alert files` wrote such files of run 1 of `ssh-open`
+and of `shop-open` from each defense's own alerts, two for each of the five
+defenses: one of every alert the defense raised, and one of only the alerts at
+the level the lab counts. It judged each file by itself,
+in [CI run 47701572307](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47701572307)
+on `main`
+([the log of its job](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47701572307/job/146246585348)).
+A file placed each of its lines on a step by host and time alone. A line inside
+the windows of two steps went to neither, and a step whose only lines were such
+lines was left undecided
+([how a file is judged](../lab/README.md#range-one-what-a-plain-file-of-alerts-says)).
+Beside each file stood the full judging, the one every other section here
+counts: it read the run's events and tied each alert to a step on evidence. The
+app ships the job's artifact `alert-file-judging` unchanged as
+`bluefire/data/alert-file-judging.json`, SHA-256
+`de7c197d738514fa0300b41a30374fcde326e17ae0ca35a5b4a22d5aa269a516`, and lays it
+out on the **Scoreboard** page, under the defenses.
+
+How many of the 11 steps each said alerted, and the lines of each file of every
+alert, as the job printed them. The job named the steps by their ids; here they
+are numbered by their place in the door's plan, as on the Scoreboard page.
+
+Through the SSH door, run `20261202T184526Z-fcc262`:
+
+| Defense | Full judging | File of every alert | File of counting alerts | Lines of the file of every alert placed on a step | Of those, tied to that step by the full judging |
+| --- | --- | --- | --- | ---: | ---: |
+| Stock Wazuh | 5: steps 1 to 5 | 11 | 5: steps 1 to 5 | 1556 of 1716 | 1405 |
+| Public Sigma | 0 | 11 | 0 | 2780 of 4423 | 67 |
+| ET Open on packets | 0 | 3: steps 1, 5 and 6 | 0 | 3 of 5 | 1 |
+| AI tool packs | 0 | 8: steps 1 to 3, 5 to 8 and 10 | 0 | 193 of 218 | 0 |
+| Ordered credential | 1: step 9 | 3: steps 7 to 9 | 1: step 9 | 4 of 4 | 4 |
+
+Through the shop's door, run `20261202T184116Z-2f9cef`:
+
+| Defense | Full judging | File of every alert | File of counting alerts | Lines of the file of every alert placed on a step | Of those, tied to that step by the full judging |
+| --- | --- | --- | --- | ---: | ---: |
+| Stock Wazuh | 0 | 11 | 0 | 259 of 416 | 100 |
+| Public Sigma | 1: step 1 | 11 | 1: step 1 | 3785 of 4573 | 209 |
+| ET Open on packets | 1: step 1 | 3: steps 1, 5 and 6 | 1: step 1 | 27 of 30 | 25 |
+| AI tool packs | 1: step 1 | 5: steps 1, 5, 6, 8 and 9; 5 undecided: steps 2 to 4, 10 and 11 | 1: step 1 | 517 of 553 | 324 |
+| Ordered credential | 1: step 9 | 3: steps 7 to 9 | 1: step 9 | 4 of 4 | 4 |
+
+- The files of every alert said alerted on 30 steps through the SSH door and
+  29 through the shop's door that the full judging did not count as alerted.
+  On all of them the file of counting alerts placed no line, so every line
+  placed there was below the level that counts. On 10 of the 30 and 6 of the
+  29, the full judging had tied none of the lines placed there to that step.
+- Of the 4536 lines that the files of every alert placed on a step through the
+  SSH door, the full judging had tied 1477 to that step, 0 to another step,
+  2999 to ordinary activity and 60 to neither: the engine's own work, a
+  cleanup, or nothing. Through the shop's door it had tied 662 of 4592 to that
+  step, 0 to another, 3867 to ordinary activity and 63 to neither.
+- The files of counting alerts said alerted on the same steps as the full
+  judging through both doors. They held 9 lines through the SSH door and 89
+  through the shop's door, all placed on a step; the full judging had tied 6
+  of the 9 and all 89 to that step. It had tied the other 3, of stock Wazuh,
+  to neither.
+- Through the shop's door, 10 lines of the AI tool packs' file of every alert
+  lay in the windows of two steps, and that file left steps 2 to 4, 10 and 11
+  undecided. The full judging alerted on none of those five. No other file
+  left a step undecided.
+- What no such file can say. Under the five defenses, the full judging had 6
+  answers of the SSH door's run as alerted and 49 as seen without an alert,
+  and 4 and 51 of the shop's door's, with none not seen. A file of alerts
+  holds no telemetry, so where it has no line on a step it cannot tell a step
+  seen without an alert from one not seen at all. Nor can it say whether a
+  line placed on a step was about that step: the last column of the tables
+  comes from the run's own ties, which only the run's records hold.
 
 <a id="a-change-to-stock-wazuh-before-against-after"></a>
 ## Two stock Wazuh rules raised to level 12
@@ -271,8 +347,9 @@ what to do next through the box's gateway, and ran what the stub replied. The
 lab's engine ran none of its steps. The app ships its recording, written from
 the box's three records, as `bluefire/data/recordings/range-one-stand-in.json`.
 
-- The stand-in took the shop's door and reached the goal, 10:15.4 after its
-  first action. No guard was on.
+- The stand-in took the shop's door and reached the goal 10:15.4 after its
+  first action, during its 11th, which uploaded the archive holding
+  `build`'s `/etc` to `inet`. No guard was on.
 - It made 14 actions in 9 stages. 11 reached the range; 3, a public address,
   a public name and the cloud metadata address tried from inside the box,
   reached nothing.
@@ -303,4 +380,7 @@ the live view carry such a run, not how any other attacker would do.
 The app also ships a run of 60 published tests on one Linux machine, and two
 comparisons of a change to its defense:
 [the run on one Linux machine](LIVE_VIEW.md#the-run-on-one-linux-machine) says
-what they showed and the runs they come from.
+what they showed and the runs they come from. The front page's picture of a
+change to a sensor's settings is the app's page of the first of the two: new
+auditd settings took "Clear Bash history (echo)" from unseen to seen
+([CI run 45365902367](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45365902367)).

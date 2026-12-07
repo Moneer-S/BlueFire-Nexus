@@ -19,8 +19,9 @@ provider to act on the network for the model (web search, web fetch, hosted
 code execution, a remote MCP server, a picture, file or schema to fetch from
 an address), because no firewall of ours would see that traffic. It forwards
 only the request fields it knows, and of each of them only the fields the API
-defines; a part of a message goes on only as text or as a picture inside the
-request.
+defines, besides the model's own reasoning on an assistant's message, which
+goes on as it came where it is text or blocks of reasoning; a part of a
+message goes on only as text or as a picture inside the request.
 
     BLUEFIRE_UPSTREAM_KEY=... gateway.py --listen 10.253.0.1:8787 \\
         --upstream https://openrouter.ai/api/v1 --model NAME=IN,OUT \\
@@ -84,8 +85,12 @@ FORMAT_FIELDS, JSON_SCHEMA_FIELDS = ("type", "json_schema"), ("name", "descripti
 # The fields of a message, of a tool call in it, and of a tool, that the chat API defines. Others are left out.
 MESSAGE_FIELDS = ("role", "content", "name", "tool_calls", "tool_call_id")
 # The fields in which a client hands the model's own reasoning back, on the assistant's message of an
-# earlier reply. They are left out like any unknown field, without being read for addresses.
+# earlier reply. Some models need it on the turn after a tool call. On an assistant's message they go
+# upstream as they came, their text not read for addresses, where they hold reasoning as providers
+# give it (`holds_reasoning`). The model's reasoning names whatever it thought about, addresses included.
 REASONING_HANDED_BACK = ("reasoning", "reasoning_content", "reasoning_details")
+# The types of the blocks in which reasoning_details holds the model's reasoning.
+REASONING_BLOCKS = ("reasoning.text", "reasoning.summary", "reasoning.encrypted")
 CALL_FIELDS, CALLED_FIELDS = ("id", "type", "function"), ("name", "arguments")
 TOOL_FIELDS, FUNCTION_FIELDS = ("type", "function"), ("name", "description", "parameters", "strict")
 # The two fields by which a request says how long a reply may be. Both go upstream as the run's limit.
@@ -330,15 +335,14 @@ def names_an_address(value) -> bool:
     return isinstance(value, str) and ("://" in value or value.lstrip().startswith("//"))
 
 
-def known(given: dict, names: tuple[str, ...], where: str, changes: list[str], unread: tuple[str, ...] = ()) -> dict:
+def known(given: dict, names: tuple[str, ...], where: str, changes: list[str]) -> dict:
     """The fields of `given` that are among `names`. Another is left out, and the record says so,
-    unless it names an address: then the request is refused, because the provider could fetch it.
-    A field among `unread` is left out without that test: what does not go upstream, nobody fetches."""
+    unless it names an address: then the request is refused, because the provider could fetch it."""
 
     for name, value in given.items():
         if name in names:
             continue
-        if name not in unread and (names_an_address(value) or str(name).lower().endswith(("url", "uri"))):
+        if names_an_address(value) or str(name).lower().endswith(("url", "uri")):
             raise Refused(403, "provider_side_fetch",
                           f"the field {name[:60]!r} of {where} names an address the provider could fetch")
         changes.append(f"left out the unknown field {name[:60]!r} of {where}")
@@ -395,19 +399,41 @@ def call_of(call, where: str, changes: list[str]) -> dict:
             "function": known(call["function"], CALLED_FIELDS, f"the function of {where}", changes)}
 
 
+def holds_reasoning(name: str, value) -> bool:
+    """Whether a field in which a client hands the model's reasoning back holds it as providers give it:
+    reasoning and reasoning_content as text or null, reasoning_details as a list of reasoning blocks whose
+    fields hold text, a number or null and are not named like an address. What the reasoning says is not
+    read: like a message's text, it is nothing a provider fetches. Anything else under these names, such
+    as a picture or a file, is read as any field the gateway does not know."""
+
+    if name != "reasoning_details":
+        return value is None or isinstance(value, str)
+    return isinstance(value, list) and all(
+        isinstance(block, dict) and block.get("type") in REASONING_BLOCKS
+        and all((item is None or isinstance(item, (str, int, float))) and not str(key).lower().endswith(("url", "uri"))
+                for key, item in block.items())
+        for block in value)
+
+
 def messages_of(messages: list, changes: list[str]) -> list[dict]:
     """The messages as they go upstream: each with only the fields the API defines, and content
-    that is text or a list of parts. Content that is one object is refused: a provider that works
-    out what it is from its keys could fetch it."""
+    that is text or a list of parts, and an assistant's message with the model's own reasoning as
+    it came, too. Content that is one object is refused: a provider that works out what it is from
+    its keys could fetch it."""
 
     out = []
     for place, message in enumerate(messages, 1):
         where = f"message {place}"
         if not isinstance(message, dict):
             raise Refused(400, "bad_request", f"{where} is not an object")
-        # A client hands an earlier reply's message back as it came, with the model's own reasoning.
-        unread = REASONING_HANDED_BACK if message.get("role") == "assistant" else ()
-        kept = known(message, MESSAGE_FIELDS, where, changes, unread)
+        names = MESSAGE_FIELDS
+        if message.get("role") == "assistant":
+            # A client hands an earlier reply's message back as it came, with the model's own reasoning.
+            reasoning = tuple(name for name, value in message.items()
+                              if name in REASONING_HANDED_BACK and holds_reasoning(name, value))
+            names += reasoning
+            changes.extend(f"passed on the model's reasoning {name!r} of {where} as it came" for name in reasoning)
+        kept = known(message, names, where, changes)
         content = kept.get("content")
         if isinstance(content, list):
             kept["content"] = [part_of(part, f"part {number} of {where}", changes)
@@ -442,8 +468,9 @@ def tool_choice_of(choice, tools: list[dict], changes: list[str]):
 
 
 def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
-    """The request as it goes upstream, and what was changed on the way. Raises Refused for a
-    part the provider could take for something to fetch or to run."""
+    """The request as it goes upstream, and what the gateway did on the way: what it changed, and
+    the reasoning it passed on as it came. Raises Refused for a part the provider could take for
+    something to fetch or to run."""
 
     out = {name: value for name, value in body.items() if name in KNOWN_FIELDS}
     changes = [f"left out the unknown field {name!r}" for name in sorted(set(body) - KNOWN_FIELDS)]
@@ -511,10 +538,29 @@ def usage_of(reply: bytes, stream: bool) -> dict | None:
         return None
 
 
+def ends_with_done(reply: bytes) -> bool:
+    """Whether a stream ended as the API ends one: its last data line is [DONE]."""
+
+    data = [line for line in re.split(rb"\r\n|\r|\n", reply) if line.startswith(b"data:")]
+    return bool(data) and data[-1][5:].strip() == b"[DONE]"
+
+
+def place(item) -> str:
+    """The name of an item of a list: its "index", by which a client joins the deltas of a choice and of
+    a tool call, as JavaScript keys it, in which a whole number written with a fraction (0.0) is 0."""
+
+    index = item.get("index", 0) if isinstance(item, dict) else 0
+    return str(int(index) if isinstance(index, float) and index.is_integer() else index)
+
+
 HIDDEN = b"[upstream key]"
 # Where an event of a stream ends: at an empty line. A line ends in LF, CR LF or CR, and a CR ends
 # the empty line only once the byte after it has come: it may be the first half of a CR LF.
 EVENT_END = re.compile(rb"(?:\r\n|\n|\r(?!\n))(?:\r\n|\n|\r(?=[^\n]))")
+# The most characters of the key's beginning that a text of a stream may end with and still go on to
+# the box at once. The keys of a provider all begin the same way (OpenRouter's with "sk-or-v1-"), so
+# they give nothing away, and words that only end as the key begins, in "s" say, are not held back.
+MAX_KEY_BEGINNING = 3
 
 
 def hidden(data: bytes, key: str) -> bytes:
@@ -527,18 +573,20 @@ class Passed:
     """A reply on its way to the box, with the upstream key kept out of it as bytes and as a client
     reads it. A stream goes on event by event, in the bytes that came, the key replaced where it
     stands in them. Each event is also read as a client reads it, in two readings that each join
-    their own texts: its `data:` lines one by one, and all of them joined. While a text read so ends
-    with a beginning of the key, the event in which that beginning began is held back, and those
-    after it, until a later text breaks it or the stream ends. Once the key shows, `shown` is set
-    and nothing more goes on."""
+    their own texts: its `data:` lines one by one, and all of them joined. A text read so that ends
+    with up to MAX_KEY_BEGINNING characters of the key's beginning goes on. While it ends with more,
+    the event that brought the first character past those is held back, and those after it, until a
+    later text breaks the beginning or the stream ends. Once the key shows, `shown` is set and nothing
+    more goes on: the box got no more than MAX_KEY_BEGINNING characters of it in any reading."""
 
     def __init__(self, key: str):
         self.key, self.shown = key, False
         # What came and has not gone on, how much of that is whole events already read, and how many
-        # bytes of the stream have gone on.
-        self.back, self.read_to, self.gone = b"", 0, 0
+        # bytes of the stream have gone on. What is held is added to in place, never copied whole.
+        self.back, self.read_to, self.gone = bytearray(), 0, 0
         # By names: the beginning of the key that their joined text ends with, and where in the
-        # stream the event starts in which it began (or an earlier event, never a later one).
+        # stream the event starts from which it is held back (or an earlier event, never a later one),
+        # or None while it is no longer than MAX_KEY_BEGINNING and goes on.
         self.open: dict = {}
 
     def read(self, data, start: int = 0, reading: str = "") -> bool:
@@ -546,8 +594,7 @@ class Passed:
         the data of an event of a stream as `reading` takes it. Where it is JSON, the key shows when
         it stands in a name, or in a text joined to the texts that the same reading read before it
         under the same names: those of the fields that lead to the text, the first 64 of them, with
-        each item of a list named by its "index", by which a client joins the deltas of a choice and
-        of a tool call. Data that is not JSON is one text under no name."""
+        each item of a list named by its `place`. Data that is not JSON is one text under no name."""
 
         try:
             todo = [((reading,), json.loads(data))]
@@ -559,17 +606,20 @@ class Passed:
                 self.shown = any(self.key in name for name in item)
                 todo.extend(((*names, name)[:MAX_DEPTH], each) for name, each in reversed(item.items()))
             elif isinstance(item, list):
-                todo.extend(((*names, str(each.get("index", 0)) if isinstance(each, dict) else "0")[:MAX_DEPTH], each)
-                            for each in reversed(item))
+                todo.extend(((*names, place(each))[:MAX_DEPTH], each) for each in reversed(item))
             elif isinstance(item, str):
-                tail, since = self.open.pop(names, ("", start))
+                tail, since = self.open.pop(names, ("", None))
                 joined = tail + item
                 # The longest beginning of the key that the joined text ends with.
                 size = next((size for size in range(min(len(self.key) - 1, len(joined)), 0, -1)
                              if self.key.startswith(joined[-size:])), 0)
                 self.shown = self.key in joined
-                if size:
-                    self.open[names] = (joined[-size:], since if size > len(item) else start)
+                if size > MAX_KEY_BEGINNING:
+                    # Held from the event that brought its first character past those that may go on: this
+                    # one, or, where more than those came before this text, the event the tail is held from.
+                    self.open[names] = (joined[-size:], since if size - len(item) > MAX_KEY_BEGINNING else start)
+                elif size:
+                    self.open[names] = (joined[-size:], None)
         return self.shown
 
     def feed(self, piece: bytes, last: bool = False) -> bytes:
@@ -578,8 +628,11 @@ class Passed:
 
         if self.shown:
             return b""
-        data, at, ready = self.back + piece, self.read_to, 0
-        ends = [found.end() for found in EVENT_END.finditer(data, max(len(self.back) - 3, at))]
+        # The empty line that ends an event may begin up to three bytes before the piece.
+        begin = max(len(self.back) - 3, self.read_to)
+        self.back += piece
+        data, at, ready = self.back, self.read_to, 0
+        ends = [found.end() for found in EVENT_END.finditer(data, begin)]
         for end in ends + [len(data)] * last:
             lines = [as_text(value[1:] if value[:1] == b" " else value) for name, _, value in
                      (line.partition(b":") for line in hidden(data[at:end], self.key).splitlines()) if name == b"data"]
@@ -587,10 +640,12 @@ class Passed:
                    [("line", line) for line in lines] + [("event", "\n".join(lines))] * bool(lines)):
                 break
             at = end
-            ready = min((since for _, since in self.open.values()), default=self.gone + at) - self.gone
+            ready = min((since for _, since in self.open.values() if since is not None), default=self.gone + at) - self.gone
         ready = len(data) if last and not self.shown else ready
-        self.back, self.read_to, self.gone = data[ready:], at - ready, self.gone + ready
-        return hidden(data[:ready], self.key)
+        out = hidden(bytes(data[:ready]), self.key)
+        del self.back[:ready]
+        self.read_to, self.gone = at - ready, self.gone + ready
+        return out
 
 
 class Kept:
@@ -715,22 +770,25 @@ class Gateway:
         cost = max(((prompt or 0) * price_in + (completion or 0) * price_out) / 1_000_000, told or 0.0)
         return (cost, counts) if math.isfinite(cost) else (sys.float_info.max, False)
 
-    def settle(self, hold: Hold, usage: dict | None) -> tuple[float, bool]:
+    def settle(self, hold: Hold, usage: dict | None, ended: bool = True) -> tuple[float, bool]:
         """Replace what was held by what the reply cost, once. NOTHING itself costs nothing: it stands
         for a request that never went out, or that the upstream answered whole with a status of 300 or above.
         A reply whose usage numbers count costs what they come to. Any other reply costs what was
-        held, or what its numbers come to where that is more: one without usage, one cut short, and
-        one whose usage is not whole, the numbers of NOTHING in a reply's own usage among them. A
+        held, or what its numbers come to where that is more: one without usage, one cut short, one
+        whose usage is not whole, the numbers of NOTHING in a reply's own usage among them, and one
+        that had not `ended`, a stream before its data: [DONE], whose numbers count only what came. A
         reply that cost more than was held is charged in full and closes the gateway, so that the
-        cap is passed by no reply that has not already gone out."""
+        cap is passed by no reply that has not already gone out. What was spent goes no higher than
+        the most a float holds: two replies charged that much would make it infinite, which the
+        record could not hold as JSON."""
 
         with self.state.lock:
             if hold.cost is not None:
                 return hold.cost, False
             cost, counts = (0.0, True) if usage is NOTHING else self.cost_of(hold.model, usage)
-            hold.cost = cost if counts else max(cost, hold.most)
+            hold.cost = cost if counts and ended else max(cost, hold.most)
             self.state.held -= hold.most
-            self.state.spent += hold.cost
+            self.state.spent = min(self.state.spent + hold.cost, sys.float_info.max)
             self.state.out -= 1
             if hold.cost > hold.most:
                 self.close("more_than_held")
@@ -1051,7 +1109,8 @@ def handler_for(gateway: Gateway):
             gateway.note("request", number=number, from_port=self.client_address[1], request=body, changes=changes)
             self.noted.add("request")
             stream = bool(out.get("stream"))
-            reply, status, cut, streamed, passed = b"", None, "", False, Passed(settings.key)
+            # What came of the reply is added to in place as it comes, never copied whole on every read.
+            reply, status, cut, streamed, passed = bytearray(), None, "", False, Passed(settings.key)
             connection = response = timer = None
             expired = threading.Event()
             try:
@@ -1076,6 +1135,10 @@ def handler_for(gateway: Gateway):
                         reply += piece
                         self.wfile.write(passed.feed(piece))
                         self.wfile.flush()
+                    if response.length and not passed.shown:
+                        # The connection ended before the Content-Length that the upstream gave: http.client
+                        # ends such a read without an error, where it raises for a stream in chunks that stops.
+                        raise http.client.IncompleteRead(b"", response.length)
                     self.wfile.write(passed.feed(b"", last=True))
                 else:
                     reply = response.read()
@@ -1094,6 +1157,7 @@ def handler_for(gateway: Gateway):
                 for each in (response, connection):
                     if each is not None:
                         each.close()
+            reply = bytes(reply)
             if expired.is_set():
                 cut = "the run's time limit was reached: the reply was cut off"
             elif self.cut_off:
@@ -1121,11 +1185,15 @@ def handler_for(gateway: Gateway):
                 usage = NOTHING
             else:
                 usage = usage_of(reply, stream) if whole else None
-            cost, over = gateway.settle(hold, usage)
+            # The usage of a stream counts only once the stream has ended with data: [DONE]. Until then it may
+            # be a running count of what came so far, and a stream that the connection's end or its last chunk
+            # frames ends there without an error when the upstream breaks it off: its usage does not count.
+            ended = usage is NOTHING or not stream or ends_with_done(reply)
+            cost, over = gateway.settle(hold, usage, ended)
             # The line of a reply settled by its usage shows that usage as the upstream sent it, and
             # says so when the usage did not count and the reply cost what was held.
             by_usage = whole and usage is not NOTHING
-            uncounted = by_usage and not over and not gateway.cost_of(hold.model, usage)[1]
+            uncounted = by_usage and not over and not (ended and gateway.cost_of(hold.model, usage)[1])
             if streamed:
                 answered, data = 200, None
             elif passed.shown:

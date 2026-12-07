@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TypeAlias
 
@@ -404,7 +404,7 @@ def _timestamp(value: object, where: str) -> str:
         raise SuricataError(f"{where} has an invalid timestamp {value!r}") from error
     if parsed.tzinfo is None:
         raise SuricataError(f"{where} has a timestamp without a UTC offset")
-    return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return parsed.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def _integer(value: object, description: str) -> int:

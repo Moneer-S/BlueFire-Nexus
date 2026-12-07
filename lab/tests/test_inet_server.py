@@ -3,6 +3,7 @@
 import hashlib
 import http.client
 import shutil
+import socket
 import ssl
 import subprocess
 from pathlib import Path
@@ -73,6 +74,28 @@ def test_an_upload_is_stored_with_its_sha256_in_the_index(server) -> None:
     assert (folder / "uploads" / "index.tsv").read_text() == (
         f"1 127.0.0.1 {hashlib.sha256(body).hexdigest()} {len(body)}\n"
     )
+
+
+def test_an_upload_it_would_not_keep_whole_is_refused_and_nothing_of_it_is_stored(server) -> None:
+    folder, (plain, _) = server
+
+    # Sent in chunks, as urllib sends an open file, the request gives no length. It is written in one go:
+    # the server answers before it reads the body, and a later write could find the connection closed.
+    chunked = socket.create_connection(("127.0.0.1", plain))
+    chunked.sendall(
+        b"POST /upload HTTP/1.1\r\nHost: inet\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"14\r\nsome bytes to store\n\r\n0\r\n\r\n"
+    )
+    refused = http.client.HTTPResponse(chunked)
+    refused.begin()
+    longer = http.client.HTTPConnection("127.0.0.1", plain)
+    longer.putrequest("POST", "/upload")
+    longer.putheader("Content-Length", str(inet_server.LARGEST_UPLOAD + 1))
+    longer.endheaders()
+
+    assert refused.status == 411
+    assert longer.getresponse().status == 413
+    assert list((folder / "uploads").iterdir()) == []
 
 
 def test_every_request_gets_one_line_in_the_access_log(server) -> None:

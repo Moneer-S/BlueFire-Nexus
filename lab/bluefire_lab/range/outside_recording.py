@@ -104,7 +104,7 @@ import json
 import re
 import sys
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .. import recording as lab
@@ -159,7 +159,7 @@ def read_record(path: Path) -> list[dict]:
 
 def moment(text: str) -> datetime:
     found = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+    return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
 def _text(content: object) -> str:
@@ -197,7 +197,9 @@ def asked(reply: object) -> tuple[str, list[tuple[str, str, str]], str | None]:
         model = reply.get("model")
         return _text(message.get("content")), calls, model if isinstance(model, str) else None
     said, calls_by_place, model = [], {}, None
-    for line in reply.splitlines() if isinstance(reply, str) else []:
+    # A client of the API ends a line of a stream at CR LF, LF or CR only. A text in a line's JSON may hold
+    # U+2028, U+2029 or U+0085 as they are, and they end no line.
+    for line in re.split(r"\r\n|\r|\n", reply) if isinstance(reply, str) else []:
         if not line.startswith("data:"):
             continue
         try:

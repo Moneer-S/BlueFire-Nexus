@@ -377,6 +377,7 @@
         "bluefire/catalog/behaviors.yaml",
         "bluefire/data/__init__.py",
         "bluefire/data/ai_adaptive_safe_chain.yaml",
+        "bluefire/data/alert-file-judging.json",
         "bluefire/data/architecture_policy.json",
         "bluefire/data/atomic_gzip_collection.yaml",
         "bluefire/data/bluefire.example.yaml",
