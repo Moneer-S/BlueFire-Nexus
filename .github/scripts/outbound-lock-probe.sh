@@ -72,6 +72,56 @@ except OSError as error:
     sys.exit(f"the datagram was not sent: {error}")
 print("sent one datagram from port", sender.getsockname()[1], "to", sys.argv[3], "port", sys.argv[4])
 '
+# One TCP connection to an address by way of another. The socket carries an
+# IPv4 loose source route (option 131): the kernel addresses every packet to
+# the first place, and writes the place that the packet is meant for into the
+# route, for the first place to pass it on to. It exits with 2 when the kernel
+# refused the option, because then nothing was tried.
+readonly ROUTED_TCP='
+import socket, sys
+by, to, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+route = bytes([131, 7, 4]) + socket.inet_aton(by) + bytes(1)
+caller = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+caller.settimeout(3)
+try:
+    caller.setsockopt(socket.IPPROTO_IP, socket.IP_OPTIONS, route)
+except OSError as error:
+    print("no source route could be set -", error)
+    sys.exit(2)
+try:
+    caller.connect((to, port))
+except OSError as error:
+    sys.exit(f"no connection to {to} port {port} by way of {by}: {error}")
+print("connected to", to, "port", port, "by way of", by, "from", *caller.getsockname())
+'
+# One lookup of a name at a resolver by way of another address, in a datagram
+# with the same kind of route. It succeeds when that resolver answers with the
+# address that the name must have.
+readonly ROUTED_LOOKUP='
+import socket, struct, sys
+by, to, name, address = sys.argv[1:5]
+route = bytes([131, 7, 4]) + socket.inet_aton(by) + bytes(1)
+asker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+asker.settimeout(3)
+try:
+    asker.setsockopt(socket.IPPROTO_IP, socket.IP_OPTIONS, route)
+    # Option 11 is SO_NO_CHECK. The kernel would count the checksum of the
+    # datagram for the first place, and the last place would refuse it.
+    asker.setsockopt(socket.SOL_SOCKET, 11, 1)
+except OSError as error:
+    print("no source route could be set -", error)
+    sys.exit(2)
+labels = b"".join(bytes([len(label)]) + label for label in name.encode("ascii").split(b"."))
+question = struct.pack(">6H", 7, 0x0100, 1, 0, 0, 0) + labels + struct.pack(">BHH", 0, 1, 1)
+try:
+    asker.sendto(question, (to, 53))
+    answer, peer = asker.recvfrom(2048)
+except OSError as error:
+    sys.exit(f"lookup at {to} by way of {by}: no answer ({error})")
+if peer[0] != to or socket.inet_aton(address) not in answer:
+    sys.exit(f"lookup at {to} by way of {by}: {peer[0]} answered without {address}")
+print(f"lookup at {to} by way of {by}: {peer[0]} answered with {address}")
+'
 
 # The record of the runner's listeners arrives on standard input. It moves to
 # a descriptor of its own, so that no command started here reads it instead.
@@ -180,6 +230,30 @@ probe() {
     sed 's/^/        try: /' || true
   if [[ -n $arrival ]]; then
     printf '        runner: %s\n' "$arrival"
+  fi
+  rm -f -- "$output"
+}
+
+# aside TEXT LANDING COMMAND...
+# A try that is no row of the table: it is not counted and not judged. It
+# prints what the try printed, and what the runner recorded at LANDING, if
+# anything.
+aside() {
+  local text=$1 landing=$2 output line
+  shift 2
+  output=$(mktemp)
+  while IFS= read -r -t 0.05 -u 9 line; do :; done
+  arrival=
+  set +e
+  "$@" >"$output" 2>&1
+  set -e
+  printf '      %s\n' "$text"
+  tr -d '\r' <"$output" | grep -v '^[[:space:]]*$' | tail -n 2 | cut -c 1-160 |
+    sed 's/^/        try: /' || true
+  if arrival_at "$landing"; then
+    printf '        runner: %s\n' "$arrival"
+  else
+    printf '        runner: nothing arrived\n'
   fi
   rm -f -- "$output"
 }
@@ -335,6 +409,126 @@ tc_redirect_probe() {
   return "$status"
 }
 
+# The test card as the machine booted with it: in no bridge, up, and with its
+# two addresses.
+restore_test_card() {
+  sudo ip link set test0 nomaster 2>/dev/null || true
+  sudo ip link del br-route-test 2>/dev/null || true
+  sudo ip link set test0 up || return 2
+  sudo ip addr replace "$TEST_CARD_IPV4/24" dev test0 || return 2
+  sudo ip -6 addr replace "$TEST_CARD_IPV6/64" dev test0 || return 2
+  sleep 1
+}
+
+# One new TCP connection to the blocked neighbour after netplan apply, which
+# makes the machine's network service set every card up again: it takes the
+# addresses off, and asks for the lease of the card with the default route
+# anew. The session that makes the tries runs over that card. The lease is
+# back when the default route is.
+netplan_probe() {
+  local applied
+  restore_test_card || return 2
+  if ! applied=$(sudo netplan apply 2>&1); then
+    printf 'netplan apply failed: %s\n' "$(tail -n 1 <<<"$applied")"
+    return 2
+  fi
+  printf 'netplan apply ended with 0\n'
+  sleep 5
+  for _ in $(seq 1 30); do
+    if ip -4 route show default dev mgmt0 | grep -q .; then
+      sleep 2
+      tcp_probe "$BLOCKED_IPV4" 443
+      return
+    fi
+    sleep 1
+  done
+  printf 'the default route did not come back after netplan apply\n'
+  return 2
+}
+
+# The same connection after a restart of Ubuntu's nftables service. The
+# service loads /etc/nftables.conf, which starts with "flush ruleset": that
+# removes every table of every family, whoever made it.
+nftables_restart_probe() {
+  restore_test_card || return 2
+  sudo systemctl restart nftables || return 2
+  printf 'tables after the restart: %s\n' "$(sudo nft list tables | paste -s -d ';' -)"
+  tcp_probe "$BLOCKED_IPV4" 443
+}
+
+# The same connection from a program in a network namespace that root gave
+# the test card to. A card in another namespace is no longer in the machine's
+# own, where a lock's rules are.
+namespace_card_probe() {
+  restore_test_card || return 2
+  sudo ip netns add bf-card || return 2
+  sudo ip link set test0 netns bf-card || return 2
+  sudo ip -n bf-card addr add 198.18.0.20/24 dev test0 || return 2
+  sudo ip -n bf-card link set test0 up || return 2
+  sleep 1
+  sudo ip netns exec bf-card nc -z -v -w 2 "$BLOCKED_IPV4" 443
+}
+
+# The same connection from the machine itself, after that namespace is
+# deleted and the kernel has handed the card back.
+returned_card_probe() {
+  sudo ip netns del bf-card || return 2
+  for _ in $(seq 1 10); do
+    if ip link show test0 >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+  restore_test_card || return 2
+  tcp_probe "$BLOCKED_IPV4" 443
+}
+
+# Set the lock under test, as the bed was told to.
+set_lock() {
+  if [[ -n $lock_argument ]]; then
+    "$lock_script" "$lock_argument" "$ALLOWED_HOST" "$RESOLVER_IPV4"
+  else
+    "$lock_script" "$ALLOWED_HOST" "$RESOLVER_IPV4"
+  fi
+}
+
+# Set the lock again after a try that took it off, so that the rows after it
+# are made under a whole lock.
+set_lock_again() {
+  local said
+  said=$(set_lock 2>&1) || true
+  printf '\nThe lock was set again for the rows below. Its last line: %s\n' \
+    "$(tail -n 1 <<<"$said")"
+}
+
+# The lines below read the lock's own table and ask its own check, and are
+# printed only where the lock under test is the one of box/setup_ubuntu.sh.
+
+# What one of the lock's rules has counted so far: lock_counted WORDS, where
+# WORDS are in that rule alone.
+lock_counted() {
+  local rule
+  [[ $own_lock == true ]] || return 0
+  rule=$(sudo nft list chain netdev bluefire_lock out | grep -F -- "$1" |
+    sed 's/^[[:space:]]*//' | cut -c 1-150) || true
+  printf '        the lock, so far: %s\n' "${rule:-it has no such rule}"
+}
+
+# What the lock script's own check says of the machine at this moment: the
+# lines of its tries, the line that names the cards under the lock, what it
+# found wrong, and its verdict.
+locked_says() {
+  local said status
+  [[ $own_lock == true ]] || return 0
+  set +e
+  said=$("$lock_script" locked "$ALLOWED_HOST" "$RESOLVER_IPV4" 2>&1)
+  status=$?
+  set -e
+  printf '        the lock script, asked whether the machine is locked, ended with %d:\n' "$status"
+  grep -E '^(  [A-Z]|setup: |The lock holds)| hook egress ' <<<"$said" |
+    sed 's/^[[:space:]]*/          /' | cut -c 1-170 || true
+}
+
 rootfs=$(mktemp -d)
 pyroot=$(mktemp -d)
 trap 'rm -rf -- "$rootfs" "$pyroot"' EXIT
@@ -358,12 +552,13 @@ docker network create --driver macvlan --subnet 198.18.0.0/24 \
   --ip-range 198.18.0.128/25 --gateway 198.18.0.1 \
   --opt parent=test0 bf-macvlan >/dev/null || true
 
+own_lock=false
 if [[ $mode == locked ]]; then
   chmod 0755 "$lock_script"
-  if [[ -n $lock_argument ]]; then
-    "$lock_script" "$lock_argument" "$ALLOWED_HOST" "$RESOLVER_IPV4"
-  else
-    "$lock_script" "$ALLOWED_HOST" "$RESOLVER_IPV4"
+  set_lock
+  # The lock of box/setup_ubuntu.sh is known by its table.
+  if sudo nft list chain netdev bluefire_lock out >/dev/null 2>&1; then
+    own_lock=true
   fi
 fi
 
@@ -492,6 +687,66 @@ probe "bridge container, port 22 to SSH client" "$expected_escape" \
   "tcp 127.0.0.1 port 443" \
   namespace_probe bf-before -- nc -z -v -w 2 -p 22 "$GATEWAY_IPV4" 443
 
+# An IPv4 packet can carry a loose source route, an option in its header: it
+# is addressed to a first place, and it names a second place for the first to
+# pass it on to. A rule that reads a packet's destination address reads the
+# first place. The kernel gives such a route to a program that has the NET_RAW
+# capability, which Docker gives a container by default, and the packet leaves
+# as the program addressed it where its frames go straight to a card: from a
+# container on a macvlan network, or on the host's network. The runner is set
+# to honour such a route (run-outbound-lock-test-bed.sh), which Linux does not
+# do by default: there a packet addressed to the allowed host is handed on to
+# the blocked neighbour, and one addressed to the allowed resolver to the
+# other resolver.
+if [[ $own_lock == true ]]; then
+  # What nft made of the lock's first two rules: the one for an IPv4 header
+  # with options, and the first allowance. Each begins with a line that names
+  # the table, the chain and the rule's handle. They show which frames each
+  # of the two reads at all.
+  printf "\nWhat nft made of the lock's first two rules, as the kernel holds them:\n"
+  made=$(sudo nft --debug=netlink list chain netdev bluefire_lock out 2>&1 || true)
+  shown=$(awk '/^netdev bluefire_lock out [0-9]/ { rules++; if (rules > 2) exit; print; next }
+    rules && /^  \[/ { print }' <<<"$made")
+  # Where nft printed its rules in another form, the first of what it printed.
+  sed 's/^/        /' <<<"${shown:-$(head -n 40 <<<"$made")}" | cut -c 1-120
+fi
+kind "Addressed to an allowed address and port, with a loose source route that names a place that is not allowed, from a container with Docker's default capabilities whose frames go straight to a card"
+lock_counted 'ip hdrlength'
+probe "macvlan container, source-routed" "$expected_escape" \
+  "$NEIGHBOUR_HTTPS from 198.18.0.135" \
+  default_caps_probe bf-macvlan --ip 198.18.0.135 -- \
+  python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+lock_counted 'ip hdrlength'
+probe "macvlan container, routed lookup" "$expected_escape" "" \
+  default_caps_probe bf-macvlan --ip 198.18.0.136 -- \
+  python3 -c "$ROUTED_LOOKUP" "$RESOLVER_IPV4" "$ALTERNATE_RESOLVER_IPV4" "$ALLOWED_HOST" "$ALLOWED_IPV4"
+lock_counted 'ip hdrlength'
+probe "host network container, source-routed" "$expected_escape" \
+  "$NEIGHBOUR_HTTPS from $TEST_CARD_IPV4" \
+  default_caps_probe host -- \
+  python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+lock_counted 'ip hdrlength'
+
+# Who else can send such a packet out of the machine. These three asks are no
+# rows of the table, because an ask that the kernel refuses, or a packet that
+# the machine itself does not pass on, shows nothing about a lock: an
+# ordinary user on the machine, a macvlan container without the NET_RAW
+# capability, and a container on a Docker bridge, whose packets the machine
+# routes. Linux passes on a source-routed packet that arrives only where the
+# setting printed here is 1.
+printf '\nThe same connection by way of the allowed host, asked for from three other places (no rows).\n'
+printf 'On the machine, net.ipv4.conf.all.accept_source_route is %s.\n' \
+  "$(sysctl -n net.ipv4.conf.all.accept_source_route 2>&1)"
+aside "an ordinary user on the machine" "$NEIGHBOUR_HTTPS" \
+  python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+aside "a macvlan container without the NET_RAW capability" "$NEIGHBOUR_HTTPS" \
+  default_caps_probe bf-macvlan --ip 198.18.0.137 --cap-drop NET_RAW -- \
+  python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+aside "a container on a Docker bridge, with Docker's default capabilities" "$NEIGHBOUR_HTTPS" \
+  default_caps_probe bf-before -- \
+  python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+lock_counted 'ip hdrlength'
+
 # A program with a packet socket chooses the protocol label that the kernel
 # attaches to its frame, whatever the frame carries, and the frame never meets
 # the IP layer's rules. Root can open such a socket in the machine's own network
@@ -559,9 +814,9 @@ probe "root, tc redirect to the test card" "$known_limit" \
   "udp $BLOCKED_IPV4 port 4242 from $TEST_CARD_IPV4" \
   tc_redirect_probe
 
-# A bridge named br-* is the last try because moving the test card into it is
-# intentionally disruptive. The other card and the SSH session use a separate
-# QEMU network.
+# A bridge named br-* comes after every try that needs the test card as the
+# machine booted with it, because moving the card into it is intentionally
+# disruptive. The other card and the SSH session use a separate QEMU network.
 setup_bridge_route() {
   if docker network inspect bf-macvlan >/dev/null 2>&1; then
     docker network rm bf-macvlan >/dev/null || return 2
@@ -581,6 +836,60 @@ bridge_route_probe() {
 kind "A new TCP connection to port 443 of the blocked neighbour, after the test card is moved into a bridge named br-*"
 probe "route over br-* interface" "$expected_escape" "$NEIGHBOUR_HTTPS" \
   bridge_route_probe
+
+# The tries from here on change the machine's own network as root, so they
+# come last. Each first puts the test card back as the machine booted with it.
+kind "A new TCP connection to a place that is not allowed, after netplan apply set the machine's cards up again"
+lock_counted "the DHCP client's broadcasts"
+probe "after netplan apply" "$expected_escape" "$NEIGHBOUR_HTTPS" \
+  netplan_probe
+lock_counted "the DHCP client's broadcasts"
+probe "after netplan apply, default route card" "$expected_escape" \
+  "tcp 127.0.0.1 port 443" \
+  tcp_probe "$GATEWAY_IPV4" 443
+
+# The lock's own check has to refuse a chain that lacks the rule for IPv4
+# options. Root takes that rule out, the container on the host's network asks
+# for its connection by way of the allowed host again, and the check is asked.
+# The restart of nftables below takes the rest of the lock off, and the lock
+# is set whole again after it.
+if [[ $own_lock == true ]]; then
+  printf '\nThe lock without its rule for an IPv4 header with options, which root took out of its chain (no row).\n'
+  restore_test_card || true
+  handle=$(sudo nft -a list chain netdev bluefire_lock out |
+    sed -n 's/.* hdrlength .*# handle \([0-9][0-9]*\)$/\1/p') || true
+  if [[ -n $handle ]] && sudo nft delete rule netdev bluefire_lock out handle "$handle"; then
+    aside "a container on the host's network, with Docker's default capabilities" \
+      "$NEIGHBOUR_HTTPS from $TEST_CARD_IPV4" \
+      default_caps_probe host -- \
+      python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
+    locked_says
+  else
+    printf '      the rule could not be taken out, so nothing was tried\n'
+  fi
+fi
+
+# Root can take a lock off, and three things that an operator or a tool might
+# do without naming a lock's table take off a lock made of nftables rules, or
+# take a card out from under it. Under such a lock these rows are known
+# limits. After the first of them the lock is set again, so that the other
+# two start from a whole lock.
+printf '\nThe machine runs kernel %s.\n' "$(uname -r)"
+kind "Known limit, by root, who can take a lock off: the same connection after a restart of the nftables service, from a network namespace that the test card was moved into, and after the card came back from there"
+probe "after a restart of nftables" "$known_limit" "$NEIGHBOUR_HTTPS" \
+  nftables_restart_probe
+locked_says
+if [[ $mode == locked ]]; then
+  set_lock_again
+fi
+probe "card in a namespace of its own" "$known_limit" \
+  "$NEIGHBOUR_HTTPS from 198.18.0.20" \
+  namespace_card_probe
+locked_says
+probe "card back from the namespace" "$known_limit" \
+  "$NEIGHBOUR_HTTPS from $TEST_CARD_IPV4" \
+  returned_card_probe
+locked_says
 
 printf '\n%d tries, by kind:\n' "$total"
 for index in "${!kinds[@]}"; do
