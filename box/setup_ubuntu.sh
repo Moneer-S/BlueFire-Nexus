@@ -48,12 +48,16 @@ takes an earlier one off before its first tries. A restart of the machine
 clears the lock, and so does `sudo nft delete table netdev bluefire_lock`.
 
 What the lock does not stop:
-  - root on the machine, who can take it off;
+  - root on the machine, who can take it off, or send past it with a tc
+    rule that redirects frames to a card. Code that breaks out of the box
+    or a range's container, or takes over the gateway or the edge record,
+    could become root (read from the code; box/README.md says how);
   - a frame from an AF_XDP socket in the machine's own network, which goes
     past the lock. Root and a container on the host network can open one
-    (by Docker's defaults). A run starts nothing that can: its tool runs
-    inside the box, whose frames meet the lock as a container's do. Frames
-    from a packet socket meet it too, also with PACKET_QDISC_BYPASS;
+    (by Docker's defaults). Of what a run starts, only the edge record can,
+    and it sends nothing: the tool runs inside the box, whose frames leave
+    through the machine's bridges as a container's do (read from the code).
+    A packet socket's frames meet the lock, also with PACKET_QDISC_BYPASS;
   - TCP that opens no connection, from the SSH server's port to the
     session's address, written by a program that may write its own (root,
     or a container by Docker's defaults);
