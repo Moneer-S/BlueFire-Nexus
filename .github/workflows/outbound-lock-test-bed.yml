@@ -8,7 +8,7 @@ name: outbound lock test bed
 # first sets a lock: on a pull request the lock of its own box/setup_ubuntu.sh,
 # and in a run started by hand the lock script and argument given to it. There
 # the allowed host and the allowed resolver must answer and every other try
-# must not, except one that the probe marks as a known limit.
+# must not, except those that the probe marks as known limits.
 
 on:
   pull_request:
