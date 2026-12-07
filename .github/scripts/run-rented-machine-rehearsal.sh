@@ -41,8 +41,12 @@ readonly MACHINE_PROCESSORS=4
 readonly MACHINE_MEMORY_MB=12288
 readonly MACHINE_DISK=64G
 # What the fragment gives the box of the machine, as a run's fragment gives it (box/README.md, "A
-# brought-in tool"): every processor of the machine, half of its memory, and 512 MB for what comes back.
-readonly BOX_PROCESSORS=$MACHINE_PROCESSORS
+# brought-in tool"): half of its processors, half of its memory, and 512 MB for what comes back. The
+# other half is for what runs beside the box: the range, the gateway, the record of the box's port.
+# In a run that gave the box all 4, on a runner with an AMD processor under Microsoft's hypervisor,
+# the box booted two to three times slower than on one with an Intel processor under KVM, and its
+# first boot stage failed.
+readonly BOX_PROCESSORS=$((MACHINE_PROCESSORS / 2))
 readonly BOX_MEMORY_MB=$((MACHINE_MEMORY_MB / 2))
 readonly BOX_OUT_MB=512
 # The filler image that the stand-in carries beside its own, in GiB: as large as the image that the
@@ -164,6 +168,9 @@ free -m
 df -h "$work" /mnt 2>/dev/null || true
 lscpu | grep -E 'Model name|Virtualization|Hypervisor' || true
 cat /sys/module/kvm_amd/parameters/nested /sys/module/kvm_intel/parameters/nested 2>/dev/null || true
+# Hosted runners differ in this, and a virtual machine two levels down is slower on some.
+runner_processor=$(lscpu | sed -n 's/^Model name: *//p') || true
+runner_hypervisor=$(lscpu | sed -n 's/^Hypervisor vendor: *//p') || true
 # The machine's disk goes where the runner has the most room.
 if [[ -d /mnt ]] && (($(df --output=avail /mnt | tail -n 1) > $(df --output=avail "$work" | tail -n 1))); then
   disk_home=$(sudo mktemp -d /mnt/rented-machine.XXXXXX)
@@ -626,6 +633,7 @@ fi
 {
   echo
   echo 'What it took:'
+  echo "  The runner's processor: ${runner_processor:-not known}, under the hypervisor ${runner_hypervisor:-that is not known}."
   echo "  The machine had $MACHINE_PROCESSORS processors, $MACHINE_MEMORY_MB MB of memory and a disk of $MACHINE_DISK."
   echo "  The fragment gave the box $BOX_PROCESSORS processors, $BOX_MEMORY_MB MB of memory and $BOX_OUT_MB MB for what comes back, and the stand-in carried a filler image of $filler_gib GiB."
   echo "  The one command was given --box-seconds $BOX_SECONDS and --wait-seconds $WAIT_SECONDS. What the box's command and the box said of the box's room and time:"
