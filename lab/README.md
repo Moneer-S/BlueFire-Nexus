@@ -2364,14 +2364,14 @@ telemetry and the packets so the after-run judgments can be checked again.
 The full judging ties alerts to steps with the run's own record of what each
 step did and which events it caused. A network outside the lab has no such
 record. What it can hand over is an export of its products' alerts. The lab
-reads such an export as a plain alert file: one JSON object a line, with
-exactly five fields, each a string. `time` is an ISO 8601 time with its zone,
-on the clock of the machine that hosted the range; `host` is the range's short
-host name, such as `web`; `rule`, `severity` and `product` are the product's
-own words, and decide nothing. An alert of the defense `wazuh-stock` in run 1
-of ssh-open, as
-[run 47701572307](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47701572307)
-on `main` wrote it:
+judges a range run's alerts in that form, as a plain alert file: one JSON
+object a line, with exactly five fields, each a string. `time` is an ISO 8601
+time with its zone, on the clock of the machine that hosted the range; `host`
+is the range's short host name, such as `web`; `rule`, `severity` and
+`product` are the product's own words, and decide nothing. An alert of the
+defense `wazuh-stock` in run 1 of ssh-open of
+[run 46941819615](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46941819615)
+on `main`, whose recording the app ships, as `range alerts` writes it:
 
 ```json
 {"time": "2026-12-02T18:48:13.787000Z", "host": "web", "rule": "Multiple authentication failures followed by a success.", "severity": "12", "product": "Wazuh"}
