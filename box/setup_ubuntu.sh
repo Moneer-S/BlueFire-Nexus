@@ -25,7 +25,7 @@ it is the last of three steps there: install, then
 fetch, then lock. HOST is the host that the gateway forwards to, over https
 on port 443, the one port the lock opens there. RESOLVER is the IPv4
 address of a resolver that knows its name. From then on the machine's
-network cards let out these frames and drop every other one:
+network cards let out only these frames, and none with IPv4 options:
   - TCP to port 443 of HOST, at the IPv4 addresses that RESOLVER gave for
     its name, to which the name is pinned in /etc/hosts;
   - lookups at RESOLVER, over UDP and TCP to its port 53;
@@ -48,12 +48,12 @@ takes an earlier one off before its first tries. A restart of the machine
 clears the lock, and so does `sudo nft delete table netdev bluefire_lock`.
 
 What the lock does not stop:
-  - root on the machine, who can take it off, or send past it with a tc
-    rule or an XDP program that redirects frames to a card (the XDP
-    program read from the kernel's source, not shown). Code that breaks
-    out of the box or a range's container, or takes over the gateway or
-    the edge record, could become root (read from the code, not shown;
-    box/README.md says how);
+  - root on the machine, who can take it off, as a restart of the nftables
+    service does, or send past it with a tc rule or an XDP program that
+    redirects frames to a card (the XDP program read from the kernel's
+    source, not shown). Code that breaks out of the box or a range's
+    container, or takes over the gateway or the edge record, could become
+    root (read from the code, not shown; box/README.md says how);
   - a frame from an AF_XDP socket in the machine's own network, which goes
     past the lock. Root and a container on the host network can open one
     (by Docker's defaults). Of what a run starts, only the edge record can,
@@ -71,7 +71,7 @@ What the lock does not stop:
     SYN-ACK, which the lock lets out;
   - data in lookups at RESOLVER, and whatever else is sent to its port 53;
   - ARP and DHCP broadcasts to the machine's network segment;
-  - a network card added after the lock.
+  - a network card added after the lock, or back from another namespace.
 Only SSH from the session's address keeps working: any other way in, and a
 self-hosted Actions runner, is cut. Set the provider's firewall to the same
 two destinations as well, after lock, whose tries need the two public
@@ -79,8 +79,8 @@ addresses to answer first.
 
 locked makes the tries that lock ends with, prints the lock's chain, and
 does nothing else. It ends with 0 only if the chain drops by default on
-every network card, HOST and RESOLVER answer and the two public addresses
-do not.
+every network card of the machine's own namespace and drops IPv4 options
+first, HOST and RESOLVER answer and the two public addresses do not.
 EOF
 }
 
@@ -283,10 +283,13 @@ network_cards() {
 
 # The tries under a lock, at the addresses this machine has for the host, and then the lock's
 # chain as the kernel holds it, each rule with the frames it has counted. The table alone shows
-# nothing: its chain can be gone or let frames pass by default, or a card can be missing from
-# it, and behind a provider's firewall that is closed the tries would not tell.
+# nothing: its chain can be gone or let frames pass by default, a card can be missing from it,
+# or the rule for IPv4 options can, and behind a provider's firewall that is closed the tries
+# would not tell. The cards are those of this network namespace: one that root moved into
+# another namespace is not seen here.
 locked_machine() {
-  local host=$1 resolver=$2 failed=0 chain hook names card
+  local host=$1 resolver=$2 failed=0 chain hook first names card
+  local options='^[[:space:]]*ip hdrlength != 5 counter packets [0-9]+ bytes [0-9]+ drop( |$)'
   local -a addresses cards
   mapfile -t addresses < <(getent ahostsv4 "$host" | cut -d' ' -f1 | sort -u)
   ((${#addresses[@]})) || { echo "  The allowed host: this machine has no IPv4 address for $host"; failed=1; }
@@ -295,6 +298,11 @@ locked_machine() {
   printf '%s\n' "$chain"
   hook=$(grep -m 1 ' hook egress ' <<<"$chain") || true
   [[ $hook == *' policy drop;'* ]] || { echo "  The lock's chain does not drop by default"; failed=1; }
+  # The rule for IPv4 options has to be the chain's first, as nft prints it back: after an
+  # allowance it would come too late for a packet that the allowance lets out.
+  first=$(sed -n '/ hook egress /{n;p;q}' <<<"$chain")
+  [[ $first =~ $options ]] ||
+    { echo "  The lock's chain does not first drop an IPv4 header with options"; failed=1; }
   # The chain names its cards as `device "eth0"`, or as `devices = { eth0, eth1 }`.
   names=" $(tr '",{}' '    ' <<<"$hook") "
   mapfile -t cards < <(network_cards)
@@ -348,6 +356,14 @@ lock_machine() {
   # `ether type` depend on the card that a frame came in by, which a frame on its way out does
   # not have: such a rule would never match here.
   #
+  # The first rule drops an IPv4 header that carries options. A source route is such an
+  # option: the packet is addressed to a first place and names another for that place to pass
+  # it on to, and an allowance reads the first place alone. This rule does not read the type
+  # field. That field keeps an allowance from passing a frame that is not what its label
+  # says, and a rule that drops has nothing to keep in. It reads every frame that an
+  # allowance for IPv4 can read: nft puts the same test of the label in front of
+  # `ip hdrlength` as in front of `ip daddr`, so a frame under another label passes neither.
+  #
   # The chain keeps no state, because on this kernel a netdev table cannot read a
   # connection's state (nft's ct expression does not load there). The SSH server's answers
   # are told from a new connection by their flags: a connection's first segment has SYN and
@@ -358,6 +374,7 @@ lock_machine() {
 table netdev $LOCK_TABLE {
   chain out {
     type filter hook egress devices = { $(printf '"%s"\n' "${cards[@]}" | paste -s -d , -) } priority 0; policy drop;
+    ip hdrlength != 5 counter drop comment "an IPv4 header with options"
 $(printf '    @ll,96,16 0x0800 ip daddr %s tcp dport 443 counter accept comment "the allowed host"\n' "${addresses[@]}")
     @ll,96,16 0x0800 ip daddr $resolver udp dport 53 counter accept comment "the resolver"
     @ll,96,16 0x0800 ip daddr $resolver tcp dport 53 counter accept comment "the resolver"

@@ -2198,6 +2198,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Until the step's first event the count has no words. A zero-width space gives it the line it has once they come, in
+   its own font, so the head keeps one height and the map above it keeps its place as a step begins. */
+.lv-log-count:empty::before {
+  content: "\200b";
+}
+
 .lv-log-count em {
   font-style: normal;
   font-weight: 600;

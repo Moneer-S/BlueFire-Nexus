@@ -17,16 +17,26 @@ stand-in. A fragment adds keys and replaces none that the engine wrote: where
 the box stands and what it may reach is the range's to say. This script knows
 one thing about what a fragment asks for: one that names a tool is refused
 before anything is fetched or started, unless the machine is marked as one
-that is thrown away after the run. `box.py run` refuses it too, once the range
-is up.
+that is thrown away after the run
+(BLUEFIRE_THROWAWAY_MACHINE=this-machine-is-destroyed-after-the-run in the
+environment). `box.py run` refuses it too, once the range is up. The
+upstream's key for such a tool comes from BLUEFIRE_UPSTREAM_KEY. Of the
+programs this command starts, only the lab's engine is given it, to hand on
+to `box.py run` and so to the gateway.
 
 Everything is left in DIR: `run/` is the range's run folder, `box/` what the
 box left, `records/` the three records with the list (`timeline.txt`) and
 where they agree (`agreement.txt`), and `summary.md` says it all in short.
 
 It needs the lab's command `bluefire-lab` (see lab/README.md) and what `box.py`
-needs: Linux with KVM, QEMU, Docker with Buildx, nftables and sudo. Nothing in
-it is of one kind of machine only.
+needs: Linux with KVM, QEMU, nftables, ip, sysctl, nsenter and sudo that asks
+for no password, a Python with the tarfile fixes of June 2025 (see
+box/README.md), and Docker Engine 28 or later on a local socket, with Buildx.
+The lab's engine refuses an older Engine, and Buildx builds the range's images
+(`docker buildx bake`) and reads what the registries say of its two pinned
+images (`docker buildx imagetools inspect`). `box/setup_ubuntu.sh install`
+sets up a fresh Ubuntu 24.04 machine for it. Nothing in it is of one kind of
+machine only.
 
 Before the range comes up, everything a run reads from outside is made ready,
 and what DIR or Docker holds already is not fetched or built again: the two
