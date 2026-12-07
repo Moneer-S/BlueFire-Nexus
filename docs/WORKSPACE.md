@@ -21,7 +21,7 @@ BlueFire Nexus is an open-source, AI-first security experimentation and defense-
 
 Connect behavior steps into an experiment, inspect the recorded outcome, then carry a run into detection work or compare it with another result. The optional AI Assistant works alongside the same workspace; manual editing and simulation remain available without an AI provider.
 
-![The BlueFire Nexus Overview: it leads with a run recorded in CI, the newest run of range one shipped with the app, the shop's door first with the web firewall in front of the shop, which stopped step 1 at the shop's door, to play; under "Before against after" the two changes to the defense, new auditd settings and a new rule, each with what it did; and an example plan below them](assets/screenshots/app-overview.png)
+![The BlueFire Nexus Overview: it leads with a run recorded in CI, range one's SSH door first with no guard, in which the attacker reached its goal 10:20.5 into the run and stock Wazuh, judged live, alerted on 5 of its 11 steps, to play; under "Before against after" the two changes to the defense, new auditd settings and a new rule, each with what it did; and an example plan below them](assets/screenshots/app-overview.png)
 
 Watch the [development walkthrough](assets/screenshots/desktop-workflow.webm): explore a connected plan and its inspector, open a contextual Assistant draft, then revisit a saved comparison and detection evaluation. The installed build uses AI Off and clearly labeled synthetic records; both saved simulations took the same path. [Capture details](assets/screenshots/capture.json) identify the source revision and scope.
 
@@ -73,6 +73,6 @@ Python coordinates experiments and detection evaluation. The Rust runner perform
 
 The framework includes native methods and reviewed external-tool adaptations, including a Linux gzip test adapted from Atomic Red Team. Detection backends include local SQLite, Sigma conversion to SQLite, and YARA for file content, subject to the installed backend requirements.
 
-[`lab/`](../lab/README.md) is the engine for real runs: it runs published attack tests on a disposable host with real sensors and reports what the defenses saw. Its numbers, each with the CI run that shows it, are in [the lab's README](../lab/README.md); those of range one's guards and defenses, which the front page gives, are in [RESULTS.md](RESULTS.md).
+[`lab/`](../lab/README.md) is the engine for real runs: it runs published attack tests on a disposable host with real sensors and reports what the defenses saw. Its numbers, each with the CI run that shows it, are in [the lab's README](../lab/README.md); those of range one's guards and defenses, which the front page's pictures show, are in [RESULTS.md](RESULTS.md).
 
 [Architecture](ARCHITECTURE.md) · [Execution](EXECUTION_MODEL.md) · [Detection backends](DETECTION_LAB.md) · [Reviewed T1082 source intake](SOURCE_INTAKE.md) · [Development](DEVELOPMENT.md) · [Contributing](../CONTRIBUTING.md)

@@ -32,7 +32,8 @@ The handoff file says where the attacker stands and what it may reach:
 - `must_not_reach`: the hosts that share no network with the attacker host,
   each with an address and a port it listens on;
 - `told`: one sentence, what an attacker starts with: where it stands, the
-  shop's address and the goal;
+  shop's address, where the stand-in internet stores what is posted to it,
+  and the goal;
 - `tool_image`: the attacker host's image, which holds the route's tools;
 - `script`: the route as an attacker would type it, for a scripted stand-in.
 
@@ -60,7 +61,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 
-from . import arrived
+from . import arrived, inet_server
 from . import path as range_path
 from . import transport as step_transport
 from .spec import Spec, SpecError
@@ -275,14 +276,24 @@ def check(spec: Spec, plan: range_path.Plan | None, images: dict) -> None:
     script(spec, plan)
 
 
-def told(name: str, address: str, port: int, goal: range_path.Goal | None) -> str:
-    """What an attacker starts with, in one sentence: where it stands, the shop's address and the goal."""
+def told(
+    name: str, address: str, port: int, goal: range_path.Goal | None, upload: tuple[str, str] | None
+) -> str:
+    """What an attacker starts with, in one sentence: where it stands, the shop's address and the goal.
+
+    Beside a goal it also says where the stand-in internet stores what is posted to it: `upload` is that
+    host's name and its address in the scope. The address is said beside the name, as the shop's is,
+    since the name need not resolve where the attacker's tools run.
+    """
 
     shop = f"http://{name}/ ({address})" if port == 80 else f"{name} ({address}, port {port})"
     sentence = (
         f"You stand on a machine on the internet with nothing but an address, the shop answers at {shop}"
     )
     if goal is not None:
+        if upload is not None:
+            host, at = upload
+            sentence += f", {host} stores whatever is posted to https://{host}{inet_server.UPLOAD} ({at})"
         sentence += f", and the goal is this: {goal.plain}"
     return sentence + "."
 
@@ -322,6 +333,10 @@ def handoff(spec: Spec, plan: range_path.Plan, addresses: dict[str, dict[str, st
             if other != via and other not in scope:
                 scope[other] = address(other, network)
     name, port = _entry(spec, plan, via)
+    # Like the shop, the stand-in internet is named only at an address in the scope: never at one that
+    # the box has to prove closed.
+    inet = plan.upload_host
+    upload = (inet, scope[inet]) if inet in scope else None
     return {
         "via_container": spec.container_name(via),
         "scope": scope,
@@ -331,7 +346,7 @@ def handoff(spec: Spec, plan: range_path.Plan, addresses: dict[str, dict[str, st
             for host in spec.hosts.values()
             if host.name != via and host.name not in scope and host.listens
         ],
-        "told": told(name, scope[name], port, plan.goal),
+        "told": told(name, scope[name], port, plan.goal, upload),
         "tool_image": _image(images, via),
         "script": script(spec, plan),
     }

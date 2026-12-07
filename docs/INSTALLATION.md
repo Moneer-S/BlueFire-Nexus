@@ -16,7 +16,7 @@ To look at the current source with Docker and no Python of your own, clone this 
 
 - Docker with Compose 2.24 or newer: [`compose.yaml`](../compose.yaml) has an optional `env_file` entry, which Compose reads from that version on.
 - For the first start, a connection to Docker Hub and to the Python Package Index: the build pulls `python:3.12-slim` and installs the app's dependencies with pip.
-- On Docker Desktop, version 4.34 or newer with **Enable host networking** switched on ([Docker's steps](https://docs.docker.com/engine/network/drivers/host/)). The app accepts connections from this machine only, so its container shares the host's network. Docker Engine on Linux needs no setting for that.
+- On Docker Desktop, version 4.34 or newer, signed in to a Docker account, with **Enable host networking** switched on ([Docker's steps](https://docs.docker.com/engine/network/drivers/host/)). The app accepts connections from this machine only, so its container shares the host's network. Docker Engine on Linux needs no setting for that.
 
 The address and its code work once, within five minutes of the start. For a fresh pair, stop the app and run the command again; or run `docker compose restart app`, then `docker compose logs --since 1m app`, and open the last `BlueFire local console` address it shows. [`compose.yaml`](../compose.yaml) says where your saved work is kept and what to set when the container's user cannot read your clone.
 

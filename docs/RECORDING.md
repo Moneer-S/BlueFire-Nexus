@@ -801,8 +801,8 @@ the same way: each takes the first defense's view. A recording shipped
 with the app is one that a workflow of this repository recorded in CI; it is
 kept unchanged under `bluefire/data/recordings/`. The single pages of the two
 the app ships, made in CI with that command, are in `docs/live-view/`:
-`attack-path.html` of the attack path, which the front page's loop shows, and
-`replay.html` of the run on one Linux machine.
+`attack-path.html` of the attack path, which the front page's loop plays in
+the app, and `replay.html` of the run on one Linux machine.
 
 On import the app refuses a recording, and names each problem, unless it
 follows this format and its parts agree with each other:
@@ -1068,11 +1068,14 @@ result: how many paired steps read the same, or, for a limited or refused
 comparison, the delta's counts in words. It opens one at
 `#/runs/compared/<id>`. A recording that is one side of a listed pair is opened
 from its pair, by its file, and not listed again on its own, so that the two
-runs of one pair do not read as unrelated runs. The Overview leads with the
-first run the Runs screen lists on its own (what was shipped with BlueFire
-before what was imported, whatever the dates) and the turns of the loop under
-it, holds their place while they load, and still offers the newest of what
-the Runs screen lists among its recent outcomes.
+runs of one pair do not read as unrelated runs. Of the runs the Runs screen
+lists on their own, the Overview leads with the shipped attack path whose
+attacker reached its goal and whose first defense alerted on the most steps
+(the newest, where several alerted on as many), or, with no such run, with
+the first of them (what was shipped with BlueFire before what was imported,
+whatever the dates), and the turns of the loop under it. It holds their place
+while they load, and still offers the newest of what the Runs screen lists
+among its recent outcomes.
 
 The page of a pair draws the delta and the two recordings it names, and nothing
 is compared there: the two turns of a loop are never compared with each other.
