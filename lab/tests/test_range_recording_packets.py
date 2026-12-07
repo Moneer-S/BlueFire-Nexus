@@ -1,7 +1,7 @@
 """Packet recording fixtures are normalized ECS made up for these tests; no range or rule engine runs."""
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -14,7 +14,7 @@ T0 = 1_795_000_000.0
 
 
 def iso(moment: float) -> str:
-    return datetime.fromtimestamp(moment, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(moment, tz=UTC).isoformat()
 
 
 def packet_event(number: int, *, protocol: str | None = None, message: str | None = None) -> dict:

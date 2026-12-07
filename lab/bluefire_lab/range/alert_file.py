@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from ..report import count
 from .recording import run_times
 from .score import (
     ALERTS_FILE,
@@ -366,14 +367,23 @@ def judge(folder: Path, files: Iterable[Path], defense_id: str) -> dict:
     # A file with lines of which none is on the run's hosts, or none in its time, is in the wrong form or
     # on the wrong clock: it is not a quiet product.
     if alerts and not any(alert.host in known for alert in alerts):
+        none_of = (
+            "the 1 alert line names no host"
+            if len(alerts) == 1
+            else f"none of the {len(alerts)} alert lines names a host"
+        )
         raise AlertFileError(
-            f"none of the {len(alerts)} alert lines names a host of the run ({', '.join(known)}): host must "
-            "be the range's short host name"
+            f"{none_of} of the run ({', '.join(known)}): host must be the range's short host name"
         )
     if alerts and not any(started <= alert.when <= ended for alert in alerts):
+        none_of = (
+            "the 1 alert line has no time"
+            if len(alerts) == 1
+            else f"none of the {len(alerts)} alert lines has a time"
+        )
         raise AlertFileError(
-            f"none of the {len(alerts)} alert lines has a time inside the run, which lasted from {began} to "
-            f"{finished}: time must be on the clock of the machine that hosted the range, with its zone"
+            f"{none_of} inside the run, which lasted from {began} to {finished}: time must be on the clock "
+            "of the machine that hosted the range, with its zone"
         )
 
     placed: dict[str, list[int]] = {step: [] for step in step_ids}
@@ -441,6 +451,13 @@ def judge(folder: Path, files: Iterable[Path], defense_id: str) -> dict:
     return report
 
 
+def _outside(folder: Path, out: Path) -> None:
+    """Refuse to write among the run's own files: what either command writes would replace or join them."""
+
+    if out.resolve().is_relative_to(folder.resolve()):
+        raise AlertFileError("--out must not be inside the run folder")
+
+
 def main(
     folder: Path,
     files: Iterable[Path],
@@ -452,9 +469,9 @@ def main(
     folder, out = Path(folder), Path(out)
     paths = [Path(path) for path in files]
     try:
-        protected = [folder / "manifest.json", *paths]
-        if any(out.resolve() == path.resolve() for path in protected):
-            raise AlertFileError("--out must not overwrite manifest.json or an alert input")
+        _outside(folder, out)
+        if any(out.resolve() == path.resolve() for path in paths):
+            raise AlertFileError("--out must not be one of the alert files")
         report = judge(folder, paths, defense_id)
         out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -468,14 +485,14 @@ def main(
     missed = sum(step["alert_file"] == UNDECIDED and step["native_alerted"] for step in steps)
     ambiguous = len(report["ambiguous_alert_lines"])
     print(
-        f"{out}: {report['alert_lines']} alert lines for {defense_id}: {report['lines_placed_on_a_step']} "
-        f"placed on a step by host and time, {ambiguous} ambiguous between steps, "
-        f"{report['lines_outside_every_window']} outside every step's window, "
+        f"{out}: {count(report['alert_lines'], 'alert line')} for {defense_id}: "
+        f"{report['lines_placed_on_a_step']} placed on a step by host and time, {ambiguous} ambiguous between "
+        f"steps, {report['lines_outside_every_window']} outside every step's window, "
         f"{report['lines_on_no_step_host']} on a host no step has"
     )
     print(
-        f"{len(steps)} steps: {said[ALERTED]} alerted, {said[NOT_ALERTED]} not alerted, {said[UNDECIDED]} "
-        f"undecided; {differences} different from native judging"
+        f"{count(len(steps), 'step')}: {said[ALERTED]} alerted, {said[NOT_ALERTED]} not alerted, "
+        f"{said[UNDECIDED]} undecided; {differences} different from native judging"
         + (f"; native judging alerted on {missed} of the undecided" if said[UNDECIDED] else "")
     )
     ties = report.get("lines_placed_by_native_tie")
@@ -496,8 +513,7 @@ def write(folder: Path, defense_id: str, out: Path, counting: bool = False) -> i
     folder, out = Path(folder), Path(out)
     try:
         manifest = _manifest(folder)
-        if out.resolve().is_relative_to(folder.resolve()):
-            raise AlertFileError("--out must not be inside the run folder")
+        _outside(folder, out)
         every = own(folder, manifest, defense_id)
         lines = [line for line in every if line.counts] if counting else every
         out.write_text("".join(json.dumps(line.plain) + "\n" for line in lines), encoding="utf-8")
@@ -507,8 +523,8 @@ def write(folder: Path, defense_id: str, out: Path, counting: bool = False) -> i
     if counting:
         print(
             f"{out}: the alerts of {defense_id} at a level that counts as an alert, {len(lines)} of "
-            f"{len(every)} lines"
+            f"{count(len(every), 'line')}"
         )
     else:
-        print(f"{out}: every alert of {defense_id}, {len(lines)} lines")
+        print(f"{out}: every alert of {defense_id}, {count(len(lines), 'line')}")
     return 0

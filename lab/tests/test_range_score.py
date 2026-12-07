@@ -11,7 +11,7 @@ import hashlib
 import importlib
 import json
 import shutil
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -48,11 +48,11 @@ ADDRESSES = {
 
 
 def iso(moment: float) -> str:
-    return datetime.fromtimestamp(moment, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(moment, tz=UTC).isoformat()
 
 
 def manager_time(moment: float) -> str:
-    return datetime.fromtimestamp(moment, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "+0000"
+    return datetime.fromtimestamp(moment, tz=UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "+0000"
 
 
 def line(host: str, moment: float, location: str, text: str, received: float = 0.4, **parts) -> dict:
@@ -422,7 +422,7 @@ def test_a_turned_route_uses_its_executed_account_before_a_shared_source_address
             "command": "add",
         },
         "full_log": (
-            datetime.fromtimestamp(wrapper_time, tz=timezone.utc).strftime("%Y/%m/%d %H:%M:%S")
+            datetime.fromtimestamp(wrapper_time, tz=UTC).strftime("%Y/%m/%d %H:%M:%S")
             + " active-response/bin/disable-account: "
             + json.dumps(message, separators=(",", ":"))
         ),
