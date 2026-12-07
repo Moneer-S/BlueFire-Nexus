@@ -516,15 +516,17 @@ lock_counted() {
 
 # What the lock script's own check says of the machine at this moment: the
 # lines of its tries, the line that names the cards under the lock, what it
-# found wrong, and its verdict.
+# found wrong, and its verdict. What it ended with is left in $locked_ended.
+locked_ended=
 locked_says() {
-  local said status
+  local said
   [[ $own_lock == true ]] || return 0
   set +e
   said=$("$lock_script" locked "$ALLOWED_HOST" "$RESOLVER_IPV4" 2>&1)
-  status=$?
+  locked_ended=$?
   set -e
-  printf '        the lock script, asked whether the machine is locked, ended with %d:\n' "$status"
+  printf '        the lock script, asked whether the machine is locked, ended with %d:\n' \
+    "$locked_ended"
   grep -E '^(  [A-Z]|setup: |The lock holds)| hook egress ' <<<"$said" |
     sed 's/^[[:space:]]*/          /' | cut -c 1-170 || true
 }
@@ -851,8 +853,9 @@ probe "after netplan apply, default route card" "$expected_escape" \
 # The lock's own check has to refuse a chain that lacks the rule for IPv4
 # options. Root takes that rule out, the container on the host's network asks
 # for its connection by way of the allowed host again, and the check is asked.
-# The restart of nftables below takes the rest of the lock off, and the lock
-# is set whole again after it.
+# A check that passes that chain counts as a failure, though it is no row of
+# the table. The restart of nftables below takes the rest of the lock off, and
+# the lock is set whole again after it.
 if [[ $own_lock == true ]]; then
   printf '\nThe lock without its rule for an IPv4 header with options, which root took out of its chain (no row).\n'
   restore_test_card || true
@@ -864,8 +867,14 @@ if [[ $own_lock == true ]]; then
       default_caps_probe host -- \
       python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
     locked_says
+    if [[ $locked_ended == 0 ]]; then
+      failures=$((failures + 1))
+      printf 'FAIL  %-40s %s\n' "the lock script's own check" \
+        "passed a lock without its rule for IPv4 options"
+    fi
   else
-    printf '      the rule could not be taken out, so nothing was tried\n'
+    printf 'ERROR %-40s could not be taken out, so its check was not tried\n' \
+      "the lock's rule for IPv4 options"
   fi
 fi
 
