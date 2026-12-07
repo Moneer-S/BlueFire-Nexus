@@ -2650,7 +2650,8 @@
 /* ---------- transport ---------- */
 
 /* Where the view grows and the page scrolls, the transport stays at the window's foot, 1 pixel past it so that
-   the view can tell when it is stuck there; only then does it cover what scrolls under it. */
+   the view can tell when it is stuck there; only then does it cover what scrolls under it: the map with its list of
+   defenses, and the stand-in's rail, none of which shows through it. */
 .lv-transport {
   position: sticky;
   bottom: -1px;
@@ -2663,6 +2664,7 @@
 }
 
 .lv-transport.is-stuck {
+  z-index: 6;
   background: var(--lv-ink-950);
   box-shadow: 0 -1px 0 var(--lv-line);
 }
@@ -4691,6 +4693,9 @@
   .lv {
     /* Read by the view (LiveView.tsx): its box now grows with it, so its room is measured from the window. */
     --lv-grows: 1;
+    /* A map wider than its box is drawn smaller, as wide as the box (NetworkMap.tsx), so every host and the defense's
+       side stand in the window and the box never scrolls sideways. */
+    --lv-map-fit: 1;
     grid-template-columns: minmax(0, 1fr);
     /* The map's row has a floor, but in a narrow window's watch view (below). */
     grid-template-rows: auto auto minmax(var(--lv-map-row-least, 440px), auto) auto auto;
@@ -4741,17 +4746,18 @@
     overflow: visible;
     white-space: normal;
   }
+
+  /* The run's length gives the line before it the room it stood apart by, so the first alert is said whole. */
+  .lv-race-end {
+    padding-left: 0;
+  }
 }
 
-/* A window narrower than a desktop's. A map wider than its box is drawn smaller, as wide as the box (NetworkMap.tsx
-   reads --lv-map-fit), so every host stands in the window. The map's row has no floor: the map is as tall as the room
-   plan gives it (room.ts), not stretched down the window. The map's box and the log under it are as wide as the window,
-   and the log's head wraps rather than widening the page. A desktop window keeps all of this as it was. */
+/* A window narrower than a desktop's, where the map is drawn to fit its box (above). The map's row has no floor: the
+   map is as tall as the room plan gives it (room.ts), not stretched down the window. The map's box and the log under it
+   are as wide as the window, and the log's head wraps rather than widening the page. A desktop window keeps all of
+   this as it was. */
 @media (max-width: 1023px) {
-  .lv {
-    --lv-map-fit: 1;
-  }
-
   .lv--watch:not(.lv--plan) {
     --lv-map-row-least: 0px;
   }

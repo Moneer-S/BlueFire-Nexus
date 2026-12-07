@@ -500,7 +500,7 @@ function MapView({ recording, layout, moment, speed, seek, colours, labDetectors
   // Their lines and words, each guard's arc and tag and each stop's card are placed by the layout, once for the whole run.
   const places = useMemo(() => stopPlaces(layout), [layout]);
   const doors = useMemo(() => (places ? doorsOf(recording, places, stepIndex) : []), [recording, places, stepIndex]);
-  const cardBox = stopOnScreen && places ? (places.cards.get(stopOnScreen.at) ?? null) : null;
+  const cardBox = stopOnScreen && places ? (places.stopCards.get(cardKey(stopOnScreen, runOver)) ?? places.stopCards.get(cardKey(stopOnScreen, false)) ?? places.cards.get(stopOnScreen.at) ?? null) : null;
   const doorOnScreen = doors.find((door) => door.age === 0 && door.steps.some((item) => item.index === stepIndex)) ?? null;
   // Drawn one at a time, the action on screen is named by its stage by its line; one that stayed where the attacker
   // stands, inside the box, is named beside that host, where the layout keeps a place for it.
@@ -1201,6 +1201,8 @@ function arcPath(node: HostNode, place: GuardPlace): string {
 /** The widest a stop's card is drawn, and the padding inside it, as the map's style says. */
 const CARD_MOST = 330;
 const CARD_PAD = 24;
+/** The narrower widths a card may take, its words on more lines, where a map drawn small has no free place for it at its own width. */
+const CARD_NARROWER = [280, 240, 210];
 
 /**
  * The words of a stop's card between "Stopped" and the guard's name: the step named with its stage, as the head of
@@ -1214,17 +1216,22 @@ function cardWhere(stop: Stop, hostName: string): string {
 /**
  * The size of the card of a stop, near enough to place it: its head ("Stopped step 2 at the SSH door, on web, by
  * ..."), the guard's own words, and, on the run's last step, what the guard cost ordinary work, each wrapped at the
- * card's width.
+ * card's width: its own, or `narrower` where that is less.
  */
-function cardSize(stop: Stop, hostName: string, withCost: boolean): { width: number; height: number } {
+function cardSize(stop: Stop, hostName: string, withCost: boolean, narrower = Infinity): { width: number; height: number } {
   const head = 64 + ` ${cardWhere(stop, hostName)}`.length * 6.3 + (stop.guard?.name ?? "a guard the recording does not name").length * 7.1;
   const plain = (stop.plain ?? "").length * 6.5;
   const cost = withCost && stop.guard ? Math.max(210, costSaid(stop.guard).length * 6.5) : 0;
-  const width = Math.round(Math.min(CARD_MOST, Math.max(220, head + CARD_PAD, plain + CARD_PAD, cost + CARD_PAD)));
+  const width = Math.round(Math.min(CARD_MOST, narrower, Math.max(220, head + CARD_PAD, plain + CARD_PAD, cost + CARD_PAD)));
   const inner = width - CARD_PAD;
   const lines = Math.ceil(head / inner) + (plain > 0 ? Math.ceil(plain / inner) : 0);
   const costLines = cost > 0 ? 1 + Math.ceil((costSaid(stop.guard as Guard).length * 6.5) / inner) : 0;
   return { width, height: 17 + lines * 17 + (plain > 0 ? 4 : 0) + (costLines > 0 ? 13 + costLines * 17 : 0) + 6 };
+}
+
+/** The key of a stop's own card (`StopPlaces.stopCards`): its step's id, and for the last step's card once the run is over, with what its guard cost, " over" after it. */
+function cardKey(stop: Stop, over: boolean): string {
+  return over ? `${stop.step.id} over` : stop.step.id;
 }
 
 /**
@@ -1272,16 +1279,25 @@ export function stopAsk(recording: Recording): StopAsk {
   });
   const hostName = (id: string): string => recording.network.hosts.find((host) => host.id === id)?.name ?? id;
   const last = recording.steps[recording.steps.length - 1];
-  const cards = new Map<string, { host: string; width: number; height: number }>();
-  for (const stop of stopsOf(recording)) {
-    if (!stop.step.stopped_by) continue;
-    const size = cardSize(stop, hostName(stop.at), stop.step === last);
-    const known = cards.get(stop.at);
-    cards.set(stop.at, { host: stop.at, width: Math.max(known?.width ?? 0, size.width), height: Math.max(known?.height ?? 0, size.height) });
-  }
+  const byHost = new Map<string, Stop[]>();
+  for (const stop of stopsOf(recording)) if (stop.step.stopped_by) byHost.set(stop.at, [...(byHost.get(stop.at) ?? []), stop]);
+  const cards: StopAsk["cards"] = [...byHost].map(([host, stops]) => {
+    const sizeOf = (stop: Stop, withCost: boolean, width?: number) => cardSize(stop, hostName(host), withCost, width);
+    const sized = (key: string, stop: Stop, withCost: boolean) => {
+      const size = sizeOf(stop, withCost);
+      return { step: key, ...size, narrower: CARD_NARROWER.filter((width) => width < size.width).map((width) => sizeOf(stop, withCost, width)) };
+    };
+    // Each stop's own card while the run plays, and the last step's once the run is over, with what its guard cost.
+    const own = stops.flatMap((stop) => [sized(stop.step.id, stop, false), ...(stop.step === last ? [sized(cardKey(stop, true), stop, true)] : [])]);
+    // The host's card is the largest of its stops' cards, at each width.
+    const width = Math.max(...own.map((size) => size.width));
+    const height = Math.max(...own.map((size) => size.height));
+    const narrower = CARD_NARROWER.filter((value) => value < width).map((value) => ({ width: value, height: Math.max(...stops.map((stop) => sizeOf(stop, stop.step === last, value).height)) }));
+    return { host, width, height, narrower, stops: own };
+  });
   // A guard whose recording does not say which host it acts on has no place on the map: the card of a step it stopped names it.
   const guards = guardsOf(recording).flatMap((guard) => (guard.host === undefined ? [] : [{ id: guard.id, host: guard.host, words: guardKind(guard.kind) }]));
-  return { doors: [...doors.values()], guards, cards: [...cards.values()], ...(actions ? { alone: true, stays: [...stays.values()] } : {}) };
+  return { doors: [...doors.values()], guards, cards, ...(actions ? { alone: true, stays: [...stays.values()] } : {}) };
 }
 
 /** The doors of the steps up to the one at `index`, each at the place the layout gave it for the whole run. */
