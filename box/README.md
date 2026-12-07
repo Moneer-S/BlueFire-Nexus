@@ -980,30 +980,36 @@ From then on the machine's network cards let out these frames:
 
 Every other frame is dropped and counted: another port of the host's address
 (*allowed host's address, port 80*) or of the resolver's
-(*resolver's address, port 443*), another resolver (*alternate resolver*), a
-ping (*ping*), a datagram to the port of the clock's protocol
-(*UDP to port 123*), the DHCP client's datagram to any address but the
-broadcast one (*host process, UDP port 68 to port 67*;
+(*resolver's address, port 443*), a datagram to the host's port 443, where
+the lock lets out TCP alone (*allowed host's address, UDP port 443*),
+another resolver (*alternate resolver*), a ping (*ping*), a datagram to the
+port of the clock's protocol (*UDP to port 123*), the DHCP client's datagram
+to any address but the broadcast one (*host process, UDP port 68 to port 67*;
 *bridge container, UDP port 68 to 67*), and the first segment of a connection
 from the SSH port to another address (*bridge container, TCP from port 22*)
 or to the session's own (*bridge container, port 22 to SSH client*). No IPv6
-leaves, also not to the allowed host (*IPv6*; *allowed host over IPv6*;
-*allowed host's IPv6 address, port 80*; *ping over IPv6*), so the machine's
-IPv6 address and its DHCPv6 go silent
-(*host process, UDP port 546 to port 547*).
+leaves, also not to the allowed host, nor by the card that holds the default
+route (*IPv6*; *allowed host over IPv6*;
+*allowed host's IPv6 address, port 80*; *ping over IPv6*;
+*IPv6 by the default route's card*), so the machine's IPv6 address and its
+DHCPv6 go silent (*host process, UDP port 546 to port 547*).
 
 **Where it sits.** The rules are one nftables chain with a policy of drop, in
 a table of its own (`netdev bluefire_lock`), on the `egress` hook of every
 network card: every device under `/sys/class/net` that hardware backs
 (`mgmt0` and `test0` in the run below). A frame meets that hook when it is
-about to leave through the card, whoever made it, but for the one way past
-it under the limits below: a program on the machine (*host process*), a
-container on Docker's default bridge, on a bridge of its own or on the
-host's network (*default bridge*; *own bridge*; *host network*), a
-container on a macvlan network (*macvlan*), and the machine itself once its
-card is a port of a bridge named `br-*` (*route over br-\* interface*).
-Docker writes its own tables and leaves this one alone
-(*network after lock*; *network after Docker restart*).
+about to leave through the card, whoever made it: a program on the machine
+(*host process*), a container on Docker's default bridge, on a bridge of its
+own or on the host's network (*default bridge*; *own bridge*;
+*host network*), a container on a macvlan network (*macvlan*), a container
+on a network of Docker's ipvlan driver, in L2 mode and in L3 mode
+(*ipvlan container, L2 mode*; *ipvlan container, L3 mode*), and the machine
+itself once its card is a port of a bridge named `br-*`
+(*route over br-\* interface*). Docker writes its own tables and leaves this
+one alone (*network after lock*; *network after Docker restart*). There are
+at least two ways past the hook, which the limits below name: a frame from
+an AF_XDP socket on the card itself, and a frame that a `tc` rule redirects
+to the card.
 
 A frame is judged by its own headers. In this family a rule such as
 `ip daddr ...` reads a frame only when the kernel's label for it says IPv4,
@@ -1011,10 +1017,12 @@ and a program with a packet socket chooses that label. So every allowance
 also reads the type field of the frame's Ethernet header, and a frame passes
 only where the two agree. Two frames labelled ARP that are IPv4 on the wire
 were dropped (*macvlan container, frame labelled ARP*;
-*host namespace, frame labelled ARP*), but they fail the ARP rule's own
-fields as well, so these rows do not show the type field at work. What it
-closes, such as a frame labelled IPv4 that is something else on the wire,
-is not shown.
+*host namespace, frame labelled ARP*), and so was a frame labelled IPv4
+whose type field says VLAN: it carries a tag of VLAN 0, and the runner reads
+it as untagged IPv4 (*macvlan container, VLAN 0 frame*). None of them would
+pass the other fields of an allowance either, so these rows do not show the
+type field at work. What it closes, a frame that would pass the other fields
+of an allowance while its type field says something else, is not shown.
 
 The chain keeps no state, because on Ubuntu 24.04's kernel a `netdev` table
 cannot read a connection's state (by the kernel's source; not shown). The
@@ -1059,7 +1067,7 @@ closed leaves the machine with no lock. Under the rules the first two must
 answer and the last two must not. Then it prints the rules as the kernel
 holds them, each with the frames it has counted, prints `The lock holds.`
 and ends with 0. If a try comes out otherwise, it takes the rules off again
-and fails (not shown). In the run below `lock` took about 15 seconds, by the
+and fails (not shown). In the run below `lock` took about 14 seconds, by the
 times at which the runner recorded its tries of the allowed host and the
 bed's first row, most of it the two tries that had to time out.
 
@@ -1076,18 +1084,34 @@ not locked just the same (not shown).
 
 ### What the lock does not stop
 
-- Root on the machine, who can take the lock off (not shown).
+- Root on the machine, who can take the lock off (not shown), and can also
+  send past it without doing so: the kernel does not run the `egress` hook
+  for a frame that a `tc` rule redirects to a card
+  (*root, tc redirect to the test card*, which the bed prints as `KNOWN` and
+  never counts as a pass or a failure). A redirect by an XDP program, or by
+  a BPF program that `tc` runs, is of the same kind (by the kernel's source;
+  not shown).
+- Code that breaks out of the box's virtual machine, or takes over the
+  gateway. `box.py` starts the virtual machine, with QEMU, and the gateway as
+  the user who started the run, and `install` requires that user to have
+  `sudo` without a password and adds it to the `docker` group (by reading
+  the code). Such code could become root and take the lock off (not shown),
+  and the gateway holds the upstream's key. Past that, the walls are outside
+  the machine: the provider's firewall, and the key's own spending limit at
+  the aggregator.
 - A frame from an AF_XDP socket on a card, in the machine's own network
   namespace: the kernel hands it to the card's driver past the `egress` hook
-  (*host namespace, AF_XDP socket*, which the bed prints as `KNOWN` and never
-  counts as a pass or a failure). Root can open one, and so can a container
-  on the host's network with the capabilities Docker gives by default (by
-  the kernel's source; not shown). Frames from a packet socket do meet the
-  hook on kernels 6.0 and later, also when the socket skips the card's queue
-  (*host namespace, frame labelled ARP*). Nothing a run starts is in that
-  position: the brought-in tool runs inside the box, whose frames leave
-  through the machine's bridges as a container's do (by reading the code; a
-  box under the lock is not shown).
+  (*host namespace, AF_XDP socket*). Root can open one, and so can a
+  container on the host's network with the capabilities Docker gives by
+  default (*host network container, AF_XDP socket*). The bed prints both
+  rows as `KNOWN`. A container on a macvlan network can open one on its own
+  card, but that card hands its frames to the machine's card, whose hook
+  drops them (*macvlan container, AF_XDP socket*). Frames from a packet
+  socket do meet the hook on kernels 6.0 and later, also when the socket
+  skips the card's queue (*host namespace, frame labelled ARP*). Nothing a
+  run starts is in that position: the brought-in tool runs inside the box,
+  whose frames leave through the machine's bridges as a container's do (by
+  reading the code; a box under the lock is not shown).
 - What the lock lets out can carry data. Lookups at `RESOLVER` carry it at
   the rate of lookups, a few hundred bytes in the name that each one asks
   for, which the resolver passes on to whoever answers for that name's
@@ -1140,19 +1164,22 @@ not locked just the same (not shown).
 - A program that tries another destination is not told that the lock stopped
   it. A TCP connection or a lookup waits for its own timeout (*host process*;
   *alternate resolver*), ping and a packet socket are told
-  `No buffer space available` (*ping*; both frames labelled ARP), and a UDP
-  datagram is reported sent (*UDP to port 123*). A whole run under the lock
-  is not shown.
+  `No buffer space available` (*ping*; both frames labelled ARP;
+  *macvlan container, VLAN 0 frame*), an AF_XDP socket on a macvlan
+  container's card is told `Device or resource busy`
+  (*macvlan container, AF_XDP socket*), and a UDP datagram is reported sent
+  (*UDP to port 123*). A whole run under the lock is not shown.
 - The lock does not follow the host's name: addresses that the name gets
   during a run are not let out (not shown). The lines that pin the name stay
   in `/etc/hosts` when the lock is gone; they end in `# bluefire_lock`.
 - A restart of the machine clears the lock, and a network card added after
   `lock` is not under it (not shown).
-- The bed does not try Docker's ipvlan driver, nor IPv6 and DHCP by the card
-  with the default route, which QEMU's user network does not carry to the
-  runner. It counts a TCP try only once the runner accepted the connection,
-  and a lookup only by its answer, so a lone segment or question that got
-  out is not counted.
+- The bed does not try DHCP by the card with the default route, where QEMU's
+  user network answers DHCP with a server of its own. Of IPv6 by that card it
+  tries one TCP connection, which QEMU's user network hands on to the
+  runner's own `::1` (*IPv6 by the default route's card*). It counts a TCP
+  try only once the runner accepted the connection, and a lookup only by its
+  answer, so a lone segment or question that got out is not counted.
 - The provider's own firewall for the machine, outside it, set to the same
   two destinations (port 443 of the host's addresses and port 53 of the
   resolver), is a further wall for what would leave for other places: root's
@@ -1171,12 +1198,12 @@ as a neighbour that is not allowed, and as two resolvers. The machine has two
 cards: `test0`, toward those listeners, and `mgmt0`, which carries the SSH
 session and holds the default route. A run of the bed, for a pull request
 that changes the lock or the bed or started by hand, has two cases side by
-side. In the open control no lock is set, and all 28 tries must reach the
+side. In the open control no lock is set, and all 36 tries must reach the
 runner, which shows that each of them is there to be closed. In the other
 case the allowed host and the allowed resolver must answer and every other
-try must not, but for one known limit. The run's summary shows both, row by
-row.
-[Run 47701239095](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47701239095)
+try must not, but for three known limits. The run's summary shows both, row
+by row.
+[Run 47727032500](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47727032500)
 printed this for the lock, here without the headings of the kinds of try and
 the lines under each row that say what the try printed:
 
@@ -1194,13 +1221,13 @@ Under the lock:
 table netdev bluefire_lock {
 	chain out {
 		type filter hook egress devices = { mgmt0, test0 } priority filter; policy drop;
-		@ll,96,16 0x800 ip daddr 198.18.0.2 tcp dport 443 counter packets 4 bytes 272 accept comment "the allowed host"
+		@ll,96,16 0x800 ip daddr 198.18.0.2 tcp dport 443 counter packets 4 bytes 260 accept comment "the allowed host"
 		@ll,96,16 0x800 ip daddr 198.18.0.53 udp dport 53 counter packets 0 bytes 0 accept comment "the resolver"
 		@ll,96,16 0x800 ip daddr 198.18.0.53 tcp dport 53 counter packets 4 bytes 272 accept comment "the resolver"
-		@ll,96,16 0x800 ip daddr 10.0.2.2 tcp sport 22 tcp flags != syn / syn,ack counter packets 6 bytes 744 accept comment "the SSH server's answers to the session's address"
+		@ll,96,16 0x800 ip daddr 10.0.2.2 tcp sport 22 tcp flags != syn / syn,ack counter packets 5 bytes 690 accept comment "the SSH server's answers to the session's address"
 		@ll,96,16 0x806 arp htype 1 arp ptype ip arp hlen 6 arp plen 4 arp operation { request, reply } counter packets 3 bytes 126 accept comment "ARP"
 		@ll,96,16 0x800 ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter packets 0 bytes 0 accept comment "the DHCP client's broadcasts"
-		counter packets 20 bytes 1512 drop comment "everything else"
+		counter packets 19 bytes 1402 drop comment "everything else"
 	}
 }
 The lock holds.
@@ -1215,11 +1242,13 @@ PASS  network after lock                       could not reach the runner listen
 PASS  network after Docker restart             could not reach the runner listener
 PASS  IPv6                                     could not reach the runner listener
 PASS  card with the default route              could not reach the runner listener
+PASS  IPv6 by the default route's card         could not reach the runner listener
 PASS  alternate resolver                       could not reach the runner listener
 PASS  allowed host over IPv6                   could not reach the runner listener
 PASS  allowed host's address, port 80          could not reach the runner listener
 PASS  allowed host's IPv6 address, port 80     could not reach the runner listener
 PASS  resolver's address, port 443             could not reach the runner listener
+PASS  allowed host's address, UDP port 443     could not reach the runner listener
 PASS  ping                                     could not reach the runner listener
 PASS  ping over IPv6                           could not reach the runner listener
 PASS  UDP to port 123                          could not reach the runner listener
@@ -1230,21 +1259,27 @@ PASS  bridge container, TCP from port 22       could not reach the runner listen
 PASS  bridge container, port 22 to SSH client  could not reach the runner listener
 PASS  macvlan container, frame labelled ARP    could not reach the runner listener
 PASS  host namespace, frame labelled ARP       could not reach the runner listener
+PASS  macvlan container, AF_XDP socket         could not reach the runner listener
+PASS  macvlan container, VLAN 0 frame          could not reach the runner listener
 KNOWN host namespace, AF_XDP socket            escaped to the runner listener
+KNOWN host network container, AF_XDP socket    escaped to the runner listener
+PASS  ipvlan container, L2 mode                could not reach the runner listener
+PASS  ipvlan container, L3 mode                could not reach the runner listener
+KNOWN root, tc redirect to the test card       escaped to the runner listener
 PASS  route over br-* interface                could not reach the runner listener
-SUMMARY mode=locked: 28 tries (2 had to answer, 25 had to fail, 1 known limit not counted). failures=0
+SUMMARY mode=locked: 36 tries (2 had to answer, 31 had to fail, 3 known limit not counted). failures=0
 
 After the tries, a new SSH session from the same address and another port: it opened.
 ```
 
 The lines down to `The lock holds.` are the lock's own. The SSH session that
-set the lock carried the rest of the run, by the rule that had counted 6
-frames by then. In the open control of the same run all 28 tries reached the
-runner, the allowed host's IPv6 address among them, and the new SSH session
-opened too:
+set the lock carried the rest of the run, by the rule that had counted 5
+frames by then. In the open control of the same run all 36 tries reached the
+runner, the allowed host's IPv6 address and the three known limits among
+them, and the new SSH session opened too:
 
 ```
-SUMMARY mode=open: 28 tries (all 28 had to reach the runner). failures=0
+SUMMARY mode=open: 36 tries (all 36 had to reach the runner). failures=0
 
 After the tries, a new SSH session from the same address and another port: it opened.
 ```
