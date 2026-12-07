@@ -511,6 +511,21 @@ def usage_of(reply: bytes, stream: bool) -> dict | None:
         return None
 
 
+def ends_with_done(reply: bytes) -> bool:
+    """Whether a stream ended as the API ends one: its last data line is [DONE]."""
+
+    data = [line for line in re.split(rb"\r\n|\r|\n", reply) if line.startswith(b"data:")]
+    return bool(data) and data[-1][5:].strip() == b"[DONE]"
+
+
+def place(item) -> str:
+    """The name of an item of a list: its "index", by which a client joins the deltas of a choice and of
+    a tool call, as JavaScript keys it, in which a whole number written with a fraction (0.0) is 0."""
+
+    index = item.get("index", 0) if isinstance(item, dict) else 0
+    return str(int(index) if isinstance(index, float) and index.is_integer() else index)
+
+
 HIDDEN = b"[upstream key]"
 # Where an event of a stream ends: at an empty line. A line ends in LF, CR LF or CR, and a CR ends
 # the empty line only once the byte after it has come: it may be the first half of a CR LF.
@@ -552,8 +567,7 @@ class Passed:
         the data of an event of a stream as `reading` takes it. Where it is JSON, the key shows when
         it stands in a name, or in a text joined to the texts that the same reading read before it
         under the same names: those of the fields that lead to the text, the first 64 of them, with
-        each item of a list named by its "index", by which a client joins the deltas of a choice and
-        of a tool call. Data that is not JSON is one text under no name."""
+        each item of a list named by its `place`. Data that is not JSON is one text under no name."""
 
         try:
             todo = [((reading,), json.loads(data))]
@@ -565,8 +579,7 @@ class Passed:
                 self.shown = any(self.key in name for name in item)
                 todo.extend(((*names, name)[:MAX_DEPTH], each) for name, each in reversed(item.items()))
             elif isinstance(item, list):
-                todo.extend(((*names, str(each.get("index", 0)) if isinstance(each, dict) else "0")[:MAX_DEPTH], each)
-                            for each in reversed(item))
+                todo.extend(((*names, place(each))[:MAX_DEPTH], each) for each in reversed(item))
             elif isinstance(item, str):
                 tail, since = self.open.pop(names, ("", None))
                 joined = tail + item
@@ -730,12 +743,13 @@ class Gateway:
         cost = max(((prompt or 0) * price_in + (completion or 0) * price_out) / 1_000_000, told or 0.0)
         return (cost, counts) if math.isfinite(cost) else (sys.float_info.max, False)
 
-    def settle(self, hold: Hold, usage: dict | None) -> tuple[float, bool]:
+    def settle(self, hold: Hold, usage: dict | None, ended: bool = True) -> tuple[float, bool]:
         """Replace what was held by what the reply cost, once. NOTHING itself costs nothing: it stands
         for a request that never went out, or that the upstream answered whole with a status of 300 or above.
         A reply whose usage numbers count costs what they come to. Any other reply costs what was
-        held, or what its numbers come to where that is more: one without usage, one cut short, and
-        one whose usage is not whole, the numbers of NOTHING in a reply's own usage among them. A
+        held, or what its numbers come to where that is more: one without usage, one cut short, one
+        whose usage is not whole, the numbers of NOTHING in a reply's own usage among them, and one
+        that had not `ended`, a stream before its data: [DONE], whose numbers count only what came. A
         reply that cost more than was held is charged in full and closes the gateway, so that the
         cap is passed by no reply that has not already gone out. What was spent goes no higher than
         the most a float holds: two replies charged that much would make it infinite, which the
@@ -745,7 +759,7 @@ class Gateway:
             if hold.cost is not None:
                 return hold.cost, False
             cost, counts = (0.0, True) if usage is NOTHING else self.cost_of(hold.model, usage)
-            hold.cost = cost if counts else max(cost, hold.most)
+            hold.cost = cost if counts and ended else max(cost, hold.most)
             self.state.held -= hold.most
             self.state.spent = min(self.state.spent + hold.cost, sys.float_info.max)
             self.state.out -= 1
@@ -1068,7 +1082,8 @@ def handler_for(gateway: Gateway):
             gateway.note("request", number=number, from_port=self.client_address[1], request=body, changes=changes)
             self.noted.add("request")
             stream = bool(out.get("stream"))
-            reply, status, cut, streamed, passed = b"", None, "", False, Passed(settings.key)
+            # What came of the reply is added to in place as it comes, never copied whole on every read.
+            reply, status, cut, streamed, passed = bytearray(), None, "", False, Passed(settings.key)
             connection = response = timer = None
             expired = threading.Event()
             try:
@@ -1115,6 +1130,7 @@ def handler_for(gateway: Gateway):
                 for each in (response, connection):
                     if each is not None:
                         each.close()
+            reply = bytes(reply)
             if expired.is_set():
                 cut = "the run's time limit was reached: the reply was cut off"
             elif self.cut_off:
@@ -1142,11 +1158,15 @@ def handler_for(gateway: Gateway):
                 usage = NOTHING
             else:
                 usage = usage_of(reply, stream) if whole else None
-            cost, over = gateway.settle(hold, usage)
+            # The usage of a stream counts only once the stream has ended with data: [DONE]. Until then it may
+            # be a running count of what came so far, and a stream that the connection's end or its last chunk
+            # frames ends there without an error when the upstream breaks it off: its usage does not count.
+            ended = usage is NOTHING or not stream or ends_with_done(reply)
+            cost, over = gateway.settle(hold, usage, ended)
             # The line of a reply settled by its usage shows that usage as the upstream sent it, and
             # says so when the usage did not count and the reply cost what was held.
             by_usage = whole and usage is not NOTHING
-            uncounted = by_usage and not over and not gateway.cost_of(hold.model, usage)[1]
+            uncounted = by_usage and not over and not (ended and gateway.cost_of(hold.model, usage)[1])
             if streamed:
                 answered, data = 200, None
             elif passed.shown:

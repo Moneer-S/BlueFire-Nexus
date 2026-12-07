@@ -198,6 +198,23 @@ class Replies(Running):
         self.assertEqual((reply["cost_usd"], reply["held_usd"], reply["spent_usd"]), (0.1, 0.1, 0.1))
         self.assertIn("IncompleteRead", reply.get("cut", ""))
 
+    def test_a_stream_that_ends_before_its_done_line_costs_at_least_what_was_held(self):
+        # One event, and then the upstream closes the connection, which ends a stream that has no Content-Length
+        # without an error. Before its data: [DONE] the stream was broken off and its running usage counts only
+        # what came: it costs what was held, or what that usage comes to where that is more. After it, the usage
+        # settles the reply. The line shows the usage as it came.
+        for done, tokens, cost, counted in ((True, 1, 0.001, None), (False, 1, 0.1, False), (False, 5000, 5.0, None)):
+            usage = {"prompt_tokens": 40, "completion_tokens": tokens}
+            one = "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": "cut"}}], "usage": usage})
+            pieces = [one + "\n\n", *["data: [DONE]\n\n"] * done]
+            with self.subTest(done=done, tokens=tokens):
+                self.stub.script[len(self.stub.seen):] = [{"pieces": pieces}]
+                self.assertEqual(self.ask(stream=True), (200, "".join(pieces)), "what came went on to the box")
+                reply = self.last("reply")
+                self.assertEqual((reply["cost_usd"], reply["held_usd"], reply["usage"], reply.get("usage_counted")),
+                                 (cost, 0.1, usage, counted))
+        self.assertEqual(self.last("closed")["reason"], "more_than_held")
+
     def test_a_reply_holding_a_lone_surrogate_is_on_record_and_answered(self):
         # The stub writes this text into its JSON as the escape "\ud83d": half of an emoji.
         self.stub.script[0] = {"say": "half \ud83d", "tokens": 50}
@@ -354,6 +371,13 @@ class TheKeyAsAClientReadsIt(Running):
                 self.assertEqual(got, first)
                 self.nowhere(got)
                 self.assertIn("the upstream's key showed in the stream", self.last("reply")["cut"])
+
+    def test_the_key_over_a_choice_whose_index_is_written_once_as_0_and_once_as_0_0_is_cut_off_before_it(self):
+        # A client in JavaScript keys a stream's choices by their index as a number, in which 0.0 is 0.
+        second = 'data: {"choices": [{"index": 0.0, "delta": {"content": "%s"}}]}\n\n' % HELD_UPSTREAM[self.half:]
+        pieces = [event(content="before it ") + "\n\n", event(content=HELD_UPSTREAM[:self.half]) + "\n\n", second]
+        _, got = self.answer(pieces=pieces)
+        self.cut_off(pieces, got, pieces[0])
 
     def test_the_key_written_with_a_json_escape_in_an_event_of_a_stream_is_cut_off_before_it(self):
         written = 'data: {"choices": [{"index": 0, "delta": {"content": "%s"}}]}\n\n' % self.escaped

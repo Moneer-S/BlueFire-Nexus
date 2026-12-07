@@ -311,10 +311,14 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   `completion_tokens`, each a number that is finite and not below nothing,
   with at least one prompt token, since every request holds a message, and
   when `total_tokens`, where the reply gives it, is such a number too and no
-  more than the two together. Any other whole reply with a status below 300
-  costs what was held for it, as one with no usage does, or what the numbers
-  it has come to where that is more; where the hold is charged, its line in
-  the record says `"usage_counted": false` beside the usage as it came. An
+  more than the two together. The numbers of a stream count only once it has
+  ended with `data: [DONE]`: before that they may be a running count of what
+  came so far, and an upstream that breaks off a stream framed by the end of
+  its connection, or by its last chunk, gives no other sign that it did. Any
+  other whole reply with a status below 300 costs what was held for it, as
+  one with no usage does, or what the numbers it has come to where that is
+  more; where the hold is charged, its line in the record says
+  `"usage_counted": false` beside the usage as it came. An
   answer with a status of 300 or above, an error or another address to ask,
   costs nothing. If the hold does not fit under the cap, or the time is up, the
   gateway closes and stays closed. At the time limit a reply that is still
@@ -409,9 +413,10 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   reached the upstream and no reply settled it, and released when it never
   left. A reply cut short, by the upstream or by the time limit, is written
   with what arrived and costs what was held for it; a stream that ends
-  before the `Content-Length` it came with is cut short too. Nothing in the
-  box can switch that off, and the gateway has nothing an administrator
-  could call.
+  before the `Content-Length` it came with is cut short too, and one that
+  ends before its `data: [DONE]` costs at least what was held, since its
+  usage numbers do not count. Nothing in the box can switch that off, and
+  the gateway has nothing an administrator could call.
 - **Stopped with everything on record.** A request whose head has come and
   whose body has not, on a connection the box keeps open, has its lines once
   the rest comes or the connection ends, or else when the gateway is stopped.
@@ -541,8 +546,9 @@ What a client's author should know:
   stop. The client has already had the status 200 by then, and the stream
   ends where it was cut: what had not come, such as the finish reason, the
   usage chunk or `data: [DONE]`, does not come. Nothing tells the client
-  that the stream was cut off; the gateway's record does (`cut` on the
-  `reply` line).
+  that the stream was cut off; the gateway's record does: `cut` on the
+  `reply` line, or, where only the missing `data: [DONE]` shows it,
+  `"usage_counted": false`.
 
 ## A stand-in's run, and its three records
 
@@ -1299,10 +1305,12 @@ After the tries, a new SSH session from the same address and another port: it op
 - The gateway counts cost from the usage numbers the upstream reports, and
   takes them for what a reply cost only where they count by the rule under
   the cap, above: both priced counts, with a total no larger than the two
-  together. A reply from a provider that reports its usage under other
-  names, or with tokens that only its total shows, costs its hold, so a run
-  against such a provider reaches its cap sooner than the provider's bill
-  would. Tokens that a provider shows only in a detail of its usage, such as
+  together, and in a stream only after `data: [DONE]`. A reply from a
+  provider that reports its usage under other names, or with tokens that
+  only its total shows, or a stream from one that does not end its streams
+  with `data: [DONE]`, costs its hold, so a run against such a provider
+  reaches its cap sooner than the provider's bill would. Tokens that a
+  provider shows only in a detail of its usage, such as
   reasoning tokens outside both counts and the total, are not counted. How
   far the cap can be passed follows from three rules. A request goes out only
   if what was spent, what the requests already out hold and what this one
