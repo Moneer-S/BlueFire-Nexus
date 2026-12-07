@@ -14,8 +14,18 @@ of pull-request head d362a176dc8666d6441c761072a8d4f2b3d3fd25 into its base
 03d398f7cfce05fcd4af31c99d95ff364daf607bbf4cdf1671093259c78e7b5e  before-after.png
 8d344ff56b220fb539f65d57d121956162847c5dd97f48a8b9852b615ad67574  guard-stop.png
 567c777e72c76c58883fc259c4b21ff605cabda44cf9e8d18bce40c292e8fb96  loop.webp
-8751c2ab3cbe697ed517bfe6fbf87c41dcbdfc82e8f395cece4edab3e3fdfd8c  scoreboard.png
 fa4837795139b856e7bd452616d5d3b6d71a62d1696caca895324ec6ad511d9e  stand-in.png
+
+The Scoreboard's picture, 1440 by 826, from the page's top to the foot of its
+second guard's band (the same run made the three still pictures above again
+with the same bytes):
+
+CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47735403685
+Artifact: 16024225537; ZIP SHA-256 160d5b099000bfe1702b865136f2c5b1e7dc430de4c3dc53b9d32792ae66165f
+Workflow commit: 9bbdd465011d9e1fee06406df140530a6d3af196, the GitHub merge
+of pull-request head 9f9464ea3881c9b1a69fb97681a34a47c1816532 into its base
+
+ba58c08e2b66d316a0c84540e4c6aaeb3f90b206f4a34aac170d19bc2bef4ce8  scoreboard.png
 
 The pictures that docs/LIVE_VIEW.md shows, from the artifact's top folder:
 
