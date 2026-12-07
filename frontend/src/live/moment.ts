@@ -3,7 +3,7 @@
 import { alertMoment, countsAsAlert, countsForScore, timeOf } from "./recording";
 import type { Alert, Outcome, Recording, RecordingEvent, Step } from "./recording";
 import type { Fire, FirstAlert, Frame, ScoreSoFar, Segment, Timeline } from "./playback";
-import { endedAt, judged, landing, maxOf, outcomeAt, outcomeAtEnd, PLAYBACK_RULE, stepEnd, stepMatchesFiredBy } from "./playback";
+import { endedAt, frameAt, judged, landing, maxOf, outcomeAt, outcomeAtEnd, PLAYBACK_RULE, stepEnd, stepMatchesFiredBy } from "./playback";
 import { matchKind, span, stepLabel, strongerKind } from "./format";
 import type { MatchKind } from "./format";
 
@@ -251,6 +251,16 @@ export function momentOf(timeline: Timeline, frame: Frame, matches: ReturnType<t
     matchByDetector: firedMatches(heard),
     matchOf: matches.strongest,
   };
+}
+
+/**
+ * A step at the last moment it is on screen, the silence after it too: every one of its events has arrived and every
+ * late arrival told beside it has fired. What only grows inside a step, as its log does, stands there at its fullest.
+ */
+export function lastMomentOf(timeline: Timeline, segment: Segment, matches: ReturnType<typeof stepMatches>): StepMoment | null {
+  const next = timeline.segments[timeline.segments.indexOf(segment) + 1];
+  // A millionth of a screen second before the next step begins, which is still this step's.
+  return momentOf(timeline, frameAt(timeline, next ? Math.max(segment.start, next.start - 1e-6) : timeline.duration), matches);
 }
 
 /**

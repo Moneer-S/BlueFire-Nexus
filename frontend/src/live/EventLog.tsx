@@ -7,12 +7,18 @@ import { alertMoment, timeOf } from "./recording";
 import { capital, clockTime, count, eventMarks, kindRank, markOf, matchKind, middleCut, raisedAfterStep, sensorLabel, stepLabel, unseenWords } from "./format";
 import type { MatchKind } from "./format";
 import type { StepMoment } from "./moment";
+import type { Fire } from "./playback";
 import { useSize } from "./useSize";
 import type { StyleVars } from "./motion";
 
 interface EventLogProps {
   recording: Recording;
   moment: StepMoment | null;
+  /**
+   * The same step at the last moment it is on screen, its silence too, when its log holds every line it will hold. The
+   * log leaves empty for the whole step what is empty then; without it, what is empty at `moment`.
+   */
+  last?: StepMoment | null;
   /** How many events the recording holds for the current step. */
   total: number;
   colours: Map<string, string>;
@@ -42,6 +48,7 @@ export const EventLog = memo(
     a.colours === b.colours &&
     a.onOpen === b.onOpen &&
     a.lines === b.lines &&
+    a.last === b.last &&
     a.moment?.step.id === b.moment?.step.id &&
     a.moment?.revealed === b.moment?.revealed &&
     a.moment?.ended === b.moment?.ended &&
@@ -72,21 +79,13 @@ export function foldedWords(alerts: readonly Alert[]): string {
 const LATE_LINES = 2;
 const KIND_RGB: Record<MatchKind, string> = { alert: "255,112,69", lab: "168,146,255", review: "255,210,125", launcher: "123,202,255" };
 
-function EventLogView({ recording, moment, total, colours, onOpen, lines: most = LINES }: EventLogProps) {
-  const [ref, size] = useSize<HTMLDivElement>();
-  const events = moment?.events ?? [];
-  // The step's host's sensors, and any other that recorded it: in a range, the agent of the host a step ran from.
-  const sensors = moment ? recording.network.sensors.filter((sensor) => sensor.host === moment.step.host || events.some((event) => event.sensor === sensor.id)) : [];
-
-  // Marks come from the matches whose light has reached its rule engine, so a
-  // line is marked at the moment the engine on the map shows the same match.
-  const marks = eventMarks((moment?.landed ?? []).map(({ alert }) => alert));
-  // The line where the host refused is marked "stopped" once the step's clock has reached its end: until then nothing says how the step ended.
-  const refusal = moment?.step.outcome === "stopped" && moment.ended ? refusalOf(events) : undefined;
-  // A late arrival, a match of an earlier step raised after that step ended,
-  // takes a line at the foot of the log. Past the room for them, the first
-  // line counts and names the earlier ones, so the log never says fewer than the score counts.
-  // A log with no line, where the room is short, keeps only its head: its count of events and the way to the rest in Analyse.
+/**
+ * The late arrivals that take lines of a log of `most` lines at a moment: a late arrival, a match of an earlier step
+ * raised after that step ended, takes a line at the foot of the log. Past the room for them, the first line counts and
+ * names the earlier ones, so the log never says fewer than the score counts. A log with no line, where the room is short,
+ * keeps only its head: its count of events and the way to the rest in Analyse.
+ */
+function lateRows(moment: StepMoment | null, most: number): { late: Fire[]; earlier: Fire[] } {
   const allLate = most > 0 ? (moment?.late ?? []) : [];
   // The strongest arrivals have their lines, the latest of those as strong: an alert is never folded into the count of the rest.
   const ranked = [...allLate].sort((a, b) => kindRank(matchKind(b.alert)) - kindRank(matchKind(a.alert)) || b.at - a.at);
@@ -101,8 +100,36 @@ function EventLogView({ recording, moment, total, colours, onOpen, lines: most =
     foldRest = !alert;
   }
   const strongest = new Set(ranked.slice(0, lateRoom));
-  const late = allLate.filter((fire) => strongest.has(fire));
-  const earlier = foldRest ? allLate.filter((fire) => !strongest.has(fire)) : [];
+  return { late: allLate.filter((fire) => strongest.has(fire)), earlier: foldRest ? allLate.filter((fire) => !strongest.has(fire)) : [] };
+}
+
+/**
+ * How many of its `most` lines the log leaves empty at a moment: those its events, its late arrivals and a told step's
+ * "Nothing recorded." do not take. Each event takes a line while there are lines for it, a marked one as any other.
+ */
+function emptyLines(moment: StepMoment | null, most: number): number {
+  if (!moment) return 0;
+  const { late, earlier } = lateRows(moment, most);
+  const taken = late.length + (earlier.length > 0 ? 1 : 0);
+  const events = Math.min(Math.max(0, most - taken), moment.events.length);
+  const none = most > 0 && moment.revealed && moment.events.length === 0 ? 1 : 0;
+  return Math.max(0, most - taken - events - none);
+}
+
+function EventLogView({ recording, moment, last, total, colours, onOpen, lines: most = LINES }: EventLogProps) {
+  const [ref, size] = useSize<HTMLDivElement>();
+  const events = moment?.events ?? [];
+  // The step's host's sensors, and any other that recorded it: in a range, the agent of the host a step ran from. Each is
+  // named from the step's start, its count at 0 until its first event arrives, so the log's head keeps its lines.
+  const recorded = (last ?? moment)?.events ?? events;
+  const sensors = moment ? recording.network.sensors.filter((sensor) => sensor.host === moment.step.host || recorded.some((event) => event.sensor === sensor.id)) : [];
+
+  // Marks come from the matches whose light has reached its rule engine, so a
+  // line is marked at the moment the engine on the map shows the same match.
+  const marks = eventMarks((moment?.landed ?? []).map(({ alert }) => alert));
+  // The line where the host refused is marked "stopped" once the step's clock has reached its end: until then nothing says how the step ended.
+  const refusal = moment?.step.outcome === "stopped" && moment.ended ? refusalOf(events) : undefined;
+  const { late, earlier } = lateRows(moment, most);
   const lines = most - late.length - (earlier.length > 0 ? 1 : 0);
   const lateName = (alert: Alert) => {
     const owner = recording.steps.find((item) => item.id === alert.step);
@@ -148,13 +175,9 @@ function EventLogView({ recording, moment, total, colours, onOpen, lines: most =
   }
 
   return (
-    // How many of its lines the log leaves empty: on a network the step's words below take that room.
-    <section
-      className={`lv-log${most > 0 ? "" : " is-head"}`}
-      aria-label="What the sensors recorded"
-      data-free={moment ? Math.max(0, most - shown.length - late.length - (earlierLine ? 1 : 0) - (none ? 1 : 0)) : 0}
-      style={{ "--lv-lines": most } as StyleVars}
-    >
+    // How many of its lines the log leaves empty for the whole step: those still empty at the step's last moment. On a
+    // network the step's words below take that room, once for the step, so nothing under the log moves as its lines fill.
+    <section className={`lv-log${most > 0 ? "" : " is-head"}`} aria-label="What the sensors recorded" data-free={emptyLines(last ?? moment, most)} style={{ "--lv-lines": most } as StyleVars}>
       <div className="lv-log-head">
         <b>Recorded</b>
         <span className="lv-log-count" title={shownCount?.title}>

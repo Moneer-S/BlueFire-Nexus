@@ -1983,36 +1983,44 @@
   font-size: clamp(22px, 1.8vw, 42px);
 }
 
-/* On a network the log holds three lines. The lines a step leaves empty are the story band's: it reaches up into them
-   and stands in the middle of its room, so no empty band opens between the log and the step's words. The band keeps room
-   for its eyebrow, a sentence of two lines, the outcome's line and the hint under it at every step, so the map and the
-   log stand still from step to step; a step that needs more makes the band taller, never cut. */
+/* On a network the log holds three lines. The lines it leaves empty for the whole of a step are the story band's: it
+   reaches up into them, so no empty band opens between the log and the step's words, and no further, so nothing under the
+   log moves as the step's events fill its lines (EventLog.tsx). The band keeps room for its eyebrow, a sentence of two
+   lines, the outcome's line and the hint under it at every step, so the map and the log stand still from step to step.
+   The step's words stand where that much would stand in the middle of the band and keep that place for the whole step:
+   what is told under them, which changes as the step plays, takes the room below and never moves them. A step that
+   needs more makes the band taller, never cut. */
 .lv:has(.lv-map.is-many) .lv-caption {
   --lv-free: 0;
   --lv-band-gap: 9px;
   --lv-band-floor: clamp(146px, 20vh - 30px, 224px);
+  --lv-band-top: 4px;
+  --lv-band-bottom: 6px;
+  /* One line of the log. */
+  --lv-band-line: calc(1.6 * clamp(12.5px, 7px + 0.4vw, 15px) + 2px);
+  /* What the band keeps room for at every step. */
+  --lv-band-need: calc(49px + var(--lv-band-gap) + 1.4 * var(--lv-xs) + 1.4 * var(--lv-sm) + 2.44 * clamp(22px, 1.8vw, 42px));
+  --lv-band-room: calc(max(var(--lv-band-floor), var(--lv-band-need)) + var(--lv-free) * var(--lv-band-line));
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  margin-top: calc(var(--lv-free) * -1 * (1.6 * clamp(12.5px, 7px + 0.4vw, 15px) + 2px));
+  margin-top: calc(var(--lv-free) * -1 * var(--lv-band-line));
   height: auto;
-  min-height: calc(
-    max(var(--lv-band-floor), 49px + var(--lv-band-gap) + 1.4 * var(--lv-xs) + 1.4 * var(--lv-sm) + 2.44 * clamp(22px, 1.8vw, 42px)) +
-      var(--lv-free) * (1.6 * clamp(12.5px, 7px + 0.4vw, 15px) + 2px)
-  );
-  padding-top: 4px;
-  padding-bottom: 6px;
+  min-height: var(--lv-band-room);
+  padding-top: var(--lv-band-top);
+  padding-bottom: var(--lv-band-bottom);
 }
 
-/* On a network a late line takes its own place at the foot of the band, which grows for it. */
+/* On a network a late line takes its own place at the foot of the band, under the step's words and what is told of
+   them; where the band has no room left for it, the band grows. */
 .lv:has(.lv-map.is-many) .lv-late {
   position: static;
   order: 1;
-  margin-top: 6px;
+  margin-top: auto;
+  padding-top: 6px;
 }
 
 .lv:has(.lv-map.is-many) .lv-late:empty {
-  margin-top: 0;
+  padding-top: 0;
 }
 
 .lv:has(.lv-map.is-many):has(.lv-log[data-free="1"]) .lv-caption {
@@ -2032,8 +2040,10 @@
   gap: 5px;
 }
 
+/* The step's words, where what the band keeps room for would stand in its middle. */
 .lv:has(.lv-map.is-many) .lv-caption-in {
   gap: var(--lv-band-gap);
+  margin-top: max(0px, (var(--lv-band-room) - var(--lv-band-top) - var(--lv-band-bottom) - var(--lv-band-need)) / 2);
 }
 
 /* A short window: the band keeps less clear space, and on a network its words stand a little closer, so the map keeps
@@ -2046,8 +2056,8 @@
   .lv:has(.lv-map.is-many) .lv-caption {
     --lv-band-gap: 5px;
     --lv-band-floor: 0px;
-    padding-top: 2px;
-    padding-bottom: 4px;
+    --lv-band-top: 2px;
+    --lv-band-bottom: 4px;
   }
 }
 
