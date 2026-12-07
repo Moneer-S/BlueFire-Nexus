@@ -13,6 +13,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -267,6 +268,14 @@ class Ready(StoodIn):
         self.assertEqual(self.started, [])
         self.assertIn("wait at least that long", said)
 
+    def test_a_fragment_that_names_a_tool_is_handed_on_where_the_machine_is_marked_as_thrown_away(self):
+        fragment = (Path(self.folder.name) / "more.json").resolve()
+        fragment.write_text('{"tool": {"start": "start.sh"}}', encoding="utf-8")
+        with mock.patch.dict(os.environ, {against_range.box.THROWAWAY: against_range.box.THROWAWAY_YES}):
+            self.main("--with", str(fragment))
+        self.assertEqual(self.started[-1], "range run")
+        self.assertIn(f"--with {fragment}", self.option("--outside-attacker"))
+
 
 class Key(StoodIn):
     """The upstream's key goes to the lab's engine, which starts box.py and so the gateway, under its one
@@ -310,12 +319,15 @@ class Refusals(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.work = Path(self.folder.name)
-        self.real = (against_range.shutil.which, against_range.subprocess.run, sys.argv)
+        self.real = (against_range.shutil.which, against_range.subprocess.run, against_range.urllib.request.urlopen,
+                     sys.argv)
         against_range.subprocess.run = lambda *a, **k: self.fail("nothing is started")
+        against_range.urllib.request.urlopen = lambda *a, **k: self.fail("nothing is fetched")
         against_range.shutil.which = lambda name: f"/usr/bin/{Path(name).name}"
 
     def tearDown(self):
-        against_range.shutil.which, against_range.subprocess.run, sys.argv = self.real
+        (against_range.shutil.which, against_range.subprocess.run, against_range.urllib.request.urlopen,
+         sys.argv) = self.real
         self.folder.cleanup()
 
     def refused(self, *arguments):
@@ -342,6 +354,17 @@ class Refusals(unittest.TestCase):
         code, said = self.refused("--with", str(self.work / "more.json"))
         self.assertEqual(code, 1)
         self.assertIn("the fragment must be one JSON object", said)
+
+    def test_a_fragment_that_names_a_tool_on_a_machine_that_is_not_marked_as_thrown_away(self):
+        (self.work / "more.json").write_text('{"tool": {"start": "start.sh"}}', encoding="utf-8")
+        for setting in (None, "yes"):
+            with self.subTest(setting), mock.patch.dict(os.environ):
+                os.environ.pop(against_range.box.THROWAWAY, None)
+                if setting is not None:
+                    os.environ[against_range.box.THROWAWAY] = setting
+                code, said = self.refused("--with", str(self.work / "more.json"))
+            self.assertEqual(code, 1)
+            self.assertIn(against_range.box.THROWAWAY, said)
 
 
 class RuleEngine(unittest.TestCase):

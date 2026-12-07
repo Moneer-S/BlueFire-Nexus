@@ -1,7 +1,7 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { LiveView } from "../src/live/LiveView";
-import { NetworkMap } from "../src/live/NetworkMap";
+import { fitScale, NetworkMap } from "../src/live/NetworkMap";
 import { layoutNetwork, LEAST_MAP_WIDTH, roleParts, SILENCE_WORDS } from "../src/live/networkLayout";
 import type { NetworkLayout } from "../src/live/networkLayout";
 import { buildTimeline, frameAt, seekStep } from "../src/live/playback";
@@ -275,6 +275,19 @@ describe("a narrow window", () => {
     const value = recording({ steps: [step("1", 10, 20)] });
     const { container } = render(<NetworkMap recording={value} moment={null} speed={1} seek={0} colours={new Map()} labDetectors={new Set()} arrival={() => 0} />);
     expect(container.querySelector<HTMLElement>(".lv-map")?.style.width).toBe(`${LEAST_MAP_WIDTH}px`);
+  });
+
+  it("draws a network smaller in a narrow window, as wide as its box, and lays it out for the height the box has", () => {
+    const value = sevenRecording([]);
+    const { layout, scale } = fitScale(value, 760, 420, null, true, undefined, true);
+    expect(layout.width).toBe(LEAST_MAP_WIDTH);
+    expect(layout.width * scale).toBeLessThanOrEqual(760);
+    expect(layout.width * scale).toBeGreaterThan(759);
+    expect(layout.height * scale).toBeCloseTo(420, 0);
+    const found = misplaced(layout);
+    expect(found, found.join("\n")).toEqual([]);
+    // Outside a narrow window the map keeps its own size in the same box, and the box scrolls sideways.
+    expect(fitScale(value, 760, 420, null, true).scale).toBe(1);
   });
 });
 

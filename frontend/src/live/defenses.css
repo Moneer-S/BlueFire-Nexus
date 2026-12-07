@@ -310,20 +310,27 @@
   .lv-dtab-row { font-size: 11px; }
 }
 
-/* A strip's table in a window too narrow for its counts in columns: each defense is a block. Its name, how it judged
-   and its strip each on a line of their own; its three counts together on the next, each with its own word; then its
-   first alert and its false alerts. A short run's strip keeps its marks' own size, and its counts stand under it all
-   the same, as a long run's do. */
+/* A window narrower still: the columns' heads wrap ("Seen, / no alert") rather than widening the page. */
+@media (max-width: 760px) {
+  .lv-dtab { column-gap: 8px; }
+  .lv-dtab-head > * { white-space: normal; }
+}
+
+/* A table in a window too narrow for its counts in columns: each defense is a block, a strip's table and one of a few
+   steps alike (`.lv-dtab.lv-dtab` is both, as specific as a strip's own rules above). Its name, how it judged and its
+   marks each on a line of their own; its three counts together on the next, each with its own word; then its first
+   alert and its false alerts. A short run's marks keep their own size, and its counts stand under them all the same, as
+   a long run's do. */
 @media (max-width: 640px) {
-  .lv-dtab.is-strip,
-  .lv-dtab.is-strip.has-judged {
+  .lv-dtab.lv-dtab,
+  .lv-dtab.lv-dtab.has-judged {
     grid-template-columns: minmax(0, 1fr);
     row-gap: 4px;
   }
 
-  .lv-dtab.is-strip .lv-dtab-head { display: none; }
+  .lv-dtab.lv-dtab .lv-dtab-head { display: none; }
 
-  .lv-dtab.is-strip .lv-dtab-row {
+  .lv-dtab.lv-dtab .lv-dtab-row {
     position: relative;
     grid-template-columns: auto auto minmax(0, 1fr);
     align-items: baseline;
@@ -334,54 +341,74 @@
   }
 
   /* Each part takes the next place in the block, not the place a wider window gave it. */
-  .lv-dtab.is-strip .lv-dtab-row > kbd,
-  .lv-dtab.is-strip .lv-dtab-name,
-  .lv-dtab.is-strip .lv-dtab-judged,
-  .lv-dtab.is-strip .lv-dtab-n.is-alerted,
-  .lv-dtab.is-strip .lv-dtab-n.is-seen,
-  .lv-dtab.is-strip .lv-dtab-n.is-unseen,
-  .lv-dtab.is-strip .lv-dtab-n.is-false,
-  .lv-dtab.is-strip .lv-sstrip,
-  .lv-dtab.is-strip .lv-dtab-first { grid-area: auto; }
+  .lv-dtab.lv-dtab .lv-dtab-row > kbd,
+  .lv-dtab.lv-dtab .lv-dtab-name,
+  .lv-dtab.lv-dtab .lv-dtab-judged,
+  .lv-dtab.lv-dtab .lv-dtab-n.is-alerted,
+  .lv-dtab.lv-dtab .lv-dtab-n.is-seen,
+  .lv-dtab.lv-dtab .lv-dtab-n.is-unseen,
+  .lv-dtab.lv-dtab .lv-dtab-n.is-false,
+  .lv-dtab.lv-dtab .lv-sstrip,
+  .lv-dtab.lv-dtab .lv-dtab-first { grid-area: auto; }
 
-  .lv-dtab.is-strip .lv-dtab-name,
-  .lv-dtab.is-strip .lv-dtab-judged,
-  .lv-dtab.is-strip .lv-sstrip,
-  .lv-dtab.is-strip .lv-dtab-first,
-  .lv-dtab.is-strip .lv-dtab-n.is-false { grid-column: 1 / -1; }
+  .lv-dtab.lv-dtab .lv-dtab-name,
+  .lv-dtab.lv-dtab .lv-dtab-judged,
+  .lv-dtab.lv-dtab .lv-sstrip,
+  .lv-dtab.lv-dtab .lv-smarks,
+  .lv-dtab.lv-dtab .lv-dtab-first,
+  .lv-dtab.lv-dtab .lv-dtab-n.is-false { grid-column: 1 / -1; }
 
-  .lv-dtab.is-strip .lv-dtab-row > kbd {
+  /* A run of many steps wraps its marks rather than widening the block. */
+  .lv-dtab.lv-dtab .lv-smarks { flex-wrap: wrap; }
+
+  .lv-dtab.lv-dtab .lv-dtab-row > kbd {
     position: absolute;
     top: 9px;
     left: 10px;
   }
 
-  .lv-dtab.is-strip .lv-dtab-name {
+  .lv-dtab.lv-dtab .lv-dtab-name {
     white-space: normal;
   }
 
-  .lv-dtab.is-strip .lv-dtab-n {
+  .lv-dtab.lv-dtab .lv-dtab-n {
     font-size: 13px;
     text-align: left;
   }
 
-  .lv-dtab.is-strip .lv-dtab-n[data-said]::after {
+  .lv-dtab.lv-dtab .lv-dtab-n[data-said]::after {
     content: " " attr(data-said);
     font-size: 12px;
     font-weight: 450;
     color: var(--lv-muted-strong);
   }
 
-  .lv-dtab.is-strip .lv-dtab-n[data-lead]::before {
+  .lv-dtab.lv-dtab .lv-dtab-n[data-lead]::before {
     content: attr(data-lead) " ";
     font-size: 12px;
     font-weight: 450;
     color: var(--lv-muted-strong);
   }
 
-  .lv-dtab.is-strip .lv-dtab-first {
+  .lv-dtab.lv-dtab .lv-dtab-first {
     flex-wrap: wrap;
     row-gap: 2px;
     white-space: normal;
+  }
+
+  /* The first alert says what it is, as the head over it did, and what it is measured against. */
+  .lv-dtab.lv-dtab .lv-dtab-first small { display: block; }
+
+  .lv-dtab.lv-dtab .lv-dtab-first:not(.is-none)::before {
+    content: "First alert";
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--lv-muted);
+  }
+
+  .lv-dtab.lv-dtab.is-unverified .lv-dtab-first:not(.is-none)::before {
+    content: "First alert · time unverified";
   }
 }
