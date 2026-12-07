@@ -11,7 +11,7 @@ import { alertMoment, eventsByStep, timeOf } from "./recording";
 import { buildTimeline, frameAt, seekStep, stepMatchesInFiringOrder, stepPosition } from "./playback";
 import type { Timeline } from "./playback";
 import { capital, clockTime, count, day, elapsed, isLabDetector, matchKind, onEnvironment, plural, runLink, sensorColours, sharedUnseenWords, stepLabel, unitWord } from "./format";
-import { firstAlertClock, firstAlertOnScreen, lateLine, momentOf, runFacts, scoreOnScreen, stepMatches } from "./moment";
+import { firstAlertClock, firstAlertOnScreen, lastMomentOf, lateLine, momentOf, runFacts, scoreOnScreen, stepMatches } from "./moment";
 import { FreeText } from "./FreeText";
 import { NetworkMap } from "./NetworkMap";
 import { EventLog } from "./EventLog";
@@ -531,6 +531,10 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
   const stepAlerts = useMemo(() => (stepId === undefined ? [] : stepMatchesInFiringOrder(timeline, stepId)), [timeline, stepId]);
   const matches = useMemo(() => stepMatches(stepAlerts), [stepAlerts]);
   const moment = momentOf(timeline, frame, matches);
+  // The same step at the last moment it is on screen, its log at its fullest and all of it told: what the log leaves empty
+  // then, it leaves empty for the whole step, so the step's words below reach up into that much once, not line by line as
+  // events arrive; and what will be told under them takes its room from the start, hidden until it is told.
+  const last = useMemo(() => (frame.segment ? lastMomentOf(timeline, frame.segment, matches) : null), [timeline, frame.segment, matches]);
   const lateFires = frame.late;
   // On a network the engine lists the step's own matches raised in the silence after it with its others, and its sentence
   // names its alert: the late line names earlier steps' only there.
@@ -785,11 +789,11 @@ export function LiveView({ recording: held, origin, originKind, initial, onFix, 
               judges={mapJudges}
               runOver={frame.ended}
             />
-            <EventLog recording={recording} moment={moment} total={total} colours={colours} onOpen={openStep} lines={room?.lines ?? logMost} />
+            <EventLog recording={recording} moment={moment} last={last} total={total} colours={colours} onOpen={openStep} lines={room?.lines ?? logMost} />
           </div>
           {/* Without the app, "Fix this" opens the step's detail, which says where the gap is. */}
           {/* An outside attacker's action is open in the rail beside the map: what the model said, ran and got back, and each defense's verdict. */}
-          {actions ? null : <StepCaption recording={recording} moment={moment} total={total} onFix={onFix ?? openInAnalyse} quiet={playing && speed >= 4} onLoseFocus={focusPlay} late={late} />}
+          {actions ? null : <StepCaption recording={recording} moment={moment} last={last} total={total} onFix={onFix ?? openInAnalyse} quiet={playing && speed >= 4} onLoseFocus={focusPlay} late={late} />}
           <footer className={`lv-transport${stuck ? " is-stuck" : ""}`} ref={setTransport}>
             <div className="lv-controls">
               <button type="button" className="lv-play" ref={playButton} aria-label={playing ? "Pause" : "Play"} onClick={togglePlay} disabled={timeline.duration <= 0}>

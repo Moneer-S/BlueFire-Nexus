@@ -13,6 +13,11 @@ import { guardOf, stageOf, turnedFrom, turnSentence } from "./stops";
 interface StepCaptionProps {
   recording: Recording;
   moment: StepMoment | null;
+  /**
+   * The same step at the last moment it is on screen. Until the step is told, what will be told is hidden and is what it
+   * will say then, so it already takes the room it will take: nothing under the step's words moves when they are told.
+   */
+  last?: StepMoment | null;
   /** How many events the recording holds for the step. */
   total: number;
   /** Starts fixing the step: in the app, its fixer; on the single page, the step's detail. */
@@ -191,7 +196,7 @@ function Compare({ recording, step, moment }: { recording: Recording; step: Step
   );
 }
 
-function StepCaptionView({ recording, moment, total, onFix, quiet, onLoseFocus, late }: StepCaptionProps) {
+function StepCaptionView({ recording, moment, last, total, onFix, quiet, onLoseFocus, late }: StepCaptionProps) {
   const box = useRef<HTMLElement | null>(null);
   // Whether keyboard focus is inside the caption. A focused element that is
   // removed or hidden fires no blur, so this stays true until focus is put back.
@@ -232,13 +237,16 @@ function StepCaptionView({ recording, moment, total, onFix, quiet, onLoseFocus, 
       </section>
     );
   }
+  // What is told under the step's words: once told, as it stands now; until then, hidden, as it will stand at the step's
+  // last moment, so it takes the room it will take.
+  const told = moment.revealed ? moment : (last ?? moment);
   // Like the sentence, the hint speaks only of the matches that have fired by now.
-  const hint = fixHint(recording, step, groupMatches(moment.heard));
+  const hint = fixHint(recording, step, groupMatches(told.heard));
   const long = (step.plain ?? step.title).length > 60;
   const fixable = hint !== null;
   // The alerts the caption names, picked once in playback's firing order, so the sentence, its notes and its spoken text agree.
-  const labAlert = step.outcome !== "alerted" && step.outcome_with_lab_rules === "alerted" ? moment.namedLab : null;
-  const first = outcome === "alerted" ? moment.named : null;
+  const labAlert = step.outcome !== "alerted" && step.outcome_with_lab_rules === "alerted" ? told.namedLab : null;
+  const first = told.outcome === "alerted" ? told.named : null;
   const falseAlerts = first ? ordinaryAlertEvents(recording, first.rule.title) : 0;
   const turn = step.outcome === "stopped" ? turnSentence(recording, step) : null;
   return (
@@ -264,8 +272,8 @@ function StepCaptionView({ recording, moment, total, onFix, quiet, onLoseFocus, 
       </div>
       <div className="lv-caption-out">
         <div className={`lv-verdict${moment.revealed ? "" : " is-hidden"}`}>
-          <span className={`lv-word is-${outcomeClass(outcome)}`}>{outcome}</span>
-          <span className="lv-why">{why(recording, step, moment.stood, moment.named, moment.heard, total, outcome)}</span>
+          <span className={`lv-word is-${outcomeClass(told.outcome)}`}>{told.outcome}</span>
+          <span className="lv-why">{why(recording, step, told.stood, told.named, told.heard, total, told.outcome)}</span>
           {fixable ? (
             <button
               type="button"
@@ -296,7 +304,7 @@ function StepCaptionView({ recording, moment, total, onFix, quiet, onLoseFocus, 
             </div>
           ) : null}
           {/* What the step did, beside the run it repeats, is said once the step has ended, by its clock. */}
-          {moment.ended ? <Compare recording={recording} step={step} moment={moment} /> : null}
+          {told.ended ? <Compare recording={recording} step={step} moment={told} /> : null}
           {hint ? (
             <div className="lv-fix-hint" id={`lv-fix-hint-${step.id}`} role="status">
               {hint}
@@ -322,6 +330,7 @@ export const StepCaption = memo(
     a.quiet === b.quiet &&
     a.onLoseFocus === b.onLoseFocus &&
     a.late === b.late &&
+    a.last === b.last &&
     a.moment?.step.id === b.moment?.step.id &&
     a.moment?.revealed === b.moment?.revealed &&
     a.moment?.ended === b.moment?.ended &&
