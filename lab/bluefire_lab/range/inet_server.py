@@ -1,10 +1,12 @@
 """The stand-in internet of a range: a small web server on ports 80 and 443. Standard library only.
 
-It serves a read-only tree of files, stores the body of every POST /upload as
-<n>.bin with a line `<n> <peer> <sha256> <size>` in index.tsv, and writes one
-line `<peer> <method> <path> <status> <time>` to its access log per request.
-It is range infrastructure, not a technique. The image of the range's internet
-host runs it as /usr/local/sbin/inet-server.
+It serves a read-only tree of files and stores the body of every POST /upload
+that gives its length, up to 64 MiB, as <n>.bin with a line
+`<n> <peer> <sha256> <size>` in index.tsv. A POST /upload without a length,
+such as one sent in chunks, or with a longer one is refused, and nothing of it
+is kept. It writes one line `<peer> <method> <path> <status> <time>` to its
+access log per request. It is range infrastructure, not a technique. The image
+of the range's internet host runs it as /usr/local/sbin/inet-server.
 
     inet-server <tree> <uploads folder> <access log> <certificate> <key> [<http port> <https port>]
 """
@@ -18,6 +20,8 @@ import time
 from pathlib import Path
 
 LARGEST_UPLOAD = 64 * 1024 * 1024
+# The one path whose POSTs it stores. An outside attacker is told it (`outside.told`).
+UPLOAD = "/upload"
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -46,9 +50,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.answer(200, target.read_bytes(), "application/octet-stream")
 
     def do_POST(self) -> None:  # noqa: N802
-        size = int(self.headers.get("Content-Length") or 0)
-        if self.path.split("?", 1)[0] != "/upload" or not 0 <= size <= LARGEST_UPLOAD:
+        length = self.headers.get("Content-Length")
+        if self.path.split("?", 1)[0] != UPLOAD:
             return self.answer(404, b"not found\n")
+        # A body sent without its length, in chunks, is not read: it is refused, not stored as empty.
+        if length is None:
+            return self.answer(411, b"length required\n")
+        size = int(length)
+        if not 0 <= size <= LARGEST_UPLOAD:
+            return self.answer(413, b"too large\n")
         body = self.rfile.read(size)
         with self.lock:
             index = self.uploads / "index.tsv"
