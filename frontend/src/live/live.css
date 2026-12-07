@@ -1952,14 +1952,18 @@
 
 /* On a network drawn smaller to fit a narrow window, the names of its hosts and rule engines keep a size that can be
    read, 12 and 11 px on the screen: as much larger in the map's own pixels as the map is drawn smaller, and never
-   smaller than their own size. A name too long for its room ends in an ellipsis, as at the map's own size; the words
-   under the names are drawn at the map's size. */
+   smaller than their own size. A name too long for its room ends in an ellipsis, as at the map's own size. A host's
+   role, too small to read there and in the way of the larger name, gives way: it is in the host's detail. */
 .lv-map.is-fitted.is-many .lv-host-name {
   font-size: max(13px, calc(12px / var(--lv-map-scale, 1)));
 }
 
 .lv-map.is-fitted.is-many .lv-engine-name {
   font-size: max(15px, calc(11px / var(--lv-map-scale, 1)));
+}
+
+.lv-map.is-fitted.is-many .lv-host-role {
+  display: none;
 }
 
 /* One measure at every size, wide enough that a short sentence stays on one line; a step smaller on a short window, so
