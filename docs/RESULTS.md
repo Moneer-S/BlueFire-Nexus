@@ -307,4 +307,6 @@ The app also ships a run of 60 published tests on one Linux machine, and two
 comparisons of a change to its defense:
 [the run on one Linux machine](LIVE_VIEW.md#the-run-on-one-linux-machine) says
 what they showed and the runs they come from. The front page's picture of a
-change to a sensor's settings is the app's page of the first of the two.
+change to a sensor's settings is the app's page of the first of the two: new
+auditd settings took "Clear Bash history (echo)" from unseen to seen
+([CI run 45365902367](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/45365902367)).

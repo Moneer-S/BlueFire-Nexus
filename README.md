@@ -20,7 +20,7 @@ Every run is recorded and plays back on a map of the network: each step in plain
 
 The Scoreboard lays the same attack against each guard: where the attacker was stopped, whether it reached its goal, and what the guard cost ordinary work. One run can also be judged by several rule sets, to see what each would have alerted on.
 
-![The app's Scoreboard page from its top: for each guard, a small map of each way in with the step where the attacker was stopped, whether it reached its goal, and what the guard cost ordinary work](docs/assets/front/scoreboard.png)
+![The app's Scoreboard page from its top: with no guard, with Wazuh's account lock and with fail2ban, a small map of each run with the step where the attacker was stopped, whether it reached its goal, and what the guard cost ordinary work](docs/assets/front/scoreboard.png)
 
 ## Change a defense and run it again
 

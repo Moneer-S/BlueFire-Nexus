@@ -1088,6 +1088,7 @@ and an unsaid origin, watching, playing and pausing, moving on the timeline by
 pointer and keyboard, the address, the unseen test and its fix hint, analyse
 mode, the score at the end, and that the page makes no request.
 
+<a id="the-run-on-the-front-page"></a>
 ## The run through the SSH door with no guard
 
 The loop at the top of the [README](../README.md) is the app playing the run
