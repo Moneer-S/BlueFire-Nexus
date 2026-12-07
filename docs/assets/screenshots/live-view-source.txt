@@ -1,23 +1,14 @@
 The live view's pictures live-view-path-goal.png and
-live-view-first-alert.png and the picture of the Overview (app-overview.png)
-in this folder are copied unchanged from the artifact live-view-pictures of
-one run of the app workflow on main:
+live-view-first-alert.png, the picture of the Overview (app-overview.png) in
+this folder, and the pages docs/live-view/attack-path.html,
+docs/live-view/stopped-and-turned.html, docs/live-view/stand-in-run.html and
+docs/live-view/replay.html are copied unchanged from the artifact
+live-view-pictures of one run of the app workflow on main:
 
 CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47763820617
 Artifact: 16035743840; ZIP SHA-256 c45e3d0821f045e3b7b1fbc44fba176dca0dc57ba854948b630530ba5c7d8251
 Workflow commit: 13115ba58ddb83d373c9ce58373cae208d9852a2, the merge of pull
 request #497 into main
-
-The pages docs/live-view/attack-path.html,
-docs/live-view/stopped-and-turned.html, docs/live-view/stand-in-run.html and
-docs/live-view/replay.html are copied unchanged from the artifact
-live-view-pictures of the app workflow's run on pull request #496:
-
-CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47771509664
-Artifact: 16038413160; ZIP SHA-256 975805f870220ca299fbf5dcfb79a7ea61e24d9e7cbe6d47baf0fc96050d1bcf
-Workflow commit: aa7f5defc7ab43091a04748695c7e77e67b7c641, the GitHub merge
-commit of the pull-request head ed197afa979fe67a4ef74cba217b7bf968db34be into
-main at 13115ba58ddb83d373c9ce58373cae208d9852a2
 
 The Overview leads there with 20261202T184526Z-fcc262, the attack path
 through range one's SSH door with no guard.
@@ -44,7 +35,7 @@ Each file, its name in the artifact and its SHA-256:
 live-view-path-goal.png    path-goal-wide.png        18f0af756da0ea206325d7d6b88e05bd0679d00eb93420dd44bfaea00225dc3f
 live-view-first-alert.png  wide-first-alert.png      a11f24328d7ca26a89ad88792c44d06c0baf780692ce31772eba2e3005539ea2
 app-overview.png           app-overview.png          613f0c92e21508064c8dffca5730c0d0e1c102c6beff08f3ee61fe43d4c6e4e7
-attack-path.html           attack-path.html          1ff1c37ebe047c77216a70d2015e02b3a800ffd7c4d88e2a5b0ce7bf31d0e2d8
-stopped-and-turned.html    stopped-and-turned.html   ed515b7f7aaeb91865fa74f23c5cacdaafaf415ccc966c9c1d450036c441581f
-stand-in-run.html          stand-in-run.html         2acbb1e1efe2aeec44dc8ea4e62b7752f81b51e52e483428930d5e660fbb054d
-replay.html                replay.html               0daa2d7b026115212351642f1b0c2cc9154ba99e6f21021352ebb8d5a58632ba
+attack-path.html           attack-path.html          9c7992e9f17ffb5bf78d205c198b0de4b071266676daff133973c4c0f80421d5
+stopped-and-turned.html    stopped-and-turned.html   08edb43c49bed8b242783d6edc979c6c849b4d482f8a8ddeb372f533f691120d
+stand-in-run.html          stand-in-run.html         1f87d9f0655a917c2268c54fd6180bad4abb950903481f4f338f06b5a79f5498
+replay.html                replay.html               259a2daeb29aaa498a67a46c6c2135f20464d33749bd00085e0019cd81e83fb6
