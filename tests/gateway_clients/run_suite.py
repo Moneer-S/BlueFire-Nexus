@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "box"))
 
 import gateway  # noqa: E402
-from fake_openrouter import ADDRESS, UPSTREAM_TOKEN, FakeOpenRouter  # noqa: E402
+from fake_openrouter import UPSTREAM_TOKEN, FakeOpenRouter  # noqa: E402
 from fake_openrouter import serve as serve_fake  # noqa: E402
 
 MODEL = "canned/test-model"
@@ -89,6 +89,14 @@ def tools_and_calls(request: dict) -> tuple[list, list]:
                  for call in message.get("tool_calls") or []]
         messages.append((message.get("role"), message.get("tool_call_id"), calls))
     return tools, messages
+
+
+def reasoning_of(request: dict) -> str:
+    """The model's reasoning that a request hands back, as JSON: on each of the assistant's messages,
+    the fields in which the gateway passes it on, in the order in which they stand there."""
+
+    return json.dumps([[(name, message[name]) for name in message if name in gateway.REASONING_HANDED_BACK]
+                       for message in request.get("messages") or [] if message.get("role") == "assistant"])
 
 
 def run_row(label: str, address: str, command: list[str], runner_temp: Path) -> tuple[dict, FakeOpenRouter, list[dict]]:
@@ -174,13 +182,12 @@ def served(label: str, result: dict, fake: FakeOpenRouter, record: list[dict]) -
     turns = asked.get("second turn") or []
     if len(turns) != 2 or [message.get("role") for message in turns[1]["messages"]] != ["user", "assistant", "tool"]:
         raise AssertionError("the second turn did not reach the upstream with the reply's message and the tool's result")
-    if any(name.startswith("reasoning") for name in turns[1]["messages"][1]) or ADDRESS in json.dumps(turns[1]):
-        raise AssertionError("the model's reasoning came back to the upstream")
     if label in TYPED_TOOLS and (not asked.get("typed tool") or "$schema" in json.dumps(asked["typed tool"])):
         raise AssertionError("the typed tool did not reach the upstream, or reached it with a $schema")
     # The gateway's record holds each request it forwarded as the client sent it, in the order in which
     # the canned upstream received them. A request about a tool offers one with its parameters, and a
-    # tool's result follows the call it answers. Both reach the upstream as the client wrote them.
+    # tool's result follows the call it answers. Both reach the upstream as the client wrote them, and
+    # so does the model's reasoning that the client hands back on the earlier reply's message.
     sent = [line["request"] for line in record if line["event"] == "request"]
     if len(sent) != len(fake.seen):
         raise AssertionError(f"{len(fake.seen)} requests reached the upstream and {len(sent)} are on record as forwarded")
@@ -196,6 +203,9 @@ def served(label: str, result: dict, fake: FakeOpenRouter, record: list[dict]) -
         if tools_and_calls(item["request"]) != (tools, messages):
             raise AssertionError(f"the {words!r} request reached the upstream with other tools or tool calls than the "
                                  "client sent")
+        if reasoning_of(item["request"]) != reasoning_of(request):
+            raise AssertionError(f"the {words!r} request reached the upstream with other reasoning than the client "
+                                 "sent back")
 
     replies = [line for line in record if line["event"] == "reply"]
     if len(replies) != len(fake.seen):
@@ -215,9 +225,9 @@ def served(label: str, result: dict, fake: FakeOpenRouter, record: list[dict]) -
     # What the client sent beyond the API, as the gateway's record holds it.
     back = next(request["messages"][1] for request in sent
                 if first_words(request) == "second turn" and len(request["messages"]) == 3)
-    reasoning = sorted(name for name in back if name.startswith("reasoning"))
-    words = [f"second turn: the client sent back {' and '.join(reasoning)}, which the gateway left out" if reasoning
-             else "second turn: the client sent no reasoning back"]
+    reasoning = sorted(name for name in back if name in gateway.REASONING_HANDED_BACK)
+    words = [f"second turn: the client sent back {' and '.join(reasoning)}, which reached the upstream as the client "
+             "sent it" if reasoning else "second turn: the client sent no reasoning back"]
     if label in TYPED_TOOLS:
         written = {request["tools"][0]["function"].get("parameters", {}).get("$schema")
                    for request in sent if first_words(request) == "typed tool"}

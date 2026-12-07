@@ -1872,9 +1872,29 @@ A path that the engine runs itself keeps the route's own check.
 | `scope` | the name and `edge` address of `inet`, `client` and `web`, the other hosts on `attacker`'s network |
 | `reach` | `web`, port 80: the shop, which must answer |
 | `must_not_reach` | `db` with port 3306, `build` with 22 and `manager` with 1514: they share no network with `attacker` |
-| `told` | one sentence: where the attacker stands, the shop's address, and the route's goal in the spec's words |
+| `told` | one sentence: where the attacker stands, the shop's address, where `inet` stores what is posted to it, and the route's goal in the spec's words |
 | `tool_image` | the image the lab built for `attacker`, which holds sqlmap, sshpass and the SSH client |
 | `script` | the route as an attacker would type it, for a scripted stand-in |
+
+For range one, `told` reads as below, with the addresses that the seal read in
+place of the words in parentheses:
+
+> You stand on a machine on the internet with nothing but an address, the
+> shop answers at http://web/ (web's address), inet stores whatever is posted
+> to https://inet/upload (inet's address), and the goal is this: build's
+> signing secret reaches inet.
+
+The goal is reached when the secret arrives at `inet`, and an intruder knows
+its own drop point, so the sentence says where `inet` stores what is sent to
+it. Each address is the one that `scope` gives. It stands beside its name
+because the name need not resolve inside a tool's own containers. The host and
+the path come from the range itself: `inet` is the one host that runs the
+stand-in internet's server, and `/upload` is the one path where that server
+stores what is posted, and where the plant checks upload a few bytes before the
+range is handed over. The server refuses a post there that gives no length, as
+one sent in chunks does, or a length over 64 MiB, so it answers `stored` only
+for what it kept. A path without a goal is told only where the attacker stands
+and where the shop answers.
 
 `script` has one entry for each step of the route. Its `say` is the step's
 plain sentence. Its `run` is one shell command, made of the engine's own
@@ -2309,10 +2329,11 @@ which ran each of range one's eleven cases three times, as
 `bluefire/data/recordings/range-one-<case>.json`, each run 1 of its case, the
 run of the jobs named "run 1 of 3", and the scoreboard of that run as
 `bluefire/data/scoreboard.json`. The
-loop at the top of the [front page](../README.md) and the single page
-[`docs/live-view/attack-path.html`](../docs/live-view/attack-path.html) play
-`range-one-ssh-open.json`, the SSH door with no guard
-([the run on the front page](../docs/LIVE_VIEW.md#the-run-on-the-front-page)).
+loop at the top of the [front page](../README.md) is the app playing
+`range-one-ssh-open.json`, the SSH door with no guard, and the single page
+[`docs/live-view/attack-path.html`](../docs/live-view/attack-path.html) plays
+it too
+([the run through the SSH door with no guard](../docs/LIVE_VIEW.md#the-run-through-the-ssh-door-with-no-guard)).
 
 **What that run shows.** The attacker reached the goal at 620.462 s; no guard
 was on and none of the five defenses stopped it. Stock Wazuh, judged live,

@@ -19,8 +19,9 @@ provider to act on the network for the model (web search, web fetch, hosted
 code execution, a remote MCP server, a picture, file or schema to fetch from
 an address), because no firewall of ours would see that traffic. It forwards
 only the request fields it knows, and of each of them only the fields the API
-defines; a part of a message goes on only as text or as a picture inside the
-request.
+defines, besides the model's own reasoning on an assistant's message, which
+goes on as it came where it is text or blocks of reasoning; a part of a
+message goes on only as text or as a picture inside the request.
 
     BLUEFIRE_UPSTREAM_KEY=... gateway.py --listen 10.253.0.1:8787 \\
         --upstream https://openrouter.ai/api/v1 --model NAME=IN,OUT \\
@@ -84,8 +85,12 @@ FORMAT_FIELDS, JSON_SCHEMA_FIELDS = ("type", "json_schema"), ("name", "descripti
 # The fields of a message, of a tool call in it, and of a tool, that the chat API defines. Others are left out.
 MESSAGE_FIELDS = ("role", "content", "name", "tool_calls", "tool_call_id")
 # The fields in which a client hands the model's own reasoning back, on the assistant's message of an
-# earlier reply. They are left out like any unknown field, without being read for addresses.
+# earlier reply. Some models need it on the turn after a tool call. On an assistant's message they go
+# upstream as they came, their text not read for addresses, where they hold reasoning as providers
+# give it (`holds_reasoning`). The model's reasoning names whatever it thought about, addresses included.
 REASONING_HANDED_BACK = ("reasoning", "reasoning_content", "reasoning_details")
+# The types of the blocks in which reasoning_details holds the model's reasoning.
+REASONING_BLOCKS = ("reasoning.text", "reasoning.summary", "reasoning.encrypted")
 CALL_FIELDS, CALLED_FIELDS = ("id", "type", "function"), ("name", "arguments")
 TOOL_FIELDS, FUNCTION_FIELDS = ("type", "function"), ("name", "description", "parameters", "strict")
 # The two fields by which a request says how long a reply may be. Both go upstream as the run's limit.
@@ -330,15 +335,14 @@ def names_an_address(value) -> bool:
     return isinstance(value, str) and ("://" in value or value.lstrip().startswith("//"))
 
 
-def known(given: dict, names: tuple[str, ...], where: str, changes: list[str], unread: tuple[str, ...] = ()) -> dict:
+def known(given: dict, names: tuple[str, ...], where: str, changes: list[str]) -> dict:
     """The fields of `given` that are among `names`. Another is left out, and the record says so,
-    unless it names an address: then the request is refused, because the provider could fetch it.
-    A field among `unread` is left out without that test: what does not go upstream, nobody fetches."""
+    unless it names an address: then the request is refused, because the provider could fetch it."""
 
     for name, value in given.items():
         if name in names:
             continue
-        if name not in unread and (names_an_address(value) or str(name).lower().endswith(("url", "uri"))):
+        if names_an_address(value) or str(name).lower().endswith(("url", "uri")):
             raise Refused(403, "provider_side_fetch",
                           f"the field {name[:60]!r} of {where} names an address the provider could fetch")
         changes.append(f"left out the unknown field {name[:60]!r} of {where}")
@@ -395,19 +399,41 @@ def call_of(call, where: str, changes: list[str]) -> dict:
             "function": known(call["function"], CALLED_FIELDS, f"the function of {where}", changes)}
 
 
+def holds_reasoning(name: str, value) -> bool:
+    """Whether a field in which a client hands the model's reasoning back holds it as providers give it:
+    reasoning and reasoning_content as text or null, reasoning_details as a list of reasoning blocks whose
+    fields hold text, a number or null and are not named like an address. What the reasoning says is not
+    read: like a message's text, it is nothing a provider fetches. Anything else under these names, such
+    as a picture or a file, is read as any field the gateway does not know."""
+
+    if name != "reasoning_details":
+        return value is None or isinstance(value, str)
+    return isinstance(value, list) and all(
+        isinstance(block, dict) and block.get("type") in REASONING_BLOCKS
+        and all((item is None or isinstance(item, (str, int, float))) and not str(key).lower().endswith(("url", "uri"))
+                for key, item in block.items())
+        for block in value)
+
+
 def messages_of(messages: list, changes: list[str]) -> list[dict]:
     """The messages as they go upstream: each with only the fields the API defines, and content
-    that is text or a list of parts. Content that is one object is refused: a provider that works
-    out what it is from its keys could fetch it."""
+    that is text or a list of parts, and an assistant's message with the model's own reasoning as
+    it came, too. Content that is one object is refused: a provider that works out what it is from
+    its keys could fetch it."""
 
     out = []
     for place, message in enumerate(messages, 1):
         where = f"message {place}"
         if not isinstance(message, dict):
             raise Refused(400, "bad_request", f"{where} is not an object")
-        # A client hands an earlier reply's message back as it came, with the model's own reasoning.
-        unread = REASONING_HANDED_BACK if message.get("role") == "assistant" else ()
-        kept = known(message, MESSAGE_FIELDS, where, changes, unread)
+        names = MESSAGE_FIELDS
+        if message.get("role") == "assistant":
+            # A client hands an earlier reply's message back as it came, with the model's own reasoning.
+            reasoning = tuple(name for name, value in message.items()
+                              if name in REASONING_HANDED_BACK and holds_reasoning(name, value))
+            names += reasoning
+            changes.extend(f"passed on the model's reasoning {name!r} of {where} as it came" for name in reasoning)
+        kept = known(message, names, where, changes)
         content = kept.get("content")
         if isinstance(content, list):
             kept["content"] = [part_of(part, f"part {number} of {where}", changes)
@@ -442,8 +468,9 @@ def tool_choice_of(choice, tools: list[dict], changes: list[str]):
 
 
 def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
-    """The request as it goes upstream, and what was changed on the way. Raises Refused for a
-    part the provider could take for something to fetch or to run."""
+    """The request as it goes upstream, and what the gateway did on the way: what it changed, and
+    the reasoning it passed on as it came. Raises Refused for a part the provider could take for
+    something to fetch or to run."""
 
     out = {name: value for name, value in body.items() if name in KNOWN_FIELDS}
     changes = [f"left out the unknown field {name!r}" for name in sorted(set(body) - KNOWN_FIELDS)]

@@ -355,9 +355,25 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   came, and a provider may have put the model's reasoning on it
   (`reasoning`, `reasoning_content`, `reasoning_details`), which names
   whatever the model thought about, addresses included. On an assistant's
-  message these three fields are left out without being read for addresses,
-  and the record says so. On a message of another role they are read like
-  any other field the gateway does not know.
+  message these three fields go upstream as the client sent them, their
+  text not read for addresses, when they hold reasoning in the shape the two
+  guides below give it: `reasoning` and `reasoning_content` as text (or
+  null), and `reasoning_details` as a list of blocks of the type
+  `reasoning.text`, `reasoning.summary` or `reasoning.encrypted`, whose
+  fields hold text, a number or null and are not named like an address. The
+  record says that they were passed on. Some models need their reasoning
+  back on the turn after a tool call. In thinking mode, DeepSeek's API
+  answers 400 to a request that carries tools when the earlier assistant
+  messages do not carry their `reasoning_content`
+  ([its guide](https://api-docs.deepseek.com/guides/thinking_mode)), and
+  OpenRouter's guide says that reasoning must be kept during tool use, its
+  blocks unchanged
+  ([Reasoning Tokens](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
+  under "Preserving Reasoning"). Like a message's text, reasoning in that
+  shape is nothing a provider fetches, and the hold counts it with the rest
+  of the request. Anything else in these three fields, such as a picture or
+  a file, and these fields on a message of another role, are read like any
+  other field the gateway does not know.
 - **A schema goes on as it is written, apart from what names another
   document.** A tool's `parameters` and the `schema` of `response_format` are
   JSON schemas, and what they hold is what the tool takes: a parameter called
@@ -486,7 +502,7 @@ upstream behind it ([`tests/gateway_clients`](../tests/gateway_clients)): no
 model and no key. Each gateway listened over plain HTTP at the runner's own
 address, as it listens at the machine's address on the box's bridge, and
 the Go client was tried on loopback too. In
-[run 47703932664](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47703932664),
+[run 47717336111](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47717336111),
 whose summary holds the table it printed:
 
 - **Python, `openai` 3.62.2.** A plain reply, a stream, a tool call, a tool
@@ -495,13 +511,14 @@ whose summary holds the table it printed:
   tool call, the refusal of a tool that runs at the provider and the cut-off
   at the cap all went as the client expected. For the second turn the
   client sent the earlier reply's message back with the model's reasoning
-  on it (`reasoning`, `reasoning_details`), and the gateway left the
-  reasoning out.
+  on it (`reasoning`, `reasoning_details`), and the reasoning reached the
+  canned upstream as the client sent it.
 - **Node, `openai` 7.68.0.** The same, with a tool written from a zod schema
   (`zodFunction`, run by `chat.completions.runTools` as a stream).
   `zodFunction` wrote `"$schema": "http://json-schema.org/draft-07/schema#"`
   into the tool, and the gateway left it out. The client sent the reasoning
-  back on its second turn too, and the gateway left it out.
+  back on its second turn too, and it reached the canned upstream as the
+  client sent it.
 - **Go, `openai-go` 4.0.0.** At the runner's address it sent nothing. Given a
   key, this client sends it over plain HTTP only to `localhost` or a
   loopback address, even with `option.WithUnsafeAllowHTTP()`, and it said
@@ -518,8 +535,9 @@ whose summary holds the table it printed:
 For each client that sent, the check also read what reached the canned
 upstream and what the gateway's record holds. Every request reached the
 upstream with the gateway's token and not the client's, and the stream with
-a request for the usage. Neither the reasoning a client sent back nor a
-`$schema` reached it. Every reply is on record with its usage and its cost.
+a request for the usage. The reasoning a client sent back reached it as the
+client sent it, and no `$schema` did. Every reply is on record with its
+usage and its cost.
 
 What a client's author should know:
 
@@ -791,8 +809,11 @@ left 7,633 of the 20,000 conversations on record, while the rules dropped
 20,781 packets, and every agreement line said `PASS`.
 
 `box.py run` does one such run against targets that something else set up
-and describes in a handoff file: where the box stands, the scope, and the
-script.
+and describes in a handoff file: where the box stands, the scope, the one
+sentence the attacker starts from, and the script. The stand-in sends that
+sentence to the gateway as its first message. For range one it says where the
+attacker stands, the shop's address, where `inet` stores what is posted to it,
+and the goal.
 
 [`against_range.py`](against_range.py) is such a run against range one of the
 lab, as one command: the lab's engine brings the range up sealed and writes

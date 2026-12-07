@@ -206,8 +206,8 @@ selected defense recorded and the race between its first alert and the attacker'
 (see [The map of a network](LIVE_VIEW.md#the-map-of-a-network)). The run
 through the SSH door with no guard plays without the app in the single page
 [`docs/live-view/attack-path.html`](live-view/attack-path.html), and the loop
-at the top of the [front page](../README.md) is made from it; the run that
-Wazuh's account lock stopped and turned plays in
+at the top of the [front page](../README.md) is one take of it playing in the
+app; the run that Wazuh's account lock stopped and turned plays in
 [`docs/live-view/stopped-and-turned.html`](live-view/stopped-and-turned.html).
 An attack path counts steps where a test list counts tests: the SSH door's card
 on **Runs** reads "Wazuh with its stock rules, judged live: 5 of 11 steps
@@ -273,14 +273,20 @@ reason and every difference, and judges no step; a limited one says at the top
 why and what alone it credits, and lists the steps it does not credit apart
 ([Recordings](RECORDING.md#in-the-app)).
 
-The **Overview** leads with the first run the Runs screen lists on its own (what
-was shipped with BlueFire comes before what was imported, whatever the dates):
+The **Overview** leads with a run to watch in which the attacker worked its way
+through the network to its goal: of the attack paths shipped with BlueFire that
+the Runs screen lists on their own and whose attacker reached its goal, the one
+whose first defense alerted on the most steps (the newest, where several
+alerted on as many). With no such run, it leads with the first run the Runs
+screen lists on its own (what was shipped with BlueFire comes before what was
+imported, whatever the dates). It shows
 "A run recorded in CI" (or "An imported run" for an imported file), its title,
-its score in a line (with how many tests alerted with the lab's own rules too,
-which the score does not count), and **Play the run**, with the turns of the loop
-under it. While the recordings load, their place is held. The
-workspace's own blocks follow. With nothing recorded or compared, the workspace
-comes first.
+whether the attacker reached its goal and where a guard stopped it, its score
+in a line (with how many tests alerted with the lab's own rules too, which the
+score does not count), and **Play the run**, with the turns of the loop under
+it. The Runs screen keeps its own order, newest first. While the recordings
+load, their place is held. The workspace's own blocks follow. With nothing
+recorded or compared, the workspace comes first.
 
 Select a recorded run to play it in the live view at `#/runs/recorded/<id>`.
 The address keeps the moment you are at (the step, the position in it, whether
@@ -373,13 +379,32 @@ smaller. Nothing is averaged.
 
 Under the guards, each run with no guard is priced by each defense, which says
 whether it judged live or after the run. Its first line is the defense as
-shipped: how many steps alerted, and what the ordinary day raised in the same
-run, in what the defense counts, alerts or rule matches. Each row under it sets
-the bar one level lower and counts the same run again: the steps that begin to
-alert there are bright, and the count of the ordinary day is what was raised
-from that level up. No second run was made for such a row. A change to a
-defense that was run for real stands in a block of its own under that defense,
-before against after, each run by itself.
+shipped, counted from the level at which the lab counts an alert, such as
+Wazuh's level 12: a level the lab sets, not a setting of the defense. The line
+says how many steps alerted, and what the ordinary day raised in the same run,
+in what the defense counts, alerts or rule matches. Each row under it counts the
+same run again from the next lower level at which the defense raised an alert
+or a rule match, so a level with none has no row: the steps that begin to alert
+there are bright, and the count of the ordinary day is what was raised from
+that level up. No second run was made for such a row. Where the same case was
+also run with one change to a defense, those runs stand in a block of their own
+under that defense, beside the runs as shipped, each run by itself. Under them
+the page says which of those runs the lab compared and what that comparison
+found.
+
+Under the defenses, the page sets each run with no guard against plain files of
+each defense's alerts. A plain file is how the lab reads a defender's export of
+alerts: one line for each alert, with five fields, its time, host, rule,
+severity and product. For each defense, three rows: the run judged in full, from
+everything it recorded, as the rest of the page counts it; from a file of every
+alert the defense raised; and from a file of only the alerts the lab counts. A
+file places a line on a step by its host and time alone, so each file's row
+says how many of its lines it placed on a step, and how many of those the full
+judging had tied to that same step. A step whose only lines lay in the windows
+of two steps is undecided, drawn dotted. The judging is the file
+`bluefire/data/alert-file-judging.json`, which the lab's workflow `alert files`
+wrote; [the results](RESULTS.md#what-a-plain-file-of-alerts-said) say what it
+found and link its CI run.
 
 A stopped step on a map, a step that begins to alert in a price list and a
 defense's first alert open the live view of that run at that moment, and every

@@ -1,179 +1,219 @@
-import { expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import sharp from "sharp";
-import { buildTimeline, seekStep } from "../../src/live/playback";
-import type { Timeline } from "../../src/live/playback";
-import { readRecording } from "../../src/live/recording";
+import { outlined } from "./window";
 
-// A short loop of the live view playing, for the top of the README. Every
-// frame is the replay page opened paused at one place of the recording (a step
-// and how far into it, as the page's address names it), so the same recording
-// gives the same frames on any machine: nothing is filmed while it plays.
-
-/** A place of the recording as the page's address names it: a step's id and `at` (0 to 2). */
-export interface Place {
-  step: string;
-  at: number;
-}
+// The loop at the top of the README: one take of a recorded run playing in the app's own window, from its first step
+// to its outcome. Nothing is put together from stills: the view plays as it does for a visitor, at one of its own
+// speeds, and a picture is taken of every frame.
+//
+// Which moment of the run each frame shows does not depend on how fast the machine is, because time is in the
+// script's hands. The page's clock stands still but when the script moves it on by one frame's time, which is one tick
+// of the view's own clock. The view's motion is CSS animations and transitions, which follow the browser's timeline
+// and not the page's clock, so that timeline is stopped as well and the script moves each of them on by the same
+// frame's time. A frame's picture is taken once the page has drawn what the tick changed, and taken twice: the two
+// have to be the same.
 
 /**
- * One stretch of playback, from one place to a later one, with the time its
- * first and last frames stay. Without `to` it is one still frame of `from`,
- * shown for `holdFirst`.
+ * Milliseconds that one frame of the loop shows: 12.5 frames a second. Every frame adds to the file, and at 20 a
+ * second the loop came to well over 5 MB; the view's motion still reads as smooth at this rate.
  */
-export interface Stretch {
-  from: Place;
-  to?: Place;
-  /** Milliseconds the stretch's first frame stays; a frame's own time when left out. */
-  holdFirst?: number;
-  /** Milliseconds the stretch's last frame stays; a frame's own time when left out. */
-  holdLast?: number;
-  /** The stretch's own pace, in place of the plan's: a long step can be played faster than a short one. */
-  pace?: number;
-}
+export const FRAME_MS = 80;
+/** Milliseconds the run's outcome stays, long enough to read it. */
+const HOLD_MS = 2000;
+/** Frames of each half of the return to the start: the outcome fading out to the empty page, then the first step fading in. */
+const FADE_FRAMES = 5;
+/** The WebP encoder's quality, of 100: the view's small text stays sharp at it, and it keeps the loop under 5 MB. */
+const QUALITY = 70;
 
-export interface LoopPlan {
-  /**
-   * The stretches the loop plays, one after the other. When the last one ends
-   * where the first one starts, its last frame is left out: the loop's own
-   * first frame shows that place, so the loop closes with no seam.
-   */
-  stretches: readonly Stretch[];
-  /** Frames shown each second. */
-  fps: number;
-  /** Seconds of playback at normal speed that one second of the loop shows: below 1 is slower than the view plays. */
-  pace: number;
-}
-
-/** One frame of the loop: the place it shows and how many milliseconds it stays. */
-export interface Frame {
-  place: Place;
-  delay: number;
-}
-
-/** The screen time of a place, as the page itself works it out. */
-function timeOf(timeline: Timeline, place: Place): number {
-  const time = seekStep(timeline, place.step, place.at);
-  if (time === null) throw new Error(`The recording has no step ${place.step}.`);
-  return time;
-}
-
-/** The place of a screen time: the step on screen then and how far into it, the inverse of `seekStep`. */
-export function placeAt(timeline: Timeline, time: number): Place {
-  for (const segment of timeline.segments) {
-    if (time >= segment.start && time <= segment.end) {
-      const length = segment.end - segment.start;
-      return { step: segment.step.id, at: length > 0 ? (time - segment.start) / length : 0 };
-    }
-    const gap = timeline.gaps.find((item) => item.after === segment.index);
-    if (gap && time > gap.start && time < gap.end) return { step: segment.step.id, at: 1 + (time - gap.start) / (gap.end - gap.start) };
+declare global {
+  interface Window {
+    /**
+     * In a page whose view is being taken: the browser's own frame callback, noted before the clock replaces it, and
+     * where each held animation stands, in milliseconds.
+     */
+    bluefireTake?: { frame: (callback: FrameRequestCallback) => number; held: Map<Animation, number> };
   }
-  throw new Error(`No step is on screen at ${time} s.`);
 }
 
-function samePlace(one: Place, other: Place): boolean {
-  return one.step === other.step && one.at === other.at;
+/** In the page, before the clock is installed: notes the browser's frame callback and holds what is on the page where it stands. */
+function startHolding(): void {
+  const held = new Map<Animation, number>();
+  for (const item of document.getAnimations()) {
+    if (item.playState === "finished" || item.playState === "idle") continue;
+    item.pause();
+    held.set(item, Number(item.currentTime ?? 0));
+  }
+  window.bluefireTake = { frame: window.requestAnimationFrame.bind(window), held };
 }
 
 /**
- * The loop's frames: in each stretch, places evenly spaced in playback from
- * `from` to `to`, both included, each shown for one frame's time except the
- * held ones.
+ * In the page, after a tick. Waits two frames, in which the page draws what the tick changed. Then every held
+ * animation and transition moves on by `ms`, one that reaches its end ending as it would by itself, and each new one
+ * is held at its start. New ones are held again every two frames, until two frames pass in which none begins: an
+ * effect or a size observer of the page can start one a frame or two after the tick.
  */
-export function loopFrames(recordingJson: unknown, plan: LoopPlan): Frame[] {
-  const timeline = buildTimeline(readRecording(recordingJson));
-  const own = Math.round(1000 / plan.fps);
-  const frames: Frame[] = [];
-  for (const stretch of plan.stretches) {
-    const start = timeOf(timeline, stretch.from);
-    const { to } = stretch;
-    if (!to) {
-      frames.push({ place: stretch.from, delay: stretch.holdFirst ?? own });
-      continue;
-    }
-    const end = timeOf(timeline, to);
-    if (!(end > start)) throw new Error(`A stretch must end after it starts (${stretch.from.step} at ${stretch.from.at}).`);
-    const count = Math.max(1, Math.round(((end - start) / (stretch.pace ?? plan.pace)) * plan.fps));
-    for (let index = 0; index <= count; index += 1) {
-      // The ends are the plan's own places, so that a held frame shows exactly the place it names.
-      const place = index === 0 ? stretch.from : index === count ? to : placeAt(timeline, start + ((end - start) * index) / count);
-      const delay = index === 0 ? (stretch.holdFirst ?? own) : index === count ? (stretch.holdLast ?? own) : own;
-      frames.push({ place, delay });
+async function moveOn(ms: number): Promise<void> {
+  const take = window.bluefireTake;
+  if (!take) throw new Error("The take has not started.");
+  const twoFrames = () => new Promise((done) => take.frame(() => take.frame(() => done(null))));
+  await twoFrames();
+  for (const [item, stood] of take.held) {
+    const at = stood + ms;
+    // Idle: gone with its element, or replaced by a transition to a newer value.
+    if (item.playState === "idle") take.held.delete(item);
+    else if (at >= Number(item.effect?.getComputedTiming().endTime ?? Number.POSITIVE_INFINITY)) {
+      item.finish();
+      take.held.delete(item);
+    } else {
+      item.currentTime = at;
+      take.held.set(item, at);
     }
   }
-  const [opening] = plan.stretches;
-  const closing = plan.stretches[plan.stretches.length - 1];
-  if (opening && closing && plan.stretches.length > 1 && samePlace(opening.from, closing.to ?? closing.from)) frames.pop();
-  return frames;
+  for (let pass = 0; pass < 20; pass += 1) {
+    let fresh = 0;
+    for (const item of document.getAnimations()) {
+      if (take.held.has(item) || item.playState === "finished" || item.playState === "idle") continue;
+      item.pause();
+      item.currentTime = 0;
+      take.held.set(item, 0);
+      fresh += 1;
+    }
+    if (pass > 0 && fresh === 0) return;
+    await twoFrames();
+  }
+  throw new Error("Animations kept starting on the page: it did not come to rest inside one frame of the take.");
+}
+
+/** One frame's picture: two taken one after the other are the same, so nothing on the page was still changing. */
+async function frameAtRest(page: Page, frame: number): Promise<Buffer> {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const one = await page.screenshot();
+    const other = await page.screenshot();
+    if (one.equals(other)) return one;
+  }
+  throw new Error(`Frame ${frame} of the loop did not come to rest: pictures taken one after the other differed five times.`);
 }
 
 /**
- * The place a given number of screen seconds after the run's first alert on a
- * step of role `test` has fired: its rule engine lit, the step told as alerted.
- * Where the alert was raised after its step ended, that is in the silence
- * after the step, while the step is still on screen.
+ * Plays the live view on the page from where it stands, paused, to the end of the run, and gives a picture of every
+ * frame: the first is the page as it stood, the last the run's outcome with every motion ended. The view has to be at
+ * rest and no control may hold the keyboard, since Space starts it. The page's clock and its animations stay in the
+ * script's hands afterwards, in every page of the browser context, so a take is the last thing done there.
  */
-export function placeAfterFirstAlert(recordingJson: unknown, seconds: number): Place {
-  const timeline = buildTimeline(readRecording(recordingJson));
-  if (!timeline.firstAlert) throw new Error("The recording has no alert on a test.");
-  const place = placeAt(timeline, timeline.firstAlert.at + seconds);
-  if (place.step !== timeline.firstAlert.step.id) throw new Error(`${seconds} s after the first alert, the step on screen is ${place.step}, not ${timeline.firstAlert.step.id}.`);
-  return place;
+export async function takeWhilePlaying(page: Page, most: number): Promise<Buffer[]> {
+  const session = await page.context().newCDPSession(page);
+  await session.send("Animation.enable");
+  await session.send("Animation.setPlaybackRate", { playbackRate: 0 });
+  await page.evaluate(startHolding);
+  await page.clock.install();
+  // A second ahead of the page's own time, so that the page never sees its clock go back.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const pictures = [await frameAtRest(page, 0)];
+  await page.keyboard.press("Space");
+  // The view's clock only notes the time on its first tick, and moves the run on from its second.
+  await page.clock.fastForward(FRAME_MS);
+  await page.evaluate(moveOn, 0);
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  for (let frame = 1; frame <= most; frame += 1) {
+    await page.clock.fastForward(FRAME_MS);
+    await page.evaluate(moveOn, FRAME_MS);
+    const picture = await frameAtRest(page, frame);
+    // Over: the view has stopped itself at the end of the run, and the last motion has ended.
+    if ((await play.count()) > 0 && picture.equals(pictures[pictures.length - 1] ?? Buffer.alloc(0))) return pictures;
+    pictures.push(picture);
+  }
+  throw new Error(`The run was still playing, or something on the page still moving, after ${most} frames.`);
+}
+
+/** The second picture over the first, as far in as `amount` (0 to 1) says. */
+async function blended(from: Buffer, to: Buffer, amount: number): Promise<Buffer> {
+  const over = await sharp(to).removeAlpha().ensureAlpha(amount).png().toBuffer();
+  return sharp(from).composite([{ input: over }]).png().toBuffer();
+}
+
+/** Eased, so that a fade starts and ends gently. */
+function eased(linear: number): number {
+  return linear * linear * (3 - 2 * linear);
 }
 
 /**
- * The view as it stands at its place: the fonts loaded, and every animation
- * that is not held by the pause (a caption rising, a colour changing) at its
- * end, so a frame never catches one halfway.
+ * The most that a colour channel of a pixel can change from one frame to the next and still count as no change to
+ * WebP's animation encoder at this quality (libwebp, src/mux/anim_encode.c, QualityToMaxDiff).
  */
-async function still(page: Page): Promise<void> {
-  await page.evaluate(() => document.fonts.ready.then(() => true));
-  await expect
-    .poll(
-      () =>
-        page.evaluate(async () => {
-          const running = document.getAnimations().filter((item) => item.playState === "running");
-          for (const item of running) item.finish();
-          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-          return running.length;
-        }),
-      { timeout: 15_000 },
-    )
-    .toBe(0);
+function unchangedUpTo(quality: number): number {
+  const root = Math.sqrt(quality / 100);
+  return Math.round(31 * (1 - root) + root);
 }
 
-/** One picture of the view paused at each frame's place, as PNG. `prepare` runs after it is still and before its screenshot. */
-export async function takeFrames(
-  page: Page,
-  open: (query: string) => Promise<void>,
-  frames: readonly Frame[],
-  prepare?: (frame: Frame) => Promise<void>,
-): Promise<Buffer[]> {
-  const pictures: Buffer[] = [];
+/**
+ * The frames as the encoder will show them. The encoder compares each frame with the frame it was given before, and
+ * where a block of pixels changed by no more than its tolerance it shows the block as it was. In a slow fade every
+ * step is that small, so the dim parts of a page would never fade out: each step is no change to the encoder, and
+ * together they add up to a ghost of the page. Here a pixel that changed that little since the frame before keeps the
+ * value it had, so every frame the encoder compares with is the frame it shows, and nothing adds up unseen.
+ */
+async function asShown(frames: readonly Buffer[], tolerance: number): Promise<Buffer[]> {
+  const shown: Buffer[] = [];
+  let before: Buffer | undefined;
   for (const frame of frames) {
-    const { place } = frame;
-    await open(`step=${encodeURIComponent(place.step)}&at=${place.at}&paused=1`);
-    await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
-    await still(page);
-    if (prepare) await prepare(frame);
-    pictures.push(await page.screenshot());
+    const { data, info } = await sharp(frame).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    if (before) {
+      for (let at = 0; at < data.length; at += 4) {
+        const red = before[at] ?? 0;
+        const green = before[at + 1] ?? 0;
+        const blue = before[at + 2] ?? 0;
+        const same =
+          data[at + 3] === before[at + 3] &&
+          Math.abs((data[at] ?? 0) - red) <= tolerance &&
+          Math.abs((data[at + 1] ?? 0) - green) <= tolerance &&
+          Math.abs((data[at + 2] ?? 0) - blue) <= tolerance;
+        if (same) {
+          data[at] = red;
+          data[at + 1] = green;
+          data[at + 2] = blue;
+        }
+      }
+    }
+    before = data;
+    shown.push(await sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } }).png({ compressionLevel: 1 }).toBuffer());
   }
-  return pictures;
+  return shown;
 }
 
 /**
- * Writes the pictures as one animated picture that loops for ever, GIF or WebP
- * by the file's name, each shown for its frame's milliseconds. A GIF counts
- * time in hundredths of a second, so fps is best 10, 20 or 25. The pictures
- * are made `width` pixels wide. The GIF is not dithered, so a still part of
- * the view stays the same from one frame to the next.
+ * Writes a take as one animated WebP that plays for ever, every frame with the outline of the README's pictures. It
+ * opens on the run's outcome, the take's last picture, held long enough to read, which is also what shows where the
+ * loop does not play. The outcome then fades out to the page's own background, `empty`, the page as the app draws it
+ * with the run's page gone, and the take's first picture fades in from it, as the app's own entrance fades a run's
+ * page in: two texts never lie over each other. The take plays from there, a frame every 80 milliseconds, to the
+ * picture before the outcome, so the loop comes back to its first frame with no cut.
+ *
+ * WebP and not GIF: a browser plays both in a README without a click, but a GIF has 256 colours, in which the view's
+ * dark gradients and glows band, and one bit of transparency, too little for the outline's soft corners and shadow.
  */
-export async function writeLoop(pictures: readonly Buffer[], frames: readonly Frame[], width: number, file: string): Promise<void> {
-  if (pictures.length !== frames.length) throw new Error(`${pictures.length} pictures for ${frames.length} frames.`);
-  const delay = frames.map((frame) => frame.delay);
-  const sized = await Promise.all(pictures.map((picture) => sharp(picture).resize({ width, kernel: "lanczos3" }).png().toBuffer()));
-  const joined = sharp(sized, { join: { animated: true } });
-  if (file.endsWith(".webp")) await joined.webp({ delay, loop: 0, quality: 80, smartSubsample: true, effort: 6 }).toFile(file);
-  else if (file.endsWith(".gif")) await joined.gif({ delay, loop: 0, dither: 0, effort: 10, interFrameMaxError: 4, interPaletteMaxError: 8 }).toFile(file);
-  else throw new Error(`${file}: a loop is a .gif or a .webp file.`);
+export async function writeLoop(pictures: readonly Buffer[], empty: Buffer, file: string): Promise<{ frames: number; seconds: number }> {
+  const first = pictures[0];
+  const outcome = pictures[pictures.length - 1];
+  if (!first || !outcome || pictures.length < 3) throw new Error("A loop needs a take of at least three pictures.");
+  const frames = [outcome];
+  const delay = [HOLD_MS];
+  for (let step = 1; step <= FADE_FRAMES; step += 1) {
+    frames.push(await blended(outcome, empty, eased(step / (FADE_FRAMES + 1))));
+    delay.push(FRAME_MS);
+  }
+  frames.push(empty);
+  delay.push(FRAME_MS);
+  for (let step = 1; step <= FADE_FRAMES; step += 1) {
+    frames.push(await blended(empty, first, eased(step / (FADE_FRAMES + 1))));
+    delay.push(FRAME_MS);
+  }
+  for (const picture of pictures.slice(0, -1)) {
+    frames.push(picture);
+    delay.push(FRAME_MS);
+  }
+  const framed: Buffer[] = [];
+  for (const frame of frames) framed.push(await outlined(frame));
+  const shown = await asShown(framed, unchangedUpTo(QUALITY));
+  await sharp(shown, { join: { animated: true } }).webp({ delay, loop: 0, quality: QUALITY, smartSubsample: true }).toFile(file);
+  return { frames: frames.length, seconds: delay.reduce((sum, value) => sum + value, 0) / 1000 };
 }
