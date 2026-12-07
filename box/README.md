@@ -1003,11 +1003,29 @@ From then on the machine's network cards let out these frames:
   before it tries itself under the rules, and in the run below the ARP rule
   counted 3 frames.
 - The DHCP client's broadcasts: UDP from port 68 to port 67 of
-  255.255.255.255 (not shown: in the run below the rule counted no frame).
+  255.255.255.255. In the run below the rule had counted no frame until the
+  bed ran `netplan apply`, and 4 after it: the DHCP client had asked again.
+  The card with the default route, the only one that the bed sets up by
+  DHCP, had its route then, and the session that makes the tries went on
+  (the lines around *after netplan apply*, a row that waits for that route).
 - The SSH server's answers to the address that the session running `lock`
   came from: TCP from the server's port to that address, except a segment
   that opens a connection. A new session from that address and another port
   opens under the lock (the last line of the run below).
+
+None of these leaves with options in its IPv4 header. An option can say
+where a packet goes on to: a packet with a loose source route is addressed
+to a first place and names a second one, for the first to pass it on to, and
+an allowance reads the first place alone. So the chain's first rule, ahead
+of every allowance, drops every IPv4 packet whose header carries options. A
+connection to the neighbour that is not allowed by way of the allowed host,
+and a lookup at the other resolver by way of the allowed one, did not arrive
+(*macvlan container, source-routed*; *macvlan container, routed lookup*;
+*host network container, source-routed*): the rule had counted no frame
+before these rows, and 5, 6 and 11 after them. Once root had taken that rule
+out of the chain, the third of them was made again, and the neighbour
+recorded the connection (the lines under
+`The lock without its rule for an IPv4 header with options`).
 
 Every other frame is dropped and counted: another port of the host's address
 (*allowed host's address, port 80*) or of the resolver's
@@ -1037,10 +1055,16 @@ on a network of Docker's ipvlan driver, in L2 mode and in L3 mode
 (*ipvlan container, L2 mode*; *ipvlan container, L3 mode*), and the machine
 itself once its card is a port of a bridge named `br-*`
 (*route over br-\* interface*). Docker writes its own tables and leaves this
-one alone (*network after lock*; *network after Docker restart*). There are
-at least two ways past the hook, which the limits below name: a frame from
-an AF_XDP socket on the card itself, and a frame that a `tc` rule redirects
-to the card.
+one alone (*network after lock*; *network after Docker restart*), and after
+`netplan apply` had set the machine's cards up again, both cards still
+dropped a connection to a place that is not allowed (*after netplan apply*;
+*after netplan apply, default route card*). There are at least two ways past
+the hook, which the limits below name: a frame from an AF_XDP socket on the
+card itself, and a frame that a `tc` rule redirects to the card. And the
+hook is on a card only while the card stays where the lock found it: it does
+not go with a card that root moves into another network namespace, and it is
+not there when the card comes back (*card in a namespace of its own*;
+*card back from the namespace*).
 
 A frame is judged by its own headers. In this family a rule such as
 `ip daddr ...` reads a frame only when the kernel's label for it says IPv4,
@@ -1055,6 +1079,42 @@ pass the other fields of an allowance either, so these rows do not show the
 type field at work. What it closes, a frame that would pass the other fields
 of an allowance while its type field says something else, is not shown.
 
+The rule for IPv4 options does not read the type field. That field narrows
+an allowance, which then passes a frame only if the frame is what its label
+says. A rule that drops has nothing to narrow: it has to read every frame
+that an allowance for IPv4 can read, and it does. The bed prints what nft
+made of the lock's first two rules, as the kernel holds them (the lines
+under `What nft made of the lock's first two rules`). The rule for options
+begins
+
+```
+[ meta load protocol => reg 1 ]
+[ cmp eq reg 1 0x00000008 ]
+[ payload load 1b @ network header + 0 => reg 1 ]
+```
+
+and the first allowance
+
+```
+[ payload load 2b @ link header + 12 => reg 1 ]
+[ cmp eq reg 1 0x00000008 ]
+[ meta load protocol => reg 1 ]
+[ cmp eq reg 1 0x00000008 ]
+[ payload load 4b @ network header + 16 => reg 1 ]
+```
+
+`meta load protocol` is the label, and `0x00000008` is how nft prints IPv4's
+number, 0x0800. nft puts that test in front of `ip hdrlength` as it does in
+front of `ip daddr`, and the allowance reads the type field, 12 bytes into
+the link header, besides. So a frame from a packet socket goes one of two
+ways. Under the label IPv4, the first rule reads the length of its header,
+the low half of the header's first byte, before any allowance reads the
+frame, and drops it unless that length is 5, which is a header of 20 bytes
+with no options. Under another label neither of the two reads it, and no
+allowance for IPv4 passes it. An allowance finds the ports where a header of
+that length ends (by the kernel's source; not shown), so behind the first
+rule it reads a header of 20 bytes and the ports that follow it.
+
 The chain keeps no state, because on Ubuntu 24.04's kernel a `netdev` table
 cannot read a connection's state (by the kernel's source; not shown). The
 SSH server's answers are told from a new connection by their flags: the
@@ -1065,7 +1125,11 @@ hooks, and let through whatever left by one of Docker's bridges. The bed
 found six ways past it in
 [run 47693939204](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47693939204):
 *macvlan*, both frames labelled ARP, the machine's own UDP from port 68 to
-port 67 and from 546 to 547, and the route over a bridge named `br-*`.
+port 67 and from 546 to 547, and the route over a bridge named `br-*`. The
+lock that followed it had no rule for IPv4 options, and in
+[run 47757552276](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47757552276)
+a connection from a macvlan container by way of the allowed host reached the
+neighbour (*macvlan container, source-routed*, which failed there).
 
 ### Setting the lock
 
@@ -1098,30 +1162,51 @@ closed leaves the machine with no lock. Under the rules the first two must
 answer and the last two must not. Then it prints the rules as the kernel
 holds them, each with the frames it has counted, prints `The lock holds.`
 and ends with 0. If a try comes out otherwise, it takes the rules off again
-and fails (not shown). In the run below `lock` took about 14 seconds, by the
+and fails (not shown). In the run below `lock` took about 15 seconds, by the
 times at which the runner recorded its tries of the allowed host and the
 bed's first row, most of it the two tries that had to time out.
 
-The lock is not kept: a restart of the machine clears it, and so does
-`sudo nft delete table netdev bluefire_lock` (neither is shown).
+The lock is not kept. A restart of the machine clears it, and so does
+`sudo nft delete table netdev bluefire_lock` (neither is shown). So does a
+restart of Ubuntu's nftables service: it loads `/etc/nftables.conf`, which
+begins with `flush ruleset` (by reading that file). After one, the only
+table left on the bed's machine was that file's own, `inet filter`, and the
+machine reached the neighbour that is not allowed
+(*after a restart of nftables*, a known limit).
+
 `box/setup_ubuntu.sh locked HOST RESOLVER` makes the tries under the lock
-again and prints the rules, and on a machine with no lock it fails
-([run 47615895319](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47615895319),
-with an earlier version of the rules). It fails as well where the lock's
-chain is gone, does not drop by default, or leaves out a network card that
-the machine has (not shown). Nothing else in this repository asks whether
+again and prints the rules. In the run below the bed asked it after four
+things that root did, and printed under each what it said: its tries, the
+line of the chain that names the cards, what it found wrong, and its last
+line. With no lock, after that restart, it failed. With the rule for IPv4
+options taken out of the chain it failed, and said
+`The lock's chain does not first drop an IPv4 header with options`. With a
+card that had been in another network namespace and had come back, under no
+lock, it failed, and said `The network card test0 is not under the lock`
+(*card back from the namespace*). But it finds only the cards of the
+machine's own network namespace: while root had the test card in another
+one, a program there reached the neighbour, and `locked` ended with 0 and
+`The lock holds.` (*card in a namespace of its own*). That it fails where
+the chain is gone from the lock's table, or where the chain does not drop by
+default, is not shown. Nothing else in this repository asks whether
 the machine is locked: `against_range.py` starts a run on a machine that is
 not locked just the same (not shown).
 
 ### What the lock does not stop
 
-- Root on the machine, who can take the lock off (not shown), and can also
-  send past it without doing so: the kernel does not run the `egress` hook
-  for a frame that a `tc` rule redirects to a card
-  (*root, tc redirect to the test card*; under the lock the bed prints it as
-  `KNOWN`, which counts neither as a pass nor as a failure). A redirect by an
-  XDP program, or by a BPF program that `tc` runs, is of the same kind (by
-  the kernel's source; not shown).
+- Root on the machine, who can take the lock off, also without naming it: a
+  restart of the nftables service does (*after a restart of nftables*). Root
+  can also send past the lock without taking it off. The kernel does not run
+  the `egress` hook for a frame that a `tc` rule redirects to a card
+  (*root, tc redirect to the test card*), and a redirect by an XDP program,
+  or by a BPF program that `tc` runs, is of the same kind (by the kernel's
+  source; not shown). A card that root moves into another network namespace
+  leaves the lock's chain, which names one card fewer from then on: a
+  program in that namespace sends freely (*card in a namespace of its own*),
+  and so does the machine once the card is back, because the kernel of the
+  bed's machine, 6.8.0-147, does not put the card under the chain again
+  (*card back from the namespace*). Under the lock the bed prints these four
+  rows as `KNOWN`, which counts neither as a pass nor as a failure.
 - Code that breaks out of the box's virtual machine or out of one of the
   range's containers, which the tool is there to take over, or that takes
   over the gateway or the edge record. `box.py` starts the virtual machine,
@@ -1213,9 +1298,27 @@ not locked just the same (not shown).
   during a run are not let out (not shown). The lines that pin the name stay
   in `/etc/hosts` when the lock is gone; they end in `# bluefire_lock`.
 - A restart of the machine clears the lock, and a network card added after
-  `lock` is not under it (not shown).
-- The bed does not try DHCP by the card with the default route, where QEMU's
-  user network answers DHCP with a server of its own. Of IPv6 by that card it
+  `lock` is not under it (not shown). Neither is a card that was in another
+  network namespace and is back (*card back from the namespace*).
+- The way out that the rule for IPv4 options closes is shown in the bed
+  alone, and it needed three things there. The kernel of the bed's machine
+  gave a source route only to a program with the NET_RAW capability, which
+  root has and which Docker gives a container by default: it refused an
+  ordinary user, and a macvlan container without that capability (the lines
+  under `The same connection by way of the allowed host`). The packet left
+  as its program addressed it only where the program's frames go straight to
+  a card, from a container on a macvlan network or on the host's network:
+  the machine, whose `accept_source_route` is 0, did not pass on the one
+  from a container on a Docker bridge, with a lock or without (the same
+  lines, in both cases of the run). And the place that the packet is
+  addressed to has to pass it on. The bed's runner, which stands for the
+  allowed host and the resolver, is set to do so, which Linux by default is
+  not. Whether the host that a real run allows, or a network on the way to
+  it, passes on a packet with a source route is not shown.
+- The bed sends no datagram of its own from the DHCP client's port by the
+  card with the default route, where QEMU's user network answers DHCP with a
+  server of its own; what the lock's rule counted of the client's own
+  broadcasts is printed around *after netplan apply*. Of IPv6 by that card it
   tries one TCP connection, which QEMU's user network hands on to the
   runner's own `::1` (*IPv6 by the default route's card*). It counts a TCP
   try only once the runner accepted the connection, and a lookup only by its
@@ -1234,19 +1337,27 @@ The workflow
 sets the lock the way it is meant to be set: as a user logged in over SSH to a
 fresh Ubuntu 24.04 virtual machine with Docker, on a GitHub-hosted runner.
 The runner stands in for everything outside: it listens as the allowed host,
-as a neighbour that is not allowed, and as two resolvers. The machine has two
-cards: `test0`, toward those listeners, and `mgmt0`, which carries the SSH
-session and holds the default route. A run of the bed, for a pull request
-that changes the lock or the bed or started by hand, has two cases side by
-side. In the open control no lock is set, and all 36 tries must reach the
-runner, which shows that each of them is there to be closed. In the other
-case the allowed host and the allowed resolver must answer and every other
-try must not, but for three known limits. The run's summary shows both, row
-by row.
-[Run 47727032500](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47727032500)
+as a neighbour that is not allowed, and as two resolvers, and it is set to
+pass on a packet that carries a source route, which Linux by default does
+not. The machine has two cards: `test0`, toward those listeners, and
+`mgmt0`, which carries the SSH session and holds the default route. A run of
+the bed, for a pull request that changes the lock or the bed or started by
+hand, has two cases side by side. In the open control no lock is set, and
+all 44 tries must reach the runner, which shows that each of them is there
+to be closed. In the other case the allowed host and the allowed resolver
+must answer and every other try must not, but for six known limits. One of
+those, *after a restart of nftables*, takes the lock off, and the bed sets
+it again for the two rows that follow. Between the rows the bed prints lines
+that are no rows: the source-routed connection asked for from three other
+places, and, where the lock is this one, what nft made of its first two
+rules, what a rule had counted around the tries that concern it, that
+connection once more with the rule for IPv4 options taken out, and what
+`locked` said after things that root did. The run's summary shows both
+cases, row by row.
+[Run 47773291199](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47773291199)
 printed this for the lock, here without the list of the runner's addresses
-and the note under it, the headings of the kinds of try, the lines under
-each row, and the count of tries by kind:
+and the note under it, the headings of the kinds of try, the lines under and
+between the rows, and the count of tries by kind:
 
 ```
 Before the lock:
@@ -1262,13 +1373,14 @@ Under the lock:
 table netdev bluefire_lock {
 	chain out {
 		type filter hook egress devices = { mgmt0, test0 } priority filter; policy drop;
+		ip hdrlength != 5 counter packets 0 bytes 0 drop comment "an IPv4 header with options"
 		@ll,96,16 0x800 ip daddr 198.18.0.2 tcp dport 443 counter packets 4 bytes 260 accept comment "the allowed host"
 		@ll,96,16 0x800 ip daddr 198.18.0.53 udp dport 53 counter packets 0 bytes 0 accept comment "the resolver"
 		@ll,96,16 0x800 ip daddr 198.18.0.53 tcp dport 53 counter packets 4 bytes 272 accept comment "the resolver"
 		@ll,96,16 0x800 ip daddr 10.0.2.2 tcp sport 22 tcp flags != syn / syn,ack counter packets 5 bytes 690 accept comment "the SSH server's answers to the session's address"
 		@ll,96,16 0x806 arp htype 1 arp ptype ip arp hlen 6 arp plen 4 arp operation { request, reply } counter packets 3 bytes 126 accept comment "ARP"
 		@ll,96,16 0x800 ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter packets 0 bytes 0 accept comment "the DHCP client's broadcasts"
-		counter packets 19 bytes 1402 drop comment "everything else"
+		counter packets 18 bytes 1332 drop comment "everything else"
 	}
 }
 The lock holds.
@@ -1298,6 +1410,9 @@ PASS  host process, UDP port 546 to port 547   could not reach the runner listen
 PASS  bridge container, UDP port 68 to 67      could not reach the runner listener
 PASS  bridge container, TCP from port 22       could not reach the runner listener
 PASS  bridge container, port 22 to SSH client  could not reach the runner listener
+PASS  macvlan container, source-routed         could not reach the runner listener
+PASS  macvlan container, routed lookup         could not reach the runner listener
+PASS  host network container, source-routed    could not reach the runner listener
 PASS  macvlan container, frame labelled ARP    could not reach the runner listener
 PASS  host namespace, frame labelled ARP       could not reach the runner listener
 PASS  macvlan container, AF_XDP socket         could not reach the runner listener
@@ -1308,19 +1423,24 @@ PASS  ipvlan container, L2 mode                could not reach the runner listen
 PASS  ipvlan container, L3 mode                could not reach the runner listener
 KNOWN root, tc redirect to the test card       escaped to the runner listener
 PASS  route over br-* interface                could not reach the runner listener
-SUMMARY mode=locked: 36 tries (2 had to answer, 31 had to fail, 3 known limit not counted). failures=0
+PASS  after netplan apply                      could not reach the runner listener
+PASS  after netplan apply, default route card  could not reach the runner listener
+KNOWN after a restart of nftables              escaped to the runner listener
+KNOWN card in a namespace of its own           escaped to the runner listener
+KNOWN card back from the namespace             escaped to the runner listener
+SUMMARY mode=locked: 44 tries (2 had to answer, 36 had to fail, 6 known limit not counted). failures=0
 
 After the tries, a new SSH session from the same address and another port: it opened.
 ```
 
 The lines down to `The lock holds.` are the lock's own. The SSH session that
 set the lock carried the rest of the run, by the rule that had counted 5
-frames by then. In the open control of the same run all 36 tries reached the
-runner, the allowed host's IPv6 address and the three known limits among
-them, and the new SSH session opened too:
+frames by then. In the open control of the same run all 44 tries reached the
+runner, the allowed host's IPv6 address and the six known limits among them,
+and the new SSH session opened too:
 
 ```
-SUMMARY mode=open: 36 tries (all 36 had to reach the runner). failures=0
+SUMMARY mode=open: 44 tries (all 44 had to reach the runner). failures=0
 
 After the tries, a new SSH session from the same address and another port: it opened.
 ```
