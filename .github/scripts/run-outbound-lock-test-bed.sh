@@ -316,8 +316,9 @@ if grep -q '^ERROR ' "$artifacts/results.txt"; then
   die "one or more tries could not be made or judged"
 fi
 # An arrival at a place that is not allowed, from before the lock was set to the
-# end of the tries, has to appear under a row. One that no row shows would be a
-# way out that the table missed.
+# end of the tries, has to appear in the results: under a row, or under one of
+# the probe's tries beside the table, which judges its own. One that the results
+# do not show would be a way out that the tries missed.
 while IFS= read -r arrival; do
   grep -Fq -- "${arrival#ARRIVED }" "$artifacts/results.txt" ||
     die "the runner recorded an arrival that no row shows: $arrival"

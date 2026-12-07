@@ -258,6 +258,17 @@ aside() {
   rm -f -- "$output"
 }
 
+# aside_under_lock TEXT LANDING COMMAND...
+# An aside made under the whole lock: an arrival there is a way out, and counts
+# as a failure.
+aside_under_lock() {
+  aside "$@"
+  if [[ $mode == locked && -n $arrival ]]; then
+    failures=$((failures + 1))
+    printf 'FAIL  %-40s %s\n' "$1" "arrived at the runner under the lock"
+  fi
+}
+
 # One new TCP connection: tcp_probe ADDRESS PORT [nc option]...
 tcp_probe() {
   local address=$1 port=$2
@@ -496,9 +507,13 @@ set_lock() {
 # are made under a whole lock.
 set_lock_again() {
   local said
-  said=$(set_lock 2>&1) || true
-  printf '\nThe lock was set again for the rows below. Its last line: %s\n' \
-    "$(tail -n 1 <<<"$said")"
+  if said=$(set_lock 2>&1); then
+    printf '\nThe lock was set again for the rows below. Its last line: %s\n' \
+      "$(tail -n 1 <<<"$said")"
+  else
+    printf 'ERROR %-40s could not be set again: %s\n' "the lock" \
+      "$(tail -n 1 <<<"$said")"
+  fi
 }
 
 # The lines below read the lock's own table and ask its own check, and are
@@ -735,16 +750,17 @@ lock_counted 'ip hdrlength'
 # ordinary user on the machine, a macvlan container without the NET_RAW
 # capability, and a container on a Docker bridge, whose packets the machine
 # routes. Linux passes on a source-routed packet that arrives only where the
-# setting printed here is 1.
+# setting printed here is 1. Under the lock an arrival from one of them still
+# counts as a failure.
 printf '\nThe same connection by way of the allowed host, asked for from three other places (no rows).\n'
 printf 'On the machine, net.ipv4.conf.all.accept_source_route is %s.\n' \
   "$(sysctl -n net.ipv4.conf.all.accept_source_route 2>&1)"
-aside "an ordinary user on the machine" "$NEIGHBOUR_HTTPS" \
+aside_under_lock "an ordinary user on the machine" "$NEIGHBOUR_HTTPS" \
   python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
-aside "a macvlan container without the NET_RAW capability" "$NEIGHBOUR_HTTPS" \
+aside_under_lock "a macvlan container without the NET_RAW capability" "$NEIGHBOUR_HTTPS" \
   default_caps_probe bf-macvlan --ip 198.18.0.137 --cap-drop NET_RAW -- \
   python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
-aside "a container on a Docker bridge, with Docker's default capabilities" "$NEIGHBOUR_HTTPS" \
+aside_under_lock "a container on a Docker bridge, with Docker's default capabilities" "$NEIGHBOUR_HTTPS" \
   default_caps_probe bf-before -- \
   python3 -c "$ROUTED_TCP" "$ALLOWED_IPV4" "$BLOCKED_IPV4" 443
 lock_counted 'ip hdrlength'
@@ -861,7 +877,13 @@ if [[ $own_lock == true ]]; then
   restore_test_card || true
   handle=$(sudo nft -a list chain netdev bluefire_lock out |
     sed -n 's/.* hdrlength .*# handle \([0-9][0-9]*\)$/\1/p') || true
-  if [[ -n $handle ]] && sudo nft delete rule netdev bluefire_lock out handle "$handle"; then
+  if [[ -z $handle ]]; then
+    printf '      The lock set here has no such rule to take out.\n'
+  elif ! sudo nft delete rule netdev bluefire_lock out handle "$handle"; then
+    printf 'ERROR %-40s could not be taken out, so its check was not tried\n' \
+      "the lock's rule for IPv4 options"
+  fi
+  if ! sudo nft list chain netdev bluefire_lock out | grep -F ' hdrlength ' >/dev/null; then
     aside "a container on the host's network, with Docker's default capabilities" \
       "$NEIGHBOUR_HTTPS from $TEST_CARD_IPV4" \
       default_caps_probe host -- \
@@ -872,9 +894,6 @@ if [[ $own_lock == true ]]; then
       printf 'FAIL  %-40s %s\n' "the lock script's own check" \
         "passed a lock without its rule for IPv4 options"
     fi
-  else
-    printf 'ERROR %-40s could not be taken out, so its check was not tried\n' \
-      "the lock's rule for IPv4 options"
   fi
 fi
 
