@@ -14,13 +14,15 @@ The script is a JSON list. Each entry has "say" (the reply's text), optionally
 "run" (a command the reply asks its caller to run, as a tool call), and
 optionally "tokens" (the completion tokens the reply reports, 200 if absent).
 An entry with "pieces" answers a streaming request with exactly those pieces,
-one write each, under the Content-Type its "content_type" gives if it has one,
-and under a Content-Length of its "length" if it has one, which the pieces may
-fall short of; one with "body" answers with exactly that body, whatever
-bytes it holds. An entry with "wait" answers after that many seconds, and one
-with "cut" sends half of its reply and closes the connection.
-An entry with "body" may give "status", the status its body is answered with
-(200 if absent).
+one write each and 0.05 s apart, and under a Content-Length of its "length"
+if it has one, which the pieces may fall short of. A number among the pieces
+is a pause of that many seconds. An entry with "body" answers with exactly
+that body, whatever bytes it holds. An entry with "pieces" or "body" may give
+"status", the status it is answered with (200 if absent), and "content_type"
+(if absent, text/event-stream for pieces and application/json for a body).
+An entry with "wait" answers after that many seconds, and one with "cut"
+sends half of its reply and closes the connection. An entry with "hints"
+sends a 103 response, with a header of hints, before its reply.
 """
 
 from __future__ import annotations
@@ -96,10 +98,15 @@ def handler_for(stub: Stub):
             usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
             message = message_of(number, entry)
             common = {"id": f"stub-{number}", "created": int(time.time()), "model": body.get("model")}
+            if "hints" in entry:
+                # A response before the reply itself, as a server sends to say what a page will need.
+                self.send_response_only(103)
+                self.send_header("Link", "</style.css>; rel=preload; as=style")
+                self.end_headers()
             if body.get("stream") and "pieces" in entry:
                 # A stream sent exactly as these pieces, one write each: for showing what a
                 # gateway does with text that lies across two reads.
-                self.send_response(200)
+                self.send_response(int(entry.get("status", 200)))
                 self.send_header("Content-Type", entry.get("content_type", "text/event-stream"))
                 if "length" in entry:
                     self.send_header("Content-Length", str(entry["length"]))
@@ -107,6 +114,9 @@ def handler_for(stub: Stub):
                 self.end_headers()
                 self.close_connection = True
                 for piece in entry["pieces"]:
+                    if isinstance(piece, (int, float)):
+                        time.sleep(piece)
+                        continue
                     self.wfile.write(piece if isinstance(piece, bytes) else piece.encode())
                     self.wfile.flush()
                     time.sleep(0.05)
@@ -116,7 +126,7 @@ def handler_for(stub: Stub):
                 # keeps a reply it cannot read.
                 payload = entry["body"] if isinstance(entry["body"], bytes) else entry["body"].encode()
                 self.send_response(int(entry.get("status", 200)))
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", entry.get("content_type", "application/json"))
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
