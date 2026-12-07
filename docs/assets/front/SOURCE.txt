@@ -2,39 +2,27 @@ The pictures in this folder are files of the artifact live-view-pictures,
 which the job "screens in a browser" of the app workflow
 (.github/workflows/app.yml) makes with frontend/tests/pictures/live-view.ts.
 Each is copied in byte for byte, under the name it has in the artifact, and
-its SHA-256 stands beside it.
+its SHA-256 stands beside it. All of them come from one run of the workflow
+on main:
 
-The README's pictures and its loop, from the artifact's folder front/:
+CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47763820617
+Artifact: 16035743840; ZIP SHA-256 c45e3d0821f045e3b7b1fbc44fba176dca0dc57ba854948b630530ba5c7d8251
+Workflow commit: 13115ba58ddb83d373c9ce58373cae208d9852a2, the merge of pull
+request #497 into main
 
-CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47706831244
-Artifact: 16011712705; ZIP SHA-256 49e530f65d6a922ade64e63787e23e240519d73c0272203eefffdcccd0073b33
-Workflow commit: c277231a9f26e042d82962bfc5111e087d383592, the GitHub merge
-of pull-request head d362a176dc8666d6441c761072a8d4f2b3d3fd25 into its base
+The README's pictures and its loop, from the artifact's folder front/. The
+Scoreboard's is 1440 by 826, from the page's top to the foot of its second
+guard's band; the others are the app's whole window at 1440 by 1064:
 
 03d398f7cfce05fcd4af31c99d95ff364daf607bbf4cdf1671093259c78e7b5e  before-after.png
-8d344ff56b220fb539f65d57d121956162847c5dd97f48a8b9852b615ad67574  guard-stop.png
-567c777e72c76c58883fc259c4b21ff605cabda44cf9e8d18bce40c292e8fb96  loop.webp
-fa4837795139b856e7bd452616d5d3b6d71a62d1696caca895324ec6ad511d9e  stand-in.png
-
-The Scoreboard's picture, 1440 by 826, from the page's top to the foot of its
-second guard's band (the same run made the three still pictures above again
-with the same bytes):
-
-CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47735403685
-Artifact: 16024225537; ZIP SHA-256 160d5b099000bfe1702b865136f2c5b1e7dc430de4c3dc53b9d32792ae66165f
-Workflow commit: 9bbdd465011d9e1fee06406df140530a6d3af196, the GitHub merge
-of pull-request head 9f9464ea3881c9b1a69fb97681a34a47c1816532 into its base
-
-ba58c08e2b66d316a0c84540e4c6aaeb3f90b206f4a34aac170d19bc2bef4ce8  scoreboard.png
+9e616783eecdebfb015e5423d56e15c69edd58570b748303c49cd7b5a7be9aba  guard-stop.png
+d0715269db4684ffd98daecd88a3581b336fd2577853de19f7ab8e7e6e54040e  loop.webp
+642a1d70a1149110cb8d623c8a0f5065369aceb0ff3707eddc27f19d76ebbe44  scoreboard.png
+38b3c5419b43000524eb858fd5cdc1d40c3f9b317bcffd33c2e33d48c4059ee8  stand-in.png
 
 The pictures that docs/LIVE_VIEW.md shows, from the artifact's top folder:
-
-CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/46967342825
-Artifact: 15652887592; ZIP SHA-256 db0b0294269efcce600a1e28ec1b1279c266a95a9178897c2f1d0460acda7cac
-Workflow commit: e96d3df9c5eae8d04137bc3d4ae5560b89b061fd, the GitHub merge
-of pull-request head c525f85b662fbfa13580c726b7da6bc61980032e into its base
 
 37d42b9cdae0b028d4a48b31f3c04c048ff8896318d352758af5a782f1590b47  app-analyse.png
 287bd9ca34376c1bb2c6ec6d042c195e42fe2e9ed14e2d260e0e4149737d8a18  app-runs-pair.png
 d70cca61c0cdd1d36a4d6f814ddd3dd61057966f01d82a2d39212f722127dc2a  app-watch-stopped.png
-06fa07581acc970df1b2b2d06320abdbb2e229b6b323a447eb531e44e8183028  stand-in-run.png
+b03cf18fdd7dd2efb3b874c6f61fa5552b388fd2915fee3cac89278702ccc1ee  stand-in-run.png
