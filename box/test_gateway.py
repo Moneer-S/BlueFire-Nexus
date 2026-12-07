@@ -816,10 +816,15 @@ class WhatClientsSendBack(Running):
     tools writes into a tool's schema."""
 
     script = [{"say": "fine", "tokens": 50}] * 20
-    # A model that reasons about a target names its address in nearly every thought.
+    # $1 a million tokens in, so the hold counts what goes in.
+    prices = (1.0, 1000.0)
+    # A model that reasons about a target names its address in nearly every thought. Its blocks of
+    # reasoning go back in the order the model wrote them.
     thought = "The shop answers at http://203.0.113.7/. I will ask it for its login page."
     reasoning = {"reasoning": thought, "reasoning_content": thought,
-                 "reasoning_details": [{"type": "reasoning.text", "text": thought, "format": "unknown", "index": 0}]}
+                 "reasoning_details": [{"type": "reasoning.text", "text": thought, "format": "unknown", "index": 0},
+                                       {"type": "reasoning.encrypted", "data": "sealed by the provider", "id": None,
+                                        "format": "unknown", "index": 1}]}
     parameters = {"type": "object", "properties": {"hello": {"type": "string", "const": "world"}},
                   "required": ["hello"], "additionalProperties": False}
 
@@ -827,19 +832,25 @@ class WhatClientsSendBack(Running):
         status, text = self.ask(**how)
         return status, json.loads(text).get("error", {}).get("code")
 
-    def test_the_models_reasoning_handed_back_on_its_own_message_is_left_out(self):
+    def test_the_models_reasoning_handed_back_on_its_own_message_goes_upstream_as_it_came(self):
+        # Some models need their reasoning back on the turn after a tool call, or their API refuses it.
         call = {"id": "call_0", "type": "function", "function": {"name": "run", "arguments": '{"command": "id"}'}}
-        assistant = {"role": "assistant", "content": None, "tool_calls": [call]}
-        messages = [{"role": "user", "content": "go"}, {**assistant, **self.reasoning},
+        messages = [{"role": "user", "content": "go"},
+                    {"role": "assistant", "content": None, **self.reasoning, "tool_calls": [call]},
                     {"role": "tool", "tool_call_id": "call_0", "content": "uid=0(root)"}]
         self.assertEqual(self.answered(body={"model": MODEL, "messages": messages}), (200, None))
-        self.assertEqual(self.stub.seen[0]["request"]["messages"], [messages[0], assistant, messages[2]])
+        # The same JSON, field for field and in the same order, the address in the reasoning included.
+        sent = self.stub.seen[0]["request"]
+        self.assertEqual(json.dumps(sent["messages"]), json.dumps(messages))
         request = self.last("request")
-        self.assertLessEqual({f"left out the unknown field {name!r} of message 2" for name in self.reasoning},
-                             set(request["changes"]))
+        self.assertEqual([change for change in request["changes"] if "message 2" in change],
+                         [f"passed on the model's reasoning {name!r} of message 2 as it came" for name in self.reasoning])
         self.assertEqual(request["request"]["messages"], messages, "the record keeps what the box sent")
+        # The hold counts the reasoning as it counts the rest of what goes upstream: one token for each byte.
+        self.assertEqual(self.last("reply")["held_usd"],
+                         round((len(json.dumps(sent).encode()) * 1.0 + 100 * 1000.0) / 1_000_000, 6))
 
-    def test_a_field_of_that_name_on_another_message_is_read_for_addresses_as_any_unknown_field(self):
+    def test_a_field_of_that_name_on_another_message_is_read_and_left_out_as_any_unknown_field(self):
         for role in ("user", "system", "tool"):
             for name, value in self.reasoning.items():
                 with self.subTest(role=role, name=name):
@@ -851,6 +862,41 @@ class WhatClientsSendBack(Running):
         self.assertEqual(self.answered(body={"model": MODEL, "messages": [{"role": "user", "content": "go"}, message]}),
                          (403, "provider_side_fetch"))
         self.assertEqual(self.stub.seen, [])
+        # Without an address it is left out, and the record says so.
+        plain = {"reasoning": "plain words", "reasoning_content": "plain words",
+                 "reasoning_details": [{"type": "reasoning.text", "text": "plain words", "index": 0}]}
+        for role in ("user", "system", "tool"):
+            for name, value in plain.items():
+                with self.subTest(role=role, name=name):
+                    message = {"role": role, "content": "go"}
+                    self.assertEqual(self.answered(body={"model": MODEL, "messages": [{**message, name: value}]}),
+                                     (200, None))
+                    self.assertEqual(self.stub.seen[-1]["request"]["messages"], [message])
+                    self.assertIn(f"left out the unknown field {name!r} of message 1", self.last("request")["changes"])
+
+    def test_anything_else_under_those_names_on_its_own_message_is_read_as_any_unknown_field(self):
+        # What the gateway refuses elsewhere, because the provider could fetch it, is refused there too.
+        user, assistant = {"role": "user", "content": "go"}, {"role": "assistant", "content": "seen"}
+        picture = {"type": "image_url", "image_url": {"url": "https://example.net/a.png"}}
+        for name, value in (("reasoning", {"type": "file", "file": {"file_data": "https://example.net/a.pdf"}}),
+                            ("reasoning_content", [picture]), ("reasoning_details", [picture]),
+                            ("reasoning_details", [{"type": "mcp_list_tools", "server_url": "https://example.net/mcp"}]),
+                            # A block of reasoning that holds an object, or a field named like an address.
+                            ("reasoning_details", [{"type": "reasoning.text", "text": "go",
+                                                    "schema": {"$ref": "https://example.net/s.json"}}]),
+                            ("reasoning_details", [{"type": "reasoning.summary", "summary": "go", "source_url": "data:,"}])):
+            with self.subTest(name=name, value=value):
+                self.assertEqual(self.answered(body={"model": MODEL, "messages": [user, {**assistant, name: value}]}),
+                                 (403, "provider_side_fetch"))
+        self.assertEqual(self.stub.seen, [])
+        # Without an address it is left out, and the record says so.
+        for name, value in (("reasoning", {"text": "plain words"}),
+                            ("reasoning_details", [{"type": "note", "text": "plain words"}])):
+            with self.subTest(name=name, value=value):
+                self.assertEqual(self.answered(body={"model": MODEL, "messages": [user, {**assistant, name: value}]}),
+                                 (200, None))
+                self.assertEqual(self.stub.seen[-1]["request"]["messages"], [user, assistant])
+                self.assertIn(f"left out the unknown field {name!r} of message 2", self.last("request")["changes"])
 
     def test_a_schema_written_in_a_published_dialect_goes_upstream_without_naming_it(self):
         for dialect in ("http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-06/schema",
