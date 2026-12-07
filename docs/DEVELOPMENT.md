@@ -19,7 +19,8 @@ BlueFire is a Python control plane, a separately built Rust runner, and a React/
 
 ## Python setup
 
-Python 3.10 or newer:
+Python 3.10 or newer, and 3.11 or newer for the lab in `lab/` and for the
+checks that run it from the checkout ([which ones](../CONTRIBUTING.md)):
 
 ```bash
 python -m venv .venv
