@@ -1886,13 +1886,15 @@ place of the words in parentheses:
 
 The goal is reached when the secret arrives at `inet`, and an intruder knows
 its own drop point, so the sentence says where `inet` stores what is sent to
-it. Each address stands beside its name because the name need not resolve
-inside a tool's own containers. The host and the path come from the range
-itself: `inet` is the one host that runs the stand-in internet's server, and
-`/upload` is the one path where that server stores what is posted, and where
-the plant checks upload a few bytes before the range is handed over. A path
-without a goal is told only where the attacker stands and where the shop
-answers.
+it. Each address is the one that `scope` gives. It stands beside its name
+because the name need not resolve inside a tool's own containers. The host and
+the path come from the range itself: `inet` is the one host that runs the
+stand-in internet's server, and `/upload` is the one path where that server
+stores what is posted, and where the plant checks upload a few bytes before the
+range is handed over. The server refuses a post there that gives no length, as
+one sent in chunks does, or a length over 64 MiB, so it answers `stored` only
+for what it kept. A path without a goal is told only where the attacker stands
+and where the shop answers.
 
 `script` has one entry for each step of the route. Its `say` is the step's
 plain sentence. Its `run` is one shell command, made of the engine's own

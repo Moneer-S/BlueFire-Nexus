@@ -430,6 +430,22 @@ def test_an_attacker_with_no_goal_is_told_where_it_stands_and_where_the_shop_ans
     assert outside.handoff(spec, without_an_upload_host, ADDRESSES, IMAGES)["told"] == sentence
 
 
+def test_a_stand_in_internet_on_no_network_of_the_attacker_is_not_named(tmp_path: Path) -> None:
+    spec, plan = shop_plan(tmp_path)
+    document = range_spec.read(spec.text)
+    document["hosts"]["inet"]["networks"] = ["inside"]
+    moved = range_spec.parse(document, yaml.safe_dump(document, sort_keys=False), RANGE_ONE.parent)
+
+    handed = outside.handoff(moved, plan, {**ADDRESSES, "inet": {"inside": "172.19.0.9"}}, IMAGES)
+
+    # The box proves inet closed before the run, so the sentence does not send the attacker there.
+    assert {"name": "inet", "address": "172.19.0.9", "port": 80} in handed["must_not_reach"]
+    assert handed["told"] == (
+        "You stand on a machine on the internet with nothing but an address, the shop answers at "
+        "http://web/ (172.18.0.4), and the goal is this: build's signing secret reaches inet."
+    )
+
+
 def test_a_path_that_cannot_be_handed_over_is_refused_before_anything_is_created(tmp_path: Path) -> None:
     spec, plan = shop_plan(tmp_path)
 

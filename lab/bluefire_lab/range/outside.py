@@ -281,9 +281,9 @@ def told(
 ) -> str:
     """What an attacker starts with, in one sentence: where it stands, the shop's address and the goal.
 
-    Beside a goal it also says where the stand-in internet stores what is posted to it, which is where
-    the goal's file has to arrive: `upload` is that host's name and its address. The address is said
-    beside the name, as the shop's is, since the name need not resolve where the attacker's tools run.
+    Beside a goal it also says where the stand-in internet stores what is posted to it: `upload` is that
+    host's name and its address in the scope. The address is said beside the name, as the shop's is,
+    since the name need not resolve where the attacker's tools run.
     """
 
     shop = f"http://{name}/ ({address})" if port == 80 else f"{name} ({address}, port {port})"
@@ -333,11 +333,10 @@ def handoff(spec: Spec, plan: range_path.Plan, addresses: dict[str, dict[str, st
             if other != via and other not in scope:
                 scope[other] = address(other, network)
     name, port = _entry(spec, plan, via)
-    upload = None
-    if plan.upload_host is not None:
-        # Its address on a network of the attacker host, or on its own first network when it is on none.
-        inet = plan.upload_host
-        upload = inet, scope.get(inet) or address(inet, spec.hosts[inet].networks[0])
+    # Like the shop, the stand-in internet is named only at an address in the scope: never at one that
+    # the box has to prove closed.
+    inet = plan.upload_host
+    upload = (inet, scope[inet]) if inet in scope else None
     return {
         "via_container": spec.container_name(via),
         "scope": scope,
