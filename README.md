@@ -20,7 +20,7 @@ A recorded run plays back on a map of where it ran, a network or one host: each 
 
 The Scoreboard lays the same attack against each guard: where the attacker was stopped, whether it reached its goal, and what the guard cost ordinary work. One run can also be judged by several rule sets, to see what each would have alerted on.
 
-![The app's Scoreboard page from its top: with no guard, with Wazuh's account lock and with fail2ban, a small map of each run with the step where the attacker was stopped, whether it reached its goal, and what the guard cost ordinary work](docs/assets/front/scoreboard.png)
+![The app's Scoreboard page from its top: with no guard and with Wazuh's account lock, a small map of each run with the step where the attacker was stopped, whether it reached its goal, and what the guard cost ordinary work](docs/assets/front/scoreboard.png)
 
 ## Change a defense and run it again
 
