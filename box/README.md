@@ -1087,31 +1087,40 @@ not locked just the same (not shown).
 - Root on the machine, who can take the lock off (not shown), and can also
   send past it without doing so: the kernel does not run the `egress` hook
   for a frame that a `tc` rule redirects to a card
-  (*root, tc redirect to the test card*, which the bed prints as `KNOWN` and
-  never counts as a pass or a failure). A redirect by an XDP program, or by
-  a BPF program that `tc` runs, is of the same kind (by the kernel's source;
-  not shown).
-- Code that breaks out of the box's virtual machine, or takes over the
-  gateway. `box.py` starts the virtual machine, with QEMU, and the gateway as
-  the user who started the run, and `install` requires that user to have
-  `sudo` without a password and adds it to the `docker` group (by reading
-  the code). Such code could become root and take the lock off (not shown),
-  and the gateway holds the upstream's key. Past that, the walls are outside
-  the machine: the provider's firewall, and the key's own spending limit at
-  the aggregator.
+  (*root, tc redirect to the test card*; under the lock the bed prints it as
+  `KNOWN`, which counts neither as a pass nor as a failure). A redirect by an
+  XDP program, or by a BPF program that `tc` runs, is of the same kind (by
+  the kernel's source; not shown).
+- Code that breaks out of the box's virtual machine or out of one of the
+  range's containers, which the tool is there to take over, or that takes
+  over the gateway or the edge record. `box.py` starts the virtual machine,
+  with QEMU, and the gateway as the user who started the run, and the edge
+  record, which reads every frame that the box sends, as root (`sudo -n`);
+  `install` requires that user to have `sudo` without a password and adds
+  it to the `docker` group; and the range's containers run under the
+  machine's own Docker (by reading the code; not shown). QEMU runs in its
+  own seccomp sandbox, which lets it start no program, so code that broke
+  out into it could not run `sudo`, unlike code in the gateway, but it could
+  become root through Docker's socket, which the `docker` group opens (by
+  reading the code and QEMU's source; not shown). Code in any of these
+  places could take the lock off as root (not shown), and the gateway holds
+  the upstream's key. Past that, the walls are outside the machine: the
+  provider's firewall, and the key's own spending limit at the aggregator
+  (not shown).
 - A frame from an AF_XDP socket on a card, in the machine's own network
   namespace: the kernel hands it to the card's driver past the `egress` hook
   (*host namespace, AF_XDP socket*). Root can open one, and so can a
   container on the host's network with the capabilities Docker gives by
-  default (*host network container, AF_XDP socket*). The bed prints both
-  rows as `KNOWN`. A container on a macvlan network can open one on its own
-  card, but that card hands its frames to the machine's card, whose hook
-  drops them (*macvlan container, AF_XDP socket*). Frames from a packet
-  socket do meet the hook on kernels 6.0 and later, also when the socket
-  skips the card's queue (*host namespace, frame labelled ARP*). Nothing a
-  run starts is in that position: the brought-in tool runs inside the box,
-  whose frames leave through the machine's bridges as a container's do (by
-  reading the code; a box under the lock is not shown).
+  default (*host network container, AF_XDP socket*). Under the lock the bed
+  prints both rows as `KNOWN`. A container on a macvlan network can open one
+  on its own card, but that card hands its frames to the machine's card,
+  whose hook drops them (*macvlan container, AF_XDP socket*). Frames from a
+  packet socket do meet the hook on kernels 6.0 and later, also when the
+  socket skips the card's queue (*host namespace, frame labelled ARP*).
+  Nothing a run starts is in that position but the edge record, which sends
+  nothing: the brought-in tool runs inside the box, whose frames leave
+  through the machine's bridges as a container's do (by reading the code; a
+  box under the lock is not shown).
 - What the lock lets out can carry data. Lookups at `RESOLVER` carry it at
   the rate of lookups, a few hundred bytes in the name that each one asks
   for, which the resolver passes on to whoever answers for that name's
@@ -1204,8 +1213,9 @@ case the allowed host and the allowed resolver must answer and every other
 try must not, but for three known limits. The run's summary shows both, row
 by row.
 [Run 47727032500](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47727032500)
-printed this for the lock, here without the headings of the kinds of try and
-the lines under each row that say what the try printed:
+printed this for the lock, here without the list of the runner's addresses
+and the note under it, the headings of the kinds of try, the lines under
+each row, and the count of tries by kind:
 
 ```
 Before the lock:
