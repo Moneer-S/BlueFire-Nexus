@@ -385,9 +385,10 @@
   color: var(--lv-muted-strong);
 }
 
-/* What the stage planned and ran gives way before its name does, and ends in an ellipsis where it is cut. */
+/* What the stage planned and ran gives way before its name does, and ends in an ellipsis where it is cut. Its share of
+   the shrinking is so much larger that the name gives up no pixel while any of it is left. */
 .lv-stagebar-said {
-  flex: 0 100 auto;
+  flex: 0 1000000 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -407,7 +408,7 @@
 
 /* The planned steps the stage never reached: one faint mark each. They give way first where the stage has little room. */
 .lv-stagebar-ghosts {
-  flex: 0 10000 auto;
+  flex: 0 100000000 auto;
   min-width: 0;
   overflow: hidden;
   display: inline-flex;

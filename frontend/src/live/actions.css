@@ -124,12 +124,6 @@
   grid-row: 4;
 }
 
-/* Where the view grows and the transport stays at the window's foot, it covers the rail and the map's list of defenses
-   as they scroll under it: neither shows through it. A text opened whole still stands over it. */
-.lv.has-actions > .lv-transport.is-stuck {
-  z-index: 6;
-}
-
 /* The race line starts where the map does; its counter stands at the top of the rail. */
 .lv.has-actions.lv--watch .lv-race-side {
   display: none;
@@ -936,12 +930,13 @@
 
 /* ---------- a narrow window ---------- */
 
-/* Too narrow for the rail beside the map: a window narrower than a desktop's, where the map is drawn to fit its box
-   (live.css). Beside the rail the map would be drawn much smaller, and the rail, only as tall as that map, would fold
-   its stages out of sight. Watching: the outcome leads across the width, with the attacker's counter over it as on a
-   scripted run; then the map; then the run in its stages with the action on screen open; and the page scrolls. The
-   rail no longer takes the map's height, so none of its stages fold and nothing scrolls inside it. */
-@media (max-width: 1023px) {
+/* Too narrow for the rail beside the map: a small window (live.css) in which the rail would leave the map less than
+   0.85 of its own width of 960 px, where the map is drawn to fit its box. Beside the rail the map would be drawn much
+   smaller, and the rail, only as tall as that map, would fold its stages out of sight. Watching: the outcome leads
+   across the width, with the attacker's counter over it as on a scripted run; then the map; then the run in its stages
+   with the action on screen open; and the page scrolls. The rail no longer takes the map's height, so none of its
+   stages fold and nothing scrolls inside it. */
+@media (max-width: 1223px) and (max-height: 700px), (max-width: 1100px) {
   .lv.has-actions.lv--watch {
     grid-template-columns: minmax(0, 1fr);
     /* The map's row has no floor where the map is drawn to fit the window (live.css). */

@@ -7,7 +7,10 @@
   min-width: 0;
 }
 
+/* The defense's name keeps its room while the note after it gives way: the note's share of the shrinking is so much
+   larger that the name is cut, with its ellipsis, only once the note is gone. */
 .lv-ds-head .lv-ds-name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   margin: 0;
@@ -19,7 +22,8 @@
 }
 
 .lv-ds-head small {
-  flex: none;
+  flex: 0 1000000 auto;
+  min-width: 0;
   max-width: 44%;
   overflow: hidden;
   font-size: 10px;

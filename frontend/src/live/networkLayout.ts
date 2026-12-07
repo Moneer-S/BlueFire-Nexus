@@ -1024,6 +1024,17 @@ function labelBox(node: HostNode): Box {
 }
 
 /**
+ * A host's words as wide as they may be drawn: its label's box (`labelBox`), widened to its name and to the note in
+ * brackets at its role's end, which the map may show on one line past the role's width. What a card must not cover.
+ */
+function wordsBox(node: HostNode): Box {
+  const box = labelBox(node);
+  const widest = Math.max(textWidth(node.host.name, 13), ...roleParts(node.host.role).slice(1).map((part) => textWidth(part, 11.5))) + 14;
+  const half = Math.max((box[2] - box[0]) / 2, widest / 2);
+  return [node.x - half, box[1], node.x + half, box[3]];
+}
+
+/**
  * The box of the names of the sensors that stand at `x`, `y` (the first of
  * them) with their names to one side: `tall` pixels of names and an event
  * count, which grow upward for sensors above their host and downward else.
@@ -2611,8 +2622,12 @@ export interface StopAsk {
   doors: { key: string; from: string; to: string; title: string | null; numbers: string }[];
   /** The guards, in the recording's order: the host each stands at and the words on its tag. */
   guards: { id: string; host: string; words: string }[];
-  /** The largest card a stop at each host shows. */
-  cards: { host: string; width: number; height: number }[];
+  /**
+   * The largest card a stop at each host shows, and each stop's own card there by its step's id. A card's size comes
+   * with the sizes it takes at narrower widths, its words on more lines, widest first: a map drawn small that has no
+   * free place for the card at its own width gives it one of these.
+   */
+  cards: (CardSize & { host: string; stops: (CardSize & { step: string })[] })[];
   /**
    * True for a run the map draws one step at a time, as it draws an attacker's own actions: only the door on screen
    * is drawn, so the doors' words never stand together, and each door's stage name stands by its line wherever it can
@@ -2621,6 +2636,13 @@ export interface StopAsk {
   alone?: boolean;
   /** The hosts where steps stay without a hop, as an attacker's action inside the box does: the widest number and longest stage name each shows. */
   stays?: { host: string; title: string | null; numbers: string }[];
+}
+
+/** The size of a stop's card, and the sizes it takes at narrower widths, widest first. */
+export interface CardSize {
+  width: number;
+  height: number;
+  narrower: { width: number; height: number }[];
 }
 
 export interface DoorPlace {
@@ -2648,6 +2670,11 @@ export interface StopPlaces {
   guards: Map<string, GuardPlace>;
   /** The box of the card of a stop at each host. */
   cards: Map<string, Box>;
+  /**
+   * By the id of a stopped step, the box of its own card, where the map has no place at a host for the largest card
+   * of all its stops that covers no host and no door: each card then has its own place, which holds while it is shown.
+   */
+  stopCards: Map<string, Box>;
   /** By host, the middle of the words of a step that stays there (`StopAsk.stays`): its number and its stage's name. */
   stays: Map<string, Point>;
 }
@@ -2754,20 +2781,27 @@ export function wordsOnMap(layout: NetworkLayout): Box[] {
 }
 
 const PLACED = new WeakMap<NetworkLayout, StopPlaces>();
+const PLACED_SMALL = new WeakMap<NetworkLayout, StopPlaces>();
 
 /**
  * Where the layout puts what the run's stops ask for (`hintStops`): null for a
- * map of one host, or when nothing was asked. Worked out once for a layout.
+ * map of one host, or when nothing was asked. Worked out once for a layout, and
+ * once more for it in a small window (`small`, live.css's --lv-map-fit), where a
+ * stop's card is kept off the hosts at a cost a window the view fills never pays.
  */
-export function stopPlaces(layout: NetworkLayout): StopPlaces | null {
+export function stopPlaces(layout: NetworkLayout, small = false): StopPlaces | null {
   if (layout.single || !layout.stops) return null;
-  let placed = PLACED.get(layout);
+  const kept = small ? PLACED_SMALL : PLACED;
+  let placed = kept.get(layout);
   if (!placed) {
-    placed = placeStops(layout, layout.stops);
-    PLACED.set(layout, placed);
+    placed = placeStops(layout, layout.stops, small);
+    kept.set(layout, placed);
   }
   return placed;
 }
+
+/** In a small window, the least left edge of a stop's card on the map: clear of the edge of the app's side bar, which the view's first pixels stand under. */
+const CARD_LEFT = 18;
 
 /**
  * Places what a run's stops add to a network's map, each where it covers
@@ -2777,7 +2811,7 @@ export function stopPlaces(layout: NetworkLayout): StopPlaces | null {
  * the card of a stop at each host a step was stopped at. The places rest on
  * the layout and the whole run alone, so they are the same at every step.
  */
-function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
+function placeStops(layout: NetworkLayout, ask: StopAsk, small: boolean): StopPlaces {
   const W = layout.width;
   const H = layout.height;
   const nodes = new Map(layout.hosts.map((node) => [node.host.id, node]));
@@ -2824,49 +2858,95 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
   }
   const doorPoints = [...lanes.values()].flatMap((curve) => samples(curve, 60));
 
-  // The card of a stop: over its host, where the badge stands, or the nearest place that covers nothing.
+  // The card of a stop: over its host, where the badge stands, or the nearest place that covers nothing. In a window the
+  // view fills, that is all. In a small window (`small`), where the map is drawn at its own size or smaller, a host, its
+  // mark, name and role, is never covered where any place spares it: where the map has no such place for the card at
+  // its own width, it stands narrower, its words on more lines, and before it covers a host it covers a door's line or
+  // other words.
   const cards = new Map<string, Box>();
+  const stopCards = new Map<string, Box>();
+  // The cards the map shows, which the guards' tags and the doors' words keep clear of.
+  const shownCards: Box[] = [];
   for (const card of ask.cards) {
     const node = nodes.get(card.host);
     if (!node) continue;
     const reach = guardReach(node, ask) + 5;
-    const { width: w, height: h } = card;
     const label = labelBox(node);
     const own = circleBox(node, reach - node.r);
-    const candidates: Box[] = [
-      [node.x - w / 2, node.y - reach - h, node.x + w / 2, node.y - reach],
-      [node.x - w * 0.25, node.y - reach - h, node.x + w * 0.75, node.y - reach],
-      [node.x - w * 0.75, node.y - reach - h, node.x + w * 0.25, node.y - reach],
-      [node.x - w / 2, label[3] + 6, node.x + w / 2, label[3] + 6 + h],
-      [node.x + reach + 6, node.y - h / 2, node.x + reach + 6 + w, node.y + h / 2],
-      [node.x - reach - 6 - w, node.y - h / 2, node.x - reach - 6, node.y + h / 2],
-    ];
-    for (let y = HEADS_MANY + 2; y <= H - 2 - h; y += 12) for (let x = 6; x <= W - 6 - w; x += 16) candidates.push([x, y, x + w, y + h]);
+    // Each candidate with what it costs before what it covers: a place further from the host, or a narrower card, costs more.
+    const candidatesAt = ({ width: w, height: h }: { width: number; height: number }, narrower: number): { box: Box; cost: number }[] => {
+      const near: Box[] = [
+        [node.x - w / 2, node.y - reach - h, node.x + w / 2, node.y - reach],
+        [node.x - w * 0.25, node.y - reach - h, node.x + w * 0.75, node.y - reach],
+        [node.x - w * 0.75, node.y - reach - h, node.x + w * 0.25, node.y - reach],
+        [node.x - w / 2, label[3] + 6, node.x + w / 2, label[3] + 6 + h],
+        [node.x + reach + 6, node.y - h / 2, node.x + reach + 6 + w, node.y + h / 2],
+        [node.x - reach - 6 - w, node.y - h / 2, node.x - reach - 6, node.y + h / 2],
+      ];
+      const all = near.map((box, index) => ({ box, cost: index * 0.5 + narrower * 1.5 }));
+      for (let y = HEADS_MANY + 2; y <= H - 2 - h; y += 12) {
+        for (let x = small ? CARD_LEFT : 6; x <= W - 6 - w; x += 16) all.push({ box: [x, y, x + w, y + h], cost: 4 + Math.hypot(x + w / 2 - node.x, y + h / 2 - node.y) / 20 + narrower * 1.5 });
+      }
+      return all;
+    };
     // The host's own badge makes way for the card, which says the badge's word; every other host's keeps its place.
     const ownBadge = badgeBoxOf(node);
-    const taken = [
-      ...things.words.filter((box) => !(inSide(card.host) && layout.defenseSide && box === layout.defenseSide.box)),
-      ...things.hosts.filter((_, index) => layout.hosts[index] !== node),
-      ...things.badges.filter((box) => !box.every((value, index) => value === ownBadge[index])),
-      label,
-      own,
-    ];
-    let best: { score: number; box: Box } | null = null;
-    candidates.forEach((box, index) => {
-      const centre = { x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2 };
-      // A place inside the map always comes before one that leaves it: in a room too short for the card to stand free, it covers what it must and stays whole.
-      let score = (index < 6 ? index * 0.5 : 4 + Math.hypot(centre.x - node.x, centre.y - node.y) / 20) + (off(box) ? 1e9 : 0);
-      for (const other of taken) {
-        if (best && score >= best.score) return;
-        score += overlap(box, other) * 10;
+    const badges = things.badges.filter((box) => !box.every((value, index) => value === ownBadge[index]));
+    // In a small window, what the card never covers where any place spares it: every other host's mark, every host's
+    // name, role and what stands under them, the host's own arcs, and the defense's side, unless the host stands in it.
+    // In a window the view fills, all of it weighs alike with every other word on the map.
+    const side = layout.defenseSide && !inSide(card.host) ? layout.defenseSide.box : null;
+    const kept = small ? [...things.hosts.filter((_, index) => layout.hosts[index] !== node), ...layout.hosts.map(wordsBox), label, own, ...(side ? [side] : [])] : [];
+    const rest = small
+      ? [...things.words.slice(layout.hosts.length).filter((box) => !(layout.defenseSide && box === layout.defenseSide.box)), ...badges]
+      : [...things.words.filter((box) => !(inSide(card.host) && layout.defenseSide && box === layout.defenseSide.box)), ...things.hosts.filter((_, index) => layout.hosts[index] !== node), ...badges, label, own];
+    const bestOf = (candidates: { box: Box; cost: number }[]): { score: number; box: Box; clean: boolean } | null => {
+      let best: { score: number; box: Box; clean: boolean } | null = null;
+      for (const { box, cost } of candidates) {
+        // A place inside the map always comes before one that leaves it: in a room too short for the card to stand free, it covers what it must and stays whole.
+        let score = cost + (off(box) || (small && box[0] < CARD_LEFT) ? 1e9 : 0);
+        let clean = true;
+        for (const other of kept) {
+          const covered = overlap(box, other);
+          if (covered > 0) clean = false;
+          score += covered * 1000;
+        }
+        if (best && score >= best.score) continue;
+        for (const other of rest) {
+          if (best && score >= best.score) break;
+          score += overlap(box, other) * 10;
+        }
+        if (best && score >= best.score) continue;
+        // A door's line under the card would hide where the step was stopped; a sensor's line may run under it.
+        for (const point of doorPoints) {
+          if (!inBox(point, box, 2)) continue;
+          score += 40;
+          clean = false;
+        }
+        for (const point of things.wires) if (inBox(point, box)) score += 0.05;
+        if (!best || score < best.score) best = { score, box, clean };
       }
-      // A door's line under the card would hide where the step was stopped; a sensor's line may run under it.
-      for (const point of doorPoints) if (inBox(point, box, 2)) score += 40;
-      for (const point of things.wires) if (inBox(point, box)) score += 0.05;
-      if (!best || score < best.score) best = { score, box };
-    });
-    const placed = (best as { score: number; box: Box } | null)?.box;
-    if (placed) cards.set(card.host, placed.map(Math.round) as Box);
+      return best;
+    };
+    const atEveryWidth = (size: CardSize) => bestOf([size, ...size.narrower].flatMap((each, narrower) => candidatesAt(each, narrower)));
+    // The largest card of the host's stops, at its own width, where that covers no host and no door; else the best of
+    // every width, and each stop's own card, no taller than its words, in the best place for it.
+    let best = bestOf(candidatesAt(card, 0));
+    if (small && best && !best.clean) best = atEveryWidth(card);
+    if (!best) continue;
+    const box = best.box.map(Math.round) as Box;
+    cards.set(card.host, box);
+    if (!small || best.clean) {
+      shownCards.push(box);
+      continue;
+    }
+    for (const stop of card.stops) {
+      const place = atEveryWidth(stop);
+      if (!place) continue;
+      const stopBox = place.box.map(Math.round) as Box;
+      stopCards.set(stop.step, stopBox);
+      shownCards.push(stopBox);
+    }
   }
 
   // The guards: each an arc at its host, turned to the doors that lead there, and a tag where it covers nothing.
@@ -2902,7 +2982,7 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
           const near: Box = [box[0] - 4, box[1] - 6, box[2] + 4, box[3] + 6];
           let score = order * 0.6 + ring * 2.5 + (off(box) ? 100_000 : 0);
           // The tag stays on the map while the card of a stop stands beside it: it keeps clear of the card's place too.
-          for (const other of [...things.words, ...things.badges, ...cards.values(), ...placedTags]) score += overlap(near, other) * 10;
+          for (const other of [...things.words, ...things.badges, ...shownCards, ...placedTags]) score += overlap(near, other) * 10;
           // Clear of every host and the ring it wears when lit, and of its own host's arcs: measured to the circle, not to its box.
           for (const other of layout.hosts) {
             const clear = other === node ? reach + 3 : other.r + BADGE.ring;
@@ -2929,7 +3009,7 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
   const beside = (curve: Curve, size: { w: number; h: number }, wanted: number, words: readonly Box[] = placedWords, lines: readonly Point[] = doorPoints): { point: Point; box: Box; clear: boolean } | null => {
     let best: { score: number; point: Point; box: Box; clear: boolean } | null = null;
     const own = Array.from({ length: 101 }, (_, index) => pointOn(curve, index / 100));
-    const taken = [...things.words, ...things.hosts, ...things.badges, ...cards.values(), ...placedTags, ...words];
+    const taken = [...things.words, ...things.hosts, ...things.badges, ...shownCards, ...placedTags, ...words];
     for (let u = 0.12; u <= 0.881; u += 0.04) {
       const on = pointOn(curve, u);
       const ahead = pointOn(curve, Math.min(1, u + 0.02));
@@ -2963,7 +3043,7 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
   const clearBeside = (curve: Curve, size: { w: number; h: number }, wanted: number, words: readonly Box[]): Point | null => {
     let best: { score: number; point: Point } | null = null;
     const own = Array.from({ length: 101 }, (_, index) => pointOn(curve, index / 100));
-    const taken = [...things.words, ...things.hosts, ...things.badges, ...cards.values(), ...placedTags, ...words];
+    const taken = [...things.words, ...things.hosts, ...things.badges, ...shownCards, ...placedTags, ...words];
     for (let u = 0.08; u <= 0.921; u += 0.03) {
       const on = pointOn(curve, u);
       const ahead = pointOn(curve, Math.min(1, u + 0.02));
@@ -3033,7 +3113,7 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
     const node = nodes.get(stay.host);
     if (!node) continue;
     const size = staySize(stay.numbers, stay.title);
-    const taken = [...things.words, ...things.badges, ...cards.values(), ...placedTags, ...things.hosts.filter((_, index) => layout.hosts[index] !== node)];
+    const taken = [...things.words, ...things.badges, ...shownCards, ...placedTags, ...things.hosts.filter((_, index) => layout.hosts[index] !== node)];
     let best: { score: number; point: Point } | null = null;
     // Round the host from its upper left, where the mark of a step that stays on it stands, and further out where that is taken.
     const turns = [-135, -150, -120, -165, -105, 180, -90, 165, 150, -75, 135, -60, 120];
@@ -3052,7 +3132,7 @@ function placeStops(layout: NetworkLayout, ask: StopAsk): StopPlaces {
     const found = (best as { score: number; point: Point } | null)?.point;
     if (found) stays.set(stay.host, { x: Math.round(found.x), y: Math.round(found.y) });
   }
-  return { doors, guards, cards, stays };
+  return { doors, guards, cards, stopCards, stays };
 }
 
 /** The words of a step that stays on its host: its number, a gap, and its stage's name in a door title's capitals. */
