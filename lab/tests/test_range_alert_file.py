@@ -1,7 +1,7 @@
 """Plain alert-file parsing and step-window judging, and a run's own alerts written as plain files."""
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -9,7 +9,7 @@ import pytest
 from bluefire_lab import __main__ as cli
 from bluefire_lab.range import alert_file
 
-START = datetime(2026, 12, 1, tzinfo=timezone.utc)
+START = datetime(2026, 12, 1, tzinfo=UTC)
 # The fixture's run, on its machine's clock: its steps are within it.
 BEGAN, FINISHED = "2026-11-30T23:59:00.000000Z", "2026-12-01T00:10:00.000000Z"
 
@@ -125,6 +125,34 @@ def test_reader_accepts_exact_five_string_fields_and_zoned_times(tmp_path: Path)
 
     assert [alert.product for alert in read] == ["Wazuh", "Sigma"]
     assert read[0].when == read[1].when
+
+
+@pytest.mark.parametrize(
+    ("time", "microseconds", "whole"),
+    [
+        # A zone with no colon, as Wazuh writes the times of its alerts.
+        ("2026-12-01T00:00:00.787+0000", 787000, False),
+        ("2026-11-30T18:00:00-0600", 0, True),
+        # A fraction of a second of other than three or six digits. Digits after the sixth are dropped.
+        ("2026-12-01T00:00:00.5Z", 500000, False),
+        ("2026-12-01T00:00:00.25Z", 250000, False),
+        ("2026-12-01T00:00:00.1234+0000", 123400, False),
+        ("2026-12-01T00:00:00.12345Z", 123450, False),
+        ("2026-12-01T00:00:00.123456789Z", 123456, False),
+        # A fraction of zeros is a time to the second.
+        ("2026-12-01T00:00:00.0Z", 0, True),
+        ("2026-12-01T00:00:00.000000000+0000", 0, True),
+    ],
+)
+def test_a_zone_with_no_colon_and_a_fraction_of_any_number_of_digits_are_read(
+    tmp_path: Path, time: str, microseconds: int, whole: bool
+) -> None:
+    path = tmp_path / "alerts.jsonl"
+    _write(path, [_line(time, "web")])
+
+    [alert] = alert_file.read([path])
+
+    assert (alert.when, alert.whole) == ((START + timedelta(microseconds=microseconds)).timestamp(), whole)
 
 
 @pytest.mark.parametrize(
@@ -388,7 +416,7 @@ def test_a_rejudged_retained_run_is_judged_on_the_docker_times_it_keeps(
     assert _steps(tmp_path / "inside.json")["t01"] == ("alerted", True, 1, 0)
     assert _judge(folder, tmp_path / "later.json", later) == 1
     assert (
-        f"none of the 1 alert lines has a time inside the run, which lasted from {BEGAN} to {FINISHED}"
+        f"the 1 alert line has no time inside the run, which lasted from {BEGAN} to {FINISHED}"
         in capsys.readouterr().err
     )
 
@@ -657,3 +685,90 @@ def test_the_converter_refuses_to_write_inside_the_run_folder(
     assert code == 1
     assert (folder / name).read_text(encoding="utf-8") == before
     assert "--out must not be inside the run folder" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "out",
+    [
+        "run/recording.json",
+        "run/manifest.json",
+        "run/alerts.sigma.ecs.ndjson",
+        "run/comparison.json",
+        "run/live/alerts.json",
+        "link/recording.json",
+        "link.json",
+    ],
+)
+def test_the_judging_refuses_to_write_inside_the_run_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture, out: str
+) -> None:
+    folder = tmp_path / "run"
+    own_run(folder)
+    # The run's recording, its manifest and a defense's own alerts, a report that is not there yet, a file in
+    # a folder of the run, and the recording through a link to the run folder and through a link that points
+    # at it from outside the run.
+    (folder / "recording.json").write_text('{"kept": true}\n', encoding="utf-8")
+    (folder / "live").mkdir()
+    (folder / "live" / "alerts.json").write_text('{"kept": true}\n', encoding="utf-8")
+    (tmp_path / "link").symlink_to(folder, target_is_directory=True)
+    (tmp_path / "link.json").symlink_to(folder / "recording.json")
+    alerts = tmp_path / "alerts.jsonl"
+    _write(alerts, [_line("2026-12-01T00:00:00.500Z", "web")])
+    before = {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+    code = _judge(folder, tmp_path / out, alerts)
+
+    assert code == 1
+    assert {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()} == before
+    assert "--out must not be inside the run folder" in capsys.readouterr().err
+
+
+def test_the_judging_refuses_to_write_over_an_alert_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    folder = tmp_path / "run"
+    _run(folder)
+    alerts = tmp_path / "alerts.jsonl"
+    _write(alerts, [_line("2026-12-01T00:00:00.500Z", "web")])
+    before = alerts.read_bytes()
+
+    code = _judge(folder, alerts, alerts)
+
+    assert code == 1
+    assert alerts.read_bytes() == before
+    assert "--out must not be one of the alert files" in capsys.readouterr().err
+
+
+def test_a_count_of_one_reads_as_one(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    folder = tmp_path / "run"
+    # One step, and one alert of the defense, on a host of that step and at a level that counts.
+    _run(folder, STEPS[:1], ("alert",))
+    _write(
+        folder / "alerts.ecs.ndjson",
+        [_alert("2026-12-01T00:00:00.500000Z", "web", "wazuh", 12, "brute force")],
+    )
+    _write(folder / "alerts.sigma.ecs.ndjson", [])
+    every, counting, out = tmp_path / "every.jsonl", tmp_path / "counting.jsonl", tmp_path / "comparison.json"
+    elsewhere = tmp_path / "elsewhere.jsonl"
+    _write(elsewhere, [_line("2026-12-01T00:00:00.500Z", "db")])
+
+    written = cli.main(["range", "alerts", str(folder), "--defense", "chosen", "--out", str(every)])
+    counted = cli.main(
+        ["range", "alerts", str(folder), "--defense", "chosen", "--counting", "--out", str(counting)]
+    )
+    judged = _judge(folder, out, every)
+    refused = _judge(folder, out, elsewhere)
+
+    said = capsys.readouterr()
+    assert (written, counted, judged, refused) == (0, 0, 0, 1)
+    assert f"{every}: every alert of chosen, 1 line\n" in said.out
+    assert f"{counting}: the alerts of chosen at a level that counts as an alert, 1 of 1 line\n" in said.out
+    assert (
+        f"{out}: 1 alert line for chosen: 1 placed on a step by host and time, 0 ambiguous between steps, 0 "
+        "outside every step's window, 0 on a host no step has\n"
+    ) in said.out
+    assert "1 step: 1 alerted, 0 not alerted, 0 undecided; 0 different from native judging\n" in said.out
+    assert (
+        "the 1 alert line names no host of the run (attacker, build, manager, web): host must be the range's "
+        "short host name"
+    ) in said.err

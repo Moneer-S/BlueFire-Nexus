@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 LOG = Path("/var/ossec/logs/active-responses.log")
@@ -25,7 +25,7 @@ ACCOUNT = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,255}\Z")
 
 
 def _log(path: Path, message: str, clock: Callable[[], datetime]) -> None:
-    timestamp = clock().astimezone(timezone.utc).strftime("%Y/%m/%d %H:%M:%S")
+    timestamp = clock().astimezone(UTC).strftime("%Y/%m/%d %H:%M:%S")
     with path.open("a", encoding="utf-8") as target:
         target.write(f"{timestamp} {PROGRAM}: {message}\n")
 
@@ -59,7 +59,7 @@ def handle(
     log_path: Path = LOG,
     lookup: Callable[[str], pwd.struct_passwd] = pwd.getpwnam,
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
     """Apply one add message, returning zero only when session ending was applied."""
 

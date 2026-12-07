@@ -261,8 +261,9 @@ def main(arguments: list[str] | None = None) -> int:
         "--out",
         type=Path,
         required=True,
-        help="the JSON comparison report to write: for each step, what the files say of it and the number of "
-        "lines placed on it by host and time, which is not a number of alerts about the step",
+        help="the JSON comparison report to write, outside the run folder and not over an alert file: for each "
+        "step, what the files say of it and the number of lines placed on it by host and time, which is not "
+        "a number of alerts about the step",
     )
     exporting = actions.add_parser(
         "alerts",

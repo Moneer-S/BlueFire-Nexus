@@ -38,7 +38,7 @@ import math
 import re
 import shlex
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from fnmatch import fnmatch
 from functools import cache
 
@@ -1122,7 +1122,7 @@ def written_before(event: dict, start: float, since: float | None = None) -> boo
     except ValueError:
         return False
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
+        moment = moment.replace(tzinfo=UTC)
     older = since is not None and moment.timestamp() < math.floor(since)
     return moment.timestamp() < math.floor(start) and not older
 
@@ -1337,7 +1337,7 @@ def refused_words(line: dict, minutes: float) -> str:
 def started(go: dict[str, float]) -> str | None:
     if not go:
         return None
-    return datetime.fromtimestamp(min(go.values()), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return datetime.fromtimestamp(min(go.values()), UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def minutes(go: dict[str, float], stop: dict[str, float]) -> float | None:

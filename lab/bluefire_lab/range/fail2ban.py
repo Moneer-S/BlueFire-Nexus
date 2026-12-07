@@ -16,7 +16,7 @@ import re
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .spec import Spec, SpecError
 
@@ -1135,7 +1135,7 @@ def ordinary_bans(log_text: str, auth_lines: list[str], sources: Mapping[str, st
         found = _BAN_LINE.fullmatch(line)
         if found is None or found.group("address") not in sources:
             continue
-        moment = datetime.strptime(found.group("when"), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        moment = datetime.strptime(found.group("when"), "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
         # fail2ban writes its ban a moment after the last refused password, to the second above.
         end = moment.timestamp() + 1
         accounts: dict[str, int] = {}

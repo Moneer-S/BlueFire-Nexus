@@ -80,7 +80,7 @@ Do not expose this API through a reverse proxy, tunnel, port forward, or contain
 | GET | `/api/v1/recordings/{recording_id}/files/{sha256}` | One kept file of a recording by its SHA-256, for a run evaluated more than once |
 | GET, POST | `/api/v1/recordings/deltas` | List the comparisons of two kept recordings, or import one (`201`) |
 | GET | `/api/v1/recordings/deltas/{delta_id}` | One whole comparison with its list entry |
-| GET | `/api/v1/scoreboard` | The scoreboard shipped with BlueFire, whole, or `null` in its place when none ships |
+| GET | `/api/v1/scoreboard` | The scoreboard shipped with BlueFire and the judging of its runs from plain alert files, each whole, or `null` in its place when it does not ship |
 | POST | `/api/v1/comparisons` | Compare two or more runs |
 | GET | `/api/v1/comparison-snapshots` | List recent immutable run-comparison snapshots |
 | GET | `/api/v1/comparison-snapshots/{snapshot_id}` | Reopen a saved comparison and check current source-bundle integrity |
@@ -606,17 +606,23 @@ delta_not_found`. The app never computes or corrects a delta.
 A scoreboard is one file in the format of [RECORDING.md](RECORDING.md), "A
 scoreboard": the cases of one CI run of a range side by side. At most one
 ships with BlueFire, as `bluefire/data/scoreboard.json`, and nothing imports
-or replaces it.
+or replaces it. Beside it may ship `bluefire/data/alert-file-judging.json`, the
+file that the lab's workflow `alert files` writes: what plain files of each
+defense's alerts said about runs of the scoreboard, step by step, beside the
+full judging ([lab/README.md](../lab/README.md), "Range one: what a plain file
+of alerts says").
 
 `GET /api/v1/scoreboard` returns
-`{"schema_version": "bluefire.scoreboard-entry.v1", "scoreboard": {...}}` with
-the whole file, or `"scoreboard": null` when none ships. The route takes no
+`{"schema_version": "bluefire.scoreboard-entry.v1", "scoreboard": {...}, "alert_files": {...}}`
+with both files whole, `"alert_files": null` when the judging does not ship, and
+both `null` when no scoreboard ships. The route takes no
 query (`400 invalid_management_query`) and only reads (`405` for any other
-method). The service checks that the file is JSON, that its `schema` is
+method). The service checks that the scoreboard is JSON, that its `schema` is
 `bluefire.scoreboard/1` and that it holds its `title`, `source`, `stages`,
-`defenses` and `cases`; a shipped file that fails is `409
-scoreboard_unreadable` with the reason. The lab checks the whole format against
-its JSON schema when it writes the file.
+`defenses` and `cases`, and that the judging is a JSON object that holds its
+`source_run`, `cases`, `files` and `steps`; a shipped file that fails is `409
+scoreboard_unreadable` with the reason. The lab checks the whole scoreboard
+format against its JSON schema when it writes the file.
 
 ### Run event pages
 

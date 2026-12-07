@@ -64,7 +64,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 from . import (
@@ -140,7 +140,7 @@ class NotReady(RuntimeError):
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def routed_host_ipv4() -> str | None:
@@ -573,7 +573,7 @@ class Run:
         self._temporary_build = None
         self._web_firewall_token: object | None = None
         self._web_firewall_cursor_claimed: set[str] = set()
-        self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+        self.run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
         self.networks: dict[str, str] = {}
         self.containers: dict[str, str] = {}
         self.images: dict[str, dict] = {}
@@ -2769,9 +2769,7 @@ class Run:
             try:
                 auth_line = int(values["auth_line"])
                 observed_at = (
-                    datetime.fromtimestamp(float(values["observed"]), timezone.utc)
-                    .isoformat()
-                    .replace("+00:00", "Z")
+                    datetime.fromtimestamp(float(values["observed"]), UTC).isoformat().replace("+00:00", "Z")
                 )
             except (KeyError, ValueError) as error:
                 raise EngineError("the SSH response readiness probe returned malformed evidence") from error
@@ -2965,9 +2963,7 @@ class Run:
             lines = [line.split("\t") for line in state.stdout.splitlines()]
             observed = next((parts[1] for parts in lines if parts[:1] == ["observed"]), None)
             try:
-                observed_at = (
-                    datetime.fromtimestamp(float(observed), timezone.utc).isoformat().replace("+00:00", "Z")
-                )
+                observed_at = datetime.fromtimestamp(float(observed), UTC).isoformat().replace("+00:00", "Z")
             except (TypeError, ValueError) as error:
                 raise EngineError("the response account-state probe returned malformed time") from error
             statuses = [

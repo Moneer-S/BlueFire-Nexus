@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
@@ -44,7 +44,7 @@ TACTICS = Path("Indexes", "Indexes-CSV", "linux-index.csv")
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def output_of(*command: str) -> str:

@@ -65,6 +65,8 @@
 .sb-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-bottom: 6px; }
 .sb-section-head h2 { margin: 0; color: var(--sb-muted-strong); font-size: 11.5px; font-weight: 750; letter-spacing: 0.2em; text-transform: uppercase; }
 .sb-section-head p { flex: 1; min-width: 20em; max-width: 100em; margin: 0; color: var(--sb-muted); font-size: 12.5px; }
+/* Words in several short paragraphs stand where one paragraph would, one paragraph under the other. */
+.sb-section-words { display: grid; flex: 1; gap: 6px; min-width: 20em; max-width: 100em; font-size: 12.5px; }
 .sb-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; color: var(--sb-muted-strong); font-size: 12px; list-style: none; }
 .sb-legend li { display: inline-flex; align-items: center; gap: 6px; }
 .sb-legend i { display: block; box-sizing: border-box; width: 11px; height: 11px; border-radius: 50%; }
@@ -188,7 +190,7 @@
 .sb-chip.is-alerting { background: rgba(255, 112, 69, 0.24); color: #ffb9a3; }
 .sb-chip.is-quiet { border: 1px dashed rgba(101, 163, 212, 0.4); color: rgba(144, 166, 188, 0.75); font-weight: 500; }
 .sb-price-note { margin: 5px 0 0; color: var(--sb-muted); font-size: 11.5px; }
-/* A change to a defense that was run for real, under the defense it changed. */
+/* The same case run again with one change to a defense, under the defense it changed. */
 .sb-change { max-width: 900px; margin: 0 0 12px; padding: 9px 14px 8px; border: 1px solid var(--sb-line-strong); border-radius: 8px; background: rgba(123, 202, 255, 0.04); }
 .sb-change .sb-label { color: var(--sb-blue-soft); }
 .sb-change-what { margin: 2px 0 6px; font-size: 14.5px; font-weight: 650; letter-spacing: -0.01em; }
@@ -200,6 +202,19 @@
 .sb-change-note { margin: 5px 0 0; color: var(--sb-text-soft); font-size: 12.5px; overflow-wrap: anywhere; }
 .sb-change-note.is-minor { color: var(--sb-muted); font-size: 11.5px; }
 .sb-left-out { margin: 0; padding-left: 18px; color: var(--sb-muted-strong); font-size: 13px; }
+
+/* What a plain file of alerts said: a table for each run with no guard, and in it a group of rows for each defense,
+   the full judging first. */
+.sb-files-runs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+.sb-files-run { max-width: 900px; }
+.sb-files thead th { vertical-align: bottom; white-space: normal; }
+.sb-files thead .is-number { width: 128px; white-space: normal; }
+.sb-files tbody tr.sb-files-of th { padding: 12px 0 3px; border-top: 1px solid var(--sb-line); color: var(--sb-text); font-size: 14px; font-weight: 700; white-space: normal; }
+.sb-files tbody tr.is-reference th { color: var(--sb-text-soft); font-weight: 650; }
+.sb-files .sb-files-lines { color: var(--sb-muted-strong); font-weight: 500; }
+.sb-files-undecided { color: var(--sb-amber-soft); font-weight: 600; }
+.sb-files-say { display: none; }
+.sb-chip.is-undecided { border: 1px dotted var(--sb-amber-soft); color: var(--sb-amber-soft); font-weight: 600; }
 
 /* A laptop's width: the second run of a band goes under the first. */
 @media (max-width: 1500px) {
@@ -221,4 +236,22 @@
   .sb-shipped { grid-template-columns: minmax(0, 1fr) 200px; }
   .sb-prices .is-cost { width: 200px; }
   .sb-prices { display: block; overflow-x: auto; }
+}
+/* A phone: the column of a price list's bars may narrow to 132 px, the bars wrapping in it, so that the strip of steps
+   beside it stays in the window, all 11 steps of a shipped run at 390 px, and the table scrolls inside itself only to
+   its cost. Each row of the plain files' tables stands on its own, its way of judging and count over its strip of
+   steps, and a file's lines under it, said in words. */
+@media (max-width: 760px) {
+  .sb-defense .sb-prices tbody th { min-width: 132px; white-space: normal; text-wrap: balance; }
+  .sb-files, .sb-files tbody { display: block; overflow: visible; }
+  .sb-files thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .sb-files tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; padding: 5px 0 6px; border-top: 1px solid rgba(93, 151, 194, 0.12); }
+  .sb-files tbody tr.sb-files-of { display: block; padding: 10px 0 1px; border-top: 1px solid var(--sb-line); }
+  .sb-files th, .sb-files td, .sb-files tbody tr.sb-files-of th { padding: 0; border: 0; }
+  .sb-files tbody th { padding: 0; white-space: normal; }
+  .sb-files .sb-files-alerted { grid-column: 2; grid-row: 1; padding: 0; }
+  .sb-files .sb-files-steps { grid-column: 1 / -1; grid-row: 2; }
+  .sb-files .sb-files-lines { grid-column: 1 / -1; padding: 0; text-align: left; white-space: normal; }
+  .sb-files .sb-files-lines:empty { display: none; }
+  .sb-files-say { display: inline; }
 }
