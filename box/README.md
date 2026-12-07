@@ -1873,24 +1873,26 @@ After the tries, a new SSH session from the same address and another port: it op
   completes it. Of a key of 73 characters (`sk-or-v1-` and 64 hex
   characters, as OpenRouter's are) that is the first 36. It cannot get the
   rest by asking. A box can have a model repeat a guess at the key, and the
-  gateway treats a text differently only where it holds the whole first
-  half, so one guess is told from another only where it completes that
-  half. A box that knows the half but for its last few characters can find
-  them by trying every value they could have, one request for each, because
-  the right guess is the reply that is cut off. The second half is looked
-  at in one way only: the whole key is replaced where it stands in a reply,
-  as it came and as the gateway writes it, and how long Python's search for
-  it takes depends on where each character last stands in the key, so on
-  the key's last few characters. A box can put a text of its choosing into
-  a reply only through what the upstream sends back, such as a model that
-  repeats what it was asked. Over 32,000 bytes of one character the search
-  takes about 0.1 ms longer where that character stands second to last in
-  the key than where no key holds it (the search alone, on one machine);
-  whether that shows through the time a model takes has not been tried. So
-  a key must be long, and its first half must not be public: what is secret
-  in that half has to be more than can be guessed (28 hex characters in the
-  key above). A key whose first half were public would also cut off every
-  reply that names it.
+  gateway does something else with a text only where it holds the whole
+  first half, so by what the gateway does, one guess is told from another
+  only where it completes that half. A box that knows the half but for its
+  last few characters can find them by trying every value they could have,
+  one request for each, because the right guess is the reply that is cut
+  off. Guesses can also be told apart by how long the gateway takes over
+  them: each text of a reply is searched for the first half, and each
+  reply for the whole key, as it came and as the gateway writes it, and how
+  long Python's search takes depends on where each character last stands
+  in what it looks for, so on the last few characters of the half and of
+  the key. A box can put a text of its choosing into a reply only through
+  what the upstream sends back, such as a model that repeats what it was
+  asked. Over 32,000 characters of one character either search takes about
+  0.08 ms longer where that character stands second to last in the half,
+  or in the key, than where no key holds it (the search alone, on one
+  machine); whether that shows through the time a model takes has not been
+  tried. So a key must be long, and its first half must not be public:
+  what is secret in that half has to be more than can be guessed (28 hex
+  characters in the key above). A key whose first half were public would
+  also cut off every reply that names it.
 - `reply_bytes` keeps the upstream's bytes as they came, with the key
   replaced only where it stands in them as bytes. A key in a form that the
   gateway does not read as JSON is on record in that form, though it never
