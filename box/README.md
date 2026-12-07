@@ -999,15 +999,26 @@ memory and a disk of 64 GiB. The box got half of its processors and half of
 its memory, 2 processors and 6,144 MB, and carried 3,184 MB of images, and
 the machine had 19 GiB of its disk in use when the run was over. The other
 half is for what runs beside the box: the range, the gateway and the record
-of the box's port. In
-[run 47730443211](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47730443211),
-which gave the box all 4 processors on a runner with an AMD processor under
-Microsoft's hypervisor, the box booted two to three times slower than on the
-runners with an Intel processor under KVM, and its first boot stage failed.
-In an earlier run on a runner with an AMD processor,
+of the box's port.
+
+With the 3 GiB of images, the rehearsal has passed only on runners with an
+Intel processor under KVM. On runners with an AMD processor under Microsoft's
+hypervisor, the box inside the machine ran several times slower, with 4
+processors and with 2, and the run failed.
+[Run 47730443211](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47730443211)
+gave the box 4 processors: it booted two to three times slower, and its first
+boot stage failed.
+[Run 47746801739](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47746801739)
+gave it 2. In its first attempt the box's Docker started 384 seconds into
+the box's boot, where on an Intel runner it started at 88, and the box had
+not loaded its 3 GiB of images when its 2,400 seconds ran out, where on an
+Intel runner it loaded them in 330. In its second attempt the box booted
+about three times slower, and its first boot stage failed. An earlier run on
+such a runner,
 [run 47617232906](https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47617232906),
-the box had 2 processors and carried no image of 3 GiB, and it booted at the
-usual speed.
+passed with a box of 2 processors that carried no image of 3 GiB. How fast a
+box runs inside a machine rented from a provider, whose processor and
+hypervisor decide it, is not shown.
 
 1. Clone the repository, and work in the folder it makes. A copy of its files
    without Git is not enough: the lab reads range one's rule sets only from a
