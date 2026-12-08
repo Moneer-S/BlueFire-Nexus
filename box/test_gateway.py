@@ -482,6 +482,8 @@ class TheKey(Running):
             "a few characters at a time": ([event(content=text) for text in
                                             ("before it ", key[:4], key[4:half - 1], key[half - 1:19], key[19:])], 3),
             "written with a JSON escape": ([event(content="before it "), written], 1),
+            # An event that does not go on, since its JSON holds NaN, is read for the key all the same.
+            "beside NaN": ([event(content="before it "), written.replace("}}]}", '}, "logprobs": NaN}]}')], 1),
             "its JSON over two data lines": ([event(content="before it "), written.replace('"content": ', '"content":\ndata: ')], 1),
             "in an event that ends with an empty data line": ([event(content="before it "), event(content=key[:half]) + "\ndata:"], 1),
             "as the name of a field": ([event(content="before it "), 'data: {"choices": [], "limits": {"%s": 1}}' % self.escaped], 1),
@@ -555,9 +557,10 @@ class TheKey(Running):
         self.assertEqual(self.ask()[0], 200, "the gateway goes on answering")
 
     def test_a_reply_that_does_not_go_on_is_read_for_the_key_all_the_same(self):
-        # Events in an answer that is no stream to the gateway, JSON in UTF-16 and in UTF-32, and a whole reply
-        # under a Content-Length that it falls short of: none of them goes on to the box, and where the first
-        # half of the key shows in one as a client reads it, none of its bytes is on record either.
+        # Events in an answer that is no stream to the gateway, JSON in UTF-16 and in UTF-32, JSON that Python's
+        # own reader takes and the gateway does not, and a whole reply under a Content-Length that it falls short
+        # of: none of them goes on to the box, and where the first half of the key shows in one as a client reads
+        # it, none of its bytes is on record either.
         stream = "".join(event(content=text) + "\n\n" for text in ("it is ", HELD_UPSTREAM[:9], HELD_UPSTREAM[9:])) + DONE
         body = json.dumps({"choices": [{"index": 0, "message": {"role": "assistant", "content": "it is KEY"}}],
                            "usage": self.usage}).replace("KEY", self.escaped)
@@ -567,6 +570,9 @@ class TheKey(Running):
             "events where no stream was asked for": {"stream": False, "body": stream, "content_type": "text/event-stream"},
             "JSON in UTF-16": {"stream": False, "body": body.encode("utf-16")},
             "JSON in UTF-32": {"stream": False, "body": body.encode("utf-32")},
+            "JSON with NaN": {"stream": False, "body": body.replace('"usage"', '"logprobs": NaN, "usage"')},
+            "JSON with Infinity": {"stream": False, "body": body.replace('"usage"', '"logprobs": Infinity, "usage"')},
+            "JSON deeper than 64 levels": {"stream": False, "body": body.replace('"usage"', '"deep": %s, "usage"' % ("[" * 65 + "]" * 65))},
             "JSON short of its Content-Length": {"stream": False, "body": body, "length": len(body) + 100},
         }
         for form, how in forms.items():

@@ -290,12 +290,16 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   answered with an error (502, `upstream_key`). A reply that does not go on
   in any case (see the next point), a body that is not JSON or a reply in
   one piece that stopped short, is read for the key too, and where it shows
-  the box gets that error. The record says so (`cut`), and the rest of the
-  stream is still read for what the reply cost. Nothing else that goes on
-  to the box depends on what a text holds, and no event waits for a later
-  one: what a text holds changes when it goes on only by how long the
-  gateway takes to search it (see [Limits](#limits)). That is read from
-  the code. A check shows it for the longest beginning of the key that
+  the box gets that error. Data that Python's own reader takes and the
+  gateway does not (`NaN`, `Infinity`, more than 64 levels) does not go on
+  either, and is read for the key as that reader takes it: where the key
+  shows in it, the box gets that error for a reply in one piece, and a
+  stream is cut off before that event. The record says so (`cut`), and the
+  rest of the stream is still read for what the reply cost. Nothing else
+  that goes on to the box depends on what a text holds, and no event waits
+  for a later one: what a text holds changes when it goes on only by how
+  long the gateway takes to search it (see [Limits](#limits)). That is read
+  from the code. A check shows it for the longest beginning of the key that
   goes on: an event whose text ends with all of the key's first half but
   its last character reaches the box while the upstream is still silent.
   What this leaves open is under [Limits](#limits), and which processes on

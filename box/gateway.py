@@ -581,33 +581,39 @@ class Reading:
     def read(self, text: str):
         """The JSON in `text`, as it goes on to the box. Raises ValueError or RecursionError where there
         is none as the gateway reads it: text that Python's reader refuses, NaN and Infinity, and JSON
-        nested deeper than MAX_DEPTH. A usage in it is kept where it says more than any before it, also
-        where Python's own reader finds one in a text that does not go on. The key shows where its first
-        half stands in a name, or in a text joined to the texts read before it under the same names:
-        those of the fields that lead to it, with each item of a list named by its `place`."""
+        nested deeper than MAX_DEPTH. A text that does not go on, but that Python's own reader takes,
+        is read as that reader takes it, for its usage and for the key all the same."""
 
         try:
             value = REPLY_JSON.decode(text)
             if deeper_than(value, MAX_DEPTH):
                 raise ValueError(f"nested deeper than {MAX_DEPTH} levels")
         except (ValueError, RecursionError):
-            with contextlib.suppress(ValueError, RecursionError, AttributeError):
-                self.keep(USAGE_JSON.decode(text).get("usage"))
+            with contextlib.suppress(ValueError, RecursionError):
+                self.look(USAGE_JSON.decode(text))
             raise
+        self.look(value)
+        return value
+
+    def look(self, value) -> None:
+        """Keep the usage in a JSON value where it says more than any before it, and look for the key.
+        The key shows where its first half stands in a name, or in a text joined to the texts read before
+        it under the same names: those of the fields that lead to it, the first MAX_DEPTH of them, with
+        each item of a list named by its `place`."""
+
         self.keep(value.get("usage") if isinstance(value, dict) else None)
         todo = [((), value)]
         while todo and self.half and not self.shown:
             names, item = todo.pop()
             if isinstance(item, dict):
                 self.shown = any(self.half in name for name in item)
-                todo.extend(((*names, name), each) for name, each in reversed(item.items()))
+                todo.extend(((*names, name)[:MAX_DEPTH], each) for name, each in reversed(item.items()))
             elif isinstance(item, list):
-                todo.extend(((*names, place(each)), each) for each in reversed(item))
+                todo.extend(((*names, place(each))[:MAX_DEPTH], each) for each in reversed(item))
             elif isinstance(item, str):
                 joined = self.tails.get(names, "") + item
                 self.shown = self.half in joined
                 self.tails[names] = joined[max(len(joined) - len(self.half) + 1, 0):]
-        return value
 
     def keep(self, usage) -> None:
         if isinstance(usage, dict) and ((cost := self.cost(usage)) > self.most or self.usage is None):
