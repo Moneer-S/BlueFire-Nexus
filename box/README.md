@@ -1921,12 +1921,18 @@ After the tries, a new SSH session from the same address and another port: it op
   replaced only where it stands in them as bytes. A key in a form that the
   gateway does not read as JSON is on record in that form, though it never
   went on to the box: in a line of a stream that is not a data line, in
-  data that is not JSON as the gateway reads it (text that Python's reader
-  refuses, `NaN` or `Infinity`, JSON nested deeper than 64 levels, a number
-  of more digits than Python reads), in a body in one piece that is
-  neither such JSON, in UTF-8, UTF-16 or UTF-32, nor events whose data is,
-  such as a page of HTML or JSON cut short, and as the earlier value of a
-  name written twice, which the reading drops.
+  data that Python's own reader refuses (a number of more digits than it
+  reads, or JSON nested deeper than it goes, among them), in a body in one
+  piece that is neither JSON that Python's reader takes, in UTF-8, UTF-16
+  or UTF-32, nor events whose data is, such as a page of HTML or JSON cut
+  short, and as the earlier value of a name written twice, which the
+  reading drops. Data that Python's reader takes and the gateway does not
+  (`NaN`, `Infinity`, more than 64 levels) is read for the key, but its
+  texts are joined to none after them (see [the gateway](#the-gateway)).
+  So where the key's first half begins in such data and ends in a later
+  event, the key is not found: the record keeps both pieces, in a stream
+  or in a body read as events, and in a stream the box gets the later
+  piece where its event goes on.
 - The lines of a request hold what the box sent, as it sent it: they are
   not searched for the key, so that no search of the box's own bytes can be
   timed against its guesses. A box that had got the key some other way
