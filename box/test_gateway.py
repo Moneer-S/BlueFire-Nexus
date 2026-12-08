@@ -504,6 +504,18 @@ class TheKey(Running):
                 self.cut_off(pieces, got, "".join(pieces[:went]))
         self.assertEqual(self.ask()[0], 200, "the gateway goes on answering")
 
+    def test_an_event_that_does_not_go_on_takes_no_part_in_joining_the_texts_that_do(self):
+        # Between two pieces of the key's first half comes an event under the same names whose JSON holds
+        # NaN. It does not go on, so a client in the box joins the two pieces as if it were not there: the
+        # stream is cut off before the second. The record keeps the upstream's bytes up to that one.
+        key = HELD_UPSTREAM
+        beside = event(content="other words").replace("}}]}", '}, "logprobs": NaN}]}')
+        events = [event(content="before it "), event(content=key[:6]), beside, event(content=key[6:])]
+        pieces = [each + "\n\n" for each in events] + [self.end]
+        response, got = self.answer(pieces=pieces)
+        self.assertEqual(response.status, 200)
+        self.cut_off(pieces, got, "".join(pieces[:2]), kept="".join(pieces[:3]))
+
     def test_the_box_gets_less_than_half_of_a_key_that_comes_a_character_at_a_time(self):
         pieces = [event(content=character) + "\n\n" for character in "it is " + HELD_UPSTREAM] + [self.end]
         _, got = self.answer(pieces=["".join(pieces)])

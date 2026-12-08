@@ -285,16 +285,18 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   of a reply that holds the first half of the key counts as the key. Texts
   are joined as a client joins them: under the names of the fields that lead
   to them, and for each choice and each tool call under its `index`, over
-  all the events of a stream. A stream is cut off before the event that
-  completes that half; a reply in one piece does not go on, and the box is
-  answered with an error (502, `upstream_key`). A reply that does not go on
-  in any case (see the next point), a body that is not JSON or a reply in
+  the events of a stream that go on. A stream is cut off before the event
+  that completes that half; a reply in one piece does not go on, and the box
+  is answered with an error (502, `upstream_key`). A reply that does not go
+  on in any case (see the next point), a body that is not JSON or a reply in
   one piece that stopped short, is read for the key too, and where it shows
   the box gets that error. Data that Python's own reader takes and the
   gateway does not (`NaN`, `Infinity`, more than 64 levels) does not go on
   either, and is read for the key as that reader takes it: where the key
   shows in it, the box gets that error for a reply in one piece, and a
-  stream is cut off before that event. The record says so (`cut`), and the
+  stream is cut off before that event. Its texts are joined to those that
+  went on before them and to none after them, since a client gets those
+  without them. Where the key shows, the record says so (`cut`), and the
   rest of the stream is still read for what the reply cost. Nothing else
   that goes on to the box depends on what a text holds, and no event waits
   for a later one: what a text holds changes when it goes on only by how
