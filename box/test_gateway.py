@@ -526,14 +526,15 @@ class TheKey(Running):
                     self.cut_off(pieces, got, "".join(pieces[:2]), kept="".join(pieces[:kept]))
 
     def test_events_that_do_not_go_on_take_no_longer_to_read_after_many_names(self):
-        # 200 events that go on name 200,000 fields between them, and 5,000 small events after them hold NaN.
-        # Each of those is read for the key against what came before it under every name, in a time that does
-        # not grow with how many names came: the stream reaches the box in well under a second here, where
-        # copying what came under every name for each of those events would take ten.
+        # 200 events that go on name 200,000 fields between them, and 5,000 small events after them each hold a
+        # text under the first of those names beside NaN. Each such text is read for the key, joined to what came
+        # before it under that name, in a time that does not grow with how many names came: the stream reaches
+        # the box in well under a second here, where copying what came under every name for each of those events
+        # would take ten.
         named = "".join("data: " + json.dumps({f"f{group}_{each}": "" for each in range(1000)}) + "\n\n"
                         for group in range(200))
         began = time.monotonic()
-        _, got = self.answer(pieces=[named, "data: [NaN]\n\n" * 5000, self.end])
+        _, got = self.answer(pieces=[named, 'data: {"f0_0": "x", "n": NaN}\n\n' * 5000, self.end])
         self.assertEqual(got, named + self.end)
         self.assertLess(time.monotonic() - began, 3)
 
