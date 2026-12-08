@@ -584,8 +584,8 @@ class Reading:
         is none as the gateway reads it: text that Python's reader refuses, NaN and Infinity, and JSON
         nested deeper than MAX_DEPTH. A text that does not go on, but that Python's own reader takes,
         is read as that reader takes it, for its usage and for the key all the same: its texts are joined
-        to those that went on before them, and take no part in joining those after them, since a client
-        in the box never gets them."""
+        to those that went on before it, and take no part in joining those after it, since a client in
+        the box never gets them."""
 
         try:
             value = REPLY_JSON.decode(text)

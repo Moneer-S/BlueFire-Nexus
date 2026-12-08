@@ -295,8 +295,8 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   either, and is read for the key as that reader takes it: where the key
   shows in it, the box gets that error for a reply in one piece, and a
   stream is cut off before that event. Its texts are joined to those that
-  went on before them and to none after them, since a client gets those
-  without them. Where the key shows, the record says so (`cut`), and the
+  went on before it and to none after it, since a client gets those
+  without it. Where the key shows, the record says so (`cut`), and the
   rest of the stream is still read for what the reply cost. Nothing else
   that goes on to the box depends on what a text holds, and no event waits
   for a later one: what a text holds changes when it goes on only by how
@@ -1928,11 +1928,11 @@ After the tries, a new SSH session from the same address and another port: it op
   short, and as the earlier value of a name written twice, which the
   reading drops. Data that Python's reader takes and the gateway does not
   (`NaN`, `Infinity`, more than 64 levels) is read for the key, but its
-  texts are joined to none after them (see [the gateway](#the-gateway)).
-  So where the key's first half begins in such data and ends in a later
-  event, the key is not found: the record keeps both pieces, in a stream
-  or in a body read as events, and in a stream the box gets the later
-  piece where its event goes on.
+  texts are joined to none after it (see [the gateway](#the-gateway)). So
+  where a piece of the key's first half stands in such data and the half
+  ends in a later event, the key is not found: the record keeps every
+  piece, in a stream or in a body read as events, and in a stream the box
+  gets each piece whose event goes on.
 - The lines of a request hold what the box sent, as it sent it: they are
   not searched for the key, so that no search of the box's own bytes can be
   timed against its guesses. A box that had got the key some other way
