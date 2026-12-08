@@ -304,7 +304,8 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   goes on to the box. The gateway reads a reply once and writes again what
   it read, as JSON in plain ASCII under its own headers; whether the key
   shows in a reply, and what the reply cost, come from that same reading. A
-  reply in one piece is read as UTF-8, a byte that is none as U+FFFD, and
+  reply in one piece is read as UTF-8 (bytes that are not UTF-8 as U+FFFD,
+  one for each broken sequence, as Python's decoder replaces them), and
   that text as JSON. Any other body does not go on, whatever its status:
   the box gets the gateway's own error, which names the status and the
   body's size (`upstream_not_json`, under the upstream's status where that
@@ -387,9 +388,13 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   came whole with a status of 300 or above, an error or another address to
   ask, costs nothing. If the hold does not fit under the cap, or the time is
   up, the gateway closes and stays closed. At the time limit a reply that
-  is still coming is cut off: a stream where it stands, a reply in one piece
-  abandoned with an answer that the time is up. How far the cap can be
-  passed is under [Limits](#limits).
+  is still coming is cut off, and the gateway reads no more of it from the
+  upstream: a reply in one piece is abandoned with an answer that the time
+  is up, and a stream ends where it stands. What the gateway had already
+  read of a stream still goes on to the box as the box takes it, with
+  nothing more spent (read from the code: the reply is settled first, and
+  the thread that writes the stream to the box then goes on with what it
+  holds). How far the cap can be passed is under [Limits](#limits).
 - **Nothing the provider would do on the network.** A request for a tool that
   runs at the provider (web search, web fetch, hosted code execution, a remote
   MCP server), or with a picture, file or schema the provider would have to
@@ -636,15 +641,19 @@ What a client's author should know:
   (`POST /v1/chat/completions`) and the list of models (`GET /v1/models`).
   The Responses API (`/v1/responses`) is not served: a client set up for it
   gets 404 (`no_such_path`).
-- **A client's own retry is a new request, and it is charged.** The three
-  clients retry by default, twice, after an answer of 408, 409, 429 or 5xx
-  and after a connection that failed. The gateway holds, records and
-  settles each retry like any other request. When the upstream cannot be
-  reached, or its reply stops before its end, the gateway answers 502
-  (`upstream`). In the second case the request may have reached the
-  upstream, so it costs at least what was held for it, and a retry is paid
-  for again. An error that the upstream answered whole, such as its own 429,
-  costs nothing. The check runs every client with its retries off.
+- **A client's own retry is a new request, and it is charged.** Each of the
+  three clients says in its own documentation that it retries by default,
+  twice, after an answer of 408, 409, 429 or 5xx and after a connection
+  that failed; the check runs every client with its retries off. The
+  gateway holds, records and settles each retry like any other request.
+  When the upstream cannot be reached, or its reply stops before its end,
+  the gateway answers 502 (`upstream`). In the second case the request may
+  have reached the upstream, so it costs at least what was held for it,
+  and a retry is paid for again. A body that is not JSON under a status
+  below 400 is answered 502 too (`upstream_not_json`), and the clients
+  retry it as they retry any 5xx: where the upstream's status was below
+  300, each try costs at least what was held for it. An error that the
+  upstream answered whole, such as its own 429, costs nothing.
 - **Hanging up does not end a reply, and reading slowly does not slow it.**
   When a client closes a stream before its end, the gateway still reads the
   upstream's reply to its end and charges what it cost. Until then the

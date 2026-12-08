@@ -1201,10 +1201,11 @@ def handler_for(gateway: Gateway):
             # data: [DONE]: until then a stream's usage may be a running count of what came so far.
             whole, value, read = not cut and (reading.done or not streamed), None, True
             if not streamed and status is not None:
-                # A reply in one piece is read as UTF-8, a byte order mark before it dropped and each byte that
-                # is none read as U+FFFD, and that text as JSON: also where it stopped short, then for the key and
-                # what it cost only. Any other body does not go on, and is read once more for those two only: as
-                # JSON in the encoding that its first bytes name (UTF-16 or UTF-32), or else as events.
+                # A reply in one piece is read as UTF-8, a byte order mark before it dropped and bytes that are not
+                # UTF-8 read as U+FFFD, one for each broken sequence, as Python's decoder replaces them, and that
+                # text as JSON: also where it stopped short, then for the key and what it cost only. Any other body
+                # does not go on, and is read once more for those two only: as JSON in the encoding that its first
+                # bytes name (UTF-16 or UTF-32), or else as events.
                 try:
                     value = reading.read(reply.decode("utf-8-sig", "replace"))
                 except (ValueError, RecursionError):
