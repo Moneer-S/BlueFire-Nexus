@@ -67,7 +67,7 @@ def gateway_words(line: dict) -> str | None:
         return f"request {number}: the box {what}"
     if event == "reply":
         if line.get("status") != 200:
-            return f"request {number}: the upstream answered {line.get('status')}"
+            return f"request {number}: the box was answered {line.get('status')}"
         message = {}
         if isinstance(line.get("reply"), dict):
             message = (line["reply"].get("choices") or [{}])[0].get("message") or {}

@@ -14,13 +14,20 @@ The script is a JSON list. Each entry has "say" (the reply's text), optionally
 "run" (a command the reply asks its caller to run, as a tool call), and
 optionally "tokens" (the completion tokens the reply reports, 200 if absent).
 An entry with "pieces" answers a streaming request with exactly those pieces,
-one write each, under the Content-Type its "content_type" gives if it has one,
-and under a Content-Length of its "length" if it has one, which the pieces may
-fall short of; one with "body" answers with exactly that body, whatever
-bytes it holds. An entry with "wait" answers after that many seconds, and one
-with "cut" sends half of its reply and closes the connection.
-An entry with "body" may give "status", the status its body is answered with
-(200 if absent).
+one write each and 0.05 s apart, and under a Content-Length of its "length"
+if it has one, which the pieces may fall short of. A number among the pieces
+is a pause of that many seconds. With "patience", it gives up on the stream,
+and closes, once a write of it is not taken within that many seconds, as a
+server with a send time-out does. An entry with "body" answers with exactly
+that body, whatever bytes it holds, and with a "length" under that
+Content-Length, which the body may fall short of, and closes. With "chunked"
+it sends the body as one chunk instead, which says it has "length" bytes if
+there is one. An entry with "pieces" or "body" may give "status", the status
+it is answered with (200 if absent), and "content_type" (if absent,
+text/event-stream for pieces and application/json for a body).
+An entry with "wait" answers after that many seconds, and one with "cut"
+sends half of its reply and closes the connection. An entry with "hints"
+sends a 103 response, with a header of hints, before its reply.
 """
 
 from __future__ import annotations
@@ -73,8 +80,9 @@ def handler_for(stub: Stub):
             pass
 
         def handle(self):
-            # A caller that went away, such as a gateway that cut a reply off at its time limit.
-            with contextlib.suppress(ConnectionError):
+            # A caller that went away, such as a gateway that cut a reply off at its time limit, or one
+            # that did not take a write within the entry's "patience".
+            with contextlib.suppress(ConnectionError, TimeoutError):
                 super().handle()
 
         def do_POST(self):  # noqa: N802
@@ -96,17 +104,26 @@ def handler_for(stub: Stub):
             usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
             message = message_of(number, entry)
             common = {"id": f"stub-{number}", "created": int(time.time()), "model": body.get("model")}
+            if "hints" in entry:
+                # A response before the reply itself, as a server sends to say what a page will need.
+                self.send_response_only(103)
+                self.send_header("Link", "</style.css>; rel=preload; as=style")
+                self.end_headers()
             if body.get("stream") and "pieces" in entry:
                 # A stream sent exactly as these pieces, one write each: for showing what a
                 # gateway does with text that lies across two reads.
-                self.send_response(200)
+                self.send_response(int(entry.get("status", 200)))
                 self.send_header("Content-Type", entry.get("content_type", "text/event-stream"))
                 if "length" in entry:
                     self.send_header("Content-Length", str(entry["length"]))
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.close_connection = True
+                self.connection.settimeout(entry.get("patience"))
                 for piece in entry["pieces"]:
+                    if isinstance(piece, (int, float)):
+                        time.sleep(piece)
+                        continue
                     self.wfile.write(piece if isinstance(piece, bytes) else piece.encode())
                     self.wfile.flush()
                     time.sleep(0.05)
@@ -115,11 +132,17 @@ def handler_for(stub: Stub):
                 # Exactly these bytes as the reply, whatever they hold: for showing that a gateway
                 # keeps a reply it cannot read.
                 payload = entry["body"] if isinstance(entry["body"], bytes) else entry["body"].encode()
+                length = entry.get("length", len(payload))
                 self.send_response(int(entry.get("status", 200)))
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Content-Type", entry.get("content_type", "application/json"))
+                if entry.get("chunked"):
+                    self.send_header("Transfer-Encoding", "chunked")
+                    payload = b"%x\r\n" % length + payload + b"\r\n0\r\n\r\n" * (length == len(payload))
+                else:
+                    self.send_header("Content-Length", str(length))
                 self.end_headers()
                 self.wfile.write(payload)
+                self.close_connection = self.close_connection or "length" in entry
                 return
             if body.get("stream"):
                 chunks = [{**common, "object": "chat.completion.chunk",

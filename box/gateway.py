@@ -8,10 +8,18 @@ run, only until a spend cap or a time limit is reached, and it writes every
 request and every reply to the run's record: first its bytes as they came,
 before anything reads them, then what the gateway read in them and did. Every
 request, whatever its method and whatever bytes it holds, gets those lines and
-an answer. A reply goes on to the box, and into the record, without the
-upstream's key: as bytes, and as a client reads it. The key is looked for in a
-reply before its lines are written, and a reply in which the key showed as a
-client reads it is on record only as far as it went on to the box.
+an answer.
+
+No byte of an upstream's reply goes on to the box. The gateway reads a reply
+once, as JSON or as a stream of events that hold JSON, and writes again what
+it read: the box reads what the gateway read, and what the reply cost comes
+from that same reading. A reply that does not go on, a body that is no such
+JSON or a reply that stopped short, is read all the same for those two things
+only: the key and what it cost. A text that holds the first half of the
+upstream's key counts as the key: nothing of the reply goes on from there.
+Nothing else done with a reply depends on what a text holds, and no event is
+held back. The key is looked for only in replies, and never in what the box
+sent.
 
 It reads a request only one way, the way the edge record reads it too, and
 refuses one that could be read another way. It refuses a request that asks the
@@ -48,6 +56,7 @@ import http.client
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import signal
@@ -222,17 +231,6 @@ def parsed(body: bytes) -> tuple[object, Refused | None]:
     if deeper_than(value, MAX_DEPTH):
         return None, Refused(400, "too_deep", f"the body nests deeper than {MAX_DEPTH} levels")
     return value, None
-
-
-def view_of(reply: bytes, stream: bool):
-    """A reply as it is read: its JSON, or, for a stream or anything else, its text."""
-
-    if not stream:
-        with contextlib.suppress(ValueError, RecursionError):
-            value = json.loads(reply)
-            if not deeper_than(value, MAX_DEPTH):
-                return value
-    return as_text(reply)
 
 
 def framing_of(head: bytes, headers, command: str | None) -> Refused | None:
@@ -519,32 +517,6 @@ def forwarded(body: dict, settings: Settings) -> tuple[dict, list[str]]:
     return out, changes
 
 
-def usage_of(reply: bytes, stream: bool) -> dict | None:
-    """The usage numbers of a reply: in its JSON, or in the last data line of a stream that has them."""
-
-    try:
-        if not stream:
-            found = json.loads(reply).get("usage")
-            return found if isinstance(found, dict) else None
-        usage = None
-        # A line of a stream ends at CR, LF or CR LF only. A text in its JSON may hold U+2028, U+2029 or
-        # U+0085 as they are, and they end no line.
-        for line in re.split(r"\r\n|\r|\n", reply.decode("utf-8", "replace")):
-            if line.startswith("data:") and "usage" in line:
-                found = json.loads(line[5:].strip()).get("usage")
-                usage = found if isinstance(found, dict) else usage
-        return usage
-    except (ValueError, AttributeError, RecursionError):
-        return None
-
-
-def ends_with_done(reply: bytes) -> bool:
-    """Whether a stream ended as the API ends one: its last data line is [DONE]."""
-
-    data = [line for line in re.split(rb"\r\n|\r|\n", reply) if line.startswith(b"data:")]
-    return bool(data) and data[-1][5:].strip() == b"[DONE]"
-
-
 def place(item) -> str:
     """The name of an item of a list: its "index", by which a client joins the deltas of a choice and of
     a tool call, as JavaScript keys it, in which a whole number written with a fraction (0.0) is 0."""
@@ -554,13 +526,22 @@ def place(item) -> str:
 
 
 HIDDEN = b"[upstream key]"
-# Where an event of a stream ends: at an empty line. A line ends in LF, CR LF or CR, and a CR ends
-# the empty line only once the byte after it has come: it may be the first half of a CR LF.
-EVENT_END = re.compile(rb"(?:\r\n|\n|\r(?!\n))(?:\r\n|\n|\r(?=[^\n]))")
-# The most characters of the key's beginning that a text of a stream may end with and still go on to
-# the box at once. The keys of a provider all begin the same way (OpenRouter's with "sk-or-v1-"), so
-# they give nothing away, and words that only end as the key begins, in "s" say, are not held back.
-MAX_KEY_BEGINNING = 3
+# The fewest characters an upstream key may have: a text that holds its first half counts as the key.
+MIN_KEY = 16
+# Where a line of a stream ends: at LF, CR LF or CR. A CR that is the last byte to have come ends no
+# line yet: it may be the first half of a CR LF.
+LINE_END = re.compile(rb"\r\n|\n|\r(?!\Z)")
+# What goes on to the box for a comment in a stream: a provider sends comments to keep a connection open.
+COMMENT = b": a comment from the upstream\n\n"
+# The longest, in seconds, that the box may take over one write of a stream: after that it gets no more of it.
+BOX_WAIT = 5.0
+# How the JSON of a reply is read. A control character may stand in a text as it is, and is written again as an
+# escape. A number past what a float holds, such as 1e999, is read as the most a float holds: written again it is
+# JSON, and as a count of tokens more than any hold. NaN and Infinity, which JSON does not have, make int raise.
+REPLY_JSON = json.JSONDecoder(strict=False, parse_constant=int, parse_float=lambda text: max(
+    -sys.float_info.max, min(float(text), sys.float_info.max)))
+# How a text that is no such JSON is read for its usage alone: as Python's own reader takes it, NaN and Infinity as null.
+USAGE_JSON = json.JSONDecoder(strict=False, parse_constant=lambda name: None, parse_float=REPLY_JSON.parse_float)
 
 
 def hidden(data: bytes, key: str) -> bytes:
@@ -569,83 +550,113 @@ def hidden(data: bytes, key: str) -> bytes:
     return data.replace(key.encode(), HIDDEN) if key else data
 
 
-class Passed:
-    """A reply on its way to the box, with the upstream key kept out of it as bytes and as a client
-    reads it. A stream goes on event by event, in the bytes that came, the key replaced where it
-    stands in them. Each event is also read as a client reads it, in two readings that each join
-    their own texts: its `data:` lines one by one, and all of them joined. A text read so that ends
-    with up to MAX_KEY_BEGINNING characters of the key's beginning goes on. While it ends with more,
-    the event that brought the first character past those is held back, and those after it, until a
-    later text breaks the beginning or the stream ends. Once the key shows, `shown` is set and nothing
-    more goes on: the box got no more than MAX_KEY_BEGINNING characters of it in any reading."""
+class Reading:
+    """The one reading of a reply. What goes on to the box, what the reply said it cost and whether the
+    upstream's key showed in it all come from this reading, so that no two of them can differ.
 
-    def __init__(self, key: str):
-        self.key, self.shown = key, False
-        # What came and has not gone on, how much of that is whole events already read, and how many
-        # bytes of the stream have gone on. What is held is added to in place, never copied whole.
-        self.back, self.read_to, self.gone = bytearray(), 0, 0
-        # By names: the beginning of the key that their joined text ends with, and where in the
-        # stream the event starts from which it is held back (or an earlier event, never a later one),
-        # or None while it is no longer than MAX_KEY_BEGINNING and goes on.
-        self.open: dict = {}
+    A reply in one piece is one JSON (`read`). A stream is read line by line as it comes (`feed`), as
+    the standard for event streams reads one: a line ends in LF, CR LF or CR, a byte order mark at the
+    stream's very start is dropped, an empty line ends an event, and the data lines of an event,
+    joined by line ends, are its data. An event goes on as soon as its empty line has come, written
+    again by the gateway as one data line and an empty line: data that is JSON as that JSON, [DONE]
+    as itself. A comment goes on as the gateway's own words. Any other line, and data that is not
+    JSON as the gateway reads it, is left out and counted (`left_out`).
 
-    def read(self, data, start: int = 0, reading: str = "") -> bool:
-        """Whether the key shows in `data` as a client reads it. `data` is a reply in one piece, or
-        the data of an event of a stream as `reading` takes it. Where it is JSON, the key shows when
-        it stands in a name, or in a text joined to the texts that the same reading read before it
-        under the same names: those of the fields that lead to the text, the first 64 of them, with
-        each item of a list named by its `place`. Data that is not JSON is one text under no name."""
+    A name or a text that holds the first half of the key in a row counts as the key: `shown` is set
+    and nothing more goes on, while the rest is still read for what the reply cost. Nothing else
+    that is done with a reply depends on what a text holds."""
+
+    def __init__(self, key: str, cost):
+        self.half = key[:(len(key) + 1) // 2]
+        # `cost` gives what a usage comes to and whether it counts. Kept: the usage that says the most.
+        self.cost, self.usage, self.most = cost, None, (0.0, False)
+        self.shown, self.done, self.left_out = False, False, 0
+        # By the names that lead to a text: the end of the texts read under them so far, one character
+        # shorter than the half, whatever it holds. A later text under those names could complete it.
+        self.tails: dict = {}
+        # Of a stream: its unfinished last line, the data lines of the event being read, how many
+        # bytes came before that line, and where the first event began that has not gone on.
+        self.rest, self.data, self.came, self.since = bytearray(), [], 0, 0
+
+    def read(self, text: str):
+        """The JSON in `text`, as it goes on to the box. Raises ValueError or RecursionError where there
+        is none as the gateway reads it: text that Python's reader refuses, NaN and Infinity, and JSON
+        nested deeper than MAX_DEPTH. A text that does not go on, but that Python's own reader takes,
+        is read as that reader takes it, for its usage and for the key all the same."""
 
         try:
-            todo = [((reading,), json.loads(data))]
+            value = REPLY_JSON.decode(text)
+            if deeper_than(value, MAX_DEPTH):
+                raise ValueError(f"nested deeper than {MAX_DEPTH} levels")
         except (ValueError, RecursionError):
-            todo = [((reading,), data if isinstance(data, str) else as_text(data))]
-        while todo and self.key and not self.shown:
+            with contextlib.suppress(ValueError, RecursionError):
+                self.look(USAGE_JSON.decode(text))
+            raise
+        self.look(value)
+        return value
+
+    def look(self, value) -> None:
+        """Keep the usage in a JSON value where it says more than any before it, and look for the key.
+        The key shows where its first half stands in a name, or in a text joined to the texts read before
+        it under the same names: those of the fields that lead to it, the first MAX_DEPTH of them, with
+        each item of a list named by its `place`."""
+
+        self.keep(value.get("usage") if isinstance(value, dict) else None)
+        todo = [((), value)]
+        while todo and self.half and not self.shown:
             names, item = todo.pop()
             if isinstance(item, dict):
-                self.shown = any(self.key in name for name in item)
+                self.shown = any(self.half in name for name in item)
                 todo.extend(((*names, name)[:MAX_DEPTH], each) for name, each in reversed(item.items()))
             elif isinstance(item, list):
                 todo.extend(((*names, place(each))[:MAX_DEPTH], each) for each in reversed(item))
             elif isinstance(item, str):
-                tail, since = self.open.pop(names, ("", None))
-                joined = tail + item
-                # The longest beginning of the key that the joined text ends with.
-                size = next((size for size in range(min(len(self.key) - 1, len(joined)), 0, -1)
-                             if self.key.startswith(joined[-size:])), 0)
-                self.shown = self.key in joined
-                if size > MAX_KEY_BEGINNING:
-                    # Held from the event that brought its first character past those that may go on: this
-                    # one, or, where more than those came before this text, the event the tail is held from.
-                    self.open[names] = (joined[-size:], since if size - len(item) > MAX_KEY_BEGINNING else start)
-                elif size:
-                    self.open[names] = (joined[-size:], None)
-        return self.shown
+                joined = self.tails.get(names, "") + item
+                self.shown = self.half in joined
+                self.tails[names] = joined[max(len(joined) - len(self.half) + 1, 0):]
+
+    def keep(self, usage) -> None:
+        if isinstance(usage, dict) and ((cost := self.cost(usage)) > self.most or self.usage is None):
+            self.usage, self.most = usage, cost
 
     def feed(self, piece: bytes, last: bool = False) -> bytes:
-        """What may go on to the box once `piece` has come. With `last`, the stream has ended: what
-        is left of it is read as one more event, and whatever was held back goes on."""
+        """What goes on to the box once `piece` of a stream has come. With `last` the stream has ended,
+        and what is left of it is read as one more event."""
 
-        if self.shown:
+        # A CR that was the last byte to have come may end its line now.
+        begin = max(len(self.rest) - 1, 0)
+        self.rest += piece + b"\n\n" * last
+        at, out = 0, bytearray()
+        for stop, after in [found.span() for found in LINE_END.finditer(self.rest, begin)]:
+            line, at = bytes(self.rest[at:stop]).removeprefix(b"\xef\xbb\xbf" * (not self.came + at)), after
+            name, _, value = line.partition(b":")
+            written = b""
+            if not line:
+                # An empty line ends an event. One without data, such as a comment alone, is none.
+                written, self.data = self.event("\n".join(self.data)) if self.data else b"", []
+                self.since = self.since if self.shown else self.came + at
+            elif not name:
+                written = COMMENT
+            elif name == b"data":
+                self.data.append(value.removeprefix(b" ").decode("utf-8", "replace"))
+            else:
+                self.left_out += 1
+            out += b"" if self.shown else written
+        self.came += at
+        del self.rest[:at]
+        return bytes(out)
+
+    def event(self, data: str) -> bytes:
+        """An event's data as it goes on to the box: [DONE] as itself, JSON written again, anything else not."""
+
+        self.done = data.strip() == "[DONE]"
+        if self.done:
+            return b"data: [DONE]\n\n"
+        try:
+            return b"data: " + json.dumps(self.read(data)).encode() + b"\n\n"
+        except (ValueError, RecursionError):
+            self.left_out += 1
             return b""
-        # The empty line that ends an event may begin up to three bytes before the piece.
-        begin = max(len(self.back) - 3, self.read_to)
-        self.back += piece
-        data, at, ready = self.back, self.read_to, 0
-        ends = [found.end() for found in EVENT_END.finditer(data, begin)]
-        for end in ends + [len(data)] * last:
-            lines = [as_text(value[1:] if value[:1] == b" " else value) for name, _, value in
-                     (line.partition(b":") for line in hidden(data[at:end], self.key).splitlines()) if name == b"data"]
-            if any(self.read(each, self.gone + at, reading) for reading, each in
-                   [("line", line) for line in lines] + [("event", "\n".join(lines))] * bool(lines)):
-                break
-            at = end
-            ready = min((since for _, since in self.open.values() if since is not None), default=self.gone + at) - self.gone
-        ready = len(data) if last and not self.shown else ready
-        out = hidden(bytes(data[:ready]), self.key)
-        del self.back[:ready]
-        self.read_to, self.gone = at - ready, self.gone + ready
-        return out
 
 
 class Kept:
@@ -682,12 +693,11 @@ class Gateway:
                   at_once=settings.at_once, picture_tokens=settings.picture_tokens,
                   upstream=urllib.parse.urlsplit(settings.upstream).netloc, added=settings.add)
 
-    def scrub(self, text: str) -> str:
-        return text.replace(self.settings.key, "[upstream key]") if self.settings.key else text
-
     def note(self, event: str, **facts) -> None:
         """One line of the run's record, on disk before anything else happens. The line is plain
-        ASCII: any text, a lone surrogate included, is written as JSON escapes."""
+        ASCII: any text, a lone surrogate included, is written as JSON escapes. A reply's line has the
+        upstream's key replaced where it stands in it, as the upstream's bytes have before they come
+        here. The lines of a request are not searched: they hold what the box sent, as it sent it."""
 
         now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
         try:
@@ -698,9 +708,8 @@ class Gateway:
             line = json.dumps({"time": now, "event": event, **{
                 name: value if isinstance(value, plain) else f"(not written: {type(error).__name__})"
                 for name, value in facts.items()}})
-        line = self.scrub(line)
         with self.write:
-            self.out.write(line + "\n")
+            self.out.write((hidden(line.encode(), self.settings.key).decode() if event == "reply" else line) + "\n")
             self.out.flush()
             os.fsync(self.out.fileno())
 
@@ -770,23 +779,23 @@ class Gateway:
         cost = max(((prompt or 0) * price_in + (completion or 0) * price_out) / 1_000_000, told or 0.0)
         return (cost, counts) if math.isfinite(cost) else (sys.float_info.max, False)
 
-    def settle(self, hold: Hold, usage: dict | None, ended: bool = True) -> tuple[float, bool]:
+    def settle(self, hold: Hold, usage: dict | None, whole: bool = True) -> tuple[float, bool]:
         """Replace what was held by what the reply cost, once. NOTHING itself costs nothing: it stands
         for a request that never went out, or that the upstream answered whole with a status of 300 or above.
-        A reply whose usage numbers count costs what they come to. Any other reply costs what was
-        held, or what its numbers come to where that is more: one without usage, one cut short, one
-        whose usage is not whole, the numbers of NOTHING in a reply's own usage among them, and one
-        that had not `ended`, a stream before its data: [DONE], whose numbers count only what came. A
-        reply that cost more than was held is charged in full and closes the gateway, so that the
-        cap is passed by no reply that has not already gone out. What was spent goes no higher than
-        the most a float holds: two replies charged that much would make it infinite, which the
-        record could not hold as JSON."""
+        A reply that came `whole`, and whose usage numbers count, costs what they come to. Any other
+        reply costs what was held, or what its numbers come to where that is more: one without usage,
+        one whose usage is not whole, the numbers of NOTHING in a reply's own usage among them, and
+        one that did not come whole, whoever ended it, a stream before its data: [DONE] among them,
+        whose numbers count only what came. A reply that cost more than was held is charged in full
+        and closes the gateway, so that the cap is passed by no reply that has not already gone out.
+        What was spent goes no higher than the most a float holds: two replies charged that much
+        would make it infinite, which the record could not hold as JSON."""
 
         with self.state.lock:
             if hold.cost is not None:
                 return hold.cost, False
             cost, counts = (0.0, True) if usage is NOTHING else self.cost_of(hold.model, usage)
-            hold.cost = cost if counts and ended else max(cost, hold.most)
+            hold.cost = cost if counts and whole else max(cost, hold.most)
             self.state.held -= hold.most
             self.state.spent = min(self.state.spent + hold.cost, sys.float_info.max)
             self.state.out -= 1
@@ -948,10 +957,12 @@ def handler_for(gateway: Gateway):
             self.on_record(number, self.rfile.take(), self.waiting())
             self.refuse(number, self.unless_stopped(Refused(code, "bad_request", message or "the request could not be read")))
 
-        def reply(self, status: int, payload: dict | bytes) -> None:
+        def reply(self, status: int, payload, key: str = "") -> None:
+            """An answer in one piece: JSON that the gateway writes, in plain ASCII, under its own headers.
+            Only what it writes of an upstream's reply is searched for the upstream's `key`."""
+
             self.answered = True
-            data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-            data = hidden(data, settings.key)
+            data = hidden(json.dumps(payload).encode(), key)
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
@@ -1108,11 +1119,35 @@ def handler_for(gateway: Gateway):
             # The request is on record before it leaves, so a reply that never comes still shows what was asked.
             gateway.note("request", number=number, from_port=self.client_address[1], request=body, changes=changes)
             self.noted.add("request")
-            stream = bool(out.get("stream"))
-            # What came of the reply is added to in place as it comes, never copied whole on every read.
-            reply, status, cut, streamed, passed = bytearray(), None, "", False, Passed(settings.key)
-            connection = response = timer = None
-            expired = threading.Event()
+            # What goes on to the box comes from one reading of the reply, `reading`. `reply` holds the upstream's
+            # bytes for the record, and `went` what went on to the box of a stream: both grow in place as it comes.
+            reading = Reading(settings.key, lambda usage: gateway.cost_of(hold.model, usage))
+            reply, went, status, cut, streamed, gone = bytearray(), bytearray(), None, "", False, False
+            connection = response = timer = error = None
+            expired, for_box = threading.Event(), queue.SimpleQueue()
+
+            def to_box() -> None:
+                # A stream is written to the box by a thread of its own, so that the reading of the upstream
+                # never waits for the box: what the box has not taken yet waits here. It is written 4 KiB at a
+                # time, and a box that has gone away, or has not taken one such write within BOX_WAIT seconds,
+                # gets no more. Its reply is still read to its end and settled like any other, so that neither
+                # makes a reply cost less.
+                nonlocal gone
+                try:
+                    self.connection.settimeout(BOX_WAIT)
+                    self.end_headers()
+                    while (events := for_box.get()) is not None:
+                        for at in range(0, len(events), 4096):
+                            went.extend(events[at:at + 4096])  # on record whether or not it still reaches the box
+                            self.wfile.write(events[at:at + 4096])
+                except OSError:
+                    gone = True
+
+            def on(events: bytes) -> None:
+                if events and not gone:
+                    for_box.put(hidden(events, settings.key))
+
+            writer = threading.Thread(target=to_box, daemon=True)
             try:
                 connection = gateway.connected(self)
                 timer = threading.Timer(gateway.left(), gateway.cut_at_time_limit, (connection.sock, expired))
@@ -1122,33 +1157,34 @@ def handler_for(gateway: Gateway):
                 hold.asked = True
                 gateway.ask(connection, sent)
                 response = connection.getresponse()
+                while 100 <= response.status < 200:
+                    # A response that comes before the reply itself, such as a 103 with hints, is read past.
+                    response.headers = None
+                    response.begin()
                 status = response.status
-                if stream and status == 200:
-                    streamed = self.answered = True
+                # A reply goes on as a stream only where the upstream itself calls it a stream of events.
+                if out.get("stream") and status == 200 and response.headers.get_content_type() == "text/event-stream":
+                    streamed = self.answered = self.close_connection = True
                     self.send_response(200)
-                    # The gateway's own header: no header of the upstream goes on to the box.
+                    # The gateway's own headers: no header of the upstream goes on to the box.
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Connection", "close")
-                    self.end_headers()
-                    self.close_connection = True
-                    while not passed.shown and (piece := response.read1(65536)):
-                        reply += piece
-                        self.wfile.write(passed.feed(piece))
-                        self.wfile.flush()
-                    if response.length and not passed.shown:
-                        # The connection ended before the Content-Length that the upstream gave: http.client
-                        # ends such a read without an error, where it raises for a stream in chunks that stops.
-                        raise http.client.IncompleteRead(b"", response.length)
-                    self.wfile.write(passed.feed(b"", last=True))
-                else:
-                    reply = response.read()
-            except Exception as error:  # noqa: BLE001
+                    writer.start()
+                # Every reply is read as it comes, so that what came is kept however the reply ends: a read
+                # of the whole drops what it had read when the upstream stops short, resets or goes silent.
+                while piece := response.read1(65536):
+                    reply += piece
+                    if streamed:
+                        on(reading.feed(piece))
+                if response.length:
+                    # The connection ended before the Content-Length that the upstream gave: http.client
+                    # ends such a read without an error, where it raises for a reply in chunks that stops.
+                    raise http.client.IncompleteRead(b"", response.length)
+            except Exception as failure:  # noqa: BLE001
                 # The upstream could not be reached, or the reply stopped before its end (the upstream
-                # closed, the time ran out, the box went away). Whatever it was, the reply is on record.
-                if isinstance(error, http.client.IncompleteRead):
-                    reply += error.partial
-                cut = (f"the reply stopped before its end ({type(error).__name__})" if hold.asked
-                       else f"the upstream was not reached ({type(error).__name__})")
+                # closed, the time ran out, the gateway was stopped). Whatever it was, the reply is on record.
+                cut = (f"the reply stopped before its end ({type(failure).__name__})" if hold.asked
+                       else f"the upstream was not reached ({type(failure).__name__})")
             finally:
                 if timer is not None:
                     timer.cancel()
@@ -1163,58 +1199,70 @@ def handler_for(gateway: Gateway):
             elif self.cut_off:
                 cut = ("the gateway was stopped: the reply was cut off" if hold.asked
                        else "the gateway was stopped before the request went upstream")
-            # Before the record holds a reply in one piece, or the end of a stream that stopped short, the
-            # key is looked for in it as a client reads it. Where the key shows, the record's lines hold
-            # what went on to the box (of a reply in one piece nothing), and `cut` says what they leave out.
             if streamed:
-                passed.feed(b"", last=True)
-            else:
-                passed.read(hidden(reply, settings.key))
-            kept = reply[:passed.gone] if passed.shown else reply
-            if streamed and passed.shown:
-                cut, reply = (f"the upstream's key showed in the stream as a client reads it: the reply was cut off "
-                              f"before it, and {len(reply) - len(kept)} bytes of it are on no line of the record"), kept
-            # The reply's bytes as they came, on record before anything else reads them.
-            gateway.note("reply_bytes", number=number, status=status, bytes=as_text(kept))
-            # What it cost. Nothing, when the request never went out or the upstream answered it whole
-            # with an error or with another address to ask (a status of 300 or above): nothing was
-            # generated. Any other whole reply by its usage numbers, and no less than was held where
-            # they do not count; and a reply cut short what was held.
-            whole = hold.asked and not cut
-            if not hold.asked or (whole and status >= 300):
-                usage = NOTHING
-            else:
-                usage = usage_of(reply, stream) if whole else None
-            # The usage of a stream counts only once the stream has ended with data: [DONE]. Until then it may
-            # be a running count of what came so far, and a stream that the connection's end or its last chunk
-            # frames ends there without an error when the upstream breaks it off: its usage does not count.
-            ended = usage is NOTHING or not stream or ends_with_done(reply)
-            cost, over = gateway.settle(hold, usage, ended)
-            # The line of a reply settled by its usage shows that usage as the upstream sent it, and
-            # says so when the usage did not count and the reply cost what was held.
-            by_usage = whole and usage is not NOTHING
-            uncounted = by_usage and not over and not (ended and gateway.cost_of(hold.model, usage)[1])
+                # What is left of a stream after its last empty line is read as one more event, the box's last.
+                on(reading.feed(b"", last=True))
+                for_box.put(None)
+            # A reply is whole when it came in one piece to its end, or as a stream that ended with
+            # data: [DONE]: until then a stream's usage may be a running count of what came so far.
+            whole, value, read = not cut and (reading.done or not streamed), None, True
+            if not streamed and status is not None:
+                # A reply in one piece is read as UTF-8, a byte order mark before it dropped and bytes that are not
+                # UTF-8 read as U+FFFD, one for each broken sequence, as Python's decoder replaces them, and that
+                # text as JSON: also where it stopped short, then for the key and what it cost only. Any other body
+                # does not go on, and is read once more for those two only: as JSON in the encoding that its first
+                # bytes name (UTF-16 or UTF-32), or else as events.
+                try:
+                    value = reading.read(reply.decode("utf-8-sig", "replace"))
+                except (ValueError, RecursionError):
+                    again, read = Reading(settings.key, reading.cost), False
+                    try:
+                        again.read(reply.decode(json.detect_encoding(reply), "replace"))
+                    except (ValueError, RecursionError):
+                        again.feed(reply, last=True)
+                    reading.usage, reading.most, reading.shown = again.usage, again.most, again.shown
+                    if whole:
+                        cut = (f"the upstream answered {status} with a body of {len(reply)} bytes that is not JSON as "
+                               "the gateway reads it: the body did not go on")
+                        error = status if status >= 400 else 502, "upstream_not_json"
+            # The upstream's bytes go on record as they came, the key replaced where it stands in them as bytes.
+            # Where the key showed in the reading they end before the event, or the reply, that held it.
+            kept = reply[:reading.since] if reading.shown else reply
+            if reading.shown:
+                cut = ("a text of the reply held the first half of the upstream's key: nothing of the reply went on "
+                       f"from there, and {len(reply) - len(kept)} bytes of it are on no line of the record")
+                error = 502, "upstream_key"
+            gateway.note("reply_bytes", number=number, status=status, bytes=as_text(hidden(kept, settings.key)))
+            # What it cost: nothing, when the request never went out or the upstream answered it whole with a
+            # status of 300 or above (an error, or another address to ask); else by the usage read that says the most.
+            usage = NOTHING if not hold.asked or (whole and status >= 300) else reading.usage
+            whole = whole and read  # a body read only the second way costs at least what was held for it
+            cost, over = gateway.settle(hold, usage, whole or usage is NOTHING)
             if streamed:
-                answered, data = 200, None
-            elif passed.shown:
-                cut = (f"the upstream's key showed in the reply as a client reads it: the reply was withheld, and "
-                       f"its {len(reply)} bytes are on no line of the record")
-                answered, data, reply = 502, {"error": {"message": cut, "type": "gateway", "code": "upstream_key"}}, kept
-            elif expired.is_set():
-                answered, data = 403, {"error": {"message": cut, "type": "gateway", "code": "time_limit"}}
-            elif self.cut_off:
-                answered, data = 503, {"error": {"message": cut, "type": "gateway", "code": "stopped"}}
-            elif cut:
-                answered, data = 502, {"error": {"message": cut, "type": "gateway", "code": "upstream"}}
+                writer.join()  # settled first: what the reply cost does not wait for the box either
+            # The line shows that usage as the upstream sent it, or, where the key showed, only the numbers
+            # that what the reply cost is read from. It says so where the reply cost what was held for it
+            # and not what its usage comes to.
+            uncounted = usage is not NOTHING and not over and not (whole and reading.most[1])
+            if reading.shown and usage and usage is not NOTHING:
+                usage = {name: usage[name] for name in ("prompt_tokens", "completion_tokens", "total_tokens", "cost")
+                         if type(usage.get(name)) in (int, float)}
+            # What the box is answered: the events of a stream as they went on, a reply in one piece as
+            # the gateway writes its JSON again, or the gateway's own error, which says why.
+            if streamed or not cut:
+                answered, data = (200 if streamed else status), value
             else:
-                answered, data = status, reply
-            gateway.note("reply", number=number, status=answered, reply=view_of(reply, stream),
-                         usage=usage if by_usage else None, **({"usage_counted": False} if uncounted else {}),
+                answered, code = error or ((403, "time_limit") if expired.is_set() else
+                                           (503, "stopped") if self.cut_off else (502, "upstream"))
+                data = {"error": {"message": cut, "type": "gateway", "code": code}}
+            gateway.note("reply", number=number, status=answered, reply=went.decode() if streamed else data,
+                         usage=None if usage is NOTHING else usage, **({"usage_counted": False} if uncounted else {}),
                          cost_usd=round(cost, 6), held_usd=round(hold.most, 6), spent_usd=round(gateway.state.spent, 6),
-                         **({"cut": cut} if cut else {}), **({"more_than_held": True} if over else {}))
+                         **{name: fact for name, fact in (("cut", cut), ("more_than_held", over),
+                                                          ("left_out", reading.left_out), ("box_gone", gone)) if fact})
             self.noted.add("reply")
-            if data is not None:
-                self.reply(answered, data)
+            if not streamed:
+                self.reply(answered, data, settings.key)
 
     return Handler
 
@@ -1378,8 +1426,12 @@ def main() -> int:
                         help="an object whose fields go on every request that is forwarded")
     args = parser.parse_args()
     key = os.environ.get(KEY_VARIABLE, "")
-    if not key:
-        print(f"gateway: {KEY_VARIABLE} is not set", file=sys.stderr)
+    if not re.fullmatch(rf"[!#-\[\]-~]{{{MIN_KEY},}}", key):
+        # The key is looked for as it stands here, also in the JSON that the gateway writes, where a quote or a
+        # backslash would stand escaped: so it holds nothing that an upstream, or that JSON, would write otherwise.
+        print(f"gateway: {KEY_VARIABLE} is not set" if not key else
+              f"gateway: {KEY_VARIABLE} is not {MIN_KEY} or more printable ASCII characters with no white space, "
+              "quote or backslash (look for a space or a line end after the key)", file=sys.stderr)
         return 2
     token = secrets.token_urlsafe(24)
     with os.fdopen(os.open(args.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
