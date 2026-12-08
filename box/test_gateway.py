@@ -504,6 +504,40 @@ class TheKey(Running):
                 self.cut_off(pieces, got, "".join(pieces[:went]))
         self.assertEqual(self.ask()[0], 200, "the gateway goes on answering")
 
+    def test_an_event_that_does_not_go_on_is_joined_to_the_texts_before_it_and_to_none_after_it(self):
+        # An event under the same names as the texts that go on, whose JSON holds NaN or Infinity or is deeper
+        # than 64 levels, does not go on, and a client in the box joins the texts around it as if it were not
+        # there. Where it completes the first half of the key with the texts before it, the stream is cut off
+        # before it. Where it stands between two pieces of that half, the stream is cut off before the second,
+        # and the record keeps the upstream's bytes up to that one.
+        key = HELD_UPSTREAM
+        for spoiled in ('"logprobs": NaN', '"logprobs": Infinity', '"deep": ' + "[" * 65 + "]" * 65):
+            beside = event(content="TEXT").replace("}}]}", "}, %s}]}" % spoiled)
+            begun = [event(content="before it "), event(content=key[:6])]
+            layouts = {
+                "it completes the half": ([*begun, beside.replace("TEXT", key[6:]), event(content=" and more")], 2),
+                "it stands between two pieces": ([*begun, beside.replace("TEXT", "other words"), event(content=key[6:])], 3),
+            }
+            for layout, (events, kept) in layouts.items():
+                with self.subTest(spoiled=spoiled[:20], layout=layout):
+                    pieces = [each + "\n\n" for each in events] + [self.end]
+                    response, got = self.answer(pieces=pieces)
+                    self.assertEqual(response.status, 200)
+                    self.cut_off(pieces, got, "".join(pieces[:2]), kept="".join(pieces[:kept]))
+
+    def test_events_that_do_not_go_on_take_no_longer_to_read_after_many_names(self):
+        # 200 events that go on name 200,000 fields between them, and 5,000 small events after them each hold a
+        # text under the first of those names beside NaN. Each such text is read for the key, joined to what came
+        # before it under that name, in a time that does not grow with how many names came: the stream reaches
+        # the box in well under a second here, where copying what came under every name for each of those events
+        # would take ten.
+        named = "".join("data: " + json.dumps({f"f{group}_{each}": "" for each in range(1000)}) + "\n\n"
+                        for group in range(200))
+        began = time.monotonic()
+        _, got = self.answer(pieces=[named, 'data: {"f0_0": "x", "n": NaN}\n\n' * 5000, self.end])
+        self.assertEqual(got, named + self.end)
+        self.assertLess(time.monotonic() - began, 3)
+
     def test_the_box_gets_less_than_half_of_a_key_that_comes_a_character_at_a_time(self):
         pieces = [event(content=character) + "\n\n" for character in "it is " + HELD_UPSTREAM] + [self.end]
         _, got = self.answer(pieces=["".join(pieces)])

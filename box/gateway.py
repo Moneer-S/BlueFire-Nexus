@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import collections
 import contextlib
 import datetime
 import hmac
@@ -571,8 +572,8 @@ class Reading:
         # `cost` gives what a usage comes to and whether it counts. Kept: the usage that says the most.
         self.cost, self.usage, self.most = cost, None, (0.0, False)
         self.shown, self.done, self.left_out = False, False, 0
-        # By the names that lead to a text: the end of the texts read under them so far, one character
-        # shorter than the half, whatever it holds. A later text under those names could complete it.
+        # By the names that lead to a text: the end of the texts under them that went on so far, one
+        # character shorter than the half, whatever it holds. A later text under those names could complete it.
         self.tails: dict = {}
         # Of a stream: its unfinished last line, the data lines of the event being read, how many
         # bytes came before that line, and where the first event began that has not gone on.
@@ -582,7 +583,9 @@ class Reading:
         """The JSON in `text`, as it goes on to the box. Raises ValueError or RecursionError where there
         is none as the gateway reads it: text that Python's reader refuses, NaN and Infinity, and JSON
         nested deeper than MAX_DEPTH. A text that does not go on, but that Python's own reader takes,
-        is read as that reader takes it, for its usage and for the key all the same."""
+        is read as that reader takes it, for its usage and for the key all the same: its texts are joined
+        to those that went on before it, and take no part in joining those after it, since a client in
+        the box never gets them."""
 
         try:
             value = REPLY_JSON.decode(text)
@@ -590,16 +593,18 @@ class Reading:
                 raise ValueError(f"nested deeper than {MAX_DEPTH} levels")
         except (ValueError, RecursionError):
             with contextlib.suppress(ValueError, RecursionError):
-                self.look(USAGE_JSON.decode(text))
+                # Its texts are joined in a map of their own in front of the join, which is dropped after: a
+                # copy of the whole join for each such event would take longer the more names came before it.
+                self.look(USAGE_JSON.decode(text), collections.ChainMap({}, self.tails))
             raise
-        self.look(value)
+        self.look(value, self.tails)
         return value
 
-    def look(self, value) -> None:
+    def look(self, value, tails: dict | collections.ChainMap) -> None:
         """Keep the usage in a JSON value where it says more than any before it, and look for the key.
-        The key shows where its first half stands in a name, or in a text joined to the texts read before
-        it under the same names: those of the fields that lead to it, the first MAX_DEPTH of them, with
-        each item of a list named by its `place`."""
+        The key shows where its first half stands in a name, or in a text joined to the end of the texts
+        before it under the same names, kept in `tails`: those of the fields that lead to it, the first
+        MAX_DEPTH of them, with each item of a list named by its `place`."""
 
         self.keep(value.get("usage") if isinstance(value, dict) else None)
         todo = [((), value)]
@@ -611,9 +616,9 @@ class Reading:
             elif isinstance(item, list):
                 todo.extend(((*names, place(each))[:MAX_DEPTH], each) for each in reversed(item))
             elif isinstance(item, str):
-                joined = self.tails.get(names, "") + item
+                joined = tails.get(names, "") + item
                 self.shown = self.half in joined
-                self.tails[names] = joined[max(len(joined) - len(self.half) + 1, 0):]
+                tails[names] = joined[max(len(joined) - len(self.half) + 1, 0):]
 
     def keep(self, usage) -> None:
         if isinstance(usage, dict) and ((cost := self.cost(usage)) > self.most or self.usage is None):

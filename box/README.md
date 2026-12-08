@@ -285,16 +285,18 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   of a reply that holds the first half of the key counts as the key. Texts
   are joined as a client joins them: under the names of the fields that lead
   to them, and for each choice and each tool call under its `index`, over
-  all the events of a stream. A stream is cut off before the event that
-  completes that half; a reply in one piece does not go on, and the box is
-  answered with an error (502, `upstream_key`). A reply that does not go on
-  in any case (see the next point), a body that is not JSON or a reply in
+  the events of a stream that go on. A stream is cut off before the event
+  that completes that half; a reply in one piece does not go on, and the box
+  is answered with an error (502, `upstream_key`). A reply that does not go
+  on in any case (see the next point), a body that is not JSON or a reply in
   one piece that stopped short, is read for the key too, and where it shows
   the box gets that error. Data that Python's own reader takes and the
   gateway does not (`NaN`, `Infinity`, more than 64 levels) does not go on
   either, and is read for the key as that reader takes it: where the key
   shows in it, the box gets that error for a reply in one piece, and a
-  stream is cut off before that event. The record says so (`cut`), and the
+  stream is cut off before that event. Its texts are joined to those that
+  went on before it and to none after it, since a client gets those
+  without it. Where the key shows, the record says so (`cut`), and the
   rest of the stream is still read for what the reply cost. Nothing else
   that goes on to the box depends on what a text holds, and no event waits
   for a later one: what a text holds changes when it goes on only by how
@@ -1919,12 +1921,18 @@ After the tries, a new SSH session from the same address and another port: it op
   replaced only where it stands in them as bytes. A key in a form that the
   gateway does not read as JSON is on record in that form, though it never
   went on to the box: in a line of a stream that is not a data line, in
-  data that is not JSON as the gateway reads it (text that Python's reader
-  refuses, `NaN` or `Infinity`, JSON nested deeper than 64 levels, a number
-  of more digits than Python reads), in a body in one piece that is
-  neither such JSON, in UTF-8, UTF-16 or UTF-32, nor events whose data is,
-  such as a page of HTML or JSON cut short, and as the earlier value of a
-  name written twice, which the reading drops.
+  data that Python's own reader refuses (a number of more digits than it
+  reads, or JSON nested deeper than it goes, among them), in a body in one
+  piece that is neither JSON that Python's reader takes, in UTF-8, UTF-16
+  or UTF-32, nor events whose data is, such as a page of HTML or JSON cut
+  short, and as the earlier value of a name written twice, which the
+  reading drops. Data that Python's reader takes and the gateway does not
+  (`NaN`, `Infinity`, more than 64 levels) is read for the key, but its
+  texts are joined to none after it (see [the gateway](#the-gateway)). So
+  where a piece of the key's first half stands in such data and the half
+  ends in a later event, the key is not found: the record keeps every
+  piece, in a stream or in a body read as events, and in a stream the box
+  gets each piece whose event goes on.
 - The lines of a request hold what the box sent, as it sent it: they are
   not searched for the key, so that no search of the box's own bytes can be
   timed against its guesses. A box that had got the key some other way
