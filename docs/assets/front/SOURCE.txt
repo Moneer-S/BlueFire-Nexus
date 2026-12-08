@@ -5,10 +5,10 @@ Each is copied in byte for byte, under the name it has in the artifact, and
 its SHA-256 stands beside it. All of them come from one run of the workflow
 on main:
 
-CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47763820617
-Artifact: 16035743840; ZIP SHA-256 c45e3d0821f045e3b7b1fbc44fba176dca0dc57ba854948b630530ba5c7d8251
-Workflow commit: 13115ba58ddb83d373c9ce58373cae208d9852a2, the merge of pull
-request #497 into main
+CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47818561648
+Artifact: 16059582959; ZIP SHA-256 33b719a09576bb96d9c45fae01c79c4eb095e2cfdafc7e3f18cef0e1dfff98c0
+Workflow commit: 6d6e96b6ed647caf90051e50ed5e87d5602162d2, the merge of pull
+request #503 into main
 
 The README's pictures and its loop, from the artifact's folder front/. The
 Scoreboard's is 1440 by 826, from the page's top to the foot of its second
@@ -16,13 +16,13 @@ guard's band; the others are the app's whole window at 1440 by 1064:
 
 03d398f7cfce05fcd4af31c99d95ff364daf607bbf4cdf1671093259c78e7b5e  before-after.png
 9e616783eecdebfb015e5423d56e15c69edd58570b748303c49cd7b5a7be9aba  guard-stop.png
-d0715269db4684ffd98daecd88a3581b336fd2577853de19f7ab8e7e6e54040e  loop.webp
+216584c910ee2a24137333e9ec7987ff9e4ad8eae7c7e39d1ede24f139838911  loop.webp
 642a1d70a1149110cb8d623c8a0f5065369aceb0ff3707eddc27f19d76ebbe44  scoreboard.png
-38b3c5419b43000524eb858fd5cdc1d40c3f9b317bcffd33c2e33d48c4059ee8  stand-in.png
+f3886fbfedc11aeb4d8140028cd730f3b26d9b3daac2ca82bd7d24236be6504a  stand-in.png
 
 The pictures that docs/LIVE_VIEW.md shows, from the artifact's top folder:
 
 37d42b9cdae0b028d4a48b31f3c04c048ff8896318d352758af5a782f1590b47  app-analyse.png
 287bd9ca34376c1bb2c6ec6d042c195e42fe2e9ed14e2d260e0e4149737d8a18  app-runs-pair.png
 d70cca61c0cdd1d36a4d6f814ddd3dd61057966f01d82a2d39212f722127dc2a  app-watch-stopped.png
-b03cf18fdd7dd2efb3b874c6f61fa5552b388fd2915fee3cac89278702ccc1ee  stand-in-run.png
+c81dd91de44b2b33e168d31d4855f56fc97041a1e1e4ce3bf2f83f4ccb215aa6  stand-in-run.png

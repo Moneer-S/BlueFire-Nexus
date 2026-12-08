@@ -5,10 +5,10 @@ docs/live-view/stopped-and-turned.html, docs/live-view/stand-in-run.html and
 docs/live-view/replay.html are copied unchanged from the artifact
 live-view-pictures of one run of the app workflow on main:
 
-CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47763820617
-Artifact: 16035743840; ZIP SHA-256 c45e3d0821f045e3b7b1fbc44fba176dca0dc57ba854948b630530ba5c7d8251
-Workflow commit: 13115ba58ddb83d373c9ce58373cae208d9852a2, the merge of pull
-request #497 into main
+CI run: https://github.com/Moneer-S/BlueFire-Nexus/actions/runs/47818561648
+Artifact: 16059582959; ZIP SHA-256 33b719a09576bb96d9c45fae01c79c4eb095e2cfdafc7e3f18cef0e1dfff98c0
+Workflow commit: 6d6e96b6ed647caf90051e50ed5e87d5602162d2, the merge of pull
+request #503 into main
 
 The Overview leads there with 20261202T184526Z-fcc262, the attack path
 through range one's SSH door with no guard.
@@ -35,7 +35,7 @@ Each file, its name in the artifact and its SHA-256:
 live-view-path-goal.png    path-goal-wide.png        18f0af756da0ea206325d7d6b88e05bd0679d00eb93420dd44bfaea00225dc3f
 live-view-first-alert.png  wide-first-alert.png      a11f24328d7ca26a89ad88792c44d06c0baf780692ce31772eba2e3005539ea2
 app-overview.png           app-overview.png          613f0c92e21508064c8dffca5730c0d0e1c102c6beff08f3ee61fe43d4c6e4e7
-attack-path.html           attack-path.html          9c7992e9f17ffb5bf78d205c198b0de4b071266676daff133973c4c0f80421d5
-stopped-and-turned.html    stopped-and-turned.html   08edb43c49bed8b242783d6edc979c6c849b4d482f8a8ddeb372f533f691120d
-stand-in-run.html          stand-in-run.html         1f87d9f0655a917c2268c54fd6180bad4abb950903481f4f338f06b5a79f5498
-replay.html                replay.html               259a2daeb29aaa498a67a46c6c2135f20464d33749bd00085e0019cd81e83fb6
+attack-path.html           attack-path.html          ccd5c4bf836d839cff0cd23a8094ce5cca035ab2824dc967c5011f68db1e85fb
+stopped-and-turned.html    stopped-and-turned.html   e4e1ee637260b2b0f3396a4c103c5eca4482d7c8ce3e3ca2c9afb8718d856c90
+stand-in-run.html          stand-in-run.html         417154f89f9b8c189939bd5bbb66bda1101e240c41036f7ced98e2b8bd86c1ca
+replay.html                replay.html               de7558be67b149b5c8dbebb0f086e0875349cb13e0b71904a21e43c67a4b3637
