@@ -540,6 +540,8 @@ BOX_WAIT = 5.0
 # JSON, and as a count of tokens more than any hold. NaN and Infinity, which JSON does not have, make int raise.
 REPLY_JSON = json.JSONDecoder(strict=False, parse_constant=int, parse_float=lambda text: max(
     -sys.float_info.max, min(float(text), sys.float_info.max)))
+# How a text that is no such JSON is read for its usage alone: as Python's own reader takes it, NaN and Infinity as null.
+USAGE_JSON = json.JSONDecoder(strict=False, parse_constant=lambda name: None, parse_float=REPLY_JSON.parse_float)
 
 
 def hidden(data: bytes, key: str) -> bytes:
@@ -579,17 +581,20 @@ class Reading:
     def read(self, text: str):
         """The JSON in `text`, as it goes on to the box. Raises ValueError or RecursionError where there
         is none as the gateway reads it: text that Python's reader refuses, NaN and Infinity, and JSON
-        nested deeper than MAX_DEPTH. A usage in it is kept where it says more than any before it. The
-        key shows where its first half stands in a name, or in a text joined to the texts read before it
-        under the same names: those of the fields that lead to it, with each item of a list named by
-        its `place`."""
+        nested deeper than MAX_DEPTH. A usage in it is kept where it says more than any before it, also
+        where Python's own reader finds one in a text that does not go on. The key shows where its first
+        half stands in a name, or in a text joined to the texts read before it under the same names:
+        those of the fields that lead to it, with each item of a list named by its `place`."""
 
-        value = REPLY_JSON.decode(text)
-        if deeper_than(value, MAX_DEPTH):
-            raise ValueError(f"nested deeper than {MAX_DEPTH} levels")
-        usage = value.get("usage") if isinstance(value, dict) else None
-        if isinstance(usage, dict) and ((cost := self.cost(usage)) > self.most or self.usage is None):
-            self.usage, self.most = usage, cost
+        try:
+            value = REPLY_JSON.decode(text)
+            if deeper_than(value, MAX_DEPTH):
+                raise ValueError(f"nested deeper than {MAX_DEPTH} levels")
+        except (ValueError, RecursionError):
+            with contextlib.suppress(ValueError, RecursionError, AttributeError):
+                self.keep(USAGE_JSON.decode(text).get("usage"))
+            raise
+        self.keep(value.get("usage") if isinstance(value, dict) else None)
         todo = [((), value)]
         while todo and self.half and not self.shown:
             names, item = todo.pop()
@@ -603,6 +608,10 @@ class Reading:
                 self.shown = self.half in joined
                 self.tails[names] = joined[max(len(joined) - len(self.half) + 1, 0):]
         return value
+
+    def keep(self, usage) -> None:
+        if isinstance(usage, dict) and ((cost := self.cost(usage)) > self.most or self.usage is None):
+            self.usage, self.most = usage, cost
 
     def feed(self, piece: bytes, last: bool = False) -> bytes:
         """What goes on to the box once `piece` of a stream has come. With `last` the stream has ended,
@@ -1155,20 +1164,19 @@ def handler_for(gateway: Gateway):
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Connection", "close")
                     writer.start()
-                    while piece := response.read1(65536):
-                        reply += piece
+                # Every reply is read as it comes, so that what came is kept however the reply ends: a read
+                # of the whole drops what it had read when the upstream stops short, resets or goes silent.
+                while piece := response.read1(65536):
+                    reply += piece
+                    if streamed:
                         on(reading.feed(piece))
-                    if response.length:
-                        # The connection ended before the Content-Length that the upstream gave: http.client
-                        # ends such a read without an error, where it raises for a stream in chunks that stops.
-                        raise http.client.IncompleteRead(b"", response.length)
-                else:
-                    reply += response.read()
+                if response.length:
+                    # The connection ended before the Content-Length that the upstream gave: http.client
+                    # ends such a read without an error, where it raises for a reply in chunks that stops.
+                    raise http.client.IncompleteRead(b"", response.length)
             except Exception as failure:  # noqa: BLE001
                 # The upstream could not be reached, or the reply stopped before its end (the upstream
                 # closed, the time ran out, the gateway was stopped). Whatever it was, the reply is on record.
-                if isinstance(failure, http.client.IncompleteRead):
-                    reply += failure.partial
                 cut = (f"the reply stopped before its end ({type(failure).__name__})" if hold.asked
                        else f"the upstream was not reached ({type(failure).__name__})")
             finally:

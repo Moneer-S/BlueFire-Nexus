@@ -599,11 +599,11 @@ class TheKey(Running):
         self.assertEqual((response.status, got), (200, body))
 
     def test_an_event_whose_text_ends_as_the_key_begins_goes_on_at_once(self):
-        # The upstream sends a text that ends with ten characters of its key's beginning, and then
-        # nothing for a second. The box has that event while the upstream is still silent: the gateway
-        # waits for nothing, so how long an event takes says nothing about the key.
+        # The upstream sends a text that ends with all of its key's first half but the last character,
+        # the most of it that goes on, and then nothing for a second. The box has that event while the
+        # upstream is still silent: the gateway waits for nothing, from however many characters on.
         self.gateway.settings.key = LIKE_OPENROUTERS
-        first = event(content="it begins " + LIKE_OPENROUTERS[:10]) + "\n\n"
+        first = event(content="it begins " + LIKE_OPENROUTERS[:(len(LIKE_OPENROUTERS) + 1) // 2 - 1]) + "\n\n"
         pieces = [first, 1.0, event(content=" and so on") + "\n\n", DONE]
         self.stub.script[len(self.stub.seen):] = [{"pieces": pieces}]
         body = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "hello"}], "stream": True})
@@ -1398,6 +1398,9 @@ class UsageOfAStream(Running):
             "before a usage that is no object": [usage, self.says("none")],
             "before a usage that says less": [usage, self.says({"prompt_tokens": 40, "completion_tokens": 1})],
             "before events that carry none": [usage, text, text],
+            # The event does not go on, since it is no JSON as the gateway reads it, but Python's own reader takes it.
+            "in an event with a log probability of -Infinity": [text, usage.replace('"choices": []', '"logprob": -Infinity')],
+            "in an event deeper than 64 levels": [text, usage.replace('"choices": []', '"more": ' + "[" * 65 + "]" * 65)],
         }
         for form, pieces in forms.items():
             with self.subTest(form=form):
@@ -1411,9 +1414,10 @@ class UsageOfAStream(Running):
                 self.assertEqual(self.ask()[0], 403)
 
     def test_usage_in_a_reply_that_does_not_go_on_is_read_and_charged_as_of_a_reply_that_is_not_whole(self):
-        # Events in an answer that is no stream to the gateway, JSON in UTF-16 and in UTF-32, and a whole reply
-        # under a Content-Length that it falls short of: the box gets the gateway's error, and the reply costs
-        # what was held, or what its usage comes to where that is more.
+        # Events in an answer that is no stream to the gateway, JSON in UTF-16 and in UTF-32, JSON that Python's own
+        # reader takes and the gateway does not, and a whole reply in a frame that it falls short of: the box gets
+        # the gateway's error, what came is on record, and the reply costs what was held, or what its usage comes to
+        # where that is more.
         events = event(content="words") + "\n\n" + self.says(self.most) + DONE
         body = json.dumps({"choices": [{"index": 0, "message": {"role": "assistant", "content": "words"}}], "usage": self.most})
         forms = {
@@ -1423,13 +1427,23 @@ class UsageOfAStream(Running):
                                                      "upstream_not_json"),
             "JSON in UTF-16": ({"stream": False, "body": body.encode("utf-16")}, "upstream_not_json"),
             "JSON in UTF-32": ({"stream": False, "body": body.encode("utf-32")}, "upstream_not_json"),
+            "JSON with a log probability of -Infinity": (
+                {"stream": False, "body": body.replace('"choices": ', '"logprob": -Infinity, "choices": ')}, "upstream_not_json"),
+            "JSON deeper than 64 levels": (
+                {"stream": False, "body": body.replace('"choices": ', '"more": ' + "[" * 65 + "]" * 65 + ', "choices": ')},
+                "upstream_not_json"),
             "JSON short of its Content-Length": ({"stream": False, "body": body, "length": len(body) + 100}, "upstream"),
+            "JSON in a chunk short of its size": ({"stream": False, "body": body, "chunked": True, "length": len(body) + 100},
+                                                  "upstream"),
         }
         for form, (how, code) in forms.items():
             with self.subTest(form=form):
                 self.gateway.state.closed = ""  # open again for each form: the one before it closed the gateway
                 response, got = self.answer(**how)
                 self.assertEqual((response.status, json.loads(got)["error"]["code"]), (502, code))
+                came = how.get("body") or "".join(how["pieces"])
+                self.assertEqual(self.last("reply_bytes")["bytes"].encode("utf-8", "surrogateescape"),
+                                 came if isinstance(came, bytes) else came.encode())
                 reply = self.last("reply")
                 self.assertEqual((reply["cost_usd"], reply.get("more_than_held"), reply["usage"]), (5.0, True, self.most))
                 self.assertEqual(self.gateway.state.closed, "more_than_held")

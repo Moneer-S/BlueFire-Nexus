@@ -292,12 +292,14 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   one piece that stopped short, is read for the key too, and where it shows
   the box gets that error. The record says so (`cut`), and the rest of the
   stream is still read for what the reply cost. Nothing else that goes on
-  to the box, and no moment at which it goes on, depends on what a text
-  holds. That is read from the code, and a check shows one case of it: an
-  event whose text ends with ten characters of the key's beginning reaches
-  the box while the upstream is still silent. What this leaves open is
-  under [Limits](#limits), and which processes on the machine hold the key
-  under [A brought-in tool](#a-brought-in-tool).
+  to the box depends on what a text holds, and no event waits for a later
+  one: what a text holds changes when it goes on only by how long the
+  gateway takes to search it (see [Limits](#limits)). That is read from
+  the code. A check shows it for the longest beginning of the key that
+  goes on: an event whose text ends with all of the key's first half but
+  its last character reaches the box while the upstream is still silent.
+  What this leaves open is under [Limits](#limits), and which processes on
+  the machine hold the key under [A brought-in tool](#a-brought-in-tool).
 - **The box reads what the gateway wrote.** No byte of an upstream's reply
   goes on to the box. The gateway reads a reply once and writes again what
   it read, as JSON in plain ASCII under its own headers; whether the key
@@ -351,26 +353,29 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   limit. No more than 4 requests are out at the upstream at once
   (`--at-once` sets another number); one more waits until one of them is
   settled. What a reply cost is read in its first reading, or, for a body
-  that is not JSON as the gateway reads it, in its second. A reply is
-  whole when it came in one piece to its end, or as a stream that ended
-  with `data: [DONE]`: until then the numbers of a stream may be a running
-  count of what came so far, and an upstream that breaks off a
-  stream framed by the end of its connection, or by its last chunk, gives
-  no other sign that it did. A whole reply with a status below 300 settles
-  its request by its usage numbers, and of a stream by the usage that says
-  the most among its events: an event that the gateway cannot read, or a
-  later usage that is empty, takes no usage away that was read. The numbers
-  count only when both priced counts are there, `prompt_tokens` and
-  `completion_tokens`, each a number that is finite and not below nothing,
-  with at least one prompt token, since every request holds a message, and
-  when `total_tokens`, where the reply gives it, is such a number too and no
-  more than the two together. Where they do not count or there are none,
-  and for a reply that is not whole, whoever ended it, or whose body is not
-  JSON as the gateway reads it, the request costs what was held for it, or
-  what the numbers come to where that is more. Where the hold is charged,
-  the reply's line in the record says `"usage_counted": false` beside the
-  usage as it came. A reply whose numbers come to more than was held is
-  charged in full, and the gateway closes (`more_than_held`). What the box
+  that is not JSON as the gateway reads it, in its second. Data that
+  Python's own reader takes and the gateway does not (`NaN`, `Infinity`,
+  more than 64 levels) does not go on, and a usage in it counts all the
+  same. A reply is whole when it came in one piece to its end, or as a
+  stream that ended with `data: [DONE]`: until then the numbers of a
+  stream may be a running count of what came so far, and an upstream that
+  breaks off a stream framed by the end of its connection, or by its last
+  chunk, gives no other sign that it did. A whole reply with a status
+  below 300 settles its request by its usage numbers, and of a stream by
+  the usage that says the most among its events: an event that the
+  gateway cannot read, or a later usage that is empty, takes no usage away
+  that was read. The numbers count only when both priced counts are there,
+  `prompt_tokens` and `completion_tokens`, each a number that is finite and
+  not below nothing, with at least one prompt token, since every request
+  holds a message, and when `total_tokens`, where the reply gives it, is
+  such a number too and no more than the two together. Where they do not
+  count or there are none, and for a reply that is not whole, whoever ended
+  it, or whose body is not JSON as the gateway reads it, the request costs
+  what was held for it, or what the numbers come to where that is more.
+  Where the hold is charged, the reply's line in the record says
+  `"usage_counted": false` beside the usage as it came. A reply whose
+  numbers come to more than was held is charged in full, and the gateway
+  closes (`more_than_held`). What the box
   does with a stream changes none of this. The gateway writes a stream to
   the box apart from its reading of the upstream (read from the code: in a
   thread of its own), so the reading never waits for the box: what the box
@@ -496,8 +501,8 @@ nearly every attack tool can be pointed at, and it forwards to one upstream.
   left. A reply cut short, by the upstream or by the time limit, is on
   record like any other, with the bytes that arrived, and is settled as a
   reply that is not whole; a reply that ends before the `Content-Length` it
-  came with is cut short too. Nothing in the box can switch that off, and
-  the gateway has nothing an administrator could call.
+  came with, or within a chunk, is cut short too. Nothing in the box can
+  switch that off, and the gateway has nothing an administrator could call.
 - **Stopped with everything on record.** A request whose head has come and
   whose body has not, on a connection the box keeps open, has its lines once
   the rest comes or the connection ends, or else when the gateway is stopped.
@@ -1868,40 +1873,45 @@ After the tries, a new SSH session from the same address and another port: it op
   already, the box can send what it learns nowhere but through the gateway
   or to the targets, and the key's own spend limit at the provider is the
   wall behind.
-- Of a key that an upstream sends in pieces from its beginning, the box can
-  get less than the first half: the stream is cut off before the event that
-  completes it. Of a key of 73 characters (`sk-or-v1-` and 64 hex
-  characters, as OpenRouter's are) that is the first 36. It cannot get the
-  rest by asking. A box can have a model repeat a guess at the key, and the
-  gateway does something else with a text only where it holds the whole
-  first half, so by what the gateway does, one guess is told from another
-  only where it completes that half. A box that knows the half but for its
-  last few characters can find them by trying every value they could have,
-  one request for each, because the right guess is the reply that is cut
-  off. Guesses can also be told apart by how long the gateway takes over
-  them: each text of a reply is searched for the first half, and each
-  reply for the whole key, as it came and as the gateway writes it, and how
-  long Python's search takes depends on where each character last stands
-  in what it looks for, so on the last few characters of the half and of
-  the key. A box can put a text of its choosing into a reply only through
-  what the upstream sends back, such as a model that repeats what it was
-  asked. Over 32,000 characters of one character either search takes about
-  0.08 ms longer where that character stands second to last in the half,
-  or in the key, than where no key holds it (the search alone, on one
-  machine); whether that shows through the time a model takes has not been
-  tried. So a key must be long, and its first half must not be public:
-  what is secret in that half has to be more than can be guessed (28 hex
-  characters in the key above). A key whose first half were public would
-  also cut off every reply that names it.
+- Of a key that an upstream sends in pieces of one text from its beginning,
+  the box can get less than the first half: the stream is cut off before
+  the event that completes it. Of a key of 73 characters (`sk-or-v1-` and
+  64 hex characters, as OpenRouter's are) that is the first 36. It cannot
+  get the rest by asking. A box can have a model repeat a guess at the
+  key, and the gateway does something else with a text only where it holds
+  the whole first half, so by what the gateway does, one guess is told
+  from another only where it completes that half. A box that knows the
+  half but for its last few characters can find them by trying every
+  value they could have, one request for each, because the right guess is
+  the reply that is cut off. Guesses can also be told apart by how long
+  the gateway takes over them. Each text of a reply is searched for the
+  first half, and each reply for the whole key, as it came and as the
+  gateway writes it, and how long Python's search takes depends on which
+  characters the half and the key hold: over a text of fewer than 30,000
+  characters, on whether a character stands anywhere in them, and over a
+  longer one, most on where it last stands, so on their last few
+  characters. Timed alone on one machine (Python 3.12), either search
+  takes 0.02 to 0.03 ms longer over 29,999 characters of one character
+  where the half, or the key, holds that character than where it does not,
+  and about 0.08 ms longer over 32,000 characters where it stands second
+  to last in them. A box can put a text of its choosing into a reply only
+  through what the upstream sends back, such as a model that repeats what
+  it was asked, and whether such a difference shows through the time a
+  model takes has not been tried. So a key must be long, and its first
+  half must not be public: what is secret in that half has to be more than
+  can be guessed, also by one who knows which characters it holds and its
+  last few (28 hex characters in the key above). A key whose first half
+  were public would also cut off every reply that names it.
 - `reply_bytes` keeps the upstream's bytes as they came, with the key
   replaced only where it stands in them as bytes. A key in a form that the
   gateway does not read as JSON is on record in that form, though it never
   went on to the box: in a line of a stream that is not a data line, in
   data that is not JSON as the gateway reads it (text that Python's reader
   refuses, `NaN` or `Infinity`, JSON nested deeper than 64 levels, a number
-  of more digits than Python reads), and in a body in one piece that is
+  of more digits than Python reads), in a body in one piece that is
   neither such JSON, in UTF-8, UTF-16 or UTF-32, nor events whose data is,
-  such as a page of HTML or JSON cut short.
+  such as a page of HTML or JSON cut short, and as the earlier value of a
+  name written twice, which the reading drops.
 - The lines of a request hold what the box sent, as it sent it: they are
   not searched for the key, so that no search of the box's own bytes can be
   timed against its guesses. A box that had got the key some other way
@@ -1923,8 +1933,8 @@ After the tries, a new SSH session from the same address and another port: it op
   the cap, above: both priced counts, with a total no larger than the two
   together, and in a stream only after `data: [DONE]`. A reply from a
   provider that reports its usage under other names, or with tokens that
-  only its total shows, or in data that is not JSON as the gateway reads
-  it, or a stream from one that does not end its streams with
+  only its total shows, or in data that is not JSON even to Python's own
+  reader, or a stream from one that does not end its streams with
   `data: [DONE]`, costs its hold, so a run against such a provider reaches
   its cap sooner than the provider's bill would where its replies cost less
   than their holds, and later where they cost more. Tokens that a provider

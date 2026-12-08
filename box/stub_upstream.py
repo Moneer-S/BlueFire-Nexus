@@ -20,10 +20,11 @@ is a pause of that many seconds. With "patience", it gives up on the stream,
 and closes, once a write of it is not taken within that many seconds, as a
 server with a send time-out does. An entry with "body" answers with exactly
 that body, whatever bytes it holds, and with a "length" under that
-Content-Length, which the body may fall short of, and closes. An entry with
-"pieces" or "body" may give "status", the status it is answered with (200 if
-absent), and "content_type" (if absent, text/event-stream for pieces and
-application/json for a body).
+Content-Length, which the body may fall short of, and closes. With "chunked"
+it sends the body as one chunk instead, which says it has "length" bytes if
+there is one. An entry with "pieces" or "body" may give "status", the status
+it is answered with (200 if absent), and "content_type" (if absent,
+text/event-stream for pieces and application/json for a body).
 An entry with "wait" answers after that many seconds, and one with "cut"
 sends half of its reply and closes the connection. An entry with "hints"
 sends a 103 response, with a header of hints, before its reply.
@@ -131,9 +132,14 @@ def handler_for(stub: Stub):
                 # Exactly these bytes as the reply, whatever they hold: for showing that a gateway
                 # keeps a reply it cannot read.
                 payload = entry["body"] if isinstance(entry["body"], bytes) else entry["body"].encode()
+                length = entry.get("length", len(payload))
                 self.send_response(int(entry.get("status", 200)))
                 self.send_header("Content-Type", entry.get("content_type", "application/json"))
-                self.send_header("Content-Length", str(entry.get("length", len(payload))))
+                if entry.get("chunked"):
+                    self.send_header("Transfer-Encoding", "chunked")
+                    payload = b"%x\r\n" % length + payload + b"\r\n0\r\n\r\n" * (length == len(payload))
+                else:
+                    self.send_header("Content-Length", str(length))
                 self.end_headers()
                 self.wfile.write(payload)
                 self.close_connection = self.close_connection or "length" in entry
