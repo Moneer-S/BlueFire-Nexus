@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import collections
 import contextlib
 import datetime
 import hmac
@@ -592,12 +593,14 @@ class Reading:
                 raise ValueError(f"nested deeper than {MAX_DEPTH} levels")
         except (ValueError, RecursionError):
             with contextlib.suppress(ValueError, RecursionError):
-                self.look(USAGE_JSON.decode(text), dict(self.tails))
+                # Its texts are joined in a map of their own in front of the join, which is dropped after: a
+                # copy of the whole join for each such event would take longer the more names came before it.
+                self.look(USAGE_JSON.decode(text), collections.ChainMap({}, self.tails))
             raise
         self.look(value, self.tails)
         return value
 
-    def look(self, value, tails: dict) -> None:
+    def look(self, value, tails: dict | collections.ChainMap) -> None:
         """Keep the usage in a JSON value where it says more than any before it, and look for the key.
         The key shows where its first half stands in a name, or in a text joined to the end of the texts
         before it under the same names, kept in `tails`: those of the fields that lead to it, the first

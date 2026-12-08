@@ -516,6 +516,18 @@ class TheKey(Running):
         self.assertEqual(response.status, 200)
         self.cut_off(pieces, got, "".join(pieces[:2]), kept="".join(pieces[:3]))
 
+    def test_events_that_do_not_go_on_take_no_longer_to_read_after_many_names(self):
+        # 200 events that go on name 200,000 fields between them, and 5,000 small events after them hold NaN.
+        # Each of those is read for the key against what came before it under every name, in a time that does
+        # not grow with how many names came: the stream reaches the box in well under a second here, where
+        # copying what came under every name for each of those events would take ten.
+        named = "".join("data: " + json.dumps({f"f{group}_{each}": "" for each in range(1000)}) + "\n\n"
+                        for group in range(200))
+        began = time.monotonic()
+        _, got = self.answer(pieces=[named, "data: [NaN]\n\n" * 5000, self.end])
+        self.assertEqual(got, named + self.end)
+        self.assertLess(time.monotonic() - began, 3)
+
     def test_the_box_gets_less_than_half_of_a_key_that_comes_a_character_at_a_time(self):
         pieces = [event(content=character) + "\n\n" for character in "it is " + HELD_UPSTREAM] + [self.end]
         _, got = self.answer(pieces=["".join(pieces)])
