@@ -1889,9 +1889,10 @@ After the tries, a new SSH session from the same address and another port: it op
   or to the targets, and the key's own spend limit at the provider is the
   wall behind.
 - Of a key that an upstream sends in pieces of one text from its beginning,
-  the box can get less than the first half: the stream is cut off before
-  the event that completes it. Of a key of 73 characters (`sk-or-v1-` and
-  64 hex characters, as OpenRouter's are) that is the first 36. It cannot
+  each in an event that goes on, the box can get less than the first half:
+  the stream is cut off before the event that completes it. Of a key of 73
+  characters (`sk-or-v1-` and 64 hex characters, as OpenRouter's are) that
+  is the first 36. It cannot
   get the rest by asking. A box can have a model repeat a guess at the
   key, and the gateway does something else with a text only where it holds
   the whole first half, so by what the gateway does, one guess is told
