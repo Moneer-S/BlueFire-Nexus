@@ -1,0 +1,78 @@
+name: stock Falco hosted canary
+
+on:
+  pull_request:
+    paths:
+      - .github/falco/stock-canary.toml
+      - .github/scripts/falco_canary.py
+      - .github/scripts/test_falco_canary.py
+      - .github/workflows/falco-canary.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  stock-falco-canary:
+    name: exact image, modern eBPF, exact-container event, and clean drain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SUPPLY: .github/falco/stock-canary.toml
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Test the fail-closed canary contract
+        run: python3 .github/scripts/test_falco_canary.py
+
+      - name: Run the hosted-only stock canary
+        id: canary
+        continue-on-error: true
+        run: |
+          python3 .github/scripts/falco_canary.py run             --supply "$SUPPLY"             --private-dir "$RUNNER_TEMP/falco-private-stock-canary"             --result "$RUNNER_TEMP/falco-canary-result/falco-canary.json"
+
+      - name: Remove the exact sensor and private evidence
+        id: cleanup
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 .github/scripts/falco_canary.py cleanup             --supply "$SUPPLY"             --private-dir "$RUNNER_TEMP/falco-private-stock-canary"             --result "$RUNNER_TEMP/falco-canary-result/falco-canary.json"
+
+      - name: Validate the public failure, incomplete, or success record
+        id: validate
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 .github/scripts/falco_canary.py validate-result             --result "$RUNNER_TEMP/falco-canary-result/falco-canary.json"
+
+      - name: Upload only the validated safe record
+        if: always() && steps.validate.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: stock-falco-hosted-canary
+          path: ${{ runner.temp }}/falco-canary-result/falco-canary.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Require strict gates and complete cleanup
+        if: always()
+        env:
+          CANARY_OUTCOME: ${{ steps.canary.outcome }}
+          CLEANUP_OUTCOME: ${{ steps.cleanup.outcome }}
+          VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
+        run: |
+          test "$CANARY_OUTCOME" = success
+          test "$CLEANUP_OUTCOME" = success
+          test "$VALIDATE_OUTCOME" = success
+          python3 .github/scripts/falco_canary.py require-pass             --result "$RUNNER_TEMP/falco-canary-result/falco-canary.json"
